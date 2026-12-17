@@ -494,12 +494,17 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "pans":
         # A listing command must never upgrade the schema (or create a missing database).
         _require_existing_database(cfg)
-        rows = run_read_only(
-            cfg.db_path,
-            lambda conn: conn.execute(
-                "SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label"
-            ).fetchall(),
-        )
+        try:
+            rows = run_read_only(
+                cfg.db_path,
+                lambda conn: conn.execute(
+                    "SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label"
+                ).fetchall(),
+            )
+        except sqlite3.Error as exc:
+            raise SchemaVersionError(
+                f"Could not read PANs from {cfg.db_path}: {exc}. Run `chavanni migrate` first."
+            ) from exc
         if not rows:
             print("No PANs yet. Import a statement or run `chavanni seed-demo`.")
         for r in rows:
