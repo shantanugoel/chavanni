@@ -130,8 +130,15 @@ def _is_readonly_folder_error(exc: sqlite3.Error) -> bool:
 def _readonly_folder_sidecars_error(db_path: Path) -> sqlite3.OperationalError:
     return sqlite3.OperationalError(
         f"Could not read {db_path}: the data folder is read-only and SQLite sidecar files exist "
-        "beside the database. Make the folder writable or remove the stale sidecar files. "
-        "Nothing was changed."
+        "beside the database. Make the folder writable, then start the app or run "
+        "`chavanni migrate`. Nothing was changed."
+    )
+
+
+def _writable_folder_sqlite_error(db_path: Path, exc: sqlite3.Error) -> sqlite3.OperationalError:
+    return sqlite3.OperationalError(
+        f"Could not read {db_path}: SQLite could not open the database read-only ({exc}), but the "
+        "data folder is writable, so the immutable fallback was not used. Nothing was changed."
     )
 
 
@@ -141,18 +148,36 @@ def run_read_only[T](
     *,
     check_version: bool = True,
     allow_immutable: bool = True,
+    immutable_if_clean: bool = False,
 ) -> T:
     """Run a one-shot read with plain `?mode=ro` (SQLite's own locking) first.
+
+    Opening a current WAL database with plain `?mode=ro` in a writable folder may create or leave
+    `-shm`/`-wal` sidecars beside it. That is intentional: SQLite needs them to lock and read a
+    live WAL database, and a read-only connection cannot checkpoint or unlink them on close.
+    Using `immutable=1` on a writable folder instead risks stale or torn reads while a writer or a
+    checkpoint is active, so sidecars are accepted there (the same files any Chavanni service
+    leaves beside a current database). Refused and invalid files never reach this path because
+    `inspect_database()` reads their 100-byte header first.
 
     SQLite's locking makes plain `?mode=ro` see live writers, pending WAL frames, hot journals and
     restore locking, so it is always tried first on a writable folder. Only when it fails because
     the data folder itself is read-only (`SQLITE_READONLY`/`SQLITE_CANTOPEN`, for example a `0500`
-    folder) and no `-wal`/`-shm`/`-journal` exists is `immutable=1` used as a fallback: no SQLite
-    writer can be creating WAL files in a read-only folder. If a sidecar exists beside a read-only
-    folder, the read is refused with a clear message instead of reading stale or torn pages. With a
-    `-journal` present, plain read-only cannot roll a hot journal back, so that failure is reported
-    as `DatabaseNeedsRecoveryError` instead of returning partially recovered data.
+    folder), the folder is confirmed not writable (`not os.access(db_path.parent, os.W_OK)`), and
+    no `-wal`/`-shm`/`-journal` exists is `immutable=1` used as a fallback: no SQLite writer can be
+    creating WAL files in a read-only folder. An error in a writable folder (for example running
+    out of file descriptors) is refused cleanly and never falls back to immutable mode. If a
+    sidecar exists beside a read-only folder, the read is refused with a clear message instead of
+    reading stale or torn pages. With a `-journal` present, plain read-only cannot roll a hot
+    journal back, so that failure is reported as `DatabaseNeedsRecoveryError` instead of returning
+    partially recovered data.
+
+    `immutable_if_clean=True` is only for callers that already confirmed no sidecar exists and will
+    re-check the file header and stat after the read (currently `_inspect_header()` counting
+    `sqlite_master` on a version-0 file): it reads with `immutable=1` without creating sidecars.
     """
+    if immutable_if_clean and not has_sidecars(db_path):
+        return _execute_read(db_path, operation, immutable=True, check_version=check_version)
     if has_sidecars(db_path) and not os.access(db_path.parent, os.W_OK):
         raise _readonly_folder_sidecars_error(db_path)
     try:
@@ -165,6 +190,8 @@ def run_read_only[T](
             ) from exc
         if not _is_readonly_folder_error(exc):
             raise
+        if os.access(db_path.parent, os.W_OK):
+            raise _writable_folder_sqlite_error(db_path, exc) from exc
         if has_sidecars(db_path):
             raise _readonly_folder_sidecars_error(db_path) from exc
         if not allow_immutable:

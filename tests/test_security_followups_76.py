@@ -233,8 +233,10 @@ def test_redaction_rule_leaves_ordinary_and_partial_escape_lines_alone(line: str
     "encoded", ["%25%36%33hv_FakeToken1234", "%256%33hv_FakeToken1234"]
 )
 def test_double_encoded_token_prefix_is_not_skipped_by_fast_path(encoded: str) -> None:
-    line = f"GET /mcp?token={encoded} HTTP/1.1"
-    assert redact_text(line) == "GET /mcp?token=chv_*** HTTP/1.1"
+    # No literal "c" anywhere else in the line, so the fast path would skip it without the fix.
+    line = f"GET /?t={encoded} HTTP/1.1"
+    assert "c" not in line.replace(encoded, "")
+    assert redact_text(line) == "GET /?t=chv_*** HTTP/1.1"
 
 
 # --- 7. Passkey confirmation stays visible while the table is scrolled sideways -----------------
@@ -247,3 +249,23 @@ def test_passkey_confirmation_row_sticks_to_the_left_edge() -> None:
     assert "sticky left-3" in passkeys
     assert "<td colSpan={4}" in passkeys
     assert "max-w-[calc(100vw-92px)]" in passkeys
+
+
+def test_guarded_decode_pass_is_skipped_when_only_one_round_decodes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A literal `%` followed by many invalid escapes decodes in one round, so the guarded pass
+    (which can only differ from round 2 on) must not run again over the whole line."""
+    from chavanni.core import log_redaction
+
+    calls: list[bool] = []
+    real = log_redaction._decode_rounds_with_spans
+
+    def spy(text: str, *, guard_literal_percent: bool = False):  # type: ignore[no-untyped-def]
+        calls.append(guard_literal_percent)
+        return real(text, guard_literal_percent=guard_literal_percent)
+
+    monkeypatch.setattr(log_redaction, "_decode_rounds_with_spans", spy)
+    line = "GET /?x=10%" + "%80" * 2000 + " HTTP/1.1"
+    assert redact_text(line) == line
+    assert True not in calls
