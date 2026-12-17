@@ -5,12 +5,16 @@ All PANs, names, account numbers and statements here are made up.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
+import random
 import sqlite3
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 from casparser.enums import FileType
 from casparser.types import (
     DematAccount,
@@ -25,6 +29,7 @@ from fastapi.testclient import TestClient
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest import pipeline
 from chavanni.core.ingest.models import ImportPreview, ImportResult
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import compute_reconcile, load_ledger, replay_lots
@@ -65,8 +70,9 @@ def _import(
     resolution: str | None = None,
     account_overrides: dict[str, int] | None = None,
     force_reparse: bool = False,
+    source_kind: str | None = None,
 ) -> tuple[ImportPreview, ImportResult]:
-    prev = preview_import(conn, raw, name, force_reparse=force_reparse)
+    prev = preview_import(conn, raw, name, force_reparse=force_reparse, source_kind=source_kind)
     resolutions = (
         {d.row_index: resolution for d in prev.diff_events if d.status == "conflict"}
         if resolution
@@ -696,4 +702,271 @@ def test_restored_trade_supersedes_opening_balance_on_same_account(tmp_path: Pat
     assert undo_a.restored_events == 1
     assert _units(conn, HDFC) == Decimal("10")
     assert _cost(conn, HDFC) == Decimal("17800")
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review round 2 regressions
+# --------------------------------------------------------------------------------------
+
+
+def _replay_state(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]]]:
+    """Open lots, realised matches and unmatched sales, without row ids."""
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    isin = {i: inst.isin for i, inst in ledger.instruments.items()}
+    return {
+        "lots": sorted(
+            (isin[lot.instrument_id], lot.acq_date, lot.event_type, lot.remaining_units, lot.remaining_cost)
+            for lot in rep.open_lots
+            if lot.remaining_units != 0
+        ),
+        "closed": sorted(
+            (isin[m.instrument_id], m.acq_date, m.sell_date, m.units, m.cost_amount, m.sale_amount)
+            for m in rep.closed_matches
+        ),
+        "unmatched": sorted((d, q) for _, _, d, q in rep.unmatched_disposals),
+    }
+
+
+@contextlib.contextmanager
+def _pre_upgrade_commits() -> Iterator[None]:
+    """Commit the way releases before this fix did: no replacement links or reasons."""
+    real_append = pipeline._append_reversal_for_event
+
+    def legacy_append(conn, target_event_id, import_file_id, now, extra_detail=None):  # noqa: ANN001
+        return real_append(conn, target_event_id, import_file_id, now)
+
+    with (
+        patch.object(pipeline, "_append_reversal_for_event", legacy_append),
+        patch.object(pipeline, "_link_replacement", lambda detail, _replaced: dict(detail)),
+    ):
+        yield
+
+
+def test_force_reparse_of_committed_import_keeps_its_replacements_undoable(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, CSV_A, "a.csv")
+    after_a = _state(conn)
+    _, res_b = _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+    prev, res = _import(conn, cfg, CSV_B, "b.csv", force_reparse=True)
+    assert res.import_file_id == res_b.import_file_id
+    assert prev.duplicate_count == 1 and res.inserted_events == 0
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    assert (undo.reversed_events, undo.restored_events) == (1, 1)
+    assert _state(conn) == after_a
+    conn.close()
+
+
+def test_two_identical_rows_replaced_by_different_imports_both_return(tmp_path: Path) -> None:
+    twin = b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n"
+    a = HEADER + twin + twin
+    b = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,TX-1\n"
+    c = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,TX-2\n"
+    for order in (("b", "c"), ("c", "b")):
+        cfg, conn = _setup(tmp_path / "".join(order))
+        _import(conn, cfg, a, "a.csv")
+        after_a = _replay_state(conn)
+        ids = {
+            "b": _import(conn, cfg, b, "b.csv", resolution="replace_existing")[1].import_file_id,
+            "c": _import(conn, cfg, c, "c.csv", resolution="replace_existing")[1].import_file_id,
+        }
+        assert _units(conn, TCS) == Decimal("16")
+        for name in order:
+            undo = reverse_import(conn, ids[name])
+            assert (undo.reversed_events, undo.restored_events) == (1, 1), (order, name)
+        assert _replay_state(conn) == after_a
+        assert _units(conn, TCS) == Decimal("16")
+        conn.close()
+
+
+def test_pre_upgrade_replacement_with_changed_quantity_is_linked(tmp_path: Path) -> None:
+    a = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n"
+    b = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,9,3500.00,TX-77\n"
+    c = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,9,3510.00,\n"
+    cfg, conn = _setup(tmp_path)
+    with _pre_upgrade_commits():
+        _import(conn, cfg, a, "a.csv")
+        _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
+    _import(conn, cfg, c, "c.csv", resolution="replace_existing")
+    assert _units(conn, TCS) == Decimal("9")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    # A fresh database with A then C: C's row replaces A's.
+    assert (undo.reversed_events, undo.restored_events) == (0, 0)
+    assert _units(conn, TCS) == Decimal("9")
+    assert _cost(conn, TCS) == Decimal("31590.00")
+    conn.close()
+
+
+def test_pre_upgrade_replacement_links_by_position_not_by_lookalike(tmp_path: Path) -> None:
+    a = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n"
+    b = (
+        HEADER
+        + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,TX-77\n"
+        + b"TCS,INE467B01029,2026-05-05,NSE,EQ,buy,8,3600.00,TX-78\n"
+    )
+    c = HEADER + b"TCS,INE467B01029,2026-05-05,NSE,EQ,buy,8,3610.00,\n"
+    cfg, conn = _setup(tmp_path)
+    with _pre_upgrade_commits():
+        _import(conn, cfg, a, "a.csv")
+        _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
+    _import(conn, cfg, c, "c.csv", resolution="replace_existing")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    # A fresh database with A then C keeps A's 05-04 buy and C's 05-05 buy.
+    assert (undo.reversed_events, undo.restored_events) == (1, 1)
+    assert _units(conn, TCS) == Decimal("16")
+    assert _cost(conn, TCS) == Decimal("56880.00")
+    conn.close()
+
+
+def test_every_row_replacing_the_same_event_is_linked(tmp_path: Path) -> None:
+    a = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n"
+    b = (
+        HEADER
+        + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,T2\n"
+        + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,T1\n"
+    )
+    c = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,T1\n"
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, a, "a.csv")
+    prev_b, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
+    assert prev_b.conflict_count == 2
+    _import(conn, cfg, c, "c.csv", resolution="replace_existing")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    # A fresh database with A then C: C's row replaces A's.
+    assert undo.restored_events == 0
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28204.00")
+    conn.close()
+
+
+def test_chain_restores_trade_the_later_import_would_not_have_replaced(tmp_path: Path) -> None:
+    itc = "INE154A01025"
+    a = HEADER + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,10,400.00,T1\n"
+    b = HEADER + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,10,401.00,\n"
+    c = HEADER + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,10,402.00,T2\n"
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, a, "a.csv")
+    _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
+    _, res_c = _import(conn, cfg, c, "c.csv", resolution="replace_existing")
+    assert _units(conn, itc) == Decimal("10")
+
+    # T1 and T2 are different trades: with A then C, C's row is new, not a replacement.
+    undo_b = reverse_import(conn, res_b.import_file_id)
+    assert (undo_b.reversed_events, undo_b.restored_events) == (0, 1)
+    assert _units(conn, itc) == Decimal("20")
+    assert _cost(conn, itc) == Decimal("8020.00")
+    undo_c = reverse_import(conn, res_c.import_file_id)
+    assert (undo_c.reversed_events, undo_c.restored_events) == (1, 0)
+    assert _units(conn, itc) == Decimal("10")
+    assert _cost(conn, itc) == Decimal("4000.00")
+    conn.close()
+
+
+CHAVANNI_HEADER = b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+
+
+def _chavanni_row(event_type: str, day: str, qty: str, price: str) -> bytes:
+    amount = Decimal(qty) * Decimal(price)
+    return (
+        f"BROKER-XY9876,{PAN},equity,{TCS},TCS,TCS Ltd,{event_type},{day},{qty},{price},{amount},0\n"
+    ).encode()
+
+
+def test_restored_event_keeps_its_same_day_position(tmp_path: Path) -> None:
+    a = (
+        CHAVANNI_HEADER
+        + _chavanni_row("BUY", "2026-05-04", "8", "3500.00")
+        + _chavanni_row("BUY", "2026-05-04", "8", "3525.50")
+        + _chavanni_row("SELL", "2026-05-08", "8", "3600.00")
+    )
+    b = CHAVANNI_HEADER + _chavanni_row("BUY", "2026-05-04", "8", "3510.00")
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, a, "a.csv", source_kind="chavanni_csv")
+    after_a = _replay_state(conn)
+    _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing", source_kind="chavanni_csv")
+    after_b = _replay_state(conn)
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    assert (undo.reversed_events, undo.restored_events) == (1, 1)
+    # The sale still matches the first 05-04 buy: realised cost 28000, open lot 3525.50.
+    assert _replay_state(conn) == after_a
+
+    # Importing B again replaces the same row as the first time.
+    _import(conn, cfg, b, "b.csv", resolution="replace_existing", source_kind="chavanni_csv")
+    assert _replay_state(conn) == after_b
+    conn.close()
+
+
+# Randomised oracle: after any sequence of imports, undos and forced re-imports, holdings,
+# realised matches and unmatched sales equal a fresh database into which only the committed
+# files were imported, in the order of their latest commit, with `replace_existing`.
+# Every file has at most one row per trade slot and no trade ids, so rows of the same slot
+# always conflict, and no two files share an identical row.
+FUZZ_SLOTS = [
+    ("TCS", TCS, "2026-05-04", "buy", 8, Decimal("3500.00")),
+    ("ITC", "INE154A01025", "2026-05-05", "buy", 10, Decimal("400.00")),
+    ("TCS", TCS, "2026-05-06", "sell", 3, Decimal("3600.00")),
+    ("INFY", INFY, "2026-05-07", "buy", 4, Decimal("1500.00")),
+]
+
+
+def _fuzz_files(rng: random.Random) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    for idx in range(rng.randint(3, 5)):
+        slots = rng.sample(FUZZ_SLOTS, rng.randint(1, len(FUZZ_SLOTS)))
+        body = b"".join(
+            f"{sym},{isin},{day},NSE,EQ,{side},{qty},{px + idx},\n".encode()
+            for sym, isin, day, side, qty, px in slots
+        )
+        files[f"f{idx}"] = HEADER + body
+    return files
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_random_import_undo_sequences_match_fresh_import(tmp_path: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    files = _fuzz_files(rng)
+    cache: dict[tuple[str, ...], dict] = {}
+
+    def oracle(names: list[str]) -> dict:
+        key = tuple(names)
+        if key not in cache:
+            ocfg, oconn = _setup(tmp_path / f"oracle-{len(cache)}")
+            for n in names:
+                _import(oconn, ocfg, files[n], f"{n}.csv", resolution="replace_existing")
+            cache[key] = _replay_state(oconn)
+            oconn.close()
+        return cache[key]
+
+    cfg, conn = _setup(tmp_path / "run")
+    ids: dict[str, int] = {}
+    committed: list[str] = []  # latest commit last
+    log: list[str] = []
+    for _ in range(10):
+        op = rng.choice(["import", "import", "undo", "undo", "force"])
+        if op == "import":
+            name = rng.choice(sorted(files))
+            if name in committed:
+                continue
+            _, res = _import(conn, cfg, files[name], f"{name}.csv", resolution="replace_existing")
+            ids[name] = res.import_file_id
+            committed.append(name)
+        elif op == "force" and committed:
+            name = rng.choice(committed)
+            _import(conn, cfg, files[name], f"{name}.csv", resolution="replace_existing", force_reparse=True)
+            committed.remove(name)
+            committed.append(name)
+        elif op == "undo" and committed:
+            name = rng.choice(committed)
+            reverse_import(conn, ids[name])
+            committed.remove(name)
+        else:
+            continue
+        log.append(f"{op} {name}")
+        assert _replay_state(conn) == oracle(committed), log
     conn.close()

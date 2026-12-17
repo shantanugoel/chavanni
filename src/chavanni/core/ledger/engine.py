@@ -392,7 +392,7 @@ def _apply_corporate_action(
                 )
 
 
-def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
+def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
     # Same-day buys sort before sells; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":
         prio = 0
@@ -403,7 +403,9 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
     else:
         prio = 3
     exec_time = str(ev.detail.get("order_execution_time") or "")
-    return (ev.trade_date, prio, exec_time, ev.id)
+    # An event restored by import undo is a new row; it keeps the original row's position.
+    position = int(ev.detail.get("restored_root") or ev.id)
+    return (ev.trade_date, prio, exec_time, position, ev.id)
 
 
 Checkpoint = tuple[Decimal, Decimal, Decimal | None]
