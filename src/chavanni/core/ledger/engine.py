@@ -44,8 +44,9 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
+    POOLED_INSTRUMENT_KINDS,
+    apply_settlement,
     is_market_sale,
-    partition_dormant,
 )
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
@@ -168,14 +169,10 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
             reversed_ids.add(int(r["related_event_id"]))
 
     live_events: list[LedgerEvent] = []
-    reversed_rows: list[tuple[int, object]] = []
     for r in raw_events:
         if r["event_type"] == "REVERSAL":
             continue
         if int(r["id"]) in reversed_ids:
-            # Full objects are not needed for reversed rows; only `(id, detail)` for lineage, and
-            # only parsed below when a live settled row actually needs partition_dormant().
-            reversed_rows.append((int(r["id"]), r["detail"]))
             continue
         live_events.append(
             LedgerEvent(
@@ -199,24 +196,10 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
             )
         )
 
-    live_ids = {ev.id for ev in live_events}
-    # A stored depository row that broker trades settle counts for no units while those trades are
-    # live (issue #14); if they are undone or deleted it counts again, partially if only some of a
-    # netted trade day's fills remain.
-    dormant_events: list[LedgerEvent] = []
-    if any("settles" in ev.detail for ev in live_events):
-        lineage: list[tuple[int, dict]] = [(ev.id, ev.detail) for ev in live_events]
-        for ev_id, raw_detail in reversed_rows:
-            try:
-                detail = json.loads(raw_detail or "{}")
-            except (json.JSONDecodeError, TypeError):
-                detail = {}
-            if not isinstance(detail, dict):
-                detail = {}
-            lineage.append((ev_id, detail))
-        events, dormant_events = partition_dormant(live_events, live_ids, lineage=lineage)
-    else:
-        events = live_events
+    # Settlement is derived from the live source rows (issue #14): matched depository quantities
+    # are hidden from lot replay and partial remainders become in-memory remainder rows.
+    settled = apply_settlement(live_events, accounts)
+    events = settled.events
 
     if any("restored_root" in ev.detail for ev in events):
         # An event restored by import undo is a new row; list it at the original row's place.
@@ -359,7 +342,7 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
-        dormant_events=dormant_events,
+        settlement_remainder_ids=settled.remainder_ids,
     )
 
 
@@ -467,6 +450,7 @@ def _apply_corporate_action(
                     remaining_cost=ZERO,
                     remaining_fees=ZERO,
                     post_2018_split_factor=ONE,
+                    fifo_key=f"~bonus:{ca.id}:{account_id}",
                 )
             )
     elif ca.action_kind == "DEMERGER":
@@ -487,6 +471,24 @@ def _apply_corporate_action(
                     if lot.remaining_units > ZERO
                     else ZERO
                 )
+
+
+def _stable_fifo_key(ev: LedgerEvent) -> str:
+    """Same-day lot order from source attributes, not import order or event id."""
+    d = ev.detail
+    return "|".join(
+        (
+            str(d.get("trade_id") or ""),
+            str(d.get("settlement_id") or ""),
+            format(abs(ev.quantity).normalize(), "f"),
+            format(abs(ev.amount).normalize(), "f"),
+            format(abs(ev.price).normalize(), "f"),
+            ev.event_type,
+            ev.dedup_key,
+            str(ev.occurrence_index),
+            str(d.get("description") or d.get("narration") or ""),
+        )
+    )
 
 
 def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
@@ -544,11 +546,29 @@ def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
     return (units, cost, None, known_cost)
 
 
+def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, int]:
+    acc = ledger.accounts[account_id]
+    return (0 if acc.kind == "broker" else 1, str(acc.institution or ""), str(acc.external_id or ""), account_id)
+
+
+def _pool_event_sort_key(ev: LedgerEvent, ledger: Ledger) -> tuple[object, ...]:
+    trade_date, prio, exec_time, position, eid = _event_sort_key(ev)
+    return (
+        trade_date,
+        prio,
+        exec_time,
+        _account_order_key(ledger, ev.account_id),
+        position,
+        eid,
+    )
+
+
 def _replay(
     ledger: Ledger, cutoff: date, checkpoints: list[date] | None
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     cps = checkpoints or []
     n_cps = len(cps)
+    cps_set = set(cps)
     cp_out: dict[tuple[int, int], list[Checkpoint]] = {}
     grouped_events: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
@@ -565,262 +585,321 @@ def _replay(
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[tuple[int, int, date, Decimal]] = []
 
-    for key, evs in grouped_events.items():
+    # A PAN's demat and broker accounts hold the same shares (issue #14). Equity, ETF and SGB
+    # accounts of one PAN are replayed together so a disposal that lacks units in its own account
+    # can take the shortfall from another live account of that PAN.
+    cash_keys: list[tuple[int, int]] = []
+    pools: dict[tuple[str, object, int], list[tuple[int, int]]] = defaultdict(list)
+    for key in grouped_events:
         account_id, instrument_id = key
+        inst = ledger.instruments[instrument_id]
+        if inst.kind in CASH_LEDGER_KINDS:
+            cash_keys.append(key)
+            continue
+        acc = ledger.accounts[account_id]
+        if (
+            acc.kind in DEPOSITORY_ACCOUNT_KINDS
+            and acc.owner_pan
+            and inst.kind in POOLED_INSTRUMENT_KINDS
+        ):
+            pkey: tuple[str, object, int] = ("pan", acc.owner_pan, instrument_id)
+        else:
+            pkey = ("account", account_id, instrument_id)
+        pools[pkey].append(key)
+
+    for key in cash_keys:
+        account_id, instrument_id = key
+        evs = grouped_events[key]
         evs.sort(key=_event_sort_key)
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
 
-        if inst.kind in CASH_LEDGER_KINDS:
-            state = CashBalanceState(
-                account_id=account_id,
-                instrument_id=instrument_id,
-                owner_pan=owner_pan,
-            )
-            exempt_corpus = ZERO
-            taxable_corpus = ZERO
-            cash_cps: list[Checkpoint] = []
-            for ev in evs:
-                while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
-                    bal = state.balance
-                    net_in = state.total_contributions - state.total_withdrawals
-                    cash_cps.append((bal, net_in, bal, net_in))
-                if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
-                    state.manual_valuation = None
-                    state.total_contributions += ev.amount
-                    if inst.kind == "epf":
-                        # See docs/tax-rules.md#epf-taxable-interest
-                        if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
-                            exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
-                            taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
-                        else:
-                            emp_amt = Decimal(str(ev.detail.get("employee_amount", ev.amount)))
-                            emplr_amt = max(ZERO, ev.amount - emp_amt)
-                            fy = indian_fy(ev.trade_date)
-                            prev_emp = state.fy_employee_contrib.get(fy, ZERO)
-                            state.fy_employee_contrib[fy] = prev_emp + emp_amt
-                            rem_headroom = max(ZERO, EPF_TAXABLE_THRESHOLD - prev_emp)
-                            emp_ex = min(emp_amt, rem_headroom)
-                            emp_tax = emp_amt - emp_ex
-                            exempt_corpus += emp_ex + emplr_amt
-                            taxable_corpus += emp_tax
-                elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
-                    state.manual_valuation = None
-                    state.total_withdrawals += ev.amount
-                    if inst.kind == "epf":
-                        tot_c = exempt_corpus + taxable_corpus
-                        if tot_c > ZERO and ev.amount > ZERO:
-                            w = min(ev.amount, tot_c)
-                            tax_w = (w * taxable_corpus / tot_c).quantize(Decimal("0.01"))
-                            taxable_corpus = max(ZERO, taxable_corpus - tax_w)
-                            exempt_corpus = max(ZERO, exempt_corpus - (w - tax_w))
-                elif ev.event_type == "INTEREST":
-                    state.manual_valuation = None
-                    if inst.kind == "epf":
-                        fy = indian_fy(ev.trade_date)
-                        tot_c = exempt_corpus + taxable_corpus
-                        if tot_c > ZERO and taxable_corpus > ZERO:
-                            tax_int = (ev.amount * taxable_corpus / tot_c).quantize(Decimal("0.01"))
-                        else:
-                            emp_total = state.fy_employee_contrib.get(fy, ZERO)
-                            if emp_total > EPF_TAXABLE_THRESHOLD and emp_total > ZERO:
-                                taxable_share = (emp_total - EPF_TAXABLE_THRESHOLD) / emp_total
-                                tax_int = (ev.amount * taxable_share).quantize(Decimal("0.01"))
-                            else:
-                                tax_int = ZERO
-                        ex_int = ev.amount - tax_int
-                        state.taxable_interest += tax_int
-                        state.exempt_interest += ex_int
-                        taxable_corpus += tax_int
-                        exempt_corpus += ex_int
-                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
-                        state.fy_interest[fy] = FyInterestSplit(
-                            taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
-                        )
-                    else:
-                        state.exempt_interest += ev.amount
-                        fy = indian_fy(ev.trade_date)
-                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
-                        state.fy_interest[fy] = FyInterestSplit(
-                            taxable=prev.taxable, exempt=prev.exempt + ev.amount
-                        )
-                elif ev.event_type == "VALUATION":
-                    state.manual_valuation = ev.amount
-                    state.manual_valuation_date = ev.trade_date
-            while len(cash_cps) < n_cps:
+        state = CashBalanceState(
+            account_id=account_id,
+            instrument_id=instrument_id,
+            owner_pan=owner_pan,
+        )
+        exempt_corpus = ZERO
+        taxable_corpus = ZERO
+        cash_cps: list[Checkpoint] = []
+        for ev in evs:
+            while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
                 bal = state.balance
                 net_in = state.total_contributions - state.total_withdrawals
                 cash_cps.append((bal, net_in, bal, net_in))
-            if n_cps:
-                cp_out[key] = cash_cps
-            cash_balances[key] = state
-            units_by_acc_inst[key] = state.balance
-            continue
-
-        lots: deque[OpenLot] = deque()
-        actions = [ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff]
-        ca_idx = 0
-        lot_cps: list[Checkpoint] = []
-
-        for ev in evs:
-            while len(lot_cps) < n_cps and cps[len(lot_cps)] < ev.trade_date:
-                cp_d = cps[len(lot_cps)]
-                while ca_idx < len(actions) and actions[ca_idx].ex_date <= cp_d:
-                    _apply_corporate_action(lots, actions[ca_idx], owner_pan, account_id)
-                    ca_idx += 1
-                lot_cps.append(_lots_checkpoint(lots))
-            while ca_idx < len(actions) and actions[ca_idx].ex_date <= ev.trade_date:
-                _apply_corporate_action(lots, actions[ca_idx], owner_pan, account_id)
-                ca_idx += 1
-
-            if ev.event_type in ACQUISITION_EVENTS:
-                qty = abs(ev.quantity)
-                if qty <= ZERO:
-                    continue
-                # An original acquisition date (a merger or transfer, or a purchase date the user
-                # entered for an opening balance) replaces the trade date for FIFO and term.
-                acq_date = acquisition_date(ev)
-                facts = event_facts(ledger, ev)
-                split_factor = ONE
-                # See docs/tax-rules.md#corporate-actions-and-transfers
-                if ev.event_type in _ORIGINAL_DATE_EVENTS:
-                    if ev.detail.get("post_2018_split_factor") is not None:
-                        split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
-                    elif acq_date <= DATE_2018_01_31:
-                        for ca in actions:
-                            if (
-                                ca.action_kind == "SPLIT"
-                                and DATE_2018_01_31 < ca.ex_date <= ev.trade_date
-                                and acq_date < ca.ex_date
-                                and ca.ratio_den > ZERO
-                                and ca.ratio_num > ZERO
-                            ):
-                                split_factor *= ca.ratio_num / ca.ratio_den
-                unit_cost = ev.amount / qty if qty > ZERO else ZERO
-                new_lot = OpenLot(
-                    lot_id=ev.id,
-                    account_id=account_id,
-                    instrument_id=instrument_id,
-                    owner_pan=owner_pan,
-                    acq_date=acq_date,
-                    event_type=ev.event_type,
-                    original_units=qty,
-                    remaining_units=qty,
-                    unit_cost=unit_cost,
-                    remaining_cost=ev.amount,
-                    remaining_fees=ev.fees,
-                    post_2018_split_factor=split_factor,
-                    # See docs/tax-rules.md#sgb-redemption-exemption
-                    is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
-                    cost_known=facts.cost_known,
-                    acquired_known=facts.acquired_known,
-                    quality_note=facts.note,
-                    recorded_on=ev.trade_date,
-                )
-                if lots and new_lot.acq_date < lots[-1].acq_date:
-                    ordered = sorted([*lots, new_lot], key=lambda l_item: (l_item.acq_date, l_item.lot_id))
-                    lots = deque(ordered)
-                else:
-                    lots.append(new_lot)
-            elif ev.event_type in DISPOSAL_EVENTS:
-                qty_to_close = abs(ev.quantity)
-                if qty_to_close <= ZERO:
-                    continue
-                total_sell_qty = qty_to_close
-                total_sale_amt = ev.amount
-                # A depository market-sale debit has no price: it is a sale, not a transfer.
-                sale_price_known = not is_market_sale(ev.event_type, ev.detail)
-                total_sell_fees = ev.fees
-                total_stt = Decimal(str(ev.detail.get("stt", "0")))
-
-                # FIFO per (account, instrument); see docs/tax-rules.md#corporate-actions-and-transfers
-                # Proportional allocation with exact remainder conservation on final slice
-                sale_amt_rem = total_sale_amt
-                sell_fees_rem = total_sell_fees
-                stt_rem = total_stt
-
-                while qty_to_close > ZERO and lots:
-                    lot = lots[0]
-                    take = min(qty_to_close, lot.remaining_units)
-                    if take <= ZERO:
-                        lots.popleft()
-                        continue
-
-                    if take == lot.remaining_units:
-                        cost_amt = lot.remaining_cost
-                        acq_fee = lot.remaining_fees
-                        lot.remaining_units = ZERO
-                        lot.remaining_cost = ZERO
-                        lot.remaining_fees = ZERO
-                        lots.popleft()
+            if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
+                state.manual_valuation = None
+                state.total_contributions += ev.amount
+                if inst.kind == "epf":
+                    # See docs/tax-rules.md#epf-taxable-interest
+                    if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
+                        exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
+                        taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
                     else:
-                        frac = take / lot.remaining_units
-                        cost_amt = lot.remaining_cost * frac
-                        acq_fee = lot.remaining_fees * frac
-                        lot.remaining_units -= take
-                        lot.remaining_cost -= cost_amt
-                        lot.remaining_fees -= acq_fee
-
-                    if take == qty_to_close:
-                        slice_sale = sale_amt_rem
-                        slice_sell_fee = sell_fees_rem
-                        slice_stt = stt_rem
+                        emp_amt = Decimal(str(ev.detail.get("employee_amount", ev.amount)))
+                        emplr_amt = max(ZERO, ev.amount - emp_amt)
+                        fy = indian_fy(ev.trade_date)
+                        prev_emp = state.fy_employee_contrib.get(fy, ZERO)
+                        state.fy_employee_contrib[fy] = prev_emp + emp_amt
+                        rem_headroom = max(ZERO, EPF_TAXABLE_THRESHOLD - prev_emp)
+                        emp_ex = min(emp_amt, rem_headroom)
+                        emp_tax = emp_amt - emp_ex
+                        exempt_corpus += emp_ex + emplr_amt
+                        taxable_corpus += emp_tax
+            elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
+                state.manual_valuation = None
+                state.total_withdrawals += ev.amount
+                if inst.kind == "epf":
+                    tot_c = exempt_corpus + taxable_corpus
+                    if tot_c > ZERO and ev.amount > ZERO:
+                        w = min(ev.amount, tot_c)
+                        tax_w = (w * taxable_corpus / tot_c).quantize(Decimal("0.01"))
+                        taxable_corpus = max(ZERO, taxable_corpus - tax_w)
+                        exempt_corpus = max(ZERO, exempt_corpus - (w - tax_w))
+            elif ev.event_type == "INTEREST":
+                state.manual_valuation = None
+                if inst.kind == "epf":
+                    fy = indian_fy(ev.trade_date)
+                    tot_c = exempt_corpus + taxable_corpus
+                    if tot_c > ZERO and taxable_corpus > ZERO:
+                        tax_int = (ev.amount * taxable_corpus / tot_c).quantize(Decimal("0.01"))
                     else:
-                        sell_frac = take / total_sell_qty
-                        slice_sale = total_sale_amt * sell_frac
-                        slice_sell_fee = total_sell_fees * sell_frac
-                        slice_stt = total_stt * sell_frac
-                        sale_amt_rem -= slice_sale
-                        sell_fees_rem -= slice_sell_fee
-                        stt_rem -= slice_stt
-
-                    closed_matches.append(
-                        ClosedLotMatch(
-                            sell_event_id=ev.id,
-                            sell_event_type=ev.event_type,
-                            lot_id=lot.lot_id,
-                            lot_event_type=lot.event_type,
-                            account_id=account_id,
-                            instrument_id=instrument_id,
-                            owner_pan=owner_pan,
-                            acq_date=lot.acq_date,
-                            sell_date=ev.trade_date,
-                            units=take,
-                            cost_amount=cost_amt,
-                            allocated_acq_fees=acq_fee,
-                            sale_amount=slice_sale,
-                            allocated_sell_fees=slice_sell_fee,
-                            stt=slice_stt,
-                            post_2018_split_factor=lot.post_2018_split_factor,
-                            is_sgb_primary=lot.is_sgb_primary,
-                            cost_known=lot.cost_known,
-                            acquired_known=lot.acquired_known,
-                            quality_note=lot.quality_note,
-                            sale_price_known=sale_price_known,
-                        )
+                        emp_total = state.fy_employee_contrib.get(fy, ZERO)
+                        if emp_total > EPF_TAXABLE_THRESHOLD and emp_total > ZERO:
+                            taxable_share = (emp_total - EPF_TAXABLE_THRESHOLD) / emp_total
+                            tax_int = (ev.amount * taxable_share).quantize(Decimal("0.01"))
+                        else:
+                            tax_int = ZERO
+                    ex_int = ev.amount - tax_int
+                    state.taxable_interest += tax_int
+                    state.exempt_interest += ex_int
+                    taxable_corpus += tax_int
+                    exempt_corpus += ex_int
+                    prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                    state.fy_interest[fy] = FyInterestSplit(
+                        taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
                     )
-                    qty_to_close -= take
-
-                if qty_to_close > ZERO:
-                    unmatched_disposals.append((account_id, instrument_id, ev.trade_date, qty_to_close))
-
-        while len(lot_cps) < n_cps:
-            cp_d = cps[len(lot_cps)]
-            while ca_idx < len(actions) and actions[ca_idx].ex_date <= cp_d:
-                _apply_corporate_action(lots, actions[ca_idx], owner_pan, account_id)
-                ca_idx += 1
-            lot_cps.append(_lots_checkpoint(lots))
+                else:
+                    state.exempt_interest += ev.amount
+                    fy = indian_fy(ev.trade_date)
+                    prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                    state.fy_interest[fy] = FyInterestSplit(
+                        taxable=prev.taxable, exempt=prev.exempt + ev.amount
+                    )
+            elif ev.event_type == "VALUATION":
+                state.manual_valuation = ev.amount
+                state.manual_valuation_date = ev.trade_date
+        while len(cash_cps) < n_cps:
+            bal = state.balance
+            net_in = state.total_contributions - state.total_withdrawals
+            cash_cps.append((bal, net_in, bal, net_in))
         if n_cps:
-            cp_out[key] = lot_cps
+            cp_out[key] = cash_cps
+        cash_balances[key] = state
+        units_by_acc_inst[key] = state.balance
+
+    for pkey in sorted(pools, key=lambda k: (k[0], str(k[1]), k[2])):
+        keys = pools[pkey]
+        instrument_id = keys[0][1]
+        account_ids = sorted(
+            {aid for aid, _ in keys}, key=lambda aid: _account_order_key(ledger, aid)
+        )
+        owner_pan = ledger.accounts[account_ids[0]].owner_pan
+        pooled = pkey[0] == "pan"
+        events_all: list[LedgerEvent] = []
+        for key in keys:
+            events_all.extend(grouped_events[key])
+        events_all.sort(key=lambda ev: _pool_event_sort_key(ev, ledger))
+        actions = [
+            ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
+        ]
+        ca_idx = 0
+        lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in account_ids}
+        lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in account_ids}
+        timeline_dates = sorted(
+            {ev.trade_date for ev in events_all} | (cps_set if n_cps else set())
+        )
+        ev_idx = 0
+        for day in timeline_dates:
+            while ca_idx < len(actions) and actions[ca_idx].ex_date <= day:
+                ca = actions[ca_idx]
+                for aid in account_ids:
+                    _apply_corporate_action(lots_by_acc[aid], ca, owner_pan, aid)
+                ca_idx += 1
+            while ev_idx < len(events_all) and events_all[ev_idx].trade_date == day:
+                ev = events_all[ev_idx]
+                ev_idx += 1
+                aid = ev.account_id
+                if ev.event_type in ACQUISITION_EVENTS:
+                    lots = lots_by_acc[aid]
+                    qty = abs(ev.quantity)
+                    if qty <= ZERO:
+                        continue
+                    # An original acquisition date (a merger or transfer, or a purchase date the
+                    # user entered for an opening balance) replaces the trade date for FIFO and term.
+                    acq_date = acquisition_date(ev)
+                    facts = event_facts(ledger, ev)
+                    split_factor = ONE
+                    # See docs/tax-rules.md#corporate-actions-and-transfers
+                    if ev.event_type in _ORIGINAL_DATE_EVENTS:
+                        if ev.detail.get("post_2018_split_factor") is not None:
+                            split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
+                        elif acq_date <= DATE_2018_01_31:
+                            for ca in actions:
+                                if (
+                                    ca.action_kind == "SPLIT"
+                                    and DATE_2018_01_31 < ca.ex_date <= ev.trade_date
+                                    and acq_date < ca.ex_date
+                                    and ca.ratio_den > ZERO
+                                    and ca.ratio_num > ZERO
+                                ):
+                                    split_factor *= ca.ratio_num / ca.ratio_den
+                    unit_cost = ev.amount / qty if qty > ZERO else ZERO
+                    new_lot = OpenLot(
+                        lot_id=ev.id,
+                        account_id=aid,
+                        instrument_id=instrument_id,
+                        owner_pan=owner_pan,
+                        acq_date=acq_date,
+                        event_type=ev.event_type,
+                        original_units=qty,
+                        remaining_units=qty,
+                        unit_cost=unit_cost,
+                        remaining_cost=ev.amount,
+                        remaining_fees=ev.fees,
+                        post_2018_split_factor=split_factor,
+                        # See docs/tax-rules.md#sgb-redemption-exemption
+                        is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
+                        cost_known=facts.cost_known,
+                        acquired_known=facts.acquired_known,
+                        quality_note=facts.note,
+                        recorded_on=ev.trade_date,
+                        fifo_key=_stable_fifo_key(ev),
+                    )
+                    new_key = (new_lot.acq_date, new_lot.fifo_key, new_lot.lot_id)
+                    if lots and new_key < (
+                        lots[-1].acq_date,
+                        lots[-1].fifo_key,
+                        lots[-1].lot_id,
+                    ):
+                        ordered_lots = sorted(
+                            [*lots, new_lot],
+                            key=lambda l_item: (l_item.acq_date, l_item.fifo_key, l_item.lot_id),
+                        )
+                        lots_by_acc[aid] = deque(ordered_lots)
+                    else:
+                        lots.append(new_lot)
+                elif ev.event_type in DISPOSAL_EVENTS:
+                    qty_to_close = abs(ev.quantity)
+                    if qty_to_close <= ZERO:
+                        continue
+                    total_sell_qty = qty_to_close
+                    total_sale_amt = ev.amount
+                    # A depository market-sale debit has no price: it is a sale, not a transfer.
+                    sale_price_known = not is_market_sale(ev.event_type, ev.detail)
+                    total_sell_fees = ev.fees
+                    total_stt = Decimal(str(ev.detail.get("stt", "0")))
+
+                    # FIFO per account first, then this PAN's other live accounts (broker before
+                    # demat) when the disposal exceeds its own account's units.
+                    sale_amt_rem = total_sale_amt
+                    sell_fees_rem = total_sell_fees
+                    stt_rem = total_stt
+                    source_aids = [aid]
+                    if pooled:
+                        source_aids.extend(
+                            other
+                            for other in account_ids
+                            if other != aid
+                            and any(lot.remaining_units > ZERO for lot in lots_by_acc[other])
+                        )
+                    for source_aid in source_aids:
+                        if qty_to_close <= ZERO:
+                            break
+                        source_lots = lots_by_acc[source_aid]
+                        while qty_to_close > ZERO and source_lots:
+                            lot = source_lots[0]
+                            take = min(qty_to_close, lot.remaining_units)
+                            if take <= ZERO:
+                                source_lots.popleft()
+                                continue
+
+                            if take == lot.remaining_units:
+                                cost_amt = lot.remaining_cost
+                                acq_fee = lot.remaining_fees
+                                lot.remaining_units = ZERO
+                                lot.remaining_cost = ZERO
+                                lot.remaining_fees = ZERO
+                                source_lots.popleft()
+                            else:
+                                frac = take / lot.remaining_units
+                                cost_amt = lot.remaining_cost * frac
+                                acq_fee = lot.remaining_fees * frac
+                                lot.remaining_units -= take
+                                lot.remaining_cost -= cost_amt
+                                lot.remaining_fees -= acq_fee
+
+                            if take == qty_to_close:
+                                slice_sale = sale_amt_rem
+                                slice_sell_fee = sell_fees_rem
+                                slice_stt = stt_rem
+                            else:
+                                sell_frac = take / total_sell_qty
+                                slice_sale = total_sale_amt * sell_frac
+                                slice_sell_fee = total_sell_fees * sell_frac
+                                slice_stt = total_stt * sell_frac
+                                sale_amt_rem -= slice_sale
+                                sell_fees_rem -= slice_sell_fee
+                                stt_rem -= slice_stt
+
+                            closed_matches.append(
+                                ClosedLotMatch(
+                                    sell_event_id=ev.id,
+                                    sell_event_type=ev.event_type,
+                                    lot_id=lot.lot_id,
+                                    lot_event_type=lot.event_type,
+                                    account_id=aid,
+                                    instrument_id=instrument_id,
+                                    owner_pan=owner_pan,
+                                    acq_date=lot.acq_date,
+                                    sell_date=ev.trade_date,
+                                    units=take,
+                                    cost_amount=cost_amt,
+                                    allocated_acq_fees=acq_fee,
+                                    sale_amount=slice_sale,
+                                    allocated_sell_fees=slice_sell_fee,
+                                    stt=slice_stt,
+                                    post_2018_split_factor=lot.post_2018_split_factor,
+                                    is_sgb_primary=lot.is_sgb_primary,
+                                    cost_known=lot.cost_known,
+                                    acquired_known=lot.acquired_known,
+                                    quality_note=lot.quality_note,
+                                    sale_price_known=sale_price_known,
+                                )
+                            )
+                            qty_to_close -= take
+
+                    if qty_to_close > ZERO:
+                        unmatched_disposals.append((aid, instrument_id, ev.trade_date, qty_to_close))
+
+            if n_cps and day in cps_set:
+                for aid in account_ids:
+                    lot_cps[aid].append(_lots_checkpoint(lots_by_acc[aid]))
 
         while ca_idx < len(actions):
-            _apply_corporate_action(lots, actions[ca_idx], owner_pan, account_id)
+            ca = actions[ca_idx]
+            for aid in account_ids:
+                _apply_corporate_action(lots_by_acc[aid], ca, owner_pan, aid)
             ca_idx += 1
 
-        rem_units = sum((lot.remaining_units for lot in lots), ZERO)
-        units_by_acc_inst[key] = rem_units
-        open_lots.extend(lots)
+        for aid in account_ids:
+            lots = lots_by_acc[aid]
+            key = (aid, instrument_id)
+            units_by_acc_inst[key] = sum((lot.remaining_units for lot in lots), ZERO)
+            if n_cps:
+                cp_out[key] = lot_cps[aid]
+            open_lots.extend(lots)
 
     return (
         ReplayResult(

@@ -331,6 +331,8 @@ class OpenLot:
     # Trade date of the event that opened the lot (the statement or transfer date for an opening
     # balance whose purchase date is unknown).
     recorded_on: date | None = None
+    # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
+    fifo_key: str = ""
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -440,9 +442,10 @@ class Ledger:
     import_latest_dates: dict[str, date]
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
-    # Stored depository rows that count for no units because broker trades already settle them
-    # (core/ledger/settlement.py). They are not in `events`; kept for reporting and matching.
-    dormant_events: list[LedgerEvent] = field(default_factory=list)
+    # Live depository rows that are partial-match remainders after read-time settlement. They are
+    # in `events` with their remainder quantity; kept so possible-double-count reporting does not
+    # flag an ordinary partial settlement as a duplicate.
+    settlement_remainder_ids: frozenset[int] = field(default_factory=frozenset)
 
 
 @dataclass(slots=True)
