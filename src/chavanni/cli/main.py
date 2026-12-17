@@ -284,7 +284,14 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 "Run `chavanni migrate` first."
             ) from exc
         try:
-            rows = conn.execute("SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label").fetchall()
+            try:
+                rows = conn.execute(
+                    "SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label"
+                ).fetchall()
+            except sqlite3.Error as exc:
+                raise SchemaVersionError(
+                    f"Could not read PANs from {cfg.db_path}: {exc}. Run `chavanni migrate` first."
+                ) from exc
         finally:
             conn.close()
         if not rows:

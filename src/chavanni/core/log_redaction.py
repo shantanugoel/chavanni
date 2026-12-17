@@ -37,7 +37,16 @@ TOKEN_MASK = "chv_***"
 
 
 def _mask(match: re.Match[str]) -> str:
-    compact = re.sub(r"[ +-]", "", match.group(0))
+    raw = match.group(0)
+    if "%" in raw:
+        # A partial match can keep some escapes encoded in its raw span for context, while the
+        # characters they stand for are still part of the PAN.
+        raw = re.sub(
+            r"%([0-9A-Fa-f]{2})",
+            lambda m: chr(int(m.group(1), 16)),
+            raw,
+        )
+    compact = re.sub(r"[ +-]", "", raw)
     return "******" + compact[-4:].upper()
 
 
@@ -46,21 +55,33 @@ _TOKEN_CHARS = frozenset(string.ascii_letters + string.digits + "_-%")
 _PAN_CHARS = frozenset(string.ascii_letters + string.digits + " +-%")
 
 
-def _append_utf8_chars(
-    text: str,
-    byte_spans: list[tuple[int, int]],
-    byte_pos: int,
-    out_chars: list[str],
-    out_spans: list[tuple[int, int]],
-) -> int:
-    """Append valid decoded characters, mapping every UTF-8 byte width back to the raw text."""
-    for ch in text:
-        width = len(ch.encode("utf-8"))
-        end = byte_pos + width - 1
-        out_chars.append(ch)
-        out_spans.append((byte_spans[byte_pos][0], byte_spans[end][1]))
-        byte_pos += width
-    return byte_pos
+def _encoded_char_class(chars: str) -> str:
+    """Regex alternative matching one of `chars` literally or as a `%XX` escape."""
+    codes = "|".join(f"{ord(ch):02X}" for ch in chars)
+    return rf"(?:[{re.escape(chars)}]|(?i:%(?:{codes})))"
+
+
+_LETTER_CLASS = _encoded_char_class(string.ascii_letters)
+_DIGIT_CLASS = _encoded_char_class(string.digits)
+_TOKEN_CHAR_CLASS = _encoded_char_class(string.ascii_letters + string.digits + "_-")
+
+# Search raw text in addition to fully decoded rounds: a partly encoded secret can leave an
+# escape's hex digits in place and decode only the rest (`%4chv%5f...` -> `%4` + `chv_...`,
+# `%2ABCDE%31234F` -> `%2` + `ABCDE1234F`). Matching escapes inline catches those while leaving
+# ordinary unencoded text and PAN ids untouched.
+_PAN_SHAPED_PARTIAL = re.compile(
+    rf"(?:{_LETTER_CLASS}{{5}}{_DIGIT_CLASS}{{4}}{_LETTER_CLASS}"
+    rf"|(?<![A-Za-z0-9]){_LETTER_CLASS}{{5}}([ +-]){_DIGIT_CLASS}{{4}}\1{_LETTER_CLASS}"
+    rf"(?![A-Za-z0-9]))"
+)
+_MCP_TOKEN_PARTIAL = re.compile(
+    _encoded_char_class("c")
+    + _encoded_char_class("h")
+    + _encoded_char_class("v")
+    + _encoded_char_class("_")
+    + _TOKEN_CHAR_CLASS
+    + "+"
+)
 
 
 def _decode_percent_once_with_spans(
@@ -113,28 +134,26 @@ def _decode_percent_once_with_spans(
                 byte_spans.append((spans[j][0], spans[j + 2][1]))
                 j += 3
             raw = bytes(buf)
+            decoded_chars = raw.decode("utf-8", "replace")
             pos = 0
-            while pos < len(raw):
-                try:
-                    chunk, consumed = codecs.utf_8_decode(raw[pos:], "strict", True)
-                except UnicodeDecodeError as exc:
-                    valid_end = pos + exc.start
-                    if valid_end > pos:
-                        valid = raw[pos:valid_end].decode("utf-8", "strict")
-                        before = len(out_chars)
-                        _append_utf8_chars(valid, byte_spans, pos, out_chars, out_spans)
-                        out_decoded.extend([True] * (len(out_chars) - before))
-                    bad_start = pos + exc.start
-                    bad_end = pos + exc.end
-                    out_chars.append("\ufffd")
-                    out_spans.append((byte_spans[bad_start][0], byte_spans[bad_end - 1][1]))
-                    out_decoded.append(True)
-                    pos = bad_end
+            for ch in decoded_chars:
+                if ch == "\ufffd" and raw[pos : pos + 3] != b"\xef\xbf\xbd":
+                    lead = raw[pos]
+                    if lead < 0x80 or 0x80 <= lead <= 0xBF or lead in (0xC0, 0xC1) or lead >= 0xF5:
+                        width = 1
+                    else:
+                        try:
+                            codecs.utf_8_decode(raw[pos : pos + 4], "strict", True)
+                            width = 1
+                        except UnicodeDecodeError as exc:
+                            width = max(1, exc.end)
                 else:
-                    before = len(out_chars)
-                    _append_utf8_chars(chunk, byte_spans, pos, out_chars, out_spans)
-                    out_decoded.extend([True] * (len(out_chars) - before))
-                    pos += consumed
+                    code = ord(ch)
+                    width = 1 if code < 0x80 else 2 if code < 0x800 else 3 if code < 0x10000 else 4
+                out_chars.append(ch)
+                out_spans.append((byte_spans[pos][0], byte_spans[pos + width - 1][1]))
+                out_decoded.append(True)
+                pos += width
             i = j
         else:
             out_chars.append(text[i])
@@ -165,6 +184,20 @@ def _decode_rounds_with_spans(
     return rounds
 
 
+_ALLOWED_ESCAPE_PATTERNS: dict[frozenset[str], re.Pattern[str]] = {}
+
+
+def _has_allowed_escape(text: str, allowed_chars: frozenset[str]) -> bool:
+    pattern = _ALLOWED_ESCAPE_PATTERNS.get(allowed_chars)
+    if pattern is None:
+        codes = "|".join(
+            f"{ord(ch):02X}" for ch in sorted(allowed_chars) if 0 <= ord(ch) < 128
+        )
+        pattern = re.compile(rf"(?i)%(?:{codes})")
+        _ALLOWED_ESCAPE_PATTERNS[allowed_chars] = pattern
+    return pattern.search(text) is not None
+
+
 def _decode_allowed_rounds_with_spans(
     text: str, allowed_chars: frozenset[str]
 ) -> list[tuple[str, list[tuple[int, int]]]]:
@@ -176,11 +209,13 @@ def _decode_allowed_rounds_with_spans(
     `%5f` to `_`, exposing `chv_...`). It also turns double-encoded letters into characters over
     successive rounds without ever reordering or dropping spans.
     """
+    if not _has_allowed_escape(text, allowed_chars):
+        return [(text, [(i, i + 1) for i in range(len(text))])]
     spans = [(i, i + 1) for i in range(len(text))]
     rounds: list[tuple[str, list[tuple[int, int]]]] = [(text, spans)]
     current = text
     for _ in range(4):
-        if "%" not in current:
+        if "%" not in current or not _has_allowed_escape(current, allowed_chars):
             break
         out_chars: list[str] = []
         out_spans: list[tuple[int, int]] = []
@@ -237,6 +272,7 @@ def _mask_spans(
     *,
     need_decode: bool,
     allowed_decode_chars: frozenset[str] = frozenset(),
+    partial_pattern: re.Pattern[str] | None = None,
 ) -> str:
     """Replace every match in the raw text and each percent-decoded round, in the raw text.
 
@@ -247,23 +283,28 @@ def _mask_spans(
     """
     if need_decode and "%" in text:
         rounds = _decode_rounds_with_spans(text)
-        rounds += _decode_rounds_with_spans(text, guard_literal_percent=True)
+        # The guard only changes a later round when that round still has a `%` character; skip the
+        # duplicate decode work otherwise (for example a line full of invalid `%80` escapes).
+        if any("%" in round_text for round_text, _ in rounds[1:]):
+            rounds += _decode_rounds_with_spans(text, guard_literal_percent=True)
         if allowed_decode_chars:
             rounds += _decode_allowed_rounds_with_spans(text, allowed_decode_chars)
     else:
         rounds = [(text, [(i, i + 1) for i in range(len(text))])]
     matches: list[tuple[int, int, str]] = []
+    patterns = [pattern] + ([partial_pattern] if partial_pattern is not None else [])
     for search_text, spans in rounds:
-        for match in pattern.finditer(search_text):
-            if match.end() <= match.start():
-                continue
-            start = spans[match.start()][0]
-            end = spans[match.end() - 1][1]
-            if callable(replacement):
-                repl = str(replacement(match))
-            else:
-                repl = str(replacement)
-            matches.append((start, end, repl))
+        for search_pattern in patterns:
+            for match in search_pattern.finditer(search_text):
+                if match.end() <= match.start():
+                    continue
+                start = spans[match.start()][0]
+                end = spans[match.end() - 1][1]
+                if callable(replacement):
+                    repl = str(replacement(match))
+                else:
+                    repl = str(replacement)
+                matches.append((start, end, repl))
     merged = _merge_ranges(matches)
     if not merged:
         return text
@@ -287,7 +328,12 @@ def redact_pans(text: str) -> str:
     changed; the rest of the line keeps its original encoding.
     """
     return _mask_spans(
-        text, _PAN_SHAPED, _mask, need_decode=True, allowed_decode_chars=_PAN_CHARS
+        text,
+        _PAN_SHAPED,
+        _mask,
+        need_decode=True,
+        allowed_decode_chars=_PAN_CHARS,
+        partial_pattern=_PAN_SHAPED_PARTIAL,
     )
 
 
@@ -299,8 +345,17 @@ def redact_secrets(text: str) -> str:
     would stop at the first escape and leave the rest of the token in the log. Only the token's
     span is replaced, so other encoded characters in the line stay encoded.
     """
+    # A token starts with lowercase `c`; encoded (`%63`, also double-encoded) it still contains
+    # `63`. Skip the expensive decoding passes for lines that cannot hold one.
+    if "c" not in text and "63" not in text:
+        return text
     return _mask_spans(
-        text, _MCP_TOKEN, TOKEN_MASK, need_decode=True, allowed_decode_chars=_TOKEN_CHARS
+        text,
+        _MCP_TOKEN,
+        TOKEN_MASK,
+        need_decode=True,
+        allowed_decode_chars=_TOKEN_CHARS,
+        partial_pattern=_MCP_TOKEN_PARTIAL,
     )
 
 
