@@ -94,7 +94,7 @@ docker compose exec web chavanni auth bootstrap
 
 | Command | Purpose |
 | --- | --- |
-| `chavanni migrate [--yes]` | Apply SQLite migrations and enable WAL mode. On an existing older database it prints the from/to schema versions and backup path and asks for confirmation (`--yes` skips the prompt for scripts; non-interactive runs without it refuse). A fresh empty data folder needs no prompt. Backs up an existing database to `backups/pre-migration/` first |
+| `chavanni migrate [--yes]` | Apply SQLite migrations and enable WAL mode. On an existing older database it prints the from/to schema versions and the `backups/pre-migration` backup folder, asks for confirmation (`--yes` skips the prompt for scripts; non-interactive runs without it refuse), then prints the actual backup file after upgrading. A fresh empty data folder needs no prompt. Backs up an existing database to `backups/pre-migration/` first |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and `/mcp` Streamable HTTP endpoint |
 | `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler for sync & backup jobs (the only scheduler; catches up missed runs once at startup) |
 | `chavanni mcp [--http] [--host 127.0.0.1] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`). The HTTP server binds to loopback and speaks plain HTTP: see [Securing access](#securing-access) before binding it to another address |
@@ -116,7 +116,7 @@ To upgrade:
 
 - **Docker Compose:** `docker compose up -d --build` (or pull the new image and `docker compose up -d`). The `web` and `scheduler` services upgrade on start, backing up first.
 - **Systemd:** `systemctl --user restart chavanni-web chavanni-scheduler`. Each service upgrades on start, backing up first.
-- **Manual/CLI:** `uv run chavanni migrate` on an existing older database prints the current and target schema versions and the pre-migration backup path, then asks for confirmation. It refuses when stdin is not a terminal rather than hanging; pass `--yes` in scripts, cron or other non-interactive runs (`uv run chavanni migrate --yes`). A fresh, empty data folder needs no prompt. In Docker Compose: `docker compose run --rm web chavanni migrate --yes`.
+- **Manual/CLI:** `uv run chavanni migrate` on an existing older database prints the current and target schema versions and the `backups/pre-migration` backup folder, then asks for confirmation. After upgrading it prints the actual pre-migration backup file. It refuses when stdin is not a terminal rather than hanging; pass `--yes` in scripts, cron or other non-interactive runs (`uv run chavanni migrate --yes`). A fresh, empty data folder needs no prompt. In Docker Compose: `docker compose run --rm web chavanni migrate --yes`.
 
 If `CHAVANNI_DATA_DIR` or `CHAVANNI_CONFIG_DIR` is set but empty or only whitespace, Chavanni reports a clear error and exits instead of falling back to the default `~/.local/share/chavanni` or `~/.config/chavanni` folder. Unset the variable or set it to a folder path.
 

@@ -16,11 +16,19 @@ import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config, ConfigError
-from chavanni.core.db.connect import SCHEMA_VERSION, SchemaVersionError, connect_ro, connect_rw
+from chavanni.core.db.connect import (
+    SCHEMA_VERSION,
+    DatabaseNeedsRecoveryError,
+    SchemaVersionError,
+    connect_rw,
+    run_read_only,
+)
 from chavanni.core.db.migrate import (
+    PRE_MIGRATION_DIRNAME,
     MigrationError,
     inspect_database,
     migrate,
+    recover_hot_journal,
 )
 from chavanni.core.db.restore import (
     DatabaseInUseError,
@@ -160,31 +168,39 @@ def main(argv: list[str] | None = None) -> None:
         # `_run_migrate` takes the shared lock only after its refusals and confirmation prompt.
         try:
             _run_migrate(args, cfg)
-        except (MigrationError, SchemaVersionError, DatabaseInUseError) as exc:
+        except (
+            MigrationError,
+            SchemaVersionError,
+            DatabaseInUseError,
+            DatabaseNeedsRecoveryError,
+        ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         return
-    if args.command == "pans":
-        # A read-only listing must not create lock folders or files, even when the data folder is
-        # missing; unlike the other database commands it does not take the shared database lock.
+    if args.command == "pans" or _is_readonly_listing(args):
+        # Read-only listings must not create lock folders or files, even when the data folder is
+        # missing. They never take the shared database lock and refuse a missing database first.
         try:
             _refuse_an_existing_older_schema(cfg)
+            _require_existing_database(cfg)
             _run_command(args, cfg)
-        except (MigrationError, SchemaVersionError) as exc:
+        except (
+            MigrationError,
+            SchemaVersionError,
+            DatabaseNeedsRecoveryError,
+            sqlite3.Error,
+        ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         return
 
-    is_listing = _is_readonly_listing(args)
     # Commands that are not a long-running service never upgrade an existing database. Check the
     # schema read-only before taking the lock, so a refusal creates no lock file, migration backup
-    # or other change. Read-only listings also refuse a missing database before taking the lock.
+    # or other change.
     if args.command not in _UPGRADE_COMMANDS:
         try:
             _refuse_an_existing_older_schema(cfg)
-            if is_listing:
-                _require_existing_database(cfg)
-        except (MigrationError, SchemaVersionError) as exc:
+        except (MigrationError, SchemaVersionError, DatabaseNeedsRecoveryError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
 
@@ -198,7 +214,11 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1) from exc
         try:
             _run_command(args, cfg)
-        except (MigrationError, SchemaVersionError) as exc:
+        except (
+            MigrationError,
+            SchemaVersionError,
+            DatabaseNeedsRecoveryError,
+        ) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
 
@@ -234,7 +254,11 @@ def _is_readonly_listing(args: argparse.Namespace) -> bool:
 
 
 def _require_existing_database(cfg: Config) -> None:
-    if not cfg.db_path.is_file():
+    try:
+        exists = cfg.db_path.is_file() and cfg.db_path.stat().st_size > 0
+    except OSError:
+        exists = False
+    if not exists:
         raise SchemaVersionError(
             f"No database yet at {cfg.db_path}; run `chavanni migrate` first."
         )
@@ -251,7 +275,16 @@ def _prepare_nonservice_database(cfg: Config) -> None:
 
 
 def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
-    state = inspect_database(cfg.db_path)
+    try:
+        state = inspect_database(cfg.db_path)
+    except MigrationError as exc:
+        if not (args.yes and isinstance(exc.__cause__, DatabaseNeedsRecoveryError)):
+            raise
+        # An explicit non-interactive migration may recover a hot rollback journal left by a
+        # crashed writer; SQLite does the rollback on the first read-write open.
+        with database_access_lock(cfg):
+            recover_hot_journal(cfg.db_path)
+        state = inspect_database(cfg.db_path)
     started_current = state.exists and not state.is_new and state.version == SCHEMA_VERSION
     if state.exists and not state.is_new and state.version > SCHEMA_VERSION:
         raise MigrationError(
@@ -270,11 +303,17 @@ def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
                     "non-interactively. Nothing was changed."
                 )
             print(f"Database {cfg.db_path} is at schema version {old}; upgrading to schema version {new}.")
-            print(f"A checked pre-migration backup will be written under {cfg.backups_dir}.")
+            print(
+                "A checked pre-migration backup will be written under "
+                f"{cfg.backups_dir / PRE_MIGRATION_DIRNAME}."
+            )
             try:
                 answer = input(f"Upgrade {cfg.db_path} from schema version {old} to {new}? [y/N]: ")
-            except (EOFError, KeyboardInterrupt):
+            except EOFError:
                 answer = ""
+            except KeyboardInterrupt as exc:
+                print(file=sys.stderr)
+                raise MigrationError("Migration cancelled. Nothing was changed.") from exc
             if answer.strip().lower() not in ("y", "yes"):
                 raise MigrationError("Migration cancelled. Nothing was changed.")
 
@@ -307,6 +346,11 @@ def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
         cfg.ensure_dirs()
         used_backups: list[Path] = []
         ver = migrate(cfg.db_path, used_backup=used_backups)
+        if old is not None and not used_backups:
+            # Another process (e.g. a service) upgraded between our inspection and migrate()'s
+            # write lock, so this run had nothing to migrate or back up.
+            print(f"Database {cfg.db_path} is already at schema version {ver}.")
+            return
         if old is not None:
             print(
                 f"Database upgraded from schema version {old} to schema version {ver} at {cfg.db_path}."
@@ -370,10 +414,20 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "mcp-token":
         if args.tok_cmd == "list":
             _require_existing_database(cfg)
-            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
-        else:
-            _prepare_nonservice_database(cfg)
-            conn = connect_rw(cfg.db_path)
+            rows = run_read_only(cfg.db_path, list_mcp_tokens)
+            for r in rows:
+                status = "REVOKED" if r["revoked_at"] else "ACTIVE"
+                expires = r["expires_at"] or "no expiry"
+                if status == "ACTIVE" and r["expires_at"] and r["expires_at"] <= now_utc().isoformat():
+                    status = "EXPIRED"
+                pans = ", ".join(r["allowed_pan_ids"]) if r["allowed_pan_ids"] is not None else "all PANs"
+                print(
+                    f"#{r['id']} [{status}] {r['label']} ({r['token_prefix']}...) "
+                    f"created={r['created_at']} expires={expires} pans={pans}"
+                )
+            return
+        _prepare_nonservice_database(cfg)
+        conn = connect_rw(cfg.db_path)
         try:
             if args.tok_cmd == "create":
                 expires_at = None
@@ -401,17 +455,6 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                     f"Expires: {to_ist_date(expires_at).isoformat() + ' IST' if expires_at else 'never'}. "
                     f"PANs: {'only ' + ', '.join(args.pan_id) if args.pan_id else 'all'}."
                 )
-            elif args.tok_cmd == "list":
-                for r in list_mcp_tokens(conn):
-                    status = "REVOKED" if r["revoked_at"] else "ACTIVE"
-                    expires = r["expires_at"] or "no expiry"
-                    if status == "ACTIVE" and r["expires_at"] and r["expires_at"] <= now_utc().isoformat():
-                        status = "EXPIRED"
-                    pans = ", ".join(r["allowed_pan_ids"]) if r["allowed_pan_ids"] is not None else "all PANs"
-                    print(
-                        f"#{r['id']} [{status}] {r['label']} ({r['token_prefix']}...) "
-                        f"created={r['created_at']} expires={expires} pans={pans}"
-                    )
             elif args.tok_cmd == "revoke":
                 ok = revoke_mcp_token(conn, args.token_id)
                 print("Revoked." if ok else "Active token not found.")
@@ -422,17 +465,12 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "pans":
         # A listing command must never upgrade the schema (or create a missing database).
         _require_existing_database(cfg)
-        try:
-            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
-        except sqlite3.Error as exc:
-            raise SchemaVersionError(
-                f"Could not open {cfg.db_path} (expected schema version {SCHEMA_VERSION}): {exc}. "
-                "Run `chavanni migrate` first."
-            ) from exc
-        try:
-            rows = conn.execute("SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label").fetchall()
-        finally:
-            conn.close()
+        rows = run_read_only(
+            cfg.db_path,
+            lambda conn: conn.execute(
+                "SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label"
+            ).fetchall(),
+        )
         if not rows:
             print("No PANs yet. Import a statement or run `chavanni seed-demo`.")
         for r in rows:
@@ -507,18 +545,15 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "secret":
         if args.secret_cmd == "list":
             _require_existing_database(cfg)
-            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
-        else:
-            _prepare_nonservice_database(cfg)
-            conn = connect_rw(cfg.db_path)
+            for name in run_read_only(cfg.db_path, list_secret_names):
+                print(name)
+            return
+        _prepare_nonservice_database(cfg)
+        conn = connect_rw(cfg.db_path)
         try:
-            if args.secret_cmd == "set":
-                val = getpass.getpass(f"Enter value for secret '{args.name}': ")
-                set_secret(conn, cfg, args.name, val)
-                print(f"Stored encrypted secret '{args.name}'.")
-            elif args.secret_cmd == "list":
-                for name in list_secret_names(conn):
-                    print(name)
+            val = getpass.getpass(f"Enter value for secret '{args.name}': ")
+            set_secret(conn, cfg, args.name, val)
+            print(f"Stored encrypted secret '{args.name}'.")
         finally:
             conn.close()
         return
