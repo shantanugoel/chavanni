@@ -1,10 +1,14 @@
-"""Mask PAN-shaped text in log records (a safety net behind opaque PAN ids; issue #30).
+"""Mask PAN-shaped text and MCP Bearer tokens in log records (issues #30 and #31).
 
 The web API no longer puts PANs in URLs, but an old bookmark, a hand-typed URL or an error message
 can still carry one. `PanRedactingFilter` rewrites anything shaped like a PAN (five letters, four
 digits, one letter, in any case) to `******XXXX` before a handler writes the record. It is attached
 to every handler in the uvicorn log config that `chavanni web` and `chavanni mcp --http` use, and to
 the root handler, so application loggers are covered as well.
+
+The same filter masks MCP tokens (`chv_...`) to `chv_***`: uvicorn's access log writes the query
+string, so a client that sends `?access_token=chv_...` would otherwise put a working credential in
+the log.
 """
 
 from __future__ import annotations
@@ -24,6 +28,11 @@ _PAN_SHAPED = re.compile(
     r"[A-Za-z]{5}[0-9]{4}[A-Za-z]"
     r"|(?<![A-Za-z0-9])[A-Za-z]{5}([ +-])[0-9]{4}\1[A-Za-z](?![A-Za-z0-9])"
 )
+
+
+# An MCP Bearer token: `chv_` plus URL-safe base64 characters.
+_MCP_TOKEN = re.compile(r"chv_[A-Za-z0-9_-]+")
+TOKEN_MASK = "chv_***"
 
 
 def _mask(match: re.Match[str]) -> str:
@@ -46,31 +55,46 @@ def redact_pans(text: str) -> str:
     return out
 
 
+def redact_secrets(text: str) -> str:
+    """Replace MCP Bearer tokens (`chv_...`) with `chv_***`, also when percent-encoded."""
+    out = _MCP_TOKEN.sub(TOKEN_MASK, text)
+    if "%" in out:
+        decoded = unquote(out)
+        if decoded != out and _MCP_TOKEN.search(decoded):
+            out = _MCP_TOKEN.sub(TOKEN_MASK, decoded)
+    return out
+
+
+def redact_text(text: str) -> str:
+    """Everything the log filter hides: PAN-shaped text and MCP tokens."""
+    return redact_secrets(redact_pans(text))
+
+
 def _redact_value(value: Any) -> Any:
     if isinstance(value, str):
-        return redact_pans(value)
+        return redact_text(value)
     if isinstance(value, bytes):
         try:
-            return redact_pans(value.decode("utf-8")).encode("utf-8")
+            return redact_text(value.decode("utf-8")).encode("utf-8")
         except UnicodeDecodeError:
             return value
     if isinstance(value, (int, float, bool)) or value is None:
         return value
     # Anything else (exceptions, URLs, paths …) is formatted with %s; redact its text form.
     text = str(value)
-    redacted = redact_pans(text)
+    redacted = redact_text(text)
     return value if redacted == text else redacted
 
 
 class PanRedactingFilter(logging.Filter):
-    """Mask PAN-shaped text in a record's message, arguments and exception text."""
+    """Mask PAN-shaped text and MCP tokens in a record's message, arguments and exception text."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
-            record.msg = redact_pans(record.msg)
+            record.msg = redact_text(record.msg)
         elif record.msg is not None:
             text = str(record.msg)
-            redacted = redact_pans(text)
+            redacted = redact_text(text)
             if redacted != text:
                 record.msg = redacted
         args = record.args
@@ -82,9 +106,9 @@ class PanRedactingFilter(logging.Filter):
         if record.exc_info and not record.exc_text:
             record.exc_text = logging.Formatter().formatException(record.exc_info)
         if record.exc_text:
-            record.exc_text = redact_pans(record.exc_text)
+            record.exc_text = redact_text(record.exc_text)
         if record.stack_info:
-            record.stack_info = redact_pans(record.stack_info)
+            record.stack_info = redact_text(record.stack_info)
         return True
 
 

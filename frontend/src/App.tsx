@@ -37,6 +37,9 @@ type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
 type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
 type PasskeyDto = components["schemas"]["PasskeyDto"];
+type SessionDto = components["schemas"]["SessionDto"];
+type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
+type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -140,6 +143,8 @@ export const App: React.FC = () => {
   const [settingsSummary, setSettingsSummary] = useState<SettingsSummaryResponse | null>(null);
   const [mcpTokens, setMcpTokens] = useState<McpTokenDto[]>([]);
   const [passkeys, setPasskeys] = useState<PasskeyDto[]>([]);
+  const [sessions, setSessions] = useState<SessionDto[]>([]);
+  const [recoveryKeyStatus, setRecoveryKeyStatus] = useState<RecoveryKeyStatusDto | null>(null);
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -433,14 +438,18 @@ export const App: React.FC = () => {
               if (signal?.aborted) return;
               setLookThrough(ltRes);
             } else if (targetTab === "settings") {
-              const [setSum, tokList, pkList, secList, jobList] = await Promise.all([
+              const [setSum, tokList, pkList, secList, jobList, sessList, recStatus] = await Promise.all([
                 apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
                 apiJson<McpTokenDto[]>("/api/settings/mcp-tokens", reqInit),
                 apiJson<PasskeyDto[]>("/api/settings/passkeys", reqInit),
                 apiJson<string[]>("/api/settings/secrets", reqInit),
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
+                apiJson<SessionDto[]>("/api/settings/sessions", reqInit),
+                apiJson<RecoveryKeyStatusDto>("/api/settings/recovery-key", reqInit),
               ]);
               if (signal?.aborted) return;
+              setSessions(sessList);
+              setRecoveryKeyStatus(recStatus);
               setSettingsSummary(setSum);
               setMcpTokens(tokList);
               setPasskeys(pkList);
@@ -954,6 +963,8 @@ export const App: React.FC = () => {
               summary={settingsSummary}
               mcpTokens={mcpTokens}
               passkeys={passkeys}
+              sessions={sessions}
+              recoveryKeyStatus={recoveryKeyStatus}
               secretNames={secretNames}
               pans={pans}
               accounts={meta?.accounts || []}
@@ -966,11 +977,15 @@ export const App: React.FC = () => {
                 });
                 await refreshData();
               }}
-              onCreateMcpToken={async (label) => {
+              onCreateMcpToken={async (label, expiresInDays, panIds) => {
                 const res = await apiJson<McpTokenCreatedResponse>("/api/settings/mcp-tokens", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ label }),
+                  body: JSON.stringify({
+                    label,
+                    expires_in_days: expiresInDays,
+                    pan_ids: panIds,
+                  }),
                 });
                 await refreshData();
                 return res;
@@ -994,6 +1009,26 @@ export const App: React.FC = () => {
                   body: JSON.stringify({ owner_pan: ownerPan }),
                 });
                 await refreshData();
+              }}
+              onSignOutSession={async (id) => {
+                await apiJson(`/api/settings/sessions/${id}`, { method: "DELETE" });
+                await refreshData();
+              }}
+              onSignOutOtherSessions={async () => {
+                const res = await apiJson<{ signed_out: number }>(
+                  "/api/settings/sessions/sign-out-others",
+                  { method: "POST" }
+                );
+                await refreshData();
+                return res.signed_out;
+              }}
+              onCreateRecoveryKey={async () => {
+                const res = await apiJson<RecoveryKeyCreatedResponse>(
+                  "/api/settings/recovery-key",
+                  { method: "POST" }
+                );
+                await refreshData();
+                return res;
               }}
               onDeletePasskey={async (id) => {
                 await apiJson(`/api/settings/passkeys/${id}`, { method: "DELETE" });

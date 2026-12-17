@@ -97,8 +97,8 @@ docker compose exec web chavanni auth bootstrap
 | `chavanni migrate` | Apply SQLite migrations and enable WAL mode (backs up an existing database to `backups/pre-migration/` first) |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and `/mcp` Streamable HTTP endpoint |
 | `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler for sync & backup jobs (the only scheduler; catches up missed runs once at startup) |
-| `chavanni mcp [--http] [--host 0.0.0.0] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`) |
-| `chavanni mcp-token create [--label "..."] \| list \| revoke <token_id>` | Manage Bearer tokens for remote Streamable HTTP MCP clients |
+| `chavanni mcp [--http] [--host 127.0.0.1] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`). The HTTP server binds to loopback and speaks plain HTTP: see [Securing access](#securing-access) before binding it to another address |
+| `chavanni mcp-token create [--label "..."] [--expires-in-days N \| --no-expiry] [--pan-id <id> ...] \| list \| revoke <token_id>` | Manage Bearer tokens for remote Streamable HTTP MCP clients (default expiry 90 days; `--pan-id` limits a token to some PANs) |
 | `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, CDSL DPC9/CSV, or Chavanni CSV file |
 | `chavanni run <job>` | Run `sync-nav`, `sync-bhavcopy`, `sync-historical-nav`, `sync-historical-equity`, `sync-equity-metadata`, `sync-mf-portfolios`, `sync-benchmark`, `sync-all`, or `backup` |
 | `chavanni secret set <name> \| list` | Store (from prompt) or list AES-256-GCM encrypted secrets |
@@ -106,6 +106,17 @@ docker compose exec web chavanni auth bootstrap
 | `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema |
 | `chavanni seed-demo` | Seed a realistic 2-PAN Indian family demo dataset |
 | `chavanni restore <file>` | Replace the database with a backup file (checked first; the current database is saved). See [Backups & Restore](#backups--restore) |
+
+## Securing access
+
+**Upgrading to schema v4 signs everyone out once.** Sessions are now stored as a hash, which cannot be converted from the old unhashed rows, so every browser signs in again with its passkey (or recovery key) after the first start on this version. Existing MCP tokens keep working; Settings lists them as "No expiry, All PANs".
+
+- **Files are private to your user.** The data folder (database and its `-wal`/`-shm` files, `imports/` raw statements, `backups/` including `pre-migration/` and `pre-restore/`, `locks/`) and the config folder are created 0700 and their files 0600. Every `chavanni` command sets a `077` umask first, and at every start Chavanni tightens anything older versions left looser (0644 / 0755). If it cannot (a file owned by another user, say), it prints a warning naming the path and carries on. Backups you copy elsewhere keep whatever mode the destination gives them.
+- **Browser protections.** Every response carries a Content-Security-Policy (same-origin scripts, styles, fonts and requests only; no framing), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` and `Referrer-Policy: same-origin`; API responses are also `Cache-Control: no-store`.
+- **Sessions.** The database stores only a SHA-256 hash of each session cookie, so a copy of the database or a backup cannot be used to sign in. Settings → Security & Secrets lists every signed-in browser (when it signed in, last seen, a summary such as "Firefox on Linux", the current one marked) and can sign out one or all others.
+- **Recovery key.** Settings → Security & Secrets creates a new recovery key at any time, also after the old one was used. The new key replaces the old one, which stops working. It is shown once.
+- **MCP tokens** (Settings → MCP & AI Agents, or `chavanni mcp-token create`) can expire (30 days, 90 days, 1 year or never) and be limited to some PANs. A limited token cannot read, or ask for, any other PAN through any of the 11 tools: family-wide results add up only its PANs, and naming another PAN is refused. Expired and revoked tokens get `401`. Token hashes are compared in constant time, and `chv_...` tokens are masked to `chv_***` in logs, including when a client wrongly sends one in the query string.
+- **`chavanni mcp --http` serves plain HTTP.** It now binds to `127.0.0.1` by default. If you bind it to another address, Bearer tokens and portfolio data cross the network unencrypted, and it prints a warning saying so. Put a reverse proxy that terminates TLS in front of it (see `deploy/Caddyfile`), or use the `/mcp` route of `chavanni web` behind Caddy.
 
 ## Backups & Restore
 

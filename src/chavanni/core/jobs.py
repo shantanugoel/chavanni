@@ -21,6 +21,7 @@ from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
 from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
 from chavanni.core.feeds.nse_bhavcopy import sync_nse_bhavcopy
+from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,8 +37,8 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
     today = today_ist()
     daily_dir = config.backups_dir / "daily"
     monthly_dir = config.backups_dir / "monthly"
-    daily_dir.mkdir(parents=True, exist_ok=True)
-    monthly_dir.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(daily_dir)
+    ensure_private_dir(monthly_dir)
 
     dest = daily_dir / f"chavanni-{today.isoformat()}.db"
     write_checked_backup(conn, dest)
@@ -237,7 +238,7 @@ def run_job(config: Config, job_name: str) -> JobResult:
 
     config.ensure_dirs()
     lock_path: Path = config.locks_dir / f"{job_name}.lock"
-    lock_fh = lock_path.open("w")
+    lock_fh = open_private_lock_file(lock_path, "w")
     try:
         try:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)

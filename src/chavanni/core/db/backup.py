@@ -8,6 +8,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from chavanni.core.permissions import ensure_private_dir, private_database_files
+
 # How long a backup waits for another connection's lock before giving up. Python's
 # Connection.backup() would otherwise retry forever while the database stays locked.
 BACKUP_BUSY_TIMEOUT_SECONDS = 30.0
@@ -70,7 +72,7 @@ def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: f
     renamed to `dest`, so `dest` is either absent or a complete, checked database. Returns the
     copy's `PRAGMA user_version`.
     """
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(dest.parent)
     fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
     os.close(fd)
     tmp = Path(tmp_name)
@@ -86,6 +88,7 @@ def write_checked_backup(src: sqlite3.Connection, dest: Path, *, busy_timeout: f
             dst.close()
         with tmp.open("rb+") as fh:
             os.fsync(fh.fileno())
+        private_database_files(tmp)  # mkstemp makes the file 0600; keep any sidecar the same
         tmp.replace(dest)
         fsync_dir(dest.parent)
     except BaseException:

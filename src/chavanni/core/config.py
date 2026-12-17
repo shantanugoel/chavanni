@@ -7,6 +7,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from chavanni.core.permissions import ensure_private_dir, harden_permissions
+
 DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "cas_cams": 35,
     "cas_kfintech": 35,
@@ -103,9 +105,13 @@ class Config:
             staleness_days=staleness,
         )
 
-    def ensure_dirs(self) -> None:
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.config_dir.mkdir(parents=True, exist_ok=True)
-        self.imports_dir.mkdir(parents=True, exist_ok=True)
-        self.backups_dir.mkdir(parents=True, exist_ok=True)
-        self.locks_dir.mkdir(parents=True, exist_ok=True)
+    def ensure_dirs(self) -> list[str]:
+        """Create the data and config folders as 0700 and tighten anything already there.
+
+        Files and folders left by older versions (0644 / 0755: the database and its WAL files, raw
+        statements, backups, lock files, `config.toml`) are fixed here, at every startup. Returns a
+        warning for each path that could not be changed (they are also logged); never raises for that.
+        """
+        for d in (self.data_dir, self.config_dir, self.imports_dir, self.backups_dir, self.locks_dir):
+            ensure_private_dir(d)
+        return harden_permissions(self.data_dir, self.config_dir)
