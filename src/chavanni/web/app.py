@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -112,6 +113,7 @@ from chavanni.web.auth import (
     set_session_cookie,
     verify_recovery_key,
 )
+from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, refuse_if_limited
 from chavanni.web.schemas import (
     AccountDto,
     AllocationRowDto,
@@ -185,7 +187,9 @@ from chavanni.web.schemas import (
     UnconfirmedAccountDto,
     UnderlyingStockDto,
 )
-from chavanni.web.security_headers import SecurityHeadersMiddleware
+from chavanni.web.security_headers import SecurityHeadersMiddleware, internal_error_response
+
+log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -375,8 +379,28 @@ def get_db(request: Request):
 DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
-def create_app(config: Config | None = None) -> FastAPI:
+def _tighten_data_permissions(cfg: Config) -> None:
+    try:
+        cfg.ensure_dirs()  # logs one warning per path it could not change
+    except OSError as exc:
+        log.warning(
+            "Could not make Chavanni's data and config folders private (%s). Other users on this "
+            "machine may be able to read them; fix the folder permissions (chmod 700).",
+            exc.strerror or exc,
+        )
+
+
+def create_app(config: Config | None = None, *, tighten_permissions: bool = True) -> FastAPI:
+    """Build the web app.
+
+    Unless `tighten_permissions` is False (used to export the OpenAPI schema, which must not touch
+    anyone's data folders), the data and config folders are created private and any group/other
+    access on Chavanni's own files is removed, so this holds also when the app is served by
+    something other than `chavanni web`. A failure only logs a warning (issue #73).
+    """
     cfg = config or Config.load()
+    if tighten_permissions:
+        _tighten_data_permissions(cfg)
     mcp_server = create_mcp_server(cfg)
     mcp_asgi = create_http_mcp_asgi(cfg, mcp_server)
 
@@ -386,8 +410,20 @@ def create_app(config: Config | None = None) -> FastAPI:
             yield
         _app.state.ledger_cache.close()
 
-    app = FastAPI(title="Chavanni API", version="0.1.0", lifespan=lifespan)
+    # No interactive API docs and no public schema: Swagger UI and ReDoc load scripts from a CDN,
+    # which the Content-Security-Policy (and a private household app) rightly refuses. The OpenAPI
+    # schema for the frontend types comes from `chavanni export-openapi`, not from the server.
+    app = FastAPI(
+        title="Chavanni API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.add_exception_handler(Exception, internal_error_response)
     app.state.config = cfg
+    app.state.auth_limits = AuthRateLimits()
     ledger_cache = LedgerCache(cfg.db_path)
     app.state.ledger_cache = ledger_cache
 
@@ -472,8 +508,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         body: RecoveryLoginRequest, request: Request, response: Response, conn: DbDep
     ) -> dict:
         check_origin(request, cfg)
+        refuse_if_limited(request, AuthRateLimits.RECOVERY)
         if not verify_recovery_key(conn, body.recovery_key):
+            auth_limits(request).failed(AuthRateLimits.RECOVERY, client_address(request))
             raise HTTPException(status_code=401, detail="Invalid recovery key.")
+        auth_limits(request).succeeded(AuthRateLimits.RECOVERY, client_address(request))
         sess = create_session(
             conn, scope="passkey_recovery_only", user_agent=request.headers.get("user-agent")
         )
@@ -2289,7 +2328,7 @@ def create_app(config: Config | None = None) -> FastAPI:
 
     @app.delete("/api/settings/passkeys/{cred_id}", tags=["settings"])
     def delete_passkey(cred_id: int, request: Request, conn: DbDep) -> dict:
-        require_full_session(request, conn, cfg)
+        sess = require_full_session(request, conn, cfg)
         cnt = int(conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0])
         if cnt <= 1:
             raise HTTPException(
@@ -2298,9 +2337,12 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
         with write_tx(conn):
             cur = conn.execute("DELETE FROM webauthn_credentials WHERE id = ?", (cred_id,))
-        if cur.rowcount == 0:
-            raise HTTPException(status_code=404, detail="Passkey not found.")
-        return {"deleted": True, "id": cred_id}
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Passkey not found.")
+            # Sessions do not record which passkey made them, and the passkey may have been removed
+            # because the device holding it was lost: end every other session, keep this one.
+            signed_out = conn.execute("DELETE FROM sessions WHERE id != ?", (sess.row_id,)).rowcount
+        return {"deleted": True, "id": cred_id, "signed_out": signed_out}
 
     @app.get("/api/settings/secrets", response_model=list[str], tags=["settings"])
     def get_secrets_names(request: Request, conn: DbDep) -> list[str]:

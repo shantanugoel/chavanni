@@ -59,7 +59,7 @@ from chavanni.core.db.backup import (
 )
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw
 from chavanni.core.db.migrate import MigrationError, migrate
-from chavanni.core.permissions import ensure_private_dir, harden_permissions, open_private_lock_file
+from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 
 LOCK_FILENAME = "database.lock"
 PRE_RESTORE_DIRNAME = "pre-restore"
@@ -343,7 +343,7 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
             )
 
         # The file, its WAL files and the saved copies were written under the caller's umask.
-        harden_permissions(config.data_dir)
+        config.tighten_permissions()
         conn = connect_rw(live)
         try:
             problems = integrity_problems(conn)

@@ -1,24 +1,34 @@
-"""Browser security headers for every HTTP response (issue #31).
+"""Browser security headers for every HTTP response (issues #31 and #73).
 
 Pure ASGI, so it wraps the whole app: API routes, the single-page shell, built static files and the
 mounted `/mcp` endpoint. A handler that sets one of these headers itself keeps its value, except
 `Cache-Control` on API responses, which is always `no-store`.
+
+Starlette answers an unhandled exception from its own outermost layer, outside every middleware, so
+a 500 would carry no headers. `internal_error_response` is installed as the app's handler for
+`Exception` and adds the same headers itself (`add_security_headers` is the one function both use).
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
 from chavanni.core.config import Config
 
 # The built app is same-origin only: one script bundle, one stylesheet, self-hosted fonts and
-# `fetch` to its own API. Charts (ECharts) and the UI set inline `style` attributes, which needs
-# 'unsafe-inline' for styles (not for scripts). `data:` covers small inlined images and fonts.
+# `fetch` to its own API. Charts (ECharts) and the UI write inline `style` attributes, so those (and
+# only those) are allowed with `style-src-attr 'unsafe-inline'`; `<style>` elements and style
+# sheets must come from the app itself (`style-src 'self'`). Scripts never get 'unsafe-inline'.
+# `data:` covers small inlined images and fonts.
 CONTENT_SECURITY_POLICY = "; ".join(
     [
         "default-src 'self'",
         "script-src 'self'",
-        "style-src 'self' 'unsafe-inline'",
+        "style-src 'self'",
+        "style-src-attr 'unsafe-inline'",
         "img-src 'self' data:",
         "font-src 'self' data:",
         "connect-src 'self'",
@@ -42,6 +52,34 @@ _STATIC_HEADERS: tuple[tuple[bytes, bytes], ...] = (
 _NO_STORE_PREFIXES = ("/api/", "/mcp")
 
 
+def add_security_headers(headers: list[tuple[bytes, bytes]], path: str) -> list[tuple[bytes, bytes]]:
+    """`headers` plus the security headers a response for `path` must carry.
+
+    A header the handler already set keeps its value; `Cache-Control` on `/api` and `/mcp` is
+    always `no-store`.
+    """
+    out = list(headers)
+    present = {k.lower() for k, _ in out}
+    for name, value in _STATIC_HEADERS:
+        if name not in present:
+            out.append((name, value))
+    if path == "/api" or any(path.startswith(p) for p in _NO_STORE_PREFIXES):
+        out = [(k, v) for k, v in out if k.lower() != b"cache-control"]
+        out.append((b"cache-control", b"no-store"))
+    return out
+
+
+async def internal_error_response(request: Request, exc: Exception) -> Response:
+    """Answer an unhandled exception with a plain 500 that still carries the security headers.
+
+    Starlette sends the response and then re-raises, so the traceback still reaches the server log.
+    Nothing about the error is shown to the browser.
+    """
+    response = JSONResponse({"detail": "Internal Server Error"}, status_code=500)
+    response.raw_headers = add_security_headers(list(response.raw_headers), request.url.path)
+    return response
+
+
 class SecurityHeadersMiddleware:
     def __init__(self, app: Any, config: Config | None = None) -> None:
         self.app = app
@@ -52,19 +90,10 @@ class SecurityHeadersMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        no_store = path == "/api" or any(path.startswith(p) for p in _NO_STORE_PREFIXES)
 
         async def send_with_headers(message: dict) -> None:
             if message["type"] == "http.response.start":
-                headers = list(message.get("headers", []))
-                present = {k.lower() for k, _ in headers}
-                for name, value in _STATIC_HEADERS:
-                    if name not in present:
-                        headers.append((name, value))
-                if no_store:
-                    headers = [(k, v) for k, v in headers if k.lower() != b"cache-control"]
-                    headers.append((b"cache-control", b"no-store"))
-                message = {**message, "headers": headers}
+                message = {**message, "headers": add_security_headers(list(message.get("headers", [])), path)}
             await send(message)
 
         await self.app(scope, receive, send_with_headers)

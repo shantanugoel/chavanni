@@ -35,6 +35,7 @@ from webauthn.helpers.structs import (
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
+from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, refuse_if_limited
 
 SESSION_TTL = timedelta(days=7)
 BOOTSTRAP_TTL = timedelta(minutes=15)
@@ -464,6 +465,7 @@ def begin_registration(
         if not bootstrap_token:
             raise HTTPException(status_code=400, detail="Bootstrap token required for initial passkey registration.")
         # Validate token without consuming until verify succeeds
+        refuse_if_limited(request, AuthRateLimits.BOOTSTRAP)
         th = _hash_token(bootstrap_token.strip())
         now = datetime.now(UTC).isoformat()
         row = conn.execute(
@@ -471,7 +473,9 @@ def begin_registration(
             (th,),
         ).fetchone()
         if row is None or row["consumed_at"] is not None or row["expires_at"] < now:
+            auth_limits(request).failed(AuthRateLimits.BOOTSTRAP, client_address(request))
             raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
+        auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
 
     rp_id = _effective_rp_id(request, config)
     existing_creds = [
@@ -514,6 +518,8 @@ def complete_registration(
 
     if registered and sess is None:
         raise HTTPException(status_code=401, detail="Session required.")
+    if not registered:
+        refuse_if_limited(request, AuthRateLimits.BOOTSTRAP)
 
     challenge = _pop_challenge(challenge_id, "reg")
     rp_id = _effective_rp_id(request, config)
@@ -533,6 +539,7 @@ def complete_registration(
         still_registered = has_passkeys(conn)
         if not still_registered:
             if not bootstrap_token or not _consume_bootstrap_token(conn, bootstrap_token):
+                auth_limits(request).failed(AuthRateLimits.BOOTSTRAP, client_address(request))
                 raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
             recovery_key_display = _generate_recovery_key(conn)
         elif sess is None:

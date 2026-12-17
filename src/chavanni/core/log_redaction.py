@@ -55,14 +55,29 @@ def redact_pans(text: str) -> str:
     return out
 
 
+def _unquote_fully(text: str) -> str:
+    """Percent-decode `text` until nothing changes (a few rounds at most, for double encoding)."""
+    for _ in range(4):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
 def redact_secrets(text: str) -> str:
-    """Replace MCP Bearer tokens (`chv_...`) with `chv_***`, also when percent-encoded."""
-    out = _MCP_TOKEN.sub(TOKEN_MASK, text)
-    if "%" in out:
-        decoded = unquote(out)
-        if decoded != out and _MCP_TOKEN.search(decoded):
-            out = _MCP_TOKEN.sub(TOKEN_MASK, decoded)
-    return out
+    """Replace MCP Bearer tokens (`chv_...`) with `chv_***`, also when percent-encoded.
+
+    A client may encode any character of a token, including the `-` and `_` inside it (`%2D`,
+    `%5F`) or the prefix, so a token is looked for in the decoded text first: masking the raw text
+    would stop at the first escape and leave the rest of the token in the log. When the decoded text
+    holds a token, the decoded, masked text is returned.
+    """
+    if "%" in text:
+        decoded = _unquote_fully(text)
+        if decoded != text and _MCP_TOKEN.search(decoded):
+            return _MCP_TOKEN.sub(TOKEN_MASK, decoded)
+    return _MCP_TOKEN.sub(TOKEN_MASK, text)
 
 
 def redact_text(text: str) -> str:

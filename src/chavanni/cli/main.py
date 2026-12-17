@@ -8,11 +8,12 @@ import json
 import os
 import sys
 from contextlib import ExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 
 import uvicorn
 
+from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SchemaVersionError, connect_rw
 from chavanni.core.db.migrate import MigrationError, migrate
@@ -25,12 +26,17 @@ from chavanni.core.db.restore import (
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
-from chavanni.core.log_redaction import uvicorn_log_config
+from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
 from chavanni.core.permissions import harden_permissions, restrict_process_umask
 from chavanni.core.scheduler import run_scheduler_loop
-from chavanni.core.secrets import list_secret_names, set_secret
+from chavanni.core.secrets import list_secret_names, mask_pan, set_secret
 from chavanni.core.seed_demo import seed_demo_data
-from chavanni.core.settings import create_mcp_token, list_mcp_tokens, revoke_mcp_token
+from chavanni.core.settings import (
+    MCP_TOKEN_MAX_DAYS,
+    create_mcp_token,
+    list_mcp_tokens,
+    revoke_mcp_token,
+)
 from chavanni.mcp.server import run_mcp_http, run_mcp_stdio
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, issue_bootstrap_token
@@ -69,7 +75,10 @@ def main(argv: list[str] | None = None) -> None:
     p_tok_c.add_argument("--label", default="Remote AI Agent")
     p_tok_exp = p_tok_c.add_mutually_exclusive_group()
     p_tok_exp.add_argument(
-        "--expires-in-days", type=int, default=90, help="Days until the token stops working (default 90)"
+        "--expires-in-days",
+        type=int,
+        default=90,
+        help=f"Days until the token stops working, 1 to {MCP_TOKEN_MAX_DAYS} (default 90)",
     )
     p_tok_exp.add_argument(
         "--no-expiry", action="store_true", help="Create a token that never expires"
@@ -79,11 +88,13 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         default=None,
         metavar="PAN_ID",
-        help="Limit the token to this PAN (opaque pan_id from Settings or /api/meta); repeat for several",
+        help="Limit the token to this PAN, by its opaque pan_id (list them with `chavanni pans`); repeat for several",
     )
     tok_sub.add_parser("list", help="List MCP Bearer tokens")
     p_tok_r = tok_sub.add_parser("revoke", help="Revoke an MCP Bearer token by ID")
     p_tok_r.add_argument("token_id", type=int)
+
+    sub.add_parser("pans", help="List each PAN's label, opaque pan_id and masked PAN (for mcp-token --pan-id)")
 
     p_run = sub.add_parser("run", help="Execute a background sync or backup job")
     p_run.add_argument("job", choices=sorted(JOBS.keys()))
@@ -208,28 +219,34 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
             if args.tok_cmd == "create":
                 expires_at = None
                 if not args.no_expiry:
-                    if args.expires_in_days < 1:
-                        print("Error: --expires-in-days must be at least 1.", file=sys.stderr)
+                    if not 1 <= args.expires_in_days <= MCP_TOKEN_MAX_DAYS:
+                        print(
+                            f"Error: --expires-in-days must be between 1 and {MCP_TOKEN_MAX_DAYS} "
+                            f"(got {args.expires_in_days}). Use --no-expiry for a token that never expires.",
+                            file=sys.stderr,
+                        )
                         raise SystemExit(1)
-                    expires_at = datetime.now(UTC) + timedelta(days=args.expires_in_days)
+                    expires_at = now_utc() + timedelta(days=args.expires_in_days)
                 try:
                     tid, prefix, raw = create_mcp_token(
                         conn, args.label, expires_at=expires_at, allowed_pan_ids=args.pan_id
                     )
                 except ValueError as exc:
-                    print(f"Error: {exc}", file=sys.stderr)
+                    hint = " List the PAN ids with: chavanni pans" if args.pan_id else ""
+                    print(f"Error: {exc}{hint}", file=sys.stderr)
                     raise SystemExit(1) from exc
                 print(f"Created MCP token #{tid} ({prefix}...):")
                 print(raw)
                 print(
-                    f"Expires: {expires_at.date().isoformat() if expires_at else 'never'}. "
+                    # IST, like the date Settings shows for the same token.
+                    f"Expires: {to_ist_date(expires_at).isoformat() + ' IST' if expires_at else 'never'}. "
                     f"PANs: {'only ' + ', '.join(args.pan_id) if args.pan_id else 'all'}."
                 )
             elif args.tok_cmd == "list":
                 for r in list_mcp_tokens(conn):
                     status = "REVOKED" if r["revoked_at"] else "ACTIVE"
                     expires = r["expires_at"] or "no expiry"
-                    if status == "ACTIVE" and r["expires_at"] and r["expires_at"] <= datetime.now(UTC).isoformat():
+                    if status == "ACTIVE" and r["expires_at"] and r["expires_at"] <= now_utc().isoformat():
                         status = "EXPIRED"
                     pans = ", ".join(r["allowed_pan_ids"]) if r["allowed_pan_ids"] is not None else "all PANs"
                     print(
@@ -241,6 +258,21 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 print("Revoked." if ok else "Active token not found.")
         finally:
             conn.close()
+        return
+
+    if args.command == "pans":
+        cfg.ensure_dirs()
+        migrate(cfg.db_path)
+        conn = connect_rw(cfg.db_path)
+        try:
+            rows = conn.execute("SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label").fetchall()
+        finally:
+            conn.close()
+        if not rows:
+            print("No PANs yet. Import a statement or run `chavanni seed-demo`.")
+        for r in rows:
+            # Never the full PAN: the id is what `mcp-token create --pan-id` takes.
+            print(f"{r['pan_id']}  {mask_pan(r['pan'])}  {redact_pans(str(r['label']))}")
         return
 
     if args.command == "run":
@@ -342,7 +374,8 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "export-openapi":
-        app = create_app(cfg)
+        # Only describes the API: it must not create or change anyone's data folders.
+        app = create_app(cfg, tighten_permissions=False)
         schema = app.openapi()
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(schema, indent=2), encoding="utf-8")

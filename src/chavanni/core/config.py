@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chavanni.core.permissions import ensure_private_dir, harden_permissions
+from chavanni.core.permissions import database_files, ensure_private_dir, harden_owned_paths
 
 DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "cas_cams": 35,
@@ -106,7 +106,7 @@ class Config:
         )
 
     def ensure_dirs(self) -> list[str]:
-        """Create the data and config folders as 0700 and tighten anything already there.
+        """Create the data and config folders as 0700 and clear group/other access on what is there.
 
         Files and folders left by older versions (0644 / 0755: the database and its WAL files, raw
         statements, backups, lock files, `config.toml`) are fixed here, at every startup. Returns a
@@ -114,4 +114,19 @@ class Config:
         """
         for d in (self.data_dir, self.config_dir, self.imports_dir, self.backups_dir, self.locks_dir):
             ensure_private_dir(d)
-        return harden_permissions(self.data_dir, self.config_dir)
+        return self.tighten_permissions()
+
+    def tighten_permissions(self) -> list[str]:
+        """Clear group/other access on the paths Chavanni owns, and only those.
+
+        The data and config folders are tightened themselves, but their other contents are not
+        touched: `CHAVANNI_CONFIG_DIR` may point at a shared folder. What is repaired is the database
+        and its `-wal`/`-shm`/`-journal` files, `config.toml`, `master.key`, and the whole of
+        `imports/`, `backups/` and `locks/`. Only group and other bits are cleared; a file the owner
+        can execute stays executable. Returns one warning per path that could not be changed.
+        """
+        return harden_owned_paths(
+            dirs=[self.data_dir, self.config_dir],
+            files=[*database_files(self.db_path), self.config_dir / "config.toml", self.config_dir / "master.key"],
+            trees=[self.imports_dir, self.backups_dir, self.locks_dir],
+        )

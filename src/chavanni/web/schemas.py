@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
+
 
 class HealthResponse(BaseModel):
     status: str
@@ -614,7 +616,7 @@ class McpTokenCreatedResponse(BaseModel):
 class McpTokenCreateRequest(BaseModel):
     label: str
     # Days until the token stops working; omit for a token that never expires.
-    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    expires_in_days: int | None = Field(default=None, ge=1, le=MCP_TOKEN_MAX_DAYS)
     # Opaque PAN ids (from /api/meta) the token may read; omit to allow every PAN.
     pan_ids: list[str] | None = None
 

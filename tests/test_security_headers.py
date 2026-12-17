@@ -117,7 +117,9 @@ def test_mcp_endpoint_responses_have_headers(client: TestClient) -> None:
 
 def test_csp_allows_what_the_built_app_needs(client: TestClient) -> None:
     csp = _csp(client.get("/"))
-    # Charts and Tailwind set inline style attributes; fonts are served from the same origin.
-    assert "'unsafe-inline'" in csp["style-src"]
+    # Charts and Tailwind set inline style attributes (allowed), but no <style> element (#73);
+    # fonts are served from the same origin.
+    assert csp["style-src-attr"] == ["'unsafe-inline'"]
+    assert csp["style-src"] == ["'self'"]
     assert "'self'" in csp["font-src"]
     assert "data:" in csp["img-src"]
