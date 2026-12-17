@@ -303,7 +303,8 @@ def test_holdings_lots_tax_and_mcp_agree_on_term_at_boundaries(
         client = TestClient(app, base_url="https://localhost")
         client.cookies.set(session_cookie_name(cfg), sess.session_id)
 
-        tax_rows = [r for r in client.get(f"/api/gains?fy={fy}&pan={PAN}").json()["rows"] if r["instrument_id"] == inst]
+        pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+        tax_rows = [r for r in client.get(f"/api/gains?fy={fy}&pan_id={pid}").json()["rows"] if r["instrument_id"] == inst]
         assert len(tax_rows) == 1
         tax_term = tax_rows[0]["term"]
 

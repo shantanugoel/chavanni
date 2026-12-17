@@ -12,9 +12,11 @@ a 500 would carry no headers. `internal_error_response` is installed as the app'
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import unquote_to_bytes
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from chavanni.core.config import Config
 
@@ -78,6 +80,35 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
     response = JSONResponse({"detail": "Internal Server Error"}, status_code=500)
     response.raw_headers = add_security_headers(list(response.raw_headers), request.url.path)
     return response
+
+
+def _is_pan_query_key(key: bytes) -> bool:
+    while b"%" in key:
+        decoded = unquote_to_bytes(key)
+        if decoded == key:
+            break
+        key = decoded
+    return key.lower() == b"pan"
+
+
+class RejectPanQueryMiddleware:
+    """Refuse PAN query keys before routing, authentication or any PAN lookup."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            query = scope.get("query_string", b"")
+            if query and any(_is_pan_query_key(field.partition(b"=")[0]) for field in query.split(b"&")):
+                response = PlainTextResponse(
+                    "PAN query parameters are not accepted. Use pan_id.",
+                    status_code=400,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:

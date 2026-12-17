@@ -705,7 +705,7 @@ export interface paths {
         head?: never;
         /**
          * Rename Pan
-         * @description Rename a PAN. `pan_ref` is its opaque `pan_id`; the PAN itself is accepted for old clients.
+         * @description Rename a PAN using its opaque `pan_id` as `pan_ref`.
          */
         patch: operations["rename_pan_api_settings_pans__pan_ref__patch"];
         trace?: never;

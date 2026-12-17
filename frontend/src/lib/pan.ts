@@ -35,20 +35,59 @@ export function panOptionLabel(p: PanLike): string {
   return `${maskPanText(p.label)} · ${maskPan(p.pan)}`;
 }
 
-/**
- * Take a PAN scope (`pan=` or `pan_id=`) out of a location hash such as `#tax?pan=…&instrument=1`.
- * Returns the PAN reference (if any) and the hash without it; other parameters are kept.
- */
+const PAN_ID = /^p[0-9]{12}$/;
+const PAN_SHAPED_EXACT = /^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/;
+
+// URLSearchParams decodes once. Recognize nested escapes when deciding what to strip.
+function decodeUrlPart(value: string): string {
+  while (value.includes("%")) {
+    try {
+      const decoded = decodeURIComponent(value);
+      if (decoded === value) break;
+      value = decoded;
+    } catch {
+      break;
+    }
+  }
+  return value;
+}
+
+function cleanPanParams(raw: string): { panRef: string | null; rest: string | null } {
+  let panRef: string | null = null;
+  const kept = new URLSearchParams();
+  let changed = false;
+  for (const [key, value] of new URLSearchParams(raw)) {
+    const name = decodeUrlPart(key).toLowerCase();
+    if (name === "pan_id" && panRef === null && PAN_ID.test(value.trim())) {
+      panRef = value.trim();
+    }
+    if (name === "pan" || name === "pan_id" || PAN_SHAPED_EXACT.test(decodeUrlPart(value).trim())) {
+      changed = true;
+    } else {
+      kept.append(key, value);
+    }
+  }
+  return { panRef, rest: changed ? kept.toString() : null };
+}
+
+/** Extract the opaque scope and remove PAN parameters and PAN-shaped values. */
+export function splitPanFromSearch(search: string): { panRef: string | null; search: string } {
+  const { panRef, rest } = cleanPanParams(search);
+  return { panRef, search: rest === null ? search : rest ? `?${rest}` : "" };
+}
+
+/** Clean a fragment while preserving its tab and unrelated parameters. */
 export function splitPanFromHash(hash: string): { panRef: string | null; hash: string } {
   const raw = hash.startsWith("#") ? hash.slice(1) : hash;
   const q = raw.indexOf("?");
-  if (q < 0) return { panRef: null, hash };
+  if (q < 0) {
+    if (PAN_SHAPED_EXACT.test(decodeUrlPart(raw).trim())) return { panRef: null, hash: "" };
+    if (!raw.includes("=")) return { panRef: null, hash };
+    const { panRef, rest } = cleanPanParams(raw);
+    return { panRef, hash: rest === null ? hash : rest ? `#${rest}` : "" };
+  }
+  const { panRef, rest } = cleanPanParams(raw.slice(q + 1));
+  if (rest === null) return { panRef, hash };
   const base = raw.slice(0, q);
-  const params = new URLSearchParams(raw.slice(q + 1));
-  const panRef = params.get("pan_id") || params.get("pan");
-  if (!params.has("pan") && !params.has("pan_id")) return { panRef: null, hash };
-  params.delete("pan");
-  params.delete("pan_id");
-  const rest = params.toString();
-  return { panRef: panRef || null, hash: `#${base}${rest ? `?${rest}` : ""}` };
+  return { panRef, hash: base || rest ? `#${base}${rest ? `?${rest}` : ""}` : "" };
 }

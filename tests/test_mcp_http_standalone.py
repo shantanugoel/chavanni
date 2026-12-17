@@ -42,7 +42,10 @@ def test_standalone_http_app_auth_and_tools(setup) -> None:
     app = build_standalone_http_app(cfg, create_mcp_server(cfg))
     with TestClient(app) as client:  # runs lifespan: startup must not crash
         for path in ("/mcp", "/mcp/"):
-            ok = client.post(path, json=_INIT, headers={**_HEADERS, "authorization": f"Bearer {token}"})
+            ok = client.post(
+                path, json=_INIT, headers={**_HEADERS, "authorization": f"Bearer {token}"},
+                follow_redirects=False,
+            )
             assert ok.status_code == 200, (path, ok.text)
             assert ok.json()["result"]["serverInfo"]
         tools = client.post(

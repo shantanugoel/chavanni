@@ -179,7 +179,8 @@ def test_income_api_and_csv_endpoint_keep_unequal_split(tmp_path: Path) -> None:
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
 
-    r = client.get(f"/api/income?fy={FY}&pan={PAN_SPLIT}")
+    ids = {p["pan"]: p["pan_id"] for p in client.get("/api/meta").json()["pans"]}
+    r = client.get(f"/api/income?fy={FY}&pan_id={ids[PAN_SPLIT]}")
     assert r.status_code == 200
     body = r.json()
     assert body["taxable_interest"] == "5000.00"
@@ -187,7 +188,7 @@ def test_income_api_and_csv_endpoint_keep_unequal_split(tmp_path: Path) -> None:
     assert body["events"][0]["taxable_amount"] == "5000.00"
     assert body["events"][0]["exempt_amount"] == "55000.00"
 
-    r = client.get(f"/api/income?fy={FY}&pan={PAN_EXEMPT}")
+    r = client.get(f"/api/income?fy={FY}&pan_id={ids[PAN_EXEMPT]}")
     assert r.status_code == 200
     assert r.json()["taxable_interest"] == "0.00"
     assert r.json()["exempt_interest"] == "15000.00"
@@ -241,9 +242,11 @@ def test_income_default_fy_follows_the_clock(tmp_path: Path, monkeypatch: pytest
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
 
+    pid = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == PAN_SPLIT)
+
     # 2027-04-02 10:00 IST is FY 2027-28; the FY 2024-25 EPF data must not appear.
     monkeypatch.setattr(clock, "now_utc", lambda: datetime(2027, 4, 2, 4, 30, tzinfo=UTC))
-    r = client.get(f"/api/income?pan={PAN_SPLIT}")
+    r = client.get(f"/api/income?pan_id={pid}")
     assert r.status_code == 200
     assert r.json()["fy"] == "2027-28"
     assert r.json()["taxable_interest"] == "0.00"
@@ -253,6 +256,6 @@ def test_income_default_fy_follows_the_clock(tmp_path: Path, monkeypatch: pytest
 
     # 31 March 2025 23:00 IST is still FY 2024-25, where the test data lives.
     monkeypatch.setattr(clock, "now_utc", lambda: datetime(2025, 3, 31, 17, 30, tzinfo=UTC))
-    r = client.get(f"/api/income?pan={PAN_SPLIT}")
+    r = client.get(f"/api/income?pan_id={pid}")
     assert r.json()["fy"] == FY
     assert r.json()["taxable_interest"] == "5000.00"

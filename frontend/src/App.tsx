@@ -16,7 +16,8 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { ReconcilePage } from "./pages/ReconcilePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
-import { panById, splitPanFromHash } from "./lib/pan";
+import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
+import { buildSameOriginUrl } from "./lib/url";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -88,10 +89,31 @@ const LoadingCard: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
+// Clean the URL once before rendering and save any opaque PAN scope for sign-in. Normalize
+// paths such as `//tax` before calling history.replaceState.
+const INITIAL_URL_STATE = (() => {
+  if (typeof window === "undefined") {
+    return { panRef: null as string | null, hash: "" };
+  }
+  const fromSearch = splitPanFromSearch(window.location.search);
+  const fromHash = splitPanFromHash(window.location.hash);
+  const panRef = fromSearch.panRef || fromHash.panRef;
+  const cleaned = buildSameOriginUrl(window.location.pathname, fromSearch.search, fromHash.hash);
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (cleaned !== current) {
+    try {
+      window.history.replaceState(null, "", cleaned);
+    } catch {
+      // Never crash on a hostile pathname; the safe URL builder already normalized it.
+    }
+  }
+  return { panRef, hash: fromHash.hash };
+})();
+
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
   const [tab, setTab] = useState<NavTab>(() => {
-    const h = window.location.hash.replace("#", "").split("?")[0] as NavTab;
+    const h = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
     return ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(h)
       ? h
       : "overview";
@@ -99,20 +121,13 @@ export const App: React.FC = () => {
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
-  // Old links could carry `pan=<PAN>` (or `pan_id=`) in the hash. Remember it, apply it once the
-  // PAN list has loaded, and let the hash sync below drop it from the address bar straight away.
-  const pendingPanRefFromUrl = useRef<string | null>(
-    (() => {
-      const { panRef, hash } = splitPanFromHash(window.location.hash);
-      if (panRef) window.history.replaceState(null, "", hash);
-      return panRef;
-    })()
-  );
+  // Apply the URL's opaque scope after loading the PAN list.
+  const pendingPanRefFromUrl = useRef<string | null>(INITIAL_URL_STATE.panRef);
   const [selectedBucket, setSelectedBucket] = useState("all");
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
   const [selectedFy, setSelectedFy] = useState("");
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(() => {
-    const m = window.location.hash.match(/instrument=(\d+)/);
+    const m = INITIAL_URL_STATE.hash.match(/instrument=(\d+)/);
     return m ? Number(m[1]) : null;
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
@@ -167,20 +182,36 @@ export const App: React.FC = () => {
     const base = `#${tab}`;
     // Keep a deep-linked instrument in the hash (also when a link opened another tab with it).
     const nextHash = selectedInstrumentId ? `${base}?instrument=${selectedInstrumentId}` : base;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", nextHash);
+    // Never carry a stale `pan=`/`pan_id=` query forward on a tab change; keep other parameters.
+    const { search } = splitPanFromSearch(window.location.search);
+    const nextUrl = buildSameOriginUrl(window.location.pathname, search, nextHash);
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (current !== nextUrl) {
+      try {
+        window.history.replaceState(null, "", nextUrl);
+      } catch {
+        // Keep the current URL rather than crashing the app.
+      }
     }
   }, [tab, selectedInstrumentId]);
 
-  // An old link pasted into an open tab only changes the hash: pick its PAN up the same way and
-  // take it out of the address bar.
+  // Clean pasted fragments and apply any opaque scope they carry.
   const [hashPanTick, setHashPanTick] = useState(0);
   useEffect(() => {
     const onHashChange = () => {
       const { panRef, hash } = splitPanFromHash(window.location.hash);
+      const { search } = splitPanFromSearch(window.location.search);
+      const nextUrl = buildSameOriginUrl(window.location.pathname, search, hash);
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== current) {
+        try {
+          window.history.replaceState(null, "", nextUrl);
+        } catch {
+          // Keep the current URL rather than crashing the app.
+        }
+      }
       if (!panRef) return;
       pendingPanRefFromUrl.current = panRef;
-      window.history.replaceState(null, "", hash);
       const inst = hash.match(/[?&]instrument=(\d+)/);
       if (inst) setSelectedInstrumentId(Number(inst[1]));
       const nextTab = hash.replace("#", "").split("?")[0] as NavTab;
@@ -195,16 +226,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  // Apply a PAN scope from an old link once PANs are known, and drop a scope whose PAN is gone
-  // (for example after a restore).
+  // Resolve the opaque scope after sign-in and clear it if the PAN was removed.
   useEffect(() => {
     if (!meta) return;
     const pending = pendingPanRefFromUrl.current;
     if (pending) {
       pendingPanRefFromUrl.current = null;
-      const hit = meta.pans.find(
-        (p) => p.pan_id === pending || p.pan === pending.trim().toUpperCase()
-      );
+      const hit = panById(meta.pans, pending);
       if (hit) {
         setSelectedPan(hit.pan_id);
         return;
