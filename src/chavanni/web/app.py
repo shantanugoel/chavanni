@@ -275,18 +275,22 @@ _OLD_HEADROOM_KEY = re.compile(r"^tax:headroom:([A-Za-z]{5}[0-9]{4}[A-Za-z]):(.+
 
 
 def _opaque_note_key(conn: sqlite3.Connection, note_key: str) -> str:
-    """Never store a PAN-bearing note key.
+    """Never store a note key that contains one of the household's PANs.
 
     Tabs opened before schema v3 still hold `tax:headroom:<PAN>:<FY>`; translate those to the
-    opaque `tax:headroom:<pan_id>:<FY>`. Any other key with PAN-shaped text is refused.
+    opaque `tax:headroom:<pan_id>:<FY>`. Any other key containing a known PAN (any case) is
+    refused. Other PAN-shaped text, such as an instrument code in an "approaching LTCG" key, is
+    not a PAN and is accepted.
     """
-    if redact_pans(note_key) == note_key:
-        return note_key
     m = _OLD_HEADROOM_KEY.match(note_key)
-    found = find_pan(conn, m.group(1)) if m else None
-    if m is None or found is None:
+    if m:
+        found = find_pan(conn, m.group(1))
+        if found is not None:
+            return f"tax:headroom:{found[1]}:{m.group(2)}"
+    upper = note_key.upper()
+    if any(pan in upper for pan in pan_ids(conn)):
         raise HTTPException(status_code=400, detail="Note keys must not contain a PAN.")
-    return f"tax:headroom:{found[1]}:{m.group(2)}"
+    return note_key
 
 
 def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:

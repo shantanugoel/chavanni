@@ -17,16 +17,17 @@ from urllib.parse import unquote
 
 # A PAN in any case. The compact form is matched anywhere, also glued to other letters or digits
 # (`idABCDE1234F2026`, a PAN+DOB CAS password) and next to a percent escape (`%3AABCDE1234F%3A`).
-# The spaced or dashed form (`ABCDE 1234 F`, `ABCDE-1234-F`) only as a separate word, so ordinary
+# The spaced, dashed or plus-joined form (`ABCDE 1234 F`, `ABCDE-1234-F`, `ABCDE+1234+F` as a
+# form-encoded query writes a space) only as a separate word, so ordinary
 # text such as "upserted 1234 rows" is left alone.
 _PAN_SHAPED = re.compile(
     r"[A-Za-z]{5}[0-9]{4}[A-Za-z]"
-    r"|(?<![A-Za-z0-9])[A-Za-z]{5}([ -])[0-9]{4}\1[A-Za-z](?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9])[A-Za-z]{5}([ +-])[0-9]{4}\1[A-Za-z](?![A-Za-z0-9])"
 )
 
 
 def _mask(match: re.Match[str]) -> str:
-    compact = re.sub(r"[ -]", "", match.group(0))
+    compact = re.sub(r"[ +-]", "", match.group(0))
     return "******" + compact[-4:].upper()
 
 
