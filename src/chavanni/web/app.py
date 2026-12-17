@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import csv
+import fcntl
 import hashlib
 import io
 import json
@@ -83,7 +84,11 @@ from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import find_pan, pan_for_id, pan_ids
-from chavanni.core.permissions import harden_permissions
+from chavanni.core.permissions import (
+    ensure_private_dir,
+    harden_permissions,
+    open_private_lock_file,
+)
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
 from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
 from chavanni.core.settings import (
@@ -470,6 +475,31 @@ def get_db(request: Request):
 DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 
 
+WEB_LOCK_FILENAME = "web.lock"
+
+
+@contextlib.contextmanager
+def _single_web_process_lock(cfg: Config):
+    """Refuse a second web server on the same data folder (the rate limits are in memory)."""
+    ensure_private_dir(cfg.locks_dir)
+    fh = open_private_lock_file(cfg.locks_dir / WEB_LOCK_FILENAME, "a")
+    try:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                "Another Chavanni web server is already using this data folder. Run only one web "
+                "server process per data folder: the recovery-key and bootstrap-token rate limits "
+                "are kept in memory, so separate workers would not share them."
+            ) from exc
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    finally:
+        fh.close()
+
+
 def _tighten_data_permissions(cfg: Config) -> None:
     try:
         cfg.ensure_dirs()  # logs one warning per path it could not change
@@ -499,9 +529,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
-        async with mcp_server.session_manager.run():
-            yield
-        _app.state.ledger_cache.close()
+        with _single_web_process_lock(cfg):
+            async with mcp_server.session_manager.run():
+                yield
+            _app.state.ledger_cache.close()
 
     # No interactive API docs and no public schema: Swagger UI and ReDoc load scripts from a CDN,
     # which the Content-Security-Policy (and a private household app) rightly refuses. The OpenAPI

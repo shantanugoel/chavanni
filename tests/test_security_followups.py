@@ -1170,5 +1170,5 @@ def test_passkey_removal_confirm_is_a_full_width_row() -> None:
     passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
     assert "<td colSpan={4}" in passkeys
     assert "whitespace-nowrap" in passkeys
-    assert "max-w-[calc(100vw-80px)]" in passkeys
+    assert "max-w-[calc(100vw-92px)]" in passkeys
     assert "break-words" in passkeys

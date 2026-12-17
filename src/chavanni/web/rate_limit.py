@@ -9,8 +9,10 @@ secret is not checked at all (so a flood cannot also burn CPU on the key-derivat
 Failures are forgotten after a quiet hour; a correct secret clears the record.
 
 The counters live in memory, in the app object, so they are per process and start again when the
-server restarts. Chavanni runs as one web process; the point is to stop online guessing against it,
-and restarting the server is not something a guesser can do. The clock is injectable for tests.
+server restarts. `create_app()` holds an exclusive lock on `locks/web.lock` and refuses to start a
+second web server or worker on the same data folder, so the limits cannot be split across workers;
+the point is to stop online guessing against it, and restarting the server is not something a
+guesser can do. The clock is injectable for tests.
 """
 
 from __future__ import annotations
