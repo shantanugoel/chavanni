@@ -9,6 +9,15 @@ import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { todayIst } from "../../lib/istDate";
+import {
+  changedEventFields,
+  eventFormValues,
+  rupeesInput,
+  type EventEditPayload,
+  type EventFormValues,
+} from "../../lib/eventEdit";
+
+export type { EventEditPayload } from "../../lib/eventEdit";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
@@ -16,35 +25,8 @@ type RecentEventDto = components["schemas"]["RecentEventDto"];
 type PanDto = components["schemas"]["PanDto"];
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
 
-/** PATCH /api/events/{id}. Fields left out keep their current value. */
-export interface EventEditPayload {
-  event_type?: string;
-  trade_date?: string;
-  quantity?: string;
-  price?: string;
-  amount?: string;
-  fees?: string;
-  /** True: amount + fees are what was paid (the cost is known). */
-  cost_known?: boolean;
-  /** Real purchase date of an opening balance or transfer in; "" clears it. */
-  acquired_on?: string;
-}
-
 /** Events whose purchase date can differ from the date the statement recorded them. */
 export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN"]);
-
-/**
- * Turns a rupee amount typed with or without digit grouping ("1,20,000.50", "120000") into the
- * plain decimal the API takes, or null if it is not a non-negative amount.
- */
-export function rupeesInput(text: string): string | null {
-  const t = text.trim().replace(/^₹\s*/, "");
-  const plain = /^\d+(\.\d+)?$/;
-  const indian = /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/; // 1,20,000.50
-  const western = /^\d{1,3}(,\d{3})+(\.\d+)?$/; // 120,000.50
-  if (!plain.test(t) && !indian.test(t) && !western.test(t)) return null;
-  return t.replace(/,/g, "");
-}
 
 /** Whether a stored event still lacks a real cost or purchase date. */
 export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): boolean {
@@ -77,14 +59,8 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
         setErr(null);
         const payload: EventEditPayload = {};
         if (cost.trim()) {
-          const amount = rupeesInput(cost);
-          const fees = rupeesInput(charges || "0");
-          if (amount === null || fees === null) {
-            setErr("Enter amounts in rupees, like 120000 or 1,20,000.50.");
-            return;
-          }
-          payload.amount = amount;
-          payload.fees = fees;
+          payload.amount = rupeesInput(cost);
+          payload.fees = rupeesInput(charges.trim() ? charges : "0");
           payload.cost_known = true;
         }
         if (dateField && acquiredOn) payload.acquired_on = acquiredOn;
@@ -229,7 +205,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   });
 
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
-  const [evDraft, setEvDraft] = useState<EventEditPayload>({
+  const [evDraft, setEvDraft] = useState<EventFormValues>({
     event_type: "BUY",
     trade_date: "",
     quantity: "",
@@ -606,7 +582,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   setMutBusy(true);
                   setMutErr(null);
                   try {
-                    await onEditEvent(editingEvId, evDraft);
+                    const original = detail.events.find((e) => e.id === editingEvId);
+                    const payload = original
+                      ? changedEventFields(eventFormValues(original), evDraft)
+                      : evDraft;
+                    await onEditEvent(editingEvId, payload);
                     setEditingEvId(null);
                   } catch (err) {
                     setMutErr(err instanceof Error ? err.message : "Failed to update transaction");
@@ -782,14 +762,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                                 setConfirmDeleteEvId(null);
                                 setCostEntryEvId(null);
                                 setEditingEvId(ev.id);
-                                setEvDraft({
-                                  event_type: ev.event_type,
-                                  trade_date: ev.trade_date,
-                                  quantity: ev.quantity,
-                                  price: ev.price,
-                                  amount: ev.amount,
-                                  fees: ev.fees,
-                                });
+                                setEvDraft(eventFormValues(ev));
                               }}
                               className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
                             >

@@ -821,7 +821,12 @@ class ScheduleUpdateRequest(BaseModel):
 
 
 class EventUpdateRequest(BaseModel):
-    """Fields left out keep their current value. If amount changes without a price, price = amount / quantity."""
+    """Fields left out keep their current value.
+
+    If amount or quantity changes without a price, price = amount / quantity, so quantity x price =
+    amount. Amounts must be finite plain decimal numbers (no exponents). The trade date cannot be
+    after today in IST.
+    """
 
     event_type: str | None = None
     trade_date: str | None = None

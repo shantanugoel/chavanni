@@ -6,6 +6,11 @@ import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
+import {
+  changedEventFields,
+  eventFormValues,
+  type EventFormValues,
+} from "../lib/eventEdit";
 import { Money, ReturnBadge } from "../components/money/Money";
 import { eventTypePillClass } from "./OverviewPage";
 
@@ -86,7 +91,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   const [evFilter, setEvFilter] = useState<EvFilter>("all");
   const [selectedEventIds, setSelectedEventIds] = useState<Set<number>>(() => new Set());
   const [editingEv, setEditingEv] = useState<RecentEventDto | null>(null);
-  const [editDraft, setEditDraft] = useState<EventEditPayload>({
+  const [editDraft, setEditDraft] = useState<EventFormValues>({
     event_type: "BUY",
     trade_date: "",
     quantity: "",
@@ -521,14 +526,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   setActionErr(null);
                   setActionMsg(null);
                   setEditingEv(ev);
-                  setEditDraft({
-                    event_type: ev.event_type,
-                    trade_date: ev.trade_date,
-                    quantity: ev.quantity,
-                    price: ev.price,
-                    amount: ev.amount,
-                    fees: ev.fees,
-                  });
+                  setEditDraft(eventFormValues(ev));
                 }}
                 className="p-1 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] hover:border-[var(--cv-accent)]"
               >
@@ -766,7 +764,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 setActionBusy(true);
                 setActionErr(null);
                 try {
-                  await onEditEvent(editingEv.id, editDraft);
+                  await onEditEvent(
+                    editingEv.id,
+                    changedEventFields(eventFormValues(editingEv), editDraft)
+                  );
                   setActionMsg(
                     `Updated transaction #${editingEv.id} (${editingEv.instrument_name}).`
                   );

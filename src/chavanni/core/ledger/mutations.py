@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
 from chavanni.core.ledger.models import ZERO
@@ -128,6 +130,16 @@ def delete_events(
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
 ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN"})
 
+# Plain decimal digits only for user-entered numbers; money is stored as text without an exponent.
+_EXPONENT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+$")
+
+
+def _plain_decimal(value: Decimal) -> str:
+    """Plain decimal text, never exponent notation such as 1E+5."""
+    if value == ZERO:
+        value = ZERO
+    return format(value, "f")
+
 
 def _stored_facts(conn: sqlite3.Connection, row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
     """Cost/date knowledge of a stored event, inferred the same way as the ledger engine."""
@@ -171,8 +183,11 @@ def edit_event(
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
 
-    A field left as None keeps the event's current value. If `amount` changes and `price` is not
-    given, the price becomes amount / quantity.
+    A field left as None keeps the event's current value. If `amount` or `quantity` changes and
+    `price` is not given, the price becomes amount / quantity so quantity x price = amount.
+
+    Amounts and quantities must be finite plain decimal numbers (no exponents), and the trade date
+    cannot be after today in IST. The stored text is always plain decimal notation.
 
     Cost and purchase-date knowledge (core/ledger/quality.py) carries over unless set here:
     `cost_known=True` says the amount and fees are what was paid; `acquired_on` (YYYY-MM-DD) is the
@@ -204,15 +219,25 @@ def edit_event(
         trade_d = date.fromisoformat((trade_date if trade_date is not None else str(row["trade_date"])).strip())
     except ValueError as exc:
         raise ValueError("trade_date must be YYYY-MM-DD.") from exc
+    if trade_d > today_ist():
+        raise ValueError("The trade date can't be after today.")
+
     def _num(fld_name: str, given: str | None, stored: object, *, blank: str | None = None) -> Decimal:
         text = str(given if given is not None else stored).strip()
-        if given is not None and "," in text:
-            raise ValueError(f"Write the {fld_name} without commas, e.g. 120000.50.")
+        if given is not None:
+            if "," in text:
+                raise ValueError(f"Write the {fld_name} without commas, e.g. 120000.50.")
+            if _EXPONENT_RE.match(text):
+                raise ValueError(
+                    f"Write the {fld_name} in plain decimal notation, e.g. 120000.50, not an exponent."
+                )
         try:
             val_d = Decimal(text or blank or "")
         except InvalidOperation as exc:
             raise ValueError(f"The {fld_name} must be a number, e.g. 120000.50.") from exc
-        if not val_d.is_finite() or val_d < ZERO:
+        if not val_d.is_finite():
+            raise ValueError(f"The {fld_name} must be a finite number.")
+        if val_d < ZERO:
             raise ValueError(f"The {fld_name} can't be negative.")
         return val_d
 
@@ -222,7 +247,7 @@ def edit_event(
     fees_d = _num("fees", fees, row["fees"], blank="0")
     if price is not None:
         px_d = _num("price", price, row["price"])
-    elif amount is not None and qty_d > ZERO:
+    elif (amount is not None or quantity is not None) and qty_d > ZERO:
         px_d = (amt_d / qty_d).quantize(Decimal("0.0001"))
     else:
         px_d = _num("price", None, row["price"])
@@ -313,10 +338,10 @@ def edit_event(
                 row["instrument_id"],
                 trade_d.isoformat(),
                 trade_d.isoformat(),
-                str(qty_d),
-                str(px_d),
-                str(amt_d),
-                str(fees_d),
+                _plain_decimal(qty_d),
+                _plain_decimal(px_d),
+                _plain_decimal(amt_d),
+                _plain_decimal(fees_d),
                 row["currency"],
                 int(row["id"]),
                 row["import_file_id"],

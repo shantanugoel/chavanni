@@ -1143,7 +1143,11 @@ export interface components {
         };
         /**
          * EventUpdateRequest
-         * @description Fields left out keep their current value. If amount changes without a price, price = amount / quantity.
+         * @description Fields left out keep their current value.
+         *
+         *     If amount or quantity changes without a price, price = amount / quantity, so quantity x price =
+         *     amount. Amounts must be finite plain decimal numbers (no exponents). The trade date cannot be
+         *     after today in IST.
          */
         EventUpdateRequest: {
             /** Event Type */
