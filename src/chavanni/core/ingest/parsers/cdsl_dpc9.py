@@ -577,6 +577,10 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
                 "cdsl_depository_txn": True,
                 "description": desc,
             }
+            # The statement's own words (not the placeholder used when there are none), so rows can be
+            # told apart as market trades or off-market transfers (core/ledger/settlement.py).
+            if str(row_map.get("description") or "").strip():
+                detail["narration"] = desc
             if settle_id:
                 detail["settlement_id"] = settle_id
             if counter_bo:

@@ -713,12 +713,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {tab === "realized" && selectedPan && incompleteRows.length > 0 && (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
           <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
-            Sales that need a cost or date ({incompleteRows.length})
+            Sales that need a cost, date or price ({incompleteRows.length})
           </h3>
           <p className="text-[12px] text-[var(--cv-ink-muted)]">
             These units came from a statement that listed what you held but not what you paid, when
             you bought them, or both. Enter what is missing from your contract notes or broker
-            statement to add the sale to your gains.
+            statement to add the sale to your gains. A sale your depository statement shows without a
+            price needs the broker&apos;s tradebook: import it and the sale is recorded with its real
+            price.
           </p>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto) => {
@@ -737,11 +739,20 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     <div className="text-[12.5px] tabular-nums text-right">
                       <div>{Number(r.units).toFixed(3)} units</div>
                       <div className="text-[var(--cv-ink-muted)]">
-                        Proceeds <Money value={r.sale_consideration} privacy={privacy} decimals={2} />
+                        Proceeds{" "}
+                        {r.sale_consideration == null ? (
+                          <span title="The depository statement lists no price">unknown</span>
+                        ) : (
+                          <Money value={r.sale_consideration} privacy={privacy} decimals={2} />
+                        )}
                       </div>
                     </div>
                     <QualityBadge reasons={r.quality_reasons} note={r.quality_note} align="right" />
-                    {r.lot_event ? (
+                    {r.status === "needs_sale_price" ? (
+                      <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
+                        Import your broker&apos;s tradebook for the price
+                      </span>
+                    ) : r.lot_event ? (
                       <button
                         type="button"
                         onClick={() => setCostEntryKey(open ? null : key)}

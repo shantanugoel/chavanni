@@ -28,6 +28,7 @@ type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type GainsResponse = components["schemas"]["GainsResponse"];
 type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
+type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type ImportFileDto = components["schemas"]["ImportFileDto"];
 type JobRunDto = components["schemas"]["JobRunDto"];
@@ -137,6 +138,7 @@ export const App: React.FC = () => {
   const [harvest, setHarvest] = useState<TaxHarvestResponse | null>(null);
   const [income, setIncome] = useState<IncomeResponse | null>(null);
   const [reconcileRows, setReconcileRows] = useState<ReconcileRowDto[]>([]);
+  const [doubleCounts, setDoubleCounts] = useState<PossibleDoubleCountDto[]>([]);
   const [lookThrough, setLookThrough] = useState<LookThroughResponse | null>(null);
   const [imports, setImports] = useState<ImportFileDto[]>([]);
   const [jobs, setJobs] = useState<JobRunDto[]>([]);
@@ -424,12 +426,16 @@ export const App: React.FC = () => {
               setImports(impList);
               setJobs(jobList);
             } else if (targetTab === "reconcile") {
-              const rec = await apiJson<ReconcileRowDto[]>(
-                `/api/reconcile${qs ? `?${qs}` : ""}`,
-                reqInit
-              );
+              const [rec, doubles] = await Promise.all([
+                apiJson<ReconcileRowDto[]>(`/api/reconcile${qs ? `?${qs}` : ""}`, reqInit),
+                apiJson<PossibleDoubleCountDto[]>(
+                  `/api/reconcile/possible-double-counts${qs ? `?${qs}` : ""}`,
+                  reqInit
+                ),
+              ]);
               if (signal?.aborted) return;
               setReconcileRows(rec);
+              setDoubleCounts(doubles);
             } else if (targetTab === "overlap") {
               const ltRes = await apiJson<LookThroughResponse>(
                 `/api/analytics/look-through?${qs}`,
@@ -938,6 +944,7 @@ export const App: React.FC = () => {
           {tab === "reconcile" && (
             <ReconcilePage
               rows={reconcileRows}
+              doubleCounts={doubleCounts}
               privacy={privacy}
               onFixOpeningLot={(row) => {
                 setSelectedInstrumentId(row.instrument_id);

@@ -97,6 +97,15 @@ def main(argv: list[str] | None = None) -> None:
     p_imp.add_argument("--password", default=None)
     p_imp.add_argument("--pan", default=None, help="PAN confirmation for unconfirmed accounts")
     p_imp.add_argument("--include-conflicts", action="store_true")
+    p_imp.add_argument(
+        "--unmatched-depository",
+        choices=("add", "skip"),
+        help=(
+            "What to do with CDSL credits and debits that no broker trade explains (off-market "
+            "transfers, IPO allotments, bonus, sales). There is no default: the import is refused "
+            "until you choose."
+        ),
+    )
     p_imp.add_argument("--force-reparse", action="store_true")
     p_imp.add_argument("--commit", action="store_true")
 
@@ -277,9 +286,15 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
             )
             print(
                 f"Preview {prev.source_kind} ({prev.parser_version}): +{prev.new_count} new, "
-                f"={prev.duplicate_count} duplicate, !{prev.conflict_count} conflict"
+                f"={prev.duplicate_count} duplicate, !{prev.conflict_count} conflict, "
+                f"~{prev.settles_count} settle broker trades, ?{prev.question_count} unmatched"
                 + (" [already imported]" if prev.already_imported else "")
             )
+            for d in prev.diff_events:
+                if d.status in ("settles", "question"):
+                    print(f"  {d.status} row {d.row_index}: {d.reason}")
+            for st in prev.settled_depository:
+                print(f"  settles stored #{st.event_id}: {st.reason}")
             for w in prev.warnings:
                 print(f"  warning: {w}")
             if args.commit:
@@ -295,6 +310,15 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                     raw,
                     pan_confirmations=confs,
                     include_conflicts=args.include_conflicts,
+                    conflict_resolutions=(
+                        {
+                            d.row_index: args.unmatched_depository
+                            for d in prev.diff_events
+                            if d.status in ("new", "settles", "question") and d.event.detail.get("cdsl_depository_txn")
+                        }
+                        if args.unmatched_depository
+                        else None
+                    ),
                     force_reparse=args.force_reparse,
                 )
                 harden_permissions(cfg.imports_dir)

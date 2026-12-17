@@ -4,15 +4,18 @@ import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
 
 type ReconcileRowDto = components["schemas"]["ReconcileRowDto"];
+type PossibleDoubleCountDto = components["schemas"]["PossibleDoubleCountDto"];
 
 export interface ReconcilePageProps {
   rows: ReconcileRowDto[];
+  doubleCounts?: PossibleDoubleCountDto[];
   privacy: boolean;
   onFixOpeningLot: (row: ReconcileRowDto) => void;
 }
 
 export const ReconcilePage: React.FC<ReconcilePageProps> = ({
   rows,
+  doubleCounts = [],
   privacy,
   onFixOpeningLot,
 }) => {
@@ -34,8 +37,10 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
             Reconcile statements vs computed ledger
           </h1>
           <p className="text-[13px] text-[var(--cv-ink-muted)]">
-            Compares closing unit balances from CAMS/KFintech CAS and CDSL DPC9 statements against
-            FIFO ledger replay as of each statement date.
+            Compares closing unit balances from CAMS/KFintech CAS and CDSL statements against FIFO
+            ledger replay as of each statement date. Demat statements are checked against all units
+            held for the PAN across its demat and broker accounts, so shares listed both by your broker
+            and by your depository cannot both look right.
           </p>
         </div>
         <span
@@ -104,6 +109,38 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
         </div>
       </div>
 
+      {doubleCounts.length > 0 && (
+        <div
+          role="alert"
+          className="cv-card p-3.5 border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/50 text-[12.5px] text-[var(--cv-ink)] space-y-2"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5" />
+            <span>
+              <strong>
+                {doubleCounts.length} holding{doubleCounts.length === 1 ? " may" : "s may"} be counted
+                twice.
+              </strong>{" "}
+              The same shares appear as your broker&apos;s trades and again as a depository credit. To
+              fix it, undo the depository import (Inbox &amp; Sync → Import history), then import the
+              file again: it will settle the broker trades instead of adding units. Chavanni does not
+              change your ledger by itself.
+            </span>
+          </div>
+          <ul className="pl-6 space-y-1">
+            {doubleCounts.map((d) => (
+              <li key={`${d.instrument_id}-${d.depository_event_ids.join("-")}`}>
+                <span className="font-semibold">{d.instrument_name}</span>:{" "}
+                {Number(d.units).toFixed(4)} units · depository import
+                {d.depository_import_ids.length === 1 ? "" : "s"}{" "}
+                {d.depository_import_ids.map((i) => `#${i}`).join(", ") || "—"} ·{" "}
+                {d.depository_accounts.join(", ")} vs {d.broker_accounts.join(", ")}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {mismatchCount > 0 && (
         <div className="cv-card p-3.5 border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/50 text-[12.5px] text-[var(--cv-ink)] flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-[var(--cv-warning)] shrink-0 mt-0.5" />
@@ -166,7 +203,17 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         {r.isin || r.source_kind}
                       </div>
                     </td>
-                    <td className="text-[12px] whitespace-nowrap">{r.account_label}</td>
+                    <td className="text-[12px]">
+                      <div>{r.account_label}</div>
+                      {r.scope === "pan" && (r.breakdown ?? []).length > 1 && (
+                        <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
+                          Ledger holds:{" "}
+                          {(r.breakdown ?? [])
+                            .map((b) => `${Number(b.computed_units).toFixed(4)} in ${b.account_label}`)
+                            .join(" + ")}
+                        </div>
+                      )}
+                    </td>
                     <td className="font-mono-code text-[12px] whitespace-nowrap">{r.as_of}</td>
                     <td className="num">{Number(r.reported_units).toFixed(4)}</td>
                     <td className="num">{Number(r.computed_units).toFixed(4)}</td>
