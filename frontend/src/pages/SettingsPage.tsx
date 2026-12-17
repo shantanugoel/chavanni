@@ -17,6 +17,7 @@ import {
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
+import { formatIst, formatIstDate } from "../lib/istDate";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -583,7 +584,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         </td>
                         <td className="font-mono-code text-[12px] text-[var(--cv-ink-muted)] whitespace-nowrap">
                           {job.enabled && job.next_run_at
-                            ? job.next_run_at.slice(0, 16).replace("T", " ")
+                            ? formatIst(job.next_run_at)
                             : "Paused"}
                         </td>
                         <td>
@@ -602,7 +603,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               </span>
                               {job.last_started_at && (
                                 <div className="font-mono-code text-[10px] text-[var(--cv-ink-muted)]">
-                                  {job.last_started_at.slice(0, 16).replace("T", " ")}
+                                  {formatIst(job.last_started_at)}
                                 </div>
                               )}
                               {job.last_error && (
@@ -824,7 +825,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         </td>
                         <td>{inst.kind}</td>
                         <td className="font-mono-code text-[12px]">
-                          {inst.ignored_at ? inst.ignored_at.slice(0, 10) : "—"}
+                          {inst.ignored_at ? formatIstDate(inst.ignored_at) : "—"}
                         </td>
                         <td>
                           <button
@@ -909,9 +910,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     passkeys.map((pk) => (
                       <tr key={pk.id}>
                         <td className="font-semibold">{pk.label}</td>
-                        <td className="font-mono-code text-[12px]">{pk.created_at.slice(0, 10)}</td>
+                        <td className="font-mono-code text-[12px]">{formatIstDate(pk.created_at)}</td>
                         <td className="font-mono-code text-[12px]">
-                          {pk.last_used_at ? pk.last_used_at.slice(0, 16) : "—"}
+                          {pk.last_used_at ? formatIst(pk.last_used_at) : "—"}
                         </td>
                         <td>
                           {confirmPasskeyId === pk.id ? (
@@ -1205,9 +1206,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <tr key={t.id}>
                         <td className="font-semibold">{t.label}</td>
                         <td className="font-mono-code text-[12px]">{t.token_prefix}…</td>
-                        <td className="font-mono-code text-[12px]">{t.created_at.slice(0, 10)}</td>
+                        <td className="font-mono-code text-[12px]">{formatIstDate(t.created_at)}</td>
                         <td className="font-mono-code text-[12px]">
-                          {t.last_used_at ? t.last_used_at.slice(0, 16) : "—"}
+                          {t.last_used_at ? formatIst(t.last_used_at) : "—"}
                         </td>
                         <td>
                           {t.revoked_at ? (

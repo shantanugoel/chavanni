@@ -6,6 +6,7 @@ import { LedgerChart } from "../../charts/LedgerChart";
 import { InfoTip } from "../common/InfoTip";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
+import { todayIst } from "../../lib/istDate";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
@@ -76,7 +77,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const [caError, setCaError] = useState<string | null>(null);
   const [caForm, setCaForm] = useState({
     action_kind: "SPLIT",
-    ex_date: new Date().toISOString().slice(0, 10),
+    ex_date: todayIst(),
     ratio_num: "2",
     ratio_den: "1",
   });
@@ -677,7 +678,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     ticker: "",
     isin: "",
     event_type: "BUY",
-    trade_date: new Date().toISOString().slice(0, 10),
+    trade_date: todayIst(),
     quantity: "1",
     price: "",
     amount: "",

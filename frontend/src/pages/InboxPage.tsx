@@ -13,6 +13,7 @@ import {
 import React, { useRef, useState } from "react";
 import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
+import { formatIst } from "../lib/istDate";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type ImportFileDto = components["schemas"]["ImportFileDto"];
@@ -1190,7 +1191,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                     <td className="font-semibold">{imp.filename}</td>
                     <td>{imp.source_kind}</td>
                     <td className="font-mono-code text-[12px]">
-                      {imp.imported_at.slice(0, 16)}
+                      {formatIst(imp.imported_at)}
                     </td>
                     <td className="num">{imp.event_count}</td>
                     <td>
@@ -1334,7 +1335,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                         </span>
                       </td>
                       <td className="font-mono-code text-[12px] whitespace-nowrap">
-                        {r.started_at.slice(0, 19)}
+                        {formatIst(r.started_at, { seconds: true })}
                       </td>
                       <td className="font-mono-code text-[11px] text-[var(--cv-ink-muted)] max-w-[360px] truncate">
                         {r.error || r.summary}
