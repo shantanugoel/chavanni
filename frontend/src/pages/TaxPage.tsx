@@ -428,6 +428,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   // exceed the exemption itself (e.g. ₹1.75 L after a ₹50,000 net 112A loss).
   const limitLabel = `₹${formatIndianNumber(limitNum, { compact: true })}`;
   const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
+  const excludedCount = (tab === "harvest" ? harvest?.excluded_sales_count : gains?.excluded_sales_count) ?? 0;
+  const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
@@ -580,16 +582,25 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="h-2 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
               <div className={`h-full transition-all ${barTone}`} style={{ width: `${pctUsed}%` }} />
             </div>
-            <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
-            </div>
-            <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              {gainsHeadroomNum > limitNum
-                ? `${limitLabel} exemption plus losses that new gains offset first`
-                : gainsHeadroomNum <= 0
-                ? "New 112A gains would add to the estimated tax"
-                : `Yearly exemption: ${limitLabel}`}
-            </div>
+            {gains.ltcg_112a_headroom == null ? (
+              <div className="text-[11px] text-[var(--cv-warning)]">
+                Tax-free room left: unknown until {excludedLabel} get{excludedCount === 1 ? "s" : ""} a
+                cost or purchase date
+              </div>
+            ) : (
+              <>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                </div>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  {gainsHeadroomNum > limitNum
+                    ? `${limitLabel} exemption plus losses that new gains offset first`
+                    : gainsHeadroomNum <= 0
+                    ? "New 112A gains would add to the estimated tax"
+                    : `Yearly exemption: ${limitLabel}`}
+                </div>
+              </>
+            )}
           </div>
 
           <div className="cv-card p-4 space-y-1">
@@ -635,6 +646,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Taxable 112A: <Money value={gains.ltcg_112a_taxable} privacy={privacy} />
             </div>
+            {gains.excluded_sales_count > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)]">
+                Leaves out {excludedLabel}: the tax may be higher
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -697,12 +713,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {tab === "realized" && selectedPan && incompleteRows.length > 0 && (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
           <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
-            Sales that need a cost ({incompleteRows.length})
+            Sales that need a cost or date ({incompleteRows.length})
           </h3>
           <p className="text-[12px] text-[var(--cv-ink-muted)]">
-            These units came from a statement that listed what you held but not what you paid or
-            when. Enter both from your contract notes or broker statement to add the sale to your
-            gains.
+            These units came from a statement that listed what you held but not what you paid, when
+            you bought them, or both. Enter what is missing from your contract notes or broker
+            statement to add the sale to your gains.
           </p>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto) => {
@@ -768,7 +784,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
               <strong>LTCG Exemption Harvesting:</strong>{" "}
-              {harvestHeadroomNum <= 0 ? (
+              {harvest.ltcg_112a_headroom == null ? (
+                <>
+                  The tax-free room left for Section 112A gains in FY {selectedFy} is unknown:{" "}
+                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost or purchase
+                  date, and each may be a gain or a loss. Enter them on the Realized gains tab. Until
+                  then no gain-harvesting candidates are listed, because selling could add to the tax.
+                </>
+              ) : harvestHeadroomNum <= 0 ? (
                 <>
                   No tax-free room is left for Section 112A long-term gains in FY {selectedFy}.
                   New 112A gains would add to the estimated tax.
@@ -815,7 +838,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     {harvest.gain_harvest_candidates.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          {harvestHeadroomNum <= 0
+                          {harvest.ltcg_112a_headroom == null
+                            ? "Tax-free room unknown until every sale has a cost and date, so no lots are listed."
+                            : harvestHeadroomNum <= 0
                             ? "No tax-free room left, so no lots are listed."
                             : "No open LTCG equity lots eligible."}
                         </td>

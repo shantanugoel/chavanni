@@ -767,30 +767,40 @@ def create_app(config: Config | None = None) -> FastAPI:
                 sub_category=h.sub_category,
                 ticker=h.ticker,
             )
-            entry = alloc_map.setdefault(lbl, {"cost": ZERO, "val": ZERO, "day": ZERO, "unknown": ZERO})
+            entry = alloc_map.setdefault(
+                lbl,
+                {"cost": ZERO, "known_val": ZERO, "val": ZERO, "day": ZERO, "known": ZERO, "unknown": ZERO, "unknown_val": ZERO},
+            )
             if h.cost_basis is None:
                 entry["unknown"] += Decimal("1")
+                entry["unknown_val"] += h.market_value or ZERO
             else:
+                entry["known"] += Decimal("1")
                 entry["cost"] += h.cost_basis
+                entry["known_val"] += h.market_value or ZERO
             entry["val"] += h.market_value or ZERO
             entry["day"] += h.day_change or ZERO
 
+        # Cost and gain per row cover only holdings whose cost is known, as the headline invested
+        # does, so the rows add up to it; the rest is reported per row as cost_unknown_*.
         alloc_rows: list[AllocationRowDto] = []
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
-            cost_ok = d["unknown"] == ZERO
-            ug = (d["val"] - d["cost"]) if cost_ok else None
+            any_known = d["known"] > ZERO
+            ug = (d["known_val"] - d["cost"]) if any_known else None
             ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
             pct = (d["val"] / tot_v * HUNDRED) if tot_v > ZERO else ZERO
             alloc_rows.append(
                 AllocationRowDto(
                     label=lbl,
-                    cost_basis=(_s(d["cost"]) or "0.00") if cost_ok else None,
+                    cost_basis=(_s(d["cost"]) or "0.00") if any_known else None,
                     market_value=_s(d["val"]),
                     pct=f"{pct:.1f}",
                     day_change=_s(d["day"]) if d["day"] != ZERO else None,
                     unrealized_gain=_s(ug),
                     unrealized_gain_pct=_s(ug_pct, 1),
+                    cost_unknown_count=int(d["unknown"]),
+                    cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
                 )
             )
 
@@ -1428,6 +1438,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 for r in rep.incomplete_rows
             ],
             excluded_sales_count=rep.excluded_sales_count,
+            totals_complete=rep.totals_complete,
             stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",
             stcg_slab_gain=_s(rep.stcg_slab_gain) or "0.00",
             ltcg_112a_gain=_s(rep.ltcg_112a_gain) or "0.00",
@@ -1436,7 +1447,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             ltcg_112a_exemption_limit=_s(rep.ltcg_112a_exemption_limit) or "125000.00",
             ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
-            ltcg_112a_headroom=_s(rep.ltcg_112a_headroom) or "0.00",
+            ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -1507,8 +1518,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             pan=res.pan,
             ltcg_112a_realized=_s(res.ltcg_112a_realized) or "0.00",
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
-            ltcg_112a_headroom=_s(res.ltcg_112a_headroom) or "0.00",
+            ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
             stcg_realized=_s(res.stcg_realized) or "0.00",
+            excluded_sales_count=res.excluded_sales_count,
+            totals_complete=res.totals_complete,
             gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
             loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
             rows_filter=res.rows_filter,

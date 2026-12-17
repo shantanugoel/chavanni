@@ -323,16 +323,16 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         # purchase date stay unknown until entered, so they are left out of costs, gains and XIRR.
         opening_date = today - timedelta(days=200)
         add_ev(
-            "ZRD-MEERA-02", "WIPRO", "OPENING_LOT", opening_date, "1200", "240.00", "288000.00", "0",
+            "ZRD-AARAV-01", "WIPRO", "OPENING_LOT", opening_date, "1200", "240.00", "288000.00", "0",
             "cas_cdsl", imp_cdsl,
             {"demat_opening_balance": True, "cost_known": False, "acquired_known": False},
         )
         conn.execute(
             "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) VALUES (?, ?, ?, ?, '1200', '288000.00', 'cas_cdsl')",
-            (imp_cdsl, acc_ids["ZRD-MEERA-02"], inst_ids["WIPRO"], opening_date.isoformat()),
+            (imp_cdsl, acc_ids["ZRD-AARAV-01"], inst_ids["WIPRO"], opening_date.isoformat()),
         )
         add_ev(
-            "ZRD-MEERA-02", "WIPRO", "SELL", max(fy_start, today - timedelta(days=35)), "400", "268.00", "107200.00", "54.00",
+            "ZRD-AARAV-01", "WIPRO", "SELL", max(fy_start, today - timedelta(days=35)), "400", "268.00", "107200.00", "54.00",
             "zerodha_tradebook", imp_zrd, {"stt": "107.20"},
         )
         add_ev(

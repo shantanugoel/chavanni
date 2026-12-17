@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 QUALITY_REASONS_DESC = (
     "Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or "
@@ -92,12 +92,19 @@ class RiskNoteDto(BaseModel):
 
 class AllocationRowDto(BaseModel):
     label: str
-    cost_basis: str | None = Field(description="None when a holding in this row has an unknown cost.")
+    cost_basis: str | None = Field(
+        description=(
+            "Cost of the row's holdings whose cost is known (they add up to total_invested). None when "
+            "no holding in the row has a known cost."
+        )
+    )
     market_value: str | None
     pct: str
     day_change: str | None
-    unrealized_gain: str | None
+    unrealized_gain: str | None = Field(description="Over holdings whose cost is known.")
     unrealized_gain_pct: str | None
+    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain.")
+    cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
 
 
 class TwrPointDto(BaseModel):
@@ -377,6 +384,9 @@ class GainsResponse(BaseModel):
     excluded_sales_count: int = Field(
         default=0, description="Sales of this PAN and FY left out of every total below (all asset types)."
     )
+    totals_complete: bool = Field(
+        default=True, description="False while any sale is left out because its cost or purchase date is unknown."
+    )
     stcg_111a_gain: str
     stcg_slab_gain: str
     ltcg_112a_gain: str
@@ -385,7 +395,13 @@ class GainsResponse(BaseModel):
     ltcg_112a_exemption_limit: str
     ltcg_112a_exemption_used: str
     ltcg_112a_taxable: str
-    ltcg_112a_headroom: str
+    ltcg_112a_headroom: str | None = Field(
+        default=None,
+        description=(
+            "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
+            "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
@@ -420,8 +436,22 @@ class TaxHarvestResponse(BaseModel):
     pan: str
     ltcg_112a_realized: str
     ltcg_112a_limit: str
-    ltcg_112a_headroom: str
+    ltcg_112a_headroom: str | None = Field(
+        default=None,
+        description=(
+            "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
+            "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
     stcg_realized: str
+    excluded_sales_count: int = Field(
+        default=0,
+        description=(
+            "Sales of this PAN and FY left out of the realized figures because a cost or purchase date "
+            "is unknown. While above 0, no gain-harvesting candidates are listed."
+        ),
+    )
+    totals_complete: bool = True
     gain_harvest_candidates: list[HarvestCandidateDto]
     loss_harvest_candidates: list[HarvestCandidateDto]
     rows_filter: str = Field(
@@ -746,8 +776,12 @@ class EventUpdateRequest(BaseModel):
     price: str | None = None
     amount: str | None = None
     fees: str | None = None
-    cost_known: bool | None = Field(
-        default=None, description="True: the amount and fees are what was paid. Left out: unchanged."
+    cost_known: StrictBool | None = Field(
+        default=None,
+        description=(
+            "true: the amount and fees are what was paid (send the amount too when the cost was unknown). "
+            "Left out: unchanged. Only JSON true/false."
+        ),
     )
     acquired_on: str | None = Field(
         default=None,

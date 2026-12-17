@@ -109,6 +109,17 @@ def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
     return q_upper
 
 
+_HEADROOM_UNKNOWN_NOTE = (
+    "ltcg_112a_headroom is null: some sales need a cost or purchase date (excluded_sales_count), and "
+    "each may hold a gain or a loss, so the Section 112A room left is unknown until they are entered."
+)
+
+
+def _headroom(value: Decimal, complete: bool) -> str | None:
+    """The 112A room left as text, or None while sales with an unknown cost or date are left out (#13)."""
+    return f"{value:.2f}" if complete else None
+
+
 def _format_gains_report(
     rep: GainsReport,
     *,
@@ -122,7 +133,7 @@ def _format_gains_report(
         "pan": masked,
         "ltcg_112a_gain": f"{rep.ltcg_112a_gain:.2f}",
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
-        "ltcg_112a_headroom": f"{rep.ltcg_112a_headroom:.2f}",
+        "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -137,6 +148,8 @@ def _format_gains_report(
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [_format_incomplete_row(r, masked) for r in rep.incomplete_rows[:limit]],
     }
+    if not rep.totals_complete:
+        out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
     if include_rows:
         out["rows"] = [
             {
@@ -563,7 +576,9 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "pan": None,
             "ltcg_112a_gain": f"{sum((r.ltcg_112a_gain for r in reps), ZERO):.2f}",
             "ltcg_112a_exemption_limit": f"{sum((r.ltcg_112a_exemption_limit for r in reps), ZERO):.2f}",
-            "ltcg_112a_headroom": f"{sum((r.ltcg_112a_headroom for r in reps), ZERO):.2f}",
+            "ltcg_112a_headroom": _headroom(
+                sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
+            ),
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -581,6 +596,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             )[:safe_limit],
             "by_pan": [_format_gains_report(r, include_rows=False, limit=safe_limit) for r in reps],
         }
+        if not out["totals_complete"]:
+            out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
         if include_rows:
             merged_rows = sorted(
                 (
@@ -614,12 +631,14 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
 
         if eff_pan is not None:
             res = tax_harvesting(ledger, target_fy, eff_pan, rep_replay)
-            return {
+            one: dict[str, Any] = {
                 "fy": res.fy,
                 "scope": mask_pan(eff_pan),
                 "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
-                "ltcg_112a_headroom": f"{res.ltcg_112a_headroom:.2f}",
+                "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
                 "stcg_realized": f"{res.stcg_realized:.2f}",
+                "excluded_sales_count": res.excluded_sales_count,
+                "totals_complete": res.totals_complete,
                 "gain_candidates": [
                     _format_harvest_candidate(c, eff_pan) for c in res.gain_harvest_candidates[:safe_limit]
                 ],
@@ -627,6 +646,9 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     _format_harvest_candidate(c, eff_pan) for c in res.loss_harvest_candidates[:safe_limit]
                 ],
             }
+            if not res.totals_complete:
+                one["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
+            return one
 
         results = [(p, tax_harvesting(ledger, target_fy, p, rep_replay)) for p in _ordered_pans(ledger)]
         gain_pairs = sorted(
@@ -638,24 +660,33 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             ((p, c) for p, res in results for c in res.loss_harvest_candidates),
             key=lambda pc: pc[1].unrealized_gain,
         )
-        return {
+        all_complete = all(res.totals_complete for _, res in results)
+        fam: dict[str, Any] = {
             "fy": target_fy,
             "scope": "Family",
             "ltcg_112a_realized": f"{sum((res.ltcg_112a_realized for _, res in results), ZERO):.2f}",
-            "ltcg_112a_headroom": f"{sum((res.ltcg_112a_headroom for _, res in results), ZERO):.2f}",
+            "ltcg_112a_headroom": _headroom(
+                sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
+            ),
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
+            "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
+            "totals_complete": all_complete,
             "by_pan": [
                 {
                     "pan": mask_pan(p),
                     "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
-                    "ltcg_112a_headroom": f"{res.ltcg_112a_headroom:.2f}",
+                    "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
                     "stcg_realized": f"{res.stcg_realized:.2f}",
+                    "excluded_sales_count": res.excluded_sales_count,
                 }
                 for p, res in results
             ],
             "gain_candidates": [_format_harvest_candidate(c, p) for p, c in gain_pairs[:safe_limit]],
             "loss_candidates": [_format_harvest_candidate(c, p) for p, c in loss_pairs[:safe_limit]],
         }
+        if not all_complete:
+            fam["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
+        return fam
 
     @mcp.tool()
     def get_look_through(

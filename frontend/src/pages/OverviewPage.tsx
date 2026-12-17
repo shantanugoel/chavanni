@@ -381,7 +381,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     [monthlyCfs, privacy]
   );
 
-  // A row with an unknown cost has no cost or gain, so the totals cover only rows with a known cost.
+  // Each row's cost and gain cover only its holdings with a known cost, so the totals add up to the
+  // headline Invested; holdings with an unknown cost are counted separately (cost_unknown_*).
   const allocTotalVal = data.allocation_rows.reduce(
     (s, r) => s + (r.market_value !== null ? Number(r.market_value) : 0),
     0
@@ -391,9 +392,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     allocKnown.length > 0 ? allocKnown.reduce((s, r) => s + Number(r.cost_basis), 0) : null;
   const allocTotalGain =
     allocTotalCost !== null
-      ? allocKnown.reduce((s, r) => s + (r.market_value !== null ? Number(r.market_value) : 0), 0) -
-        allocTotalCost
+      ? allocKnown.reduce((s, r) => s + Number(r.unrealized_gain ?? 0), 0)
       : null;
+  const allocUnknownCount = data.allocation_rows.reduce((s, r) => s + (r.cost_unknown_count ?? 0), 0);
+  const allocUnknownVal = data.allocation_rows.reduce((s, r) => s + Number(r.cost_unknown_value ?? 0), 0);
   const allocTotalGainPct =
     allocTotalCost !== null && allocTotalGain !== null && allocTotalCost > 0
       ? (allocTotalGain / allocTotalCost) * 100
@@ -1304,11 +1306,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       </td>
                       <td className="num">
                         {row.cost_basis === null ? (
-                          <span className="text-[11px] text-[var(--cv-warning)]" title="A holding in this row has an unknown cost">
-                            Cost unknown
-                          </span>
+                          <span className="text-[11px] text-[var(--cv-warning)]">Cost unknown</span>
                         ) : (
                           <Money value={row.cost_basis} privacy={privacy} />
+                        )}
+                        {row.cost_basis !== null && (row.cost_unknown_count ?? 0) > 0 && (
+                          <div className="text-[11px] text-[var(--cv-warning)]">
+                            + {row.cost_unknown_count} with unknown cost
+                          </div>
                         )}
                       </td>
                       <td className="num font-semibold">
@@ -1347,6 +1352,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       />
                     </td>
                   </tr>
+                  {allocUnknownCount > 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
+                        Invested and unrealized gain leave out {allocUnknownCount} holding
+                        {allocUnknownCount === 1 ? "" : "s"} with unknown cost (
+                        <Money value={allocUnknownVal} privacy={privacy} /> value); current value
+                        includes {allocUnknownCount === 1 ? "it" : "them"}.
+                      </td>
+                    </tr>
+                  )}
                 </tfoot>
               </table>
             </div>

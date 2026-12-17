@@ -868,7 +868,7 @@ export interface components {
             label: string;
             /**
              * Cost Basis
-             * @description None when a holding in this row has an unknown cost.
+             * @description Cost of the row's holdings whose cost is known (they add up to total_invested). None when no holding in the row has a known cost.
              */
             cost_basis: string | null;
             /** Market Value */
@@ -877,10 +877,24 @@ export interface components {
             pct: string;
             /** Day Change */
             day_change: string | null;
-            /** Unrealized Gain */
+            /**
+             * Unrealized Gain
+             * @description Over holdings whose cost is known.
+             */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
+            /**
+             * Cost Unknown Count
+             * @description Holdings in this row left out of cost and gain.
+             * @default 0
+             */
+            cost_unknown_count: number;
+            /**
+             * Cost Unknown Value
+             * @description Market value of those holdings.
+             */
+            cost_unknown_value?: string | null;
         };
         /** AuthStatusResponse */
         AuthStatusResponse: {
@@ -1066,7 +1080,7 @@ export interface components {
             fees?: string | null;
             /**
              * Cost Known
-             * @description True: the amount and fees are what was paid. Left out: unchanged.
+             * @description true: the amount and fees are what was paid (send the amount too when the cost was unknown). Left out: unchanged. Only JSON true/false.
              */
             cost_known?: boolean | null;
             /**
@@ -1109,6 +1123,12 @@ export interface components {
              * @default 0
              */
             excluded_sales_count: number;
+            /**
+             * Totals Complete
+             * @description False while any sale is left out because its cost or purchase date is unknown.
+             * @default true
+             */
+            totals_complete: boolean;
             /** Stcg 111A Gain */
             stcg_111a_gain: string;
             /** Stcg Slab Gain */
@@ -1125,8 +1145,11 @@ export interface components {
             ltcg_112a_exemption_used: string;
             /** Ltcg 112A Taxable */
             ltcg_112a_taxable: string;
-            /** Ltcg 112A Headroom */
-            ltcg_112a_headroom: string;
+            /**
+             * Ltcg 112A Headroom
+             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
+             */
+            ltcg_112a_headroom?: string | null;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -2259,10 +2282,24 @@ export interface components {
             ltcg_112a_realized: string;
             /** Ltcg 112A Limit */
             ltcg_112a_limit: string;
-            /** Ltcg 112A Headroom */
-            ltcg_112a_headroom: string;
+            /**
+             * Ltcg 112A Headroom
+             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
+             */
+            ltcg_112a_headroom?: string | null;
             /** Stcg Realized */
             stcg_realized: string;
+            /**
+             * Excluded Sales Count
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @default 0
+             */
+            excluded_sales_count: number;
+            /**
+             * Totals Complete
+             * @default true
+             */
+            totals_complete: boolean;
             /** Gain Harvest Candidates */
             gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
             /** Loss Harvest Candidates */

@@ -166,6 +166,13 @@ class TaxHarvestReport:
     gain_harvest_candidates: list[HarvestCandidate]
     loss_harvest_candidates: list[HarvestCandidate]
     rows_filter: str = "all"
+    # Sales this FY left out of the realized figures because a cost or purchase date is unknown.
+    # While any are, the 112A headroom is not known, so no gain-harvesting candidates are listed.
+    excluded_sales_count: int = 0
+
+    @property
+    def totals_complete(self) -> bool:
+        return self.excluded_sales_count == 0
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -686,7 +693,12 @@ def tax_harvesting(
             term=term,
             eligible_for="LTCG_EXEMPTION" if unrealized > ZERO else "LOSS_OFFSET",
         )
-        if unrealized > HUNDRED and term == "LTCG" and gains.ltcg_112a_headroom > ZERO:
+        if (
+            unrealized > HUNDRED
+            and term == "LTCG"
+            and gains.totals_complete
+            and gains.ltcg_112a_headroom > ZERO
+        ):
             gain_candidates.append(cand)
         elif unrealized < -HUNDRED:
             loss_candidates.append(cand)
@@ -704,6 +716,7 @@ def tax_harvesting(
         gain_harvest_candidates=gain_candidates,
         loss_harvest_candidates=loss_candidates,
         rows_filter=bucket or "all",
+        excluded_sales_count=gains.excluded_sales_count,
     )
 
 

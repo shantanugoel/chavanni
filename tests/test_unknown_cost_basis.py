@@ -772,3 +772,165 @@ def test_undo_restores_a_user_entered_cost(tmp_path: Path) -> None:
     assert lot.acq_date == date(2023, 4, 3)
     assert lot.remaining_cost == Decimal("6000.00")
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review fixes: headroom, old duplicate rows, allocation totals, PATCH validation
+# --------------------------------------------------------------------------------------
+
+
+def test_112a_headroom_is_unknown_while_sales_are_left_out(tmp_path: Path) -> None:
+    """A left-out sale may hold a gain, so the tax-free room is never stated as a figure (never understate tax)."""
+    cfg, conn = _demat_with_prices(tmp_path)
+    with _client(cfg, conn) as client:
+        _sell_unknown_and_known(client)
+        # A long-term TCS lot with a known cost and an unrealized gain: a gain-harvesting candidate
+        # once the room is known. Its own account, so the TCS sale above doesn't consume it.
+        _manual(
+            client,
+            account_external_id="MANUAL-HOLD",
+            kind="equity",
+            isin=TCS,
+            name="TCS Ltd",
+            event_type="BUY",
+            trade_date="2024-01-10",
+            quantity="5",
+            price="3000",
+            amount="15000.00",
+        )
+        _price(conn, TCS, "4000")
+        pid = _pid(conn)
+
+        g = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        assert g["excluded_sales_count"] == 1 and g["totals_complete"] is False
+        assert g["ltcg_112a_headroom"] is None
+
+        h = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
+        assert h["ltcg_112a_headroom"] is None
+        assert h["excluded_sales_count"] == 1 and h["totals_complete"] is False
+        assert h["gain_harvest_candidates"] == []
+
+        notes = client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]
+        keys = [n["note_key"] for n in notes]
+        assert not any(k.startswith("tax:headroom:") for k in keys)
+        unknown = next(n for n in notes if n["note_key"].startswith("tax:headroom_unknown:"))
+        assert "1 sale" in unknown["body"] and "unknown" in unknown["body"]
+        assert "₹" not in unknown["body"]
+
+        for args in ({"pan": PAN, "fy": FY}, {"fy": FY}):
+            mh = _mcp(cfg, "get_tax_harvesting", args)
+            assert mh["ltcg_112a_headroom"] is None and mh["excluded_sales_count"] == 1
+            assert mh["totals_complete"] is False and "headroom_note" in mh
+            assert mh["gain_candidates"] == []
+            mg = _mcp(cfg, "get_realized_gains", args)
+            assert mg["ltcg_112a_headroom"] is None and "headroom_note" in mg
+
+        # Entering the cost and date brings the figure back: 1,25,000 less the 10,000 TCS gain and
+        # the HDFC gain of 7,240 - 4/10 x 15,000 = 1,240.
+        r = client.patch(
+            f"/api/events/{_active_event_id(conn, HDFC)}",
+            json={"amount": "15000.00", "cost_known": True, "acquired_on": "2020-06-01"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        g = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        assert g["totals_complete"] is True and g["ltcg_112a_headroom"] == "113760.00"
+        h = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
+        assert h["ltcg_112a_headroom"] == "113760.00" and h["excluded_sales_count"] == 0
+        # Both long-term lots with a gain: TCS, and the 6 HDFC shares now bought in 2020 at 1,500.
+        assert sorted(c["isin"] for c in h["gain_harvest_candidates"]) == sorted([TCS, HDFC])
+        keys = [n["note_key"] for n in client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]]
+        assert any(k.startswith("tax:headroom:") for k in keys)
+        assert not any(k.startswith("tax:headroom_unknown:") for k in keys)
+    assert _mcp(cfg, "get_tax_harvesting", {"pan": PAN, "fy": FY})["ltcg_112a_headroom"] == "113760.00"
+    conn.close()
+
+
+def test_old_demat_rows_never_read_a_market_value_as_cost(tmp_path: Path) -> None:
+    """Shares and bonds in a demat CAS never had a cost, even when one statement lists an ISIN twice."""
+    cfg, conn = _setup(tmp_path)
+    twice = [(INFY, "INFY Ltd", "5", "1900"), (INFY, "INFY Ltd", "2", "1900")]
+    funds = [
+        {"name": "Example Large Cap Fund - Direct Growth", "isin": FUND2, "type": "EQUITY", "balance": "10", "nav": "100", "value": "1000"},
+        {"name": "Example Large Cap Fund - Direct Growth", "isin": FUND2, "type": "EQUITY", "balance": "4", "nav": "100", "value": "400"},
+    ]
+    with patch("chavanni.core.ingest.parsers.cas_pdf._opening_quality", _without_flags):
+        _import_cas(conn, cfg, _demat_cas(twice, funds), b"%PDF-1.4 old-style demat cas, isin twice")
+    rows = conn.execute(
+        "SELECT i.isin, le.amount, le.detail FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id"
+    ).fetchall()
+    assert sorted((r["isin"], r["amount"]) for r in rows) == sorted(
+        [(INFY, "9500"), (INFY, "3800"), (FUND2, "1000"), (FUND2, "400")]
+    )
+    assert all("cost_known" not in json.loads(r["detail"]) for r in rows)
+    ledger = load_ledger(conn)
+    lots = [lot for lot in replay_lots(ledger).open_lots]
+    assert len(lots) == 4
+    assert all(lot.cost_known is False and lot.acquired_known is False for lot in lots)
+    _price(conn, INFY, "1950")
+    with _client(cfg, conn) as client:
+        for lot in client.get("/api/lots").json():
+            assert lot["remaining_cost"] is None and lot["unrealized_gain"] is None
+    conn.close()
+
+
+def test_overview_allocation_adds_up_to_invested_and_says_what_is_left_out(tmp_path: Path) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    with _client(cfg, conn) as client:
+        _manual(
+            client,
+            account_external_id="MANUAL-TEST",
+            kind="equity",
+            isin=TCS,
+            name="TCS Ltd",
+            event_type="BUY",
+            trade_date="2025-01-10",
+            quantity="10",
+            price="3000",
+            amount="30000.00",
+        )
+        _price(conn, TCS, "3500")
+        ov = client.get("/api/overview").json()
+        assert ov["total_invested"] == "30000.00" and ov["cost_unknown_count"] == 2
+        rows = ov["allocation_rows"]
+        assert sum(Decimal(r["cost_basis"]) for r in rows if r["cost_basis"] is not None) == Decimal("30000")
+        stocks = next(r for r in rows if r["cost_unknown_count"])
+        # The bucket keeps its known cost and gain and says how much it leaves out.
+        assert stocks["cost_basis"] == "30000.00" and stocks["unrealized_gain"] == "5000.00"
+        assert stocks["cost_unknown_count"] == 2
+        assert stocks["cost_unknown_value"] == "27750.00"  # 10 x 1,800 + 5 x 1,950
+        assert stocks["market_value"] == "62750.00"
+    conn.close()
+
+
+def test_patch_rejects_unsafe_or_unclear_cost_and_date_edits(tmp_path: Path) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    hdfc_open = _active_event_id(conn, HDFC)
+    with _client(cfg, conn) as client:
+
+        def patch_(body: dict[str, Any]) -> Any:
+            return client.patch(f"/api/events/{_active_event_id(conn, HDFC)}", json=body, headers=ORIGIN)
+
+        # Saying "known" without an amount would turn the statement's market value into a cost.
+        r = patch_({"cost_known": True})
+        assert r.status_code == 400 and "amount" in r.json()["detail"]
+        # Only real JSON booleans.
+        assert patch_({"cost_known": "yes", "amount": "15000"}).status_code == 422
+        assert patch_({"cost_known": 1, "amount": "15000"}).status_code == 422
+        # Clear messages that name the field sent.
+        r = patch_({"amount": "-5"})
+        assert r.status_code == 400 and r.json()["detail"] == "The amount can't be negative."
+        r = patch_({"amount": "1,20,000", "cost_known": True})
+        assert r.status_code == 400 and "without commas" in r.json()["detail"]
+        assert _active_event_id(conn, HDFC) == hdfc_open  # nothing was written
+
+        assert patch_({"amount": "15000", "cost_known": True, "acquired_on": "2020-01-15"}).status_code == 200
+        # A later edit can't move the recorded date before the purchase date entered earlier.
+        r = patch_({"trade_date": "2019-01-01"})
+        assert r.status_code == 400 and "2020-01-15" in r.json()["detail"]
+        assert patch_({"trade_date": "2019-01-01", "acquired_on": "2018-05-02"}).status_code == 200
+        ev = load_ledger(conn).events
+        cur = next(e for e in ev if e.id == _active_event_id(conn, HDFC))
+        assert cur.trade_date == date(2019, 1, 1) and cur.detail["original_acq_date"] == "2018-05-02"
+        assert cur.detail["cost_known"] is True and cur.amount == Decimal("15000")
+    conn.close()

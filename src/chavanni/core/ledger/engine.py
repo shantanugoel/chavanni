@@ -331,34 +331,44 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
     )
 
 
-def _statement_value(ledger: Ledger, ev: LedgerEvent) -> Decimal | None:
-    """Market value the event's own statement reported for its account, instrument and date."""
+def _statement_values(ledger: Ledger, ev: LedgerEvent) -> tuple[Decimal, ...]:
+    """Market values the event's own statement reported for its account, instrument and date."""
     if ev.import_file_id is None:
-        return None
-    idx = ledger.memo.get("statement_values")
+        return ()
+    idx: dict[tuple[int | None, int, int, date], tuple[Decimal, ...]] | None = ledger.memo.get(
+        "statement_values"
+    )
     if idx is None:
         idx = {}
-        # Snapshots are ordered newest first; keep the latest row per key.
+        # Every row is kept: a statement can list one instrument twice in an account.
         for snap in ledger.snapshots:
+            if snap.reported_value is None:
+                continue
             key = (snap.import_file_id, snap.account_id, snap.instrument_id, snap.as_of)
-            idx.setdefault(key, snap.reported_value)
+            idx[key] = (*idx.get(key, ()), snap.reported_value)
         ledger.memo["statement_values"] = idx
-    return idx.get((ev.import_file_id, ev.account_id, ev.instrument_id, ev.trade_date))
+    return idx.get((ev.import_file_id, ev.account_id, ev.instrument_id, ev.trade_date), ())
 
 
 def event_facts(ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known (core/ledger/quality.py)."""
     if ev.event_type not in ACQUISITION_EVENTS:
         return KNOWN
-    stmt_val = None
+    stmt_vals: tuple[Decimal, ...] = ()
     if (
         ev.event_type == "OPENING_LOT"
         and COST_KNOWN_KEY not in ev.detail
         and is_opening_balance(ev.detail)
     ):
-        stmt_val = _statement_value(ledger, ev)
+        stmt_vals = _statement_values(ledger, ev)
+    inst = ledger.instruments.get(ev.instrument_id)
     return acquisition_facts(
-        ev.event_type, ev.detail, ev.amount, ev.fees, statement_value=stmt_val
+        ev.event_type,
+        ev.detail,
+        ev.amount,
+        ev.fees,
+        statement_values=stmt_vals,
+        instrument_kind=inst.kind if inst is not None else None,
     )
 
 

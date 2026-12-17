@@ -133,26 +133,26 @@ def _stored_facts(conn: sqlite3.Connection, row: sqlite3.Row, detail: dict[str, 
     """Cost/date knowledge of a stored event, inferred the same way as the ledger engine."""
     if row["event_type"] not in ACQUISITION_EVENT_TYPES:
         return KNOWN
-    stmt_val: Decimal | None = None
+    stmt_vals: tuple[Decimal, ...] = ()
     if row["event_type"] == "OPENING_LOT" and COST_KNOWN_KEY not in detail and row["import_file_id"] is not None:
-        snap = conn.execute(
+        snaps = conn.execute(
             """
             SELECT s.reported_value FROM statement_snapshots s
             JOIN import_files f ON f.id = s.import_file_id
             WHERE s.import_file_id = ? AND s.account_id = ? AND s.instrument_id = ? AND s.as_of = ?
-              AND f.status = 'committed'
-            ORDER BY s.id DESC LIMIT 1
+              AND f.status = 'committed' AND s.reported_value IS NOT NULL
             """,
             (row["import_file_id"], row["account_id"], row["instrument_id"], row["trade_date"]),
-        ).fetchone()
-        if snap is not None and snap["reported_value"] is not None:
-            stmt_val = Decimal(snap["reported_value"])
+        ).fetchall()
+        stmt_vals = tuple(Decimal(r["reported_value"]) for r in snaps)
+    kind = conn.execute("SELECT kind FROM instruments WHERE id = ?", (row["instrument_id"],)).fetchone()
     return acquisition_facts(
         str(row["event_type"]),
         detail,
         Decimal(row["amount"]),
         Decimal(row["fees"]),
-        statement_value=stmt_val,
+        statement_values=stmt_vals,
+        instrument_kind=str(kind["kind"]) if kind is not None else None,
     )
 
 
@@ -204,22 +204,28 @@ def edit_event(
         trade_d = date.fromisoformat((trade_date if trade_date is not None else str(row["trade_date"])).strip())
     except ValueError as exc:
         raise ValueError("trade_date must be YYYY-MM-DD.") from exc
-    try:
-        qty_d = Decimal(str(quantity if quantity is not None else row["quantity"]).strip())
-        amt_d = Decimal(str(amount if amount is not None else row["amount"]).strip())
-        fees_d = Decimal(str(fees if fees is not None else row["fees"]).strip() or "0")
-        if price is not None:
-            px_d = Decimal(str(price).strip())
-        elif amount is not None and qty_d.is_finite() and qty_d > ZERO:
-            px_d = (amt_d / qty_d).quantize(Decimal("0.0001"))
-        else:
-            px_d = Decimal(str(row["price"]).strip())
-    except InvalidOperation as exc:
-        raise ValueError("Quantity, price, amount, and fees must be valid numbers.") from exc
-
-    for fld_name, val_d in (("quantity", qty_d), ("price", px_d), ("amount", amt_d), ("fees", fees_d)):
+    def _num(fld_name: str, given: str | None, stored: object, *, blank: str | None = None) -> Decimal:
+        text = str(given if given is not None else stored).strip()
+        if given is not None and "," in text:
+            raise ValueError(f"Write the {fld_name} without commas, e.g. 120000.50.")
+        try:
+            val_d = Decimal(text or blank or "")
+        except InvalidOperation as exc:
+            raise ValueError(f"The {fld_name} must be a number, e.g. 120000.50.") from exc
         if not val_d.is_finite() or val_d < ZERO:
-            raise ValueError(f"{fld_name} must be finite and non-negative.")
+            raise ValueError(f"The {fld_name} can't be negative.")
+        return val_d
+
+    # Check each given number before the price is derived from them, so errors name the field sent.
+    qty_d = _num("quantity", quantity, row["quantity"])
+    amt_d = _num("amount", amount, row["amount"])
+    fees_d = _num("fees", fees, row["fees"], blank="0")
+    if price is not None:
+        px_d = _num("price", price, row["price"])
+    elif amount is not None and qty_d > ZERO:
+        px_d = (amt_d / qty_d).quantize(Decimal("0.0001"))
+    else:
+        px_d = _num("price", None, row["price"])
 
     try:
         old_detail = json.loads(row["detail"] or "{}")
@@ -244,6 +250,11 @@ def edit_event(
             raise ValueError("The purchase date can't be after the date the units were recorded.")
     if ev_type in ACQUISITION_EVENT_TYPES:
         old_facts = _stored_facts(conn, row, old_detail)
+        if cost_known and not old_facts.cost_known and amount is None:
+            raise ValueError(
+                "Send the amount you paid with cost_known: the recorded amount came from the statement "
+                "and is not a cost."
+            )
         if acq_on:
             new_detail[ACQUIRED_ON_KEY] = acq_on
             new_detail[ACQUIRED_KNOWN_KEY] = True
@@ -255,6 +266,18 @@ def edit_event(
         new_detail[COST_KNOWN_KEY] = cost_known if cost_known is not None else old_facts.cost_known
     elif cost_known is not None or acq_on is not None:
         raise ValueError("Cost and purchase date apply only to purchases, opening balances and transfers in.")
+    kept_acq = new_detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
+    if kept_acq and not acq_on:
+        # A purchase date entered earlier must still be on or before the (possibly new) trade date.
+        try:
+            kept_d = date.fromisoformat(str(kept_acq))
+        except ValueError:
+            kept_d = None
+        if kept_d is not None and kept_d > trade_d:
+            raise ValueError(
+                f"The purchase date ({kept_d.isoformat()}) can't be after the date the units were "
+                "recorded; change or clear the purchase date too."
+            )
 
     now = datetime.now(UTC).isoformat()
     dkey = hashlib.sha256(f"EDIT|{row['id']}|{now}|{secrets.token_hex(6)}".encode()).hexdigest()[:32]

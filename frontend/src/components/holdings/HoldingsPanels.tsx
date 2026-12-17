@@ -33,6 +33,19 @@ export interface EventEditPayload {
 /** Events whose purchase date can differ from the date the statement recorded them. */
 export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN"]);
 
+/**
+ * Turns a rupee amount typed with or without digit grouping ("1,20,000.50", "120000") into the
+ * plain decimal the API takes, or null if it is not a non-negative amount.
+ */
+export function rupeesInput(text: string): string | null {
+  const t = text.trim().replace(/^₹\s*/, "");
+  const plain = /^\d+(\.\d+)?$/;
+  const indian = /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/; // 1,20,000.50
+  const western = /^\d{1,3}(,\d{3})+(\.\d+)?$/; // 120,000.50
+  if (!plain.test(t) && !indian.test(t) && !western.test(t)) return null;
+  return t.replace(/,/g, "");
+}
+
 /** Whether a stored event still lacks a real cost or purchase date. */
 export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): boolean {
   return (ev.quality_reasons?.length ?? 0) > 0;
@@ -64,8 +77,14 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
         setErr(null);
         const payload: EventEditPayload = {};
         if (cost.trim()) {
-          payload.amount = cost.trim();
-          payload.fees = charges.trim() || "0";
+          const amount = rupeesInput(cost);
+          const fees = rupeesInput(charges || "0");
+          if (amount === null || fees === null) {
+            setErr("Enter amounts in rupees, like 120000 or 1,20,000.50.");
+            return;
+          }
+          payload.amount = amount;
+          payload.fees = fees;
           payload.cost_known = true;
         }
         if (dateField && acquiredOn) payload.acquired_on = acquiredOn;
@@ -88,7 +107,10 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
         {" "}Leave a field empty if you don't know it yet.
       </p>
       {err && (
-        <div className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]">
+        <div
+          role="alert"
+          className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+        >
           {err}
         </div>
       )}

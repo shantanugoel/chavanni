@@ -19,7 +19,7 @@ Reason codes follow the names planned for the app-wide data-quality model (#17).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -87,13 +87,15 @@ def acquisition_facts(
     amount: Decimal,
     fees: Decimal,
     *,
-    statement_value: Decimal | None = None,
+    statement_values: Collection[Decimal] = (),
+    instrument_kind: str | None = None,
 ) -> AcquisitionFacts:
     """Return whether an acquisition event's cost and purchase date are known.
 
-    `statement_value` is the market value the same statement reported for these units on the
-    event's date. It is only used for opening balances imported before the flags existed: the
-    importer then used that value as the cost unless the statement gave a real total cost.
+    `statement_values` are the market values the same statement reported for this account,
+    instrument and date, and `instrument_kind` is the instrument's kind. Both are only used for
+    opening balances imported before the flags existed. Then the importer used the market value as
+    the cost unless a mutual fund row gave a real total cost; shares, ETFs and bonds never had one.
     """
     explicit_cost = _explicit(detail, COST_KNOWN_KEY)
     explicit_date = _explicit(detail, ACQUIRED_KNOWN_KEY)
@@ -105,10 +107,14 @@ def acquisition_facts(
     if event_type == "OPENING_LOT" and is_opening_balance(detail):
         note = OPENING_BALANCE_NOTE
         inferred_date = has_acq_date
-        # Rows from before the flags: the cost is real only when it differs from the market value
-        # the statement reported (MF rows with a total cost). No value to compare means unknown.
+        # Rows from before the flags: only a mutual fund row can carry a real total cost, and only
+        # when it differs from every market value the statement reported for it. No value to
+        # compare with means unknown.
         inferred_cost = (
-            statement_value is not None and amount != statement_value and amount > Decimal("0")
+            instrument_kind == "mutual_fund"
+            and bool(statement_values)
+            and amount > Decimal("0")
+            and all(amount != v for v in statement_values)
         )
     elif event_type == "TRANSFER_IN" and not is_bonus_credit(detail):
         if detail.get("cdsl_depository_txn") or (amount + fees) == Decimal("0"):
