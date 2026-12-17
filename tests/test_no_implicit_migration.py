@@ -1519,3 +1519,126 @@ def test_inspect_header_rechecks_after_v0_schema_count_race(
     monkeypatch.setattr(migrate_mod, "run_read_only", racing_run_read_only)
     state = inspect_database(db)
     assert state.exists and not state.is_new and state.version == 5
+
+
+# --- Issue #82 follow-ups: sidecar advice, immutable fallback gate, v0 edge cases ---------------
+
+
+def test_readonly_sidecar_error_advises_making_folder_writable_not_deleting(tmp_path: Path) -> None:
+    import chavanni.core.db.connect as connect_mod
+
+    message = str(connect_mod._readonly_folder_sidecars_error(tmp_path / "chavanni.db"))
+    lowered = message.lower()
+    assert "writable" in lowered
+    assert "start the app" in lowered or "chavanni migrate" in lowered
+    assert "chavanni migrate" in lowered
+    assert "remove" not in lowered
+    assert "delete" not in lowered
+    assert "stale" not in lowered
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY])
+def test_run_read_only_refuses_sqlite_error_on_writable_folder_without_immutable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    import chavanni.core.db.connect as connect_mod
+
+    data, _cfg_dir = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    assert os.access(data, os.W_OK)
+    calls: list[str] = []
+    real_connect = sqlite3.connect
+
+    def failing_connect(database: object, *args: object, **kwargs: object) -> sqlite3.Connection:
+        if isinstance(database, str) and database.startswith("file:"):
+            calls.append(database)
+            exc = sqlite3.OperationalError("simulated SQLite open error on a writable folder")
+            exc.sqlite_errorcode = code
+            raise exc
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(connect_mod.sqlite3, "connect", failing_connect)
+    with pytest.raises(sqlite3.OperationalError) as exc_info:
+        run_read_only(db, list_secret_names)
+
+    message = str(exc_info.value)
+    assert "writable" in message.lower()
+    assert "immutable" in message.lower()
+    assert "Nothing was changed." in message
+    assert calls, "run_read_only did not attempt to open SQLite"
+    assert all("immutable=1" not in uri for uri in calls), calls
+    assert len(calls) == 1, calls
+
+
+def _make_v0_wal_database(db_path: Path, *, with_table: bool) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        if with_table:
+            conn.execute("CREATE TABLE stray (x TEXT) STRICT")
+            conn.execute("INSERT INTO stray VALUES ('made-up')")
+    finally:
+        conn.close()
+    assert sorted(p.name for p in db_path.parent.iterdir()) == [db_path.name]
+    assert db_path.stat().st_size >= 512
+
+
+@pytest.mark.parametrize("command", [["pans"], ["seed-demo"]])
+def test_synthetic_v0_wal_file_with_stray_tables_is_refused_without_sidecars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v0_wal_database(db, with_table=True)
+    before = _folder_state(data, cfg)
+
+    state = inspect_database(db)
+    assert state.exists and not state.is_new and state.version == 0
+    assert _folder_state(data, cfg) == before
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(command)
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "schema version 0" in err
+    assert "chavanni migrate" in err
+    assert "Traceback" not in err
+    assert _folder_state(data, cfg) == before
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+    assert not (data / "locks").exists()
+    assert not (data / "backups").exists()
+    assert not (data / "imports").exists()
+
+
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_zero_table_v0_file_reports_no_database_yet_without_sidecars(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v0_wal_database(db, with_table=False)
+    assert db.stat().st_size >= 512
+    before = _folder_state(data, cfg)
+
+    state = inspect_database(db)
+    assert state.exists and state.is_new and state.version == 0
+    assert _folder_state(data, cfg) == before
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(command)
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "No database yet" in err
+    assert "chavanni migrate" in err
+    assert "user_version is 0" not in err
+    assert "Traceback" not in err
+    assert _folder_state(data, cfg) == before
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]

@@ -258,12 +258,15 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     if version != 0:
         return DatabaseInspection(exists=True, version=version, is_new=False)
     # Version 0 can be a brand-new database or one with stray tables; count the schema with a
-    # one-shot read-only connection (plain ?mode=ro first, immutable only in a read-only folder).
+    # one-shot read. `_read_stable_header()` above confirmed no sidecar exists, so count with
+    # `immutable=1` to leave no `-shm`/`-wal` beside a synthetic v0 WAL file in a writable folder;
+    # the header and stat are re-checked below and any change or sidecar falls back to SQLite.
     try:
         tables = run_read_only(
             db_path,
             lambda conn: int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]),
             check_version=False,
+            immutable_if_clean=True,
         )
     except DatabaseNeedsRecoveryError as exc:
         raise MigrationError(str(exc)) from exc

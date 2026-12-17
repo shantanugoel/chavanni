@@ -254,11 +254,8 @@ def _is_readonly_listing(args: argparse.Namespace) -> bool:
 
 
 def _require_existing_database(cfg: Config) -> None:
-    try:
-        exists = cfg.db_path.is_file() and cfg.db_path.stat().st_size > 0
-    except OSError:
-        exists = False
-    if not exists:
+    state = inspect_database(cfg.db_path)
+    if not state.exists or state.is_new:
         raise SchemaVersionError(
             f"No database yet at {cfg.db_path}; run `chavanni migrate` first."
         )
