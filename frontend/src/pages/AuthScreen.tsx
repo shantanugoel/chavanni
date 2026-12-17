@@ -318,7 +318,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       </section>
 
       {/* Right Authentication Card */}
-      <section className="relative flex items-center justify-center p-6 sm:p-10">
+      <section className="relative flex items-center justify-center px-6 pb-6 pt-16 sm:p-10">
         {onCycleTheme && (
           <button
             type="button"
@@ -421,11 +421,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <div className="pt-2 border-t border-[var(--cv-rule)] flex items-center justify-between text-[12px]">
                 <button
                   type="button"
+                  disabled={Boolean(webauthnError)}
                   onClick={() => {
                     setError(null);
                     setMode("recovery");
                   }}
-                  className="text-[var(--cv-accent)] font-semibold hover:underline"
+                  className="text-[var(--cv-accent)] font-semibold hover:underline disabled:opacity-60 disabled:no-underline"
                 >
                   Use 128-bit recovery key
                 </button>
@@ -577,6 +578,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 {busy ? "Creating passkey…" : "Register passkey"}
               </button>
 
+              {(hasPasskeys || rpId) && (
               <div className="pt-2 border-t border-[var(--cv-rule)] flex items-center justify-between text-[11px] text-[var(--cv-ink-muted)]">
                 {hasPasskeys ? (
                   <button
@@ -587,9 +589,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Back to passkey sign in
                   </button>
                 ) : (
-                  rpId && <span>WebAuthn relying party: {rpId}</span>
+                  <span>WebAuthn relying party: {rpId}</span>
                 )}
               </div>
+              )}
             </form>
           )}
 

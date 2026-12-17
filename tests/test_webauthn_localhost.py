@@ -35,7 +35,7 @@ def _request(host: str) -> Request:
             "path": "/",
             "raw_path": b"/",
             "query_string": b"",
-            "headers": [(b"host", host.encode("ascii"))],
+            "headers": [(b"host", host.encode("latin-1"))],
             "client": ("127.0.0.1", 12345),
             "server": ("localhost", 8765),
         }
@@ -55,8 +55,8 @@ def cfg(tmp_path: Path) -> Config:
     [
         ("127.0.0.1", "http://localhost"),
         ("127.0.0.1:8765", "http://localhost:8765"),
-        ("192.168.1.20", "http://localhost"),
-        ("192.168.1.20:8765", "http://localhost:8765"),
+        ("192.0.2.20", "http://localhost"),
+        ("192.0.2.20:8765", "http://localhost:8765"),
         ("::1", "http://localhost"),
         ("[::1]", "http://localhost"),
         ("[::1]:8765", "http://localhost:8765"),
@@ -227,3 +227,57 @@ def test_uvicorn_startup_filter_shows_localhost_instead_of_loopback() -> None:
     )
     assert _LocalhostStartupFilter().filter(record) is True
     assert record.args == ("http", "localhost", 8765)
+
+
+def test_uvicorn_startup_filter_drops_ipv6_brackets_for_localhost() -> None:
+    import logging
+
+    from chavanni.core.log_redaction import _LocalhostStartupFilter
+
+    fmt = "Uvicorn running on %s://[%s]:%d (Press CTRL+C to quit)"
+    record = logging.LogRecord(
+        "uvicorn.error", logging.INFO, __file__, 0, fmt, ("http", "::1", 8765), None
+    )
+    record.color_message = "Uvicorn running on \x1b[1m%s://[%s]:%d\x1b[0m (Press CTRL+C to quit)"
+    assert _LocalhostStartupFilter().filter(record) is True
+    assert record.getMessage() == "Uvicorn running on http://localhost:8765 (Press CTRL+C to quit)"
+    assert "[localhost]" not in record.color_message % record.args
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["127.0.0.1:999999999999999999", "127.0.0.1:0", "127.0.0.1:\u00b9\u00b2", "[::1]:70000"],
+)
+def test_ip_host_error_never_repeats_an_invalid_port(cfg: Config, host: str) -> None:
+    with pytest.raises(HTTPException) as exc:
+        _effective_rp_id(_request(host), cfg)
+    assert "Open http://localhost instead." in exc.value.detail
+
+
+@pytest.mark.parametrize("rp_id", ["127.0.0.1:8765", "[::1]:8765", "[::1]", "example.com:443"])
+def test_configured_rp_id_with_a_port_or_ip_is_refused(cfg: Config, rp_id: str) -> None:
+    bad_cfg = replace(cfg, rp_id=rp_id)
+    with pytest.raises(HTTPException) as exc:
+        _effective_rp_id(_request("chavanni.home.example.com"), bad_cfg)
+    assert exc.value.status_code == 400
+    assert "CHAVANNI_RP_ID" in exc.value.detail
+
+
+def test_ip_host_error_names_the_configured_domain(cfg: Config) -> None:
+    domain_cfg = replace(cfg, rp_id="chavanni.home.example.com")
+    with pytest.raises(HTTPException) as exc:
+        _effective_rp_id(_request("192.0.2.20:8765"), domain_cfg)
+    assert "chavanni.home.example.com" in exc.value.detail
+
+
+def test_recovery_login_is_refused_on_an_ip_host(cfg: Config) -> None:
+    app = create_app(cfg)
+    client = TestClient(app, base_url="http://localhost:8765")
+    res = client.post(
+        "/api/auth/recovery/login",
+        json={"recovery_key": "0" * 32},
+        headers={"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"},
+    )
+    assert res.status_code == 400
+    assert "http://localhost:8765" in res.json()["detail"]
+    assert "set-cookie" not in res.headers

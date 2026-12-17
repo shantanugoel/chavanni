@@ -443,11 +443,18 @@ def _pop_challenge(cid: str, expected_kind: str, *, owner: int | None = None) ->
     return challenge
 
 
+def _valid_port(value: str) -> str | None:
+    """Return the port if it is plain ASCII digits in 1..65535, else None."""
+    if not value or not value.isascii() or not value.isdigit():
+        return None
+    return value if 0 < int(value) <= 65535 else None
+
+
 def _parse_host_header(value: str | None) -> tuple[str | None, str | None]:
     """Split a Host header into (lowercase hostname, port), handling IPv6 brackets.
 
     An unbracketed IPv6 literal (technically not a valid Host header) is kept whole so it is still
-    recognized as an IP address rather than split at its first colon.
+    recognized as an IP address rather than split at its first colon. An invalid port is dropped.
     """
     raw = (value or "").strip()
     if not raw:
@@ -458,11 +465,11 @@ def _parse_host_header(value: str | None) -> tuple[str | None, str | None]:
             host, rest = raw[1:], ""
         else:
             host, rest = raw[1:end], raw[end + 1 :]
-        port = rest[1:] if rest.startswith(":") and rest[1:].isdigit() else None
+        port = _valid_port(rest[1:]) if rest.startswith(":") else None
         return host.lower().rstrip(".") or None, port
     if raw.count(":") == 1:
         host, port = raw.rsplit(":", 1)
-        return host.lower().rstrip(".") or None, port if port.isdigit() else None
+        return host.lower().rstrip(".") or None, _valid_port(port)
     return raw.lower().rstrip(".") or None, None
 
 
@@ -478,33 +485,47 @@ def _is_ip_address(host: str) -> bool:
     return True
 
 
-def _ip_host_error(port: str | None) -> str:
+def _ip_host_error(port: str | None, configured_domain: str | None) -> str:
     target = f"http://localhost:{port}" if port else "http://localhost"
+    where = (
+        f"Open {target} on this machine, or your configured address {configured_domain}, instead."
+        if configured_domain
+        else f"Open {target} instead."
+    )
     return (
         "Passkeys cannot be used on an IP address: WebAuthn does not allow an IP address as its "
-        f"relying party (RP ID). Open {target} instead."
+        f"relying party (RP ID). {where}"
     )
 
 
-def _webauthn_rp_id(request: Request, config: Config) -> tuple[str | None, str | None]:
-    """Return (rp_id, error) for this request. Never returns an IP address as the RP ID."""
-    host, port = _parse_host_header(request.headers.get("host"))
-    if host is not None and _is_ip_address(host):
-        return None, _ip_host_error(port)
-    if host == "localhost":
-        return "localhost", None
-    rp_id = config.rp_id.strip().rstrip(".")
+def _configured_rp_id(config: Config) -> tuple[str | None, str | None]:
+    """Return (rp_id, error) for CHAVANNI_RP_ID: a bare host name, never an IP or a port."""
+    rp_id = config.rp_id.strip().rstrip(".").lower()
     if not rp_id:
         return None, (
             "WebAuthn relying party ID (RP ID) is not configured. Set CHAVANNI_RP_ID to "
             "localhost or your domain name."
         )
-    if _is_ip_address(rp_id):
+    if ":" in rp_id or "/" in rp_id or "[" in rp_id or _is_ip_address(rp_id):
         return None, (
-            "WebAuthn relying party ID (RP ID) cannot be an IP address. Set CHAVANNI_RP_ID to "
-            "localhost or your domain name."
+            "WebAuthn relying party ID (RP ID) must be a bare host name, not an IP address and "
+            "without a port. Set CHAVANNI_RP_ID to localhost or your domain name."
         )
     return rp_id, None
+
+
+def _webauthn_rp_id(request: Request, config: Config) -> tuple[str | None, str | None]:
+    """Return (rp_id, error) for this request. Never returns an IP address as the RP ID."""
+    host, port = _parse_host_header(request.headers.get("host"))
+    configured, config_error = _configured_rp_id(config)
+    if host is not None and _is_ip_address(host):
+        domain = configured if configured not in (None, "localhost") else None
+        return None, _ip_host_error(port, domain)
+    if host == "localhost":
+        return "localhost", None
+    if config_error is not None:
+        return None, config_error
+    return configured, None
 
 
 def webauthn_status(request: Request, config: Config) -> tuple[str | None, str | None]:

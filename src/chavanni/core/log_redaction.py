@@ -374,6 +374,11 @@ class _LocalhostStartupFilter(logging.Filter):
             scheme, host, port = record.args
             if host in ("127.0.0.1", "0.0.0.0", "::1", "::"):
                 record.args = (scheme, "localhost", port)
+                # uvicorn brackets IPv6 hosts ("%s://[%s]:%d"); localhost needs no brackets.
+                record.msg = record.msg.replace("[%s]", "%s")
+                color = getattr(record, "color_message", None)
+                if isinstance(color, str):
+                    record.color_message = color.replace("[%s]", "%s")
         return True
 
 

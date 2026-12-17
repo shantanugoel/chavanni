@@ -606,6 +606,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         body: RecoveryLoginRequest, request: Request, response: Response, conn: DbDep
     ) -> dict:
         check_origin(request, cfg)
+        # A recovery session must register a replacement passkey, which an IP host can't do.
+        _, webauthn_error = webauthn_status(request, cfg)
+        if webauthn_error is not None:
+            raise HTTPException(status_code=400, detail=webauthn_error)
         # Count the attempt before the slow scrypt check, so parallel guesses cannot all pass the
         # limit while the first one is being verified.
         reserve_attempt(request, AuthRateLimits.RECOVERY)
