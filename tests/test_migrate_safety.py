@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import sqlite3
 from pathlib import Path
@@ -440,3 +441,379 @@ def test_concurrent_backups_to_the_same_destination_do_not_share_a_temp_file(tmp
     src.close()
     assert sorted(p.name for p in dest.parent.iterdir()) == ["same-name.db"]
     assert _snapshot(dest) == _snapshot(db_path)
+
+
+# --- #56: pre-existing foreign-key violations, concurrent retries, leftover fingerprints ---------
+
+
+def _insert_orphan_account(db_path: Path, external_id: str = "ORPHAN1") -> int:
+    """Add an `accounts` row whose owner PAN does not exist, the way the sqlite3 shell (FKs off) can."""
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("PRAGMA foreign_keys = OFF")
+        cur = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('demat', 'Broker', ?, 'ZZZZZ9999Z', '2026-01-01')",
+            (external_id,),
+        )
+        conn.commit()
+        assert cur.lastrowid is not None
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def _migration_warnings(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
+
+
+def test_preexisting_orphan_row_does_not_block_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_pan_and_account(db_path)
+    orphan = _insert_orphan_account(db_path)
+    v3 = SCHEMA_VERSION + 1
+    script = "ALTER TABLE pans ADD COLUMN nickname TEXT;\n"
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{v3:03d}_addcol.sql": script}))
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v3)
+
+    with caplog.at_level(logging.WARNING):
+        assert migrate(db_path) == v3
+    warned = _migration_warnings(caplog)
+    assert f"accounts row {orphan} -> pans" in warned
+    assert "already" in warned
+    # The made-up orphan PAN is not echoed into logs; the row is named by table and rowid.
+    assert "ZZZZZ9999Z" not in warned
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (orphan,)).fetchone()[0] == "ZZZZZ9999Z"
+        assert "nickname" in [r[1] for r in conn.execute("PRAGMA table_info(pans)")]
+    finally:
+        conn.close()
+
+
+REBUILD_ACCOUNTS = """
+-- Rebuild the child table that holds the orphan; the orphan is carried over unchanged.
+CREATE TABLE accounts_new (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    institution TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    owner_pan TEXT REFERENCES pans(pan),
+    holding_pattern TEXT NOT NULL DEFAULT 'single',
+    owner_confirmed_at TEXT,
+    status TEXT NOT NULL DEFAULT 'active',
+    superseded_by INTEGER REFERENCES accounts(id),
+    created_at TEXT NOT NULL,
+    note TEXT
+) STRICT;
+INSERT INTO accounts_new (id, kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at,
+                          status, superseded_by, created_at)
+    SELECT id, kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at,
+           status, superseded_by, created_at FROM accounts ORDER BY id DESC;
+DROP TABLE accounts;
+ALTER TABLE accounts_new RENAME TO accounts;
+"""
+
+
+def test_preexisting_orphan_survives_rebuild_of_its_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_pan_and_account(db_path)
+    conn = sqlite3.connect(str(db_path))
+    original_columns = [r[1] for r in conn.execute("PRAGMA table_info(accounts)")]
+    conn.close()
+    if original_columns != [
+        "id", "kind", "institution", "external_id", "owner_pan", "holding_pattern",
+        "owner_confirmed_at", "status", "superseded_by", "created_at",
+    ]:  # pragma: no cover - guards the hand-written rebuild above against schema drift
+        pytest.skip("accounts schema changed; update REBUILD_ACCOUNTS")
+    _insert_orphan_account(db_path)
+    v3 = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{v3:03d}_rebuild.sql": REBUILD_ACCOUNTS})
+    )
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v3)
+    with caplog.at_level(logging.WARNING):
+        assert migrate(db_path) == v3
+    assert "accounts row" in _migration_warnings(caplog)
+
+
+def test_new_violation_still_rolls_back_when_orphans_already_exist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_pan_and_account(db_path)
+    orphan = _insert_orphan_account(db_path)
+    before = _snapshot(db_path)
+    v3 = SCHEMA_VERSION + 1
+    script = "CREATE TABLE extra (x TEXT);\nDELETE FROM pans;\n"
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{v3:03d}_orphan.sql": script}))
+
+    with pytest.raises(migrate_mod.MigrationError, match="foreign keys") as excinfo:
+        migrate(db_path)
+    msg = str(excinfo.value)
+    assert "accounts row 1 -> pans" in msg
+    # Only the row the migration broke is blamed on it.
+    assert f"accounts row {orphan} -> pans" not in msg.split("already")[0]
+    assert _snapshot(db_path) == before
+
+
+SLOW_FAILING_MIGRATION = """
+-- Holds the write lock for a while and spills uncommitted pages into the WAL, then fails.
+CREATE TABLE junk AS
+    WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 60000)
+    SELECT x, randomblob(600) AS b FROM c;
+CREATE INDEX junk_b ON junk (b);
+INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Duplicate', 0, '2026-01-01');
+"""
+
+
+def _hold_write_lock_with_uncommitted_wal(db_path: Path) -> sqlite3.Connection:
+    """Another connection inside a large unfinished write transaction, like a slow failing migration."""
+    holder = sqlite3.connect(str(db_path), autocommit=True)
+    holder.execute("PRAGMA cache_size = 10")
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute(
+        "CREATE TABLE spill AS WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 5000) "
+        "SELECT x, randomblob(500) AS b FROM c"
+    )
+    wal = db_path.with_name(db_path.name + "-wal")
+    assert wal.stat().st_size > 0
+    return holder
+
+
+def test_blocked_retry_does_not_write_another_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
+    )
+    monkeypatch.setattr(migrate_mod, "LOCK_TIMEOUT_SECONDS", 0.2, raising=False)
+
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    assert len(_pre_migration_files(db_path)) == 1
+
+    # Another process is inside a long failing migration: it holds the write lock for longer than
+    # the lock wait and its uncommitted pages are already in the WAL.
+    holder = _hold_write_lock_with_uncommitted_wal(db_path)
+    try:
+        with pytest.raises(migrate_mod.MigrationError) as excinfo:
+            migrate(db_path)
+        assert len(_pre_migration_files(db_path)) == 1
+        assert "Another process" in str(excinfo.value)
+        assert "Nothing was backed up or applied" in str(excinfo.value)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+
+    with pytest.raises(migrate_mod.MigrationError) as excinfo:
+        migrate(db_path)
+    (only,) = _pre_migration_files(db_path)
+    assert str(only) in str(excinfo.value)
+
+
+def test_two_processes_retrying_a_slow_failing_migration_keep_one_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod,
+        "MIGRATIONS_DIR",
+        _migrations_with(tmp_path, {f"{broken:03d}_slowfail.sql": SLOW_FAILING_MIGRATION}),
+    )
+    # The migration holds the write lock far longer than the other runner is willing to wait.
+    monkeypatch.setattr(migrate_mod, "LOCK_TIMEOUT_SECONDS", 0.05, raising=False)
+
+    errors: list[str] = []
+    unexpected: list[BaseException] = []
+
+    def _retry_loop() -> None:
+        for _ in range(6):
+            try:
+                migrate(db_path)
+            except migrate_mod.MigrationError as exc:
+                errors.append(str(exc))
+            except BaseException as exc:  # pragma: no cover - reported below
+                unexpected.append(exc)
+
+    threads = [threading.Thread(target=_retry_loop) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert not unexpected
+    assert len(errors) == 12
+    assert len(_pre_migration_files(db_path)) == 1
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert conn.execute("SELECT count(*) FROM sqlite_master WHERE name = 'junk'").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_no_fingerprints_left_after_partial_then_fixed_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    v3, v4 = SCHEMA_VERSION + 1, SCHEMA_VERSION + 2
+    mig_dir = _migrations_with(
+        tmp_path,
+        {f"{v3:03d}_good.sql": "CREATE TABLE step_three (x TEXT);\n", f"{v4:03d}_broken.sql": BROKEN_MIGRATION},
+    )
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", mig_dir)
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v4)
+    pre = db_path.parent / "backups" / "pre-migration"
+
+    with pytest.raises(migrate_mod.MigrationError, match=f"schema version {v3}"):
+        migrate(db_path)
+    # The database is now at v3, so the v2 fingerprint can never match again.
+    assert not list(pre.glob(f"chavanni-v{SCHEMA_VERSION}-to-*.fingerprint"))
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    assert len(list(pre.glob(f"chavanni-v{v3}-to-v{v4}-*.db"))) == 1
+
+    (mig_dir / f"{v4:03d}_broken.sql").write_text("CREATE TABLE step_four (x TEXT);\n", encoding="utf-8")
+    assert migrate(db_path) == v4
+    assert not list(pre.glob("*.fingerprint"))
+    assert len(list(pre.glob("*.db"))) == 2
+
+
+def test_no_fingerprints_left_after_successful_multi_step_upgrade(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    _make_v1_db(db_path)
+    v3, v4 = SCHEMA_VERSION + 1, SCHEMA_VERSION + 2
+    mig_dir = _migrations_with(
+        tmp_path, {f"{v3:03d}_a.sql": "CREATE TABLE a (x TEXT);\n", f"{v4:03d}_b.sql": "CREATE TABLE b (x TEXT);\n"}
+    )
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", mig_dir)
+    monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v4)
+    assert migrate(db_path) == v4
+    pre = db_path.parent / "backups" / "pre-migration"
+    assert len(list(pre.glob("*.db"))) == 1
+    assert not list(pre.glob("*.fingerprint"))
+
+
+def _damage(path: Path) -> None:
+    size = path.stat().st_size
+    with path.open("r+b") as fh:
+        fh.seek(4096)
+        fh.write(b"\xa5" * (size - 4096))
+
+
+def test_damaged_reusable_backup_is_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
+    )
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    (first,) = _pre_migration_files(db_path)
+
+    # An intact reused copy is still reused.
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    assert _pre_migration_files(db_path) == [first]
+
+    _damage(first)
+    with caplog.at_level(logging.WARNING), pytest.raises(migrate_mod.MigrationError) as excinfo:
+        migrate(db_path)
+    backups = _pre_migration_files(db_path)
+    assert len(backups) == 2
+    (fresh,) = [b for b in backups if b != first]
+    msg = str(excinfo.value)
+    assert str(fresh) in msg and str(first) not in msg
+    assert str(first) in _migration_warnings(caplog)
+    bconn = sqlite3.connect(str(fresh))
+    try:
+        assert bconn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        bconn.close()
+    # The damaged copy is kept (backups are never deleted) but is no longer offered for reuse.
+    assert not migrate_mod._fingerprint_file(first).exists()
+    with pytest.raises(migrate_mod.MigrationError) as excinfo:
+        migrate(db_path)
+    assert str(fresh) in str(excinfo.value)
+    assert len(_pre_migration_files(db_path)) == 2
+
+
+def test_reused_backup_for_wrong_version_is_not_named(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
+    )
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    (first,) = _pre_migration_files(db_path)
+    # Swap a different (valid) database in under the same name, e.g. replaced by hand.
+    other = sqlite3.connect(str(first))
+    other.execute("PRAGMA user_version = 99")
+    other.close()
+    with pytest.raises(migrate_mod.MigrationError) as excinfo:
+        migrate(db_path)
+    assert str(first) not in str(excinfo.value)
+    assert len(_pre_migration_files(db_path)) == 2
+
+
+def test_committed_change_pinned_in_wal_by_a_reader_gets_its_own_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
+    )
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    (first,) = _pre_migration_files(db_path)
+
+    # A reader pins an older snapshot, so the new row cannot be folded into the main file.
+    reader = sqlite3.connect(str(db_path), autocommit=True)
+    reader.execute("BEGIN")
+    reader.execute("SELECT count(*) FROM pans").fetchone()
+    writer = connect_rw(db_path)
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    with write_tx(writer):
+        writer.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('PQRST6789K', 'New', 0, '2026-01-02')"
+        )
+    try:
+        for _ in range(2):
+            with pytest.raises(migrate_mod.MigrationError):
+                migrate(db_path)
+    finally:
+        reader.execute("ROLLBACK")
+        reader.close()
+        writer.close()
+    backups = _pre_migration_files(db_path)
+    assert len(backups) == 2  # one new copy for the changed state, then reused
+    (newer,) = [b for b in backups if b != first]
+    assert any("PQRST6789K" in line for line in _snapshot(newer)[1])
