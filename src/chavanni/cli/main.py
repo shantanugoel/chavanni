@@ -13,8 +13,8 @@ from pathlib import Path
 import uvicorn
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import migrate
+from chavanni.core.db.connect import SchemaVersionError, connect_rw
+from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
     DatabaseInUseError,
     RestoreError,
@@ -116,7 +116,11 @@ def main(argv: list[str] | None = None) -> None:
         except DatabaseInUseError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
-        _run_command(args, cfg)
+        try:
+            _run_command(args, cfg)
+        except (MigrationError, SchemaVersionError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
 
 
 def _restore(cfg: Config, file: Path) -> None:

@@ -334,3 +334,73 @@ def test_cli_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: py
         with pytest.raises(SystemExit):
             cli_main(["restore", str(backup)])
     assert "in use" in capsys.readouterr().err
+
+
+def test_backup_with_different_page_size_is_restored(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path)
+    backup = _take_backup(cfg, tmp_path)
+    before = _snapshot(cfg.db_path)
+    conn = sqlite3.connect(str(backup), isolation_level=None)
+    live_page = 4096
+    other = 8192 if live_page != 8192 else 16384
+    conn.execute("PRAGMA journal_mode = DELETE")
+    conn.execute(f"PRAGMA page_size = {other}")
+    conn.execute("VACUUM")
+    conn.execute("PRAGMA journal_mode = WAL")
+    assert conn.execute("PRAGMA page_size").fetchone()[0] == other
+    conn.close()
+    conn = connect_rw(cfg.db_path)
+    assert conn.execute("PRAGMA page_size").fetchone()[0] == live_page
+    _change_everything(conn)
+    conn.close()
+
+    restore_database(cfg, backup)
+    after = _snapshot(cfg.db_path)
+    # The VACUUM that converts the page size may list schema entries in another order; every
+    # schema object and row is the same.
+    assert after[0] == before[0]
+    assert sorted(after[1]) == sorted(before[1])
+    conn = connect_rw(cfg.db_path)
+    assert conn.execute("PRAGMA page_size").fetchone()[0] == live_page
+    assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+    conn.close()
+
+
+def test_errors_saving_current_db_refuse_without_treating_it_as_damaged(tmp_path: Path) -> None:
+    cfg = _setup(tmp_path)
+    backup = _take_backup(cfg, tmp_path)
+    conn = connect_rw(cfg.db_path)
+    _change_everything(conn)
+    conn.close()
+    before = _snapshot(cfg.db_path)
+    (cfg.backups_dir / "pre-restore").write_text("a file where the folder should be")
+
+    with pytest.raises(RestoreError, match="Could not save the current database"):
+        restore_database(cfg, backup)
+    assert _snapshot(cfg.db_path) == before
+    assert not list(cfg.data_dir.glob(".restore-*"))
+
+
+def test_live_db_locked_by_outside_program_is_refused_not_damaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.db import restore as restore_mod
+
+    monkeypatch.setattr(restore_mod, "LOCK_TIMEOUT_SECONDS", 0.3)
+    cfg = _setup(tmp_path)
+    backup = _take_backup(cfg, tmp_path)
+    before = _snapshot(cfg.db_path)
+
+    outsider = sqlite3.connect(str(cfg.db_path), isolation_level=None)
+    outsider.execute("PRAGMA locking_mode = EXCLUSIVE")
+    outsider.execute("BEGIN EXCLUSIVE")
+    outsider.execute("INSERT INTO app_settings (key, value, updated_at) VALUES ('outsider', '1', 'x')")
+    try:
+        with pytest.raises(RestoreError, match="Nothing was changed"):
+            restore_database(cfg, backup)
+    finally:
+        outsider.execute("ROLLBACK")
+        outsider.close()
+    assert _pre_restore_files(cfg) == []
+    assert not list(cfg.data_dir.glob(".restore-*"))
+    assert _snapshot(cfg.db_path) == before

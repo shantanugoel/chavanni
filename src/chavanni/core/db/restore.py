@@ -21,13 +21,17 @@ Restore steps
    `user_version` is not newer than this code. An older schema is upgraded on the staging copy
    (with the normal migrations) before anything else happens, so the live database is never left
    at an old version and a failed upgrade changes nothing.
-3. Save the current database to `backups/pre-restore/` as a checked backup. If it is too damaged
-   to back up that way, its files (`chavanni.db`, `-wal`, `-shm`) are copied as found into a
-   `...-unverified/` folder instead.
+3. Save the current database to `backups/pre-restore/` as a checked backup. Only if SQLite reports
+   it as corrupt / not a database, or its copy fails the integrity check, are its files
+   (`chavanni.db`, `-wal`, `-shm`) copied as found into a `...-unverified/` folder instead. Any
+   other failure (permissions, full disk, a lock held by another program) refuses the restore with
+   nothing changed. Waits on locks held outside the CLI are bounded (`LOCK_TIMEOUT_SECONDS`).
 4. Write the staged copy into the live path with SQLite's online backup API, which replaces the
    whole database in one transaction and keeps the live `-wal`/`-shm` consistent, then checkpoint
-   and truncate the WAL. If the live file cannot be opened as a database at all, it is replaced by
-   renaming the (fsynced) staged file over it after deleting the old `-wal`/`-shm`.
+   and truncate the WAL. A backup with a different page size is first rewritten (`VACUUM`) to the
+   live page size, because the backup API cannot change the page size of a WAL database. A damaged
+   live file is instead replaced by renaming the (fsynced) staged file over it after deleting the
+   old `-wal`/`-shm`.
 5. Re-open the result with the normal schema check and run `PRAGMA integrity_check` again.
 """
 
@@ -45,7 +49,14 @@ from pathlib import Path
 
 from chavanni.core.clock import now_ist
 from chavanni.core.config import Config
-from chavanni.core.db.backup import BackupError, fsync_dir, integrity_problems, write_checked_backup
+from chavanni.core.db.backup import (
+    BackupBusyError,
+    BackupError,
+    fsync_dir,
+    integrity_problems,
+    run_backup,
+    write_checked_backup,
+)
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw
 from chavanni.core.db.migrate import MigrationError, migrate
 
@@ -54,6 +65,8 @@ PRE_RESTORE_DIRNAME = "pre-restore"
 REQUIRED_TABLES = frozenset({"pans", "accounts", "instruments", "ledger_events"})
 _SIDECARS = ("-wal", "-shm", "-journal")
 _NOTHING_CHANGED = "Nothing was changed."
+# How long restore waits for a lock held by a program outside the CLI before giving up.
+LOCK_TIMEOUT_SECONDS = 5.0
 
 
 class RestoreError(RuntimeError):
@@ -168,22 +181,49 @@ def _inspect(staged: Path, source: Path) -> int:
     return version
 
 
+def _primary_code(exc: sqlite3.Error) -> int:
+    return int(getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF
+
+
 def _save_current(config: Config) -> tuple[Path | None, bool]:
+    """Save the live database before it is replaced. Returns (where, checked).
+
+    Only a live file that SQLite reports as corrupt / not a database, or whose copy fails the
+    integrity check, is treated as damaged and copied as found. Anything else (permissions, a full
+    disk, a lock held by another program) refuses the restore with nothing changed.
+    """
     live = config.db_path
     if not live.exists():
         return None, False
     pre_dir = config.backups_dir / PRE_RESTORE_DIRNAME
     stamp = _stamp()
-    dest = _unique(pre_dir / f"chavanni-pre-restore-{stamp}.db")
     try:
-        conn = sqlite3.connect(str(live), timeout=5.0)
+        dest = _unique(pre_dir / f"chavanni-pre-restore-{stamp}.db")
+        conn = sqlite3.connect(str(live), timeout=LOCK_TIMEOUT_SECONDS)
         try:
-            write_checked_backup(conn, dest)
+            write_checked_backup(conn, dest, busy_timeout=LOCK_TIMEOUT_SECONDS)
         finally:
             conn.close()
         return dest, True
-    except (sqlite3.DatabaseError, BackupError):
-        # Too damaged for a checked copy: keep the files exactly as found instead.
+    except BackupBusyError as exc:
+        raise RestoreError(
+            f"Could not save the current database before restoring: {exc} Is another program using "
+            f"{live}? {_NOTHING_CHANGED}"
+        ) from exc
+    except BackupError:
+        pass  # The copy failed its integrity check: the live database is damaged.
+    except sqlite3.DatabaseError as exc:
+        if _primary_code(exc) not in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise RestoreError(
+                f"Could not save the current database before restoring ({exc}). {_NOTHING_CHANGED}"
+            ) from exc
+    except OSError as exc:
+        raise RestoreError(
+            f"Could not save the current database to {pre_dir} ({exc}). {_NOTHING_CHANGED}"
+        ) from exc
+
+    # Too damaged for a checked copy: keep the files exactly as found instead.
+    try:
         raw_dir = _unique(pre_dir / f"chavanni-pre-restore-{stamp}-unverified")
         raw_dir.mkdir(parents=True)
         for suffix in ("", *_SIDECARS):
@@ -191,7 +231,33 @@ def _save_current(config: Config) -> tuple[Path | None, bool]:
             if src.is_file():
                 shutil.copy2(src, raw_dir / src.name)
         fsync_dir(raw_dir)
-        return raw_dir, False
+    except OSError as exc:
+        raise RestoreError(
+            f"The current database is damaged and could not be copied to {pre_dir} ({exc}). "
+            f"{_NOTHING_CHANGED}"
+        ) from exc
+    return raw_dir, False
+
+
+def _match_page_size(staged: Path, page_size: int) -> None:
+    """Rewrite the private staged copy with `page_size`: SQLite cannot change a WAL database's
+    page size through the backup API, so a backup made with another page size is converted first."""
+    conn = sqlite3.connect(str(staged), isolation_level=None)
+    try:
+        if int(conn.execute("PRAGMA page_size").fetchone()[0]) == page_size:
+            return
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute(f"PRAGMA page_size = {int(page_size)}")
+        conn.execute("VACUUM")  # keeps user_version and every row; only the page layout changes
+        conn.execute("PRAGMA journal_mode = WAL")
+        got = int(conn.execute("PRAGMA page_size").fetchone()[0])
+        if got != page_size:
+            raise RestoreError(
+                f"Could not convert the backup to the live database's page size ({got} != {page_size}). "
+                f"{_NOTHING_CHANGED}"
+            )
+    finally:
+        conn.close()
 
 
 def _replace_file(staged: Path, live: Path) -> None:
@@ -212,26 +278,33 @@ def _replace_file(staged: Path, live: Path) -> None:
     fsync_dir(live.parent)
 
 
-def _install(staged: Path, live: Path, *, live_damaged: bool) -> None:
-    src = sqlite3.connect(str(staged))
+def _install(staged: Path, live: Path, *, live_existed: bool, live_damaged: bool) -> None:
+    if live_damaged:
+        # SQLite cannot open it, or it is corrupt: nothing can be using it through SQLite, and its
+        # files were already copied aside, so swap the file itself.
+        _replace_file(staged, live)
+        return
     try:
-        dst = sqlite3.connect(str(live), timeout=5.0)
+        dst = sqlite3.connect(str(live), timeout=LOCK_TIMEOUT_SECONDS)
         try:
-            src.backup(dst)
+            if live_existed:
+                _match_page_size(staged, int(dst.execute("PRAGMA page_size").fetchone()[0]))
+            src = sqlite3.connect(str(staged))
+            try:
+                run_backup(src, dst, busy_timeout=LOCK_TIMEOUT_SECONDS)
+            finally:
+                src.close()
             dst.execute("PRAGMA journal_mode = WAL")
             dst.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            return
         finally:
             dst.close()
-    except sqlite3.DatabaseError as exc:
-        if not live_damaged:
-            raise RestoreError(
-                f"Could not write the backup into {live} ({exc}). Is another program using the "
-                f"database? {_NOTHING_CHANGED}"
-            ) from exc
-    finally:
-        src.close()
-    _replace_file(staged, live)
+    except (sqlite3.DatabaseError, BackupBusyError) as exc:
+        busy = isinstance(exc, BackupBusyError) or (
+            isinstance(exc, sqlite3.DatabaseError)
+            and _primary_code(exc) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+        )
+        hint = " Another program is holding a lock on the database." if busy else ""
+        raise RestoreError(f"Could not write the backup into {live} ({exc}).{hint} {_NOTHING_CHANGED}") from exc
 
 
 def restore_database(config: Config, source: Path) -> RestoreResult:
@@ -246,7 +319,10 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
     config.ensure_dirs()
     with database_access_lock(config, exclusive=True):
         with tempfile.TemporaryDirectory(dir=config.data_dir, prefix=".restore-") as tmp:
-            staged = _stage(source, Path(tmp))
+            try:
+                staged = _stage(source, Path(tmp))
+            except OSError as exc:
+                raise RestoreError(f"Could not copy {source} for checking ({exc}). {_NOTHING_CHANGED}") from exc
             source_version = _inspect(staged, source)
             if source_version < SCHEMA_VERSION:
                 try:
@@ -258,7 +334,12 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
                     ) from exc
 
             saved, verified = _save_current(config)
-            _install(staged, live, live_damaged=saved is not None and not verified)
+            _install(
+                staged,
+                live,
+                live_existed=saved is not None,
+                live_damaged=saved is not None and not verified,
+            )
 
         conn = connect_rw(live)
         try:

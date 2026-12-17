@@ -4,23 +4,31 @@ Safety rules:
 
 - Before an existing database is upgraded, a checked copy is written to
   `backups/pre-migration/chavanni-v<old>-to-v<new>-<IST timestamp>.db`. A brand-new database
-  (no tables, `user_version` 0) is not backed up.
+  (no tables, `user_version` 0) is not backed up. A SHA-256 fingerprint of the database files is
+  stored next to the copy (`.db.fingerprint`); when a later attempt finds the database unchanged
+  since that copy (for example a service restart loop around a failing migration) it reuses the
+  copy instead of writing another one. The fingerprint file is removed once the upgrade succeeds.
 - Each numbered migration runs inside one `BEGIN IMMEDIATE` transaction together with its
   `PRAGMA user_version` bump. If any statement fails, the whole migration is rolled back and the
   database stays at the previous version, unchanged and usable.
+- Foreign keys are switched off on the migration connection (outside the transaction, which is the
+  only place SQLite honours it), so SQLite's documented table-rebuild procedure works. Before each
+  COMMIT the runner runs `PRAGMA foreign_key_check`; any violation rolls the migration back.
 - Migration files therefore must not contain transaction control (`BEGIN`, `COMMIT`, `END`,
-  `ROLLBACK`, `SAVEPOINT`, `RELEASE`) or statements SQLite refuses inside a transaction
-  (`VACUUM`, `PRAGMA journal_mode`). Those are rejected before anything runs.
+  `ROLLBACK`, `SAVEPOINT`, `RELEASE`), statements SQLite refuses inside a transaction
+  (`VACUUM`, `PRAGMA journal_mode`) or `PRAGMA foreign_keys` (the runner handles it). Those are
+  rejected before anything runs.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
 from pathlib import Path
 
 from chavanni.core.clock import now_ist
-from chavanni.core.db.backup import write_checked_backup
+from chavanni.core.db.backup import BackupError, write_checked_backup
 from chavanni.core.db.connect import SCHEMA_VERSION
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -29,6 +37,8 @@ PRE_MIGRATION_DIRNAME = "pre-migration"
 _FORBIDDEN_KEYWORDS = {"BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE", "VACUUM"}
 _LEADING_COMMENTS = re.compile(r"\A(?:\s+|--[^\n]*(?:\n|\Z)|/\*.*?\*/)*", re.DOTALL)
 _JOURNAL_MODE = re.compile(r"\APRAGMA\s+(?:\w+\s*\.\s*)?journal_mode\b", re.IGNORECASE)
+_FOREIGN_KEYS = re.compile(r"\APRAGMA\s+(?:\w+\s*\.\s*)?foreign_keys\b", re.IGNORECASE)
+FINGERPRINT_SUFFIX = ".fingerprint"
 
 
 class MigrationError(RuntimeError):
@@ -62,6 +72,16 @@ def check_statement_allowed(statement: str, filename: str) -> None:
             "must not use BEGIN/COMMIT/END/ROLLBACK/SAVEPOINT/RELEASE, VACUUM or PRAGMA journal_mode. "
             "Nothing was applied."
         )
+    if _FOREIGN_KEYS.match(body):
+        raise MigrationError(
+            f"Migration {filename} contains `PRAGMA foreign_keys`. SQLite ignores it inside a "
+            "transaction; the migration runner already turns foreign keys off for every migration and "
+            "runs PRAGMA foreign_key_check before committing. Remove the line. Nothing was applied."
+        )
+
+
+class ForeignKeyCheckError(MigrationError):
+    """A migration left rows that break a foreign key; it was rolled back."""
 
 
 def _pending(current: int, migrations_dir: Path) -> list[tuple[int, Path]]:
@@ -79,7 +99,45 @@ def _is_new_database(conn: sqlite3.Connection, current: int) -> bool:
     return conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
 
 
-def _pre_migration_backup(conn: sqlite3.Connection, backups_dir: Path, old: int, new: int) -> Path | None:
+def _fingerprint(conn: sqlite3.Connection, db_path: Path) -> str:
+    """SHA-256 of the database file (after folding the WAL in) plus any WAL left over."""
+    # A full checkpoint makes the main file hold everything; if a reader prevents it, the remaining
+    # WAL bytes are hashed too, so the fingerprint can only become stricter, never looser.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    h = hashlib.sha256()
+    for path in (db_path, db_path.with_name(db_path.name + "-wal")):
+        if not path.is_file() or path.stat().st_size == 0:
+            continue
+        h.update(path.name.encode() + b"\0")
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def _fingerprint_file(backup: Path) -> Path:
+    return backup.with_name(backup.name + FINGERPRINT_SUFFIX)
+
+
+def _reusable_backup(backups_dir: Path, old: int, new: int, fingerprint: str) -> Path | None:
+    """An earlier checked `v<old>-to-v<new>` copy taken when the database looked exactly like now."""
+    for candidate in sorted((backups_dir / PRE_MIGRATION_DIRNAME).glob(f"chavanni-v{old}-to-v{new}-*.db")):
+        marker = _fingerprint_file(candidate)
+        try:
+            if candidate.is_file() and marker.read_text(encoding="utf-8").strip() == fingerprint:
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _pre_migration_backup(
+    conn: sqlite3.Connection, db_path: Path, backups_dir: Path, old: int, new: int
+) -> Path | None:
+    fingerprint = _fingerprint(conn, db_path)
+    reused = _reusable_backup(backups_dir, old, new, fingerprint)
+    if reused is not None:
+        return reused
     stamp = now_ist().strftime("%Y%m%dT%H%M%S")
     dest = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
     n = 1
@@ -92,6 +150,10 @@ def _pre_migration_backup(conn: sqlite3.Connection, backups_dir: Path, old: int,
         # copy is already past `old`, so drop it. The per-migration version re-check skips its work.
         dest.unlink(missing_ok=True)
         return None
+    marker = _fingerprint_file(dest)
+    tmp_marker = marker.with_name(f".{marker.name}.tmp")
+    tmp_marker.write_text(fingerprint + "\n", encoding="utf-8")
+    tmp_marker.replace(marker)
     return dest
 
 
@@ -105,6 +167,10 @@ def _apply_one(conn: sqlite3.Connection, version: int, sql_file: Path, statement
             return False
         for stmt in statements:
             conn.execute(stmt)
+        violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if violations:
+            shown = "; ".join(f"{r[0]} row {r[1]} -> {r[2]}" for r in violations[:5])
+            raise ForeignKeyCheckError(f"it leaves rows that break foreign keys ({shown})")
         conn.execute(f"PRAGMA user_version = {int(version)}")
         conn.execute("COMMIT")
         return True
@@ -126,12 +192,15 @@ def migrate(db_path: Path, *, backups_dir: Path | None = None, backup: bool = Tr
     # explicit BEGIN/COMMIT below are the only transaction boundaries.
     conn = sqlite3.connect(str(db_path), autocommit=True, timeout=5.0)
     try:
-        conn.execute("PRAGMA foreign_keys = ON")
+        # Off for the whole run (it cannot change inside a transaction); each migration is checked
+        # with PRAGMA foreign_key_check before it commits, and it is switched back on at the end.
+        conn.execute("PRAGMA foreign_keys = OFF")
         conn.execute("PRAGMA busy_timeout = 5000")
         # journal_mode cannot change inside a transaction, so it is set before any migration.
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
         current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        start = current
 
         pending = _pending(current, MIGRATIONS_DIR)
         known = max([SCHEMA_VERSION, *(v for v, _ in pending)])
@@ -155,12 +224,18 @@ def migrate(db_path: Path, *, backups_dir: Path | None = None, backup: bool = Tr
 
         backup_path: Path | None = None
         if backup and not _is_new_database(conn, current):
-            backup_path = _pre_migration_backup(conn, backups_root, current, pending[-1][0])
+            try:
+                backup_path = _pre_migration_backup(conn, db_path, backups_root, current, pending[-1][0])
+            except (OSError, sqlite3.Error, BackupError) as exc:
+                raise MigrationError(
+                    f"Could not write the pre-migration backup to {backups_root / PRE_MIGRATION_DIRNAME} "
+                    f"({exc}). Nothing was applied; the database is still at schema version {current}."
+                ) from exc
 
         for version, sql_file, statements in planned:
             try:
                 _apply_one(conn, version, sql_file, statements)
-            except sqlite3.Error as exc:
+            except (sqlite3.Error, ForeignKeyCheckError) as exc:
                 at = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 where = f" A backup taken before migrating is at {backup_path}." if backup_path else ""
                 raise MigrationError(
@@ -168,7 +243,12 @@ def migrate(db_path: Path, *, backups_dir: Path | None = None, backup: bool = Tr
                     f"The database is unchanged by it and still at schema version {at}.{where}"
                 ) from exc
 
+        conn.execute("PRAGMA foreign_keys = ON")
         current = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if backup_path is not None:
+            # The database has moved past `start`, so no `v<start>-to-...` copy can be reused again.
+            for marker in backup_path.parent.glob(f"chavanni-v{start}-to-v*.db{FINGERPRINT_SUFFIX}"):
+                marker.unlink(missing_ok=True)
         if current != SCHEMA_VERSION:
             raise MigrationError(f"Expected schema version {SCHEMA_VERSION}, got {current}")
         return current

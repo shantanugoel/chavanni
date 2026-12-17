@@ -96,7 +96,7 @@ Backups live under the data directory (`~/.local/share/chavanni/backups/`, or `$
 | `pre-migration/` | any command that upgrades an existing database to a new schema, named `chavanni-v<old>-to-v<new>-<time>.db` | all |
 | `pre-restore/` | `chavanni restore`, holding the database as it was just before the restore | all |
 
-Every copy is made with SQLite's online backup and passes `PRAGMA integrity_check` before it is kept. If a schema upgrade fails, that upgrade is rolled back completely and the database stays at its previous version; the error message names the pre-migration backup.
+Every copy is made with SQLite's online backup and passes `PRAGMA integrity_check` before it is kept. The one exception: if the database being replaced by a restore is itself damaged (SQLite reports it corrupt or not a database), its files are copied as found, unchecked, into `pre-restore/chavanni-pre-restore-<time>-unverified/`. A failing schema upgrade that is retried (for example by a service restart loop) reuses its first pre-migration backup as long as the database has not changed, so retries do not fill the disk. If a schema upgrade fails, that upgrade is rolled back completely and the database stays at its previous version; the error message names the pre-migration backup.
 
 To restore a backup:
 
