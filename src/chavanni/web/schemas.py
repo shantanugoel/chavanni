@@ -302,6 +302,13 @@ class GainsResponse(BaseModel):
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
+    rows_filter: str = Field(
+        default="all",
+        description=(
+            "Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A "
+            "headroom always cover all of the PAN's assets."
+        ),
+    )
 
 
 class HarvestCandidateDto(BaseModel):
@@ -330,6 +337,13 @@ class TaxHarvestResponse(BaseModel):
     stcg_realized: str
     gain_harvest_candidates: list[HarvestCandidateDto]
     loss_harvest_candidates: list[HarvestCandidateDto]
+    rows_filter: str = Field(
+        default="all",
+        description=(
+            "Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A "
+            "headroom always cover all of the PAN's assets."
+        ),
+    )
 
 
 class UnderlyingStockDto(BaseModel):

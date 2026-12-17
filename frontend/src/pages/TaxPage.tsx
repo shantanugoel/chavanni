@@ -412,6 +412,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
+  // The asset filter only limits which rows are listed. Totals, tax and headroom are PAN-wide,
+  // because the 112A exemption and loss set-off apply across all of a PAN's assets.
+  const rowsFiltered =
+    tab === "harvest"
+      ? !!harvest && harvest.rows_filter !== "all"
+      : !!gains && gains.rows_filter !== "all";
   const barTone =
     pctUsed >= 100
       ? "bg-[var(--cv-loss)]"
@@ -534,7 +540,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               {gainsHeadroomNum > limitNum
-                ? `${limitLabel} exemption plus losses new gains offset first`
+                ? `${limitLabel} exemption plus losses that new gains offset first`
                 : gainsHeadroomNum <= 0
                 ? "New 112A gains would add to the estimated tax"
                 : `Yearly exemption: ${limitLabel}`}
@@ -586,6 +592,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {selectedPan && tab !== "income" && rowsFiltered && (
+        <p className="text-[12px] text-[var(--cv-ink-muted)]">
+          The asset filter only limits the rows listed below. Totals, estimated tax and tax-free
+          room cover all of this PAN&apos;s assets.
+        </p>
       )}
 
       {tab === "income" && renderIncomeView()}
@@ -641,17 +654,27 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
-              <strong>LTCG Exemption Harvesting:</strong> You can realize about{" "}
-              <strong className="text-[var(--cv-accent)]">
-                <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
-              </strong>{" "}
-              more Section 112A long-term gains in FY {selectedFy} without adding to the estimated
-              tax.{" "}
-              {harvestHeadroomNum > harvestLimitNum
-                ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
-                : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
-              Selling &amp; re-buying eligible long-term equity lots up to this amount resets your
-              cost basis higher.
+              <strong>LTCG Exemption Harvesting:</strong>{" "}
+              {harvestHeadroomNum <= 0 ? (
+                <>
+                  No tax-free room is left for Section 112A long-term gains in FY {selectedFy}.
+                  New 112A gains would add to the estimated tax.
+                </>
+              ) : (
+                <>
+                  You can realize about{" "}
+                  <strong className="text-[var(--cv-accent)]">
+                    <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
+                  </strong>{" "}
+                  more Section 112A long-term gains in FY {selectedFy} without adding to the
+                  estimated tax.{" "}
+                  {harvestHeadroomNum > harvestLimitNum
+                    ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
+                    : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
+                  Selling &amp; re-buying eligible long-term equity lots up to this amount resets
+                  your cost basis higher.
+                </>
+              )}
             </div>
           </div>
 
@@ -679,7 +702,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     {harvest.gain_harvest_candidates.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          No open LTCG equity lots eligible.
+                          {harvestHeadroomNum <= 0
+                            ? "No tax-free room left, so no lots are listed."
+                            : "No open LTCG equity lots eligible."}
                         </td>
                       </tr>
                     ) : (

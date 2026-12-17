@@ -1104,6 +1104,12 @@ export interface components {
             estimated_ltcg_112a_tax: string;
             /** Estimated Ltcg 112 Tax */
             estimated_ltcg_112_tax: string;
+            /**
+             * Rows Filter
+             * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
+             * @default all
+             */
+            rows_filter: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2061,6 +2067,12 @@ export interface components {
             gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
             /** Loss Harvest Candidates */
             loss_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
+            /**
+             * Rows Filter
+             * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
+             * @default all
+             */
+            rows_filter: string;
         };
         /** TwrPointDto */
         TwrPointDto: {

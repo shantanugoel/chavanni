@@ -56,6 +56,12 @@ class RealizedGainRow:
 
 @dataclass(frozen=True, slots=True)
 class GainsReport:
+    """Realized gains for one PAN and FY.
+
+    Every total, the 112A headroom and the tax estimate cover all of the PAN's assets. `rows_filter`
+    (an asset-type filter such as "stocks") only chooses which disposals are listed in `rows`.
+    """
+
     fy: str
     pan: str
     rows: list[RealizedGainRow]
@@ -71,6 +77,7 @@ class GainsReport:
     estimated_stcg_111a_tax: Decimal
     estimated_ltcg_112a_tax: Decimal
     estimated_ltcg_112_tax: Decimal
+    rows_filter: str = "all"
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +100,12 @@ class HarvestCandidate:
 
 @dataclass(frozen=True, slots=True)
 class TaxHarvestReport:
+    """Harvest candidates for one PAN and FY.
+
+    The realized figures and the 112A headroom cover all of the PAN's assets. `rows_filter` only
+    chooses which open lots are listed as candidates.
+    """
+
     fy: str
     pan: str
     ltcg_112a_realized: Decimal
@@ -101,6 +114,7 @@ class TaxHarvestReport:
     stcg_realized: Decimal
     gain_harvest_candidates: list[HarvestCandidate]
     loss_harvest_candidates: list[HarvestCandidate]
+    rows_filter: str = "all"
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -230,7 +244,11 @@ def realized_gains(
     *,
     bucket: str | None = None,
 ) -> GainsReport:
-    """Compute per-PAN realized FIFO capital gains for an Indian financial year."""
+    """Compute per-PAN realized FIFO capital gains for an Indian financial year.
+
+    The 112A exemption and loss set-off apply across all of a PAN's assets, so the totals, headroom
+    and tax estimate always use every disposal. `bucket` only filters the rows returned in `rows`.
+    """
     fy_start, fy_end = fy_bounds(fy)
     rep = replay or replay_lots(ledger)
 
@@ -245,8 +263,6 @@ def realized_gains(
             continue
 
         inst = ledger.instruments[m.instrument_id]
-        if not inst.matches_bucket(bucket):
-            continue
         acc = ledger.accounts[m.account_id]
         basis = scheme_basis_on(ledger, m.instrument_id, m.sell_date)
 
@@ -341,10 +357,12 @@ def realized_gains(
 
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
+    listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
+
     return GainsReport(
         fy=fy,
         pan=pan,
-        rows=rows,
+        rows=listed,
         stcg_111a_gain=_q2(stcg_111a),
         stcg_slab_gain=_q2(stcg_slab),
         ltcg_112a_gain=_q2(ltcg_112a),
@@ -357,6 +375,7 @@ def realized_gains(
         estimated_stcg_111a_tax=est_stcg_111a,
         estimated_ltcg_112a_tax=est_ltcg_112a,
         estimated_ltcg_112_tax=est_ltcg_112,
+        rows_filter=bucket or "all",
     )
 
 
@@ -433,11 +452,14 @@ def tax_harvesting(
     *,
     bucket: str | None = None,
 ) -> TaxHarvestReport:
-    """Identify LTCG exemption harvest candidates and tax-loss harvesting lots."""
+    """Identify LTCG exemption harvest candidates and tax-loss harvesting lots.
+
+    The headroom is PAN-wide (all assets); `bucket` only filters which open lots are listed.
+    """
     _, fy_end = fy_bounds(fy)
     eval_date = min(ledger.as_of, fy_end)
     rep = replay if (replay is not None and eval_date == ledger.as_of) else replay_lots(ledger, as_of=eval_date)
-    gains = realized_gains(ledger, fy, pan, replay=rep, bucket=bucket)
+    gains = realized_gains(ledger, fy, pan, replay=rep)
 
     gain_candidates: list[HarvestCandidate] = []
     loss_candidates: list[HarvestCandidate] = []
@@ -509,6 +531,7 @@ def tax_harvesting(
         stcg_realized=gains.stcg_111a_gain,
         gain_harvest_candidates=gain_candidates,
         loss_harvest_candidates=loss_candidates,
+        rows_filter=bucket or "all",
     )
 
 

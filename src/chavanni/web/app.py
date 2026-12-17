@@ -1225,6 +1225,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
+            rows_filter=rep.rows_filter,
         )
 
     @app.get("/api/gains/schedule-112a.csv", tags=["tax"])
@@ -1289,6 +1290,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             stcg_realized=_s(res.stcg_realized) or "0.00",
             gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
             loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
+            rows_filter=res.rows_filter,
         )
 
     @app.get("/api/analytics/look-through", response_model=LookThroughResponse, tags=["analytics"])
