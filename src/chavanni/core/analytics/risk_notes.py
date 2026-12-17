@@ -79,7 +79,8 @@ def compute_risk_notes(
             )
         )
 
-    # 3. Per-PAN ₹1.25L LTCG harvest headroom
+    # 3. Per-PAN Section 112A harvest headroom: the exemption plus any losses new gains would
+    # set off first, so it can be more than the exemption itself.
     fy = indian_fy(today)
     target_pans = [pan] if pan else sorted(ledger.pans.keys())
     for p in target_pans:
@@ -92,8 +93,8 @@ def compute_risk_notes(
                     severity="info",
                     title=f"LTCG harvest headroom ({label})",
                     body=(
-                        f"{_fmt_inr_compact(g.ltcg_112a_headroom)} left of ₹1.25 L "
-                        f"exemption in FY {fy} for PAN ••••{p[-4:]}."
+                        f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
+                        f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
                     ),
                     link_path=f"/tax?pan={p}",
                     link_label="View Tax Harvesting",

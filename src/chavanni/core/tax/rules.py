@@ -144,3 +144,26 @@ def classify_disposal(
         holding_days=days,
         ltcg_threshold_days=threshold,
     )
+
+
+def open_lot_term(
+    *,
+    kind: str,
+    scheme_basis: str,
+    acq_date: date,
+    on_date: date,
+    is_sgb_primary: bool,
+) -> TaxRuleDecision:
+    """Term an open lot would have if sold on `on_date`.
+
+    Holdings, Lots, MCP and tax harvesting all use this so that a lot shows the same term as the
+    Tax page would give the same sale: it is `classify_disposal` for a market sale.
+    """
+    return classify_disposal(
+        kind=kind,
+        scheme_basis=scheme_basis,
+        acq_date=acq_date,
+        sell_date=on_date,
+        sell_event_type="SELL",
+        is_sgb_primary=is_sgb_primary,
+    )

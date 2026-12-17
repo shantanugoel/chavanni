@@ -59,4 +59,4 @@ flowchart LR
 
 - **Custom UI primitives (`frontend/src/components/`):** `LedgerTable` (TanStack Table 8 with sticky headers, sticky first column, sorting, `/` filtering, and double-ruled totals footer), `LedgerChart` (ECharts 6), `CommandPalette`, `InfoTip`, and `ToggleSwitch`.
 - **Loading & errors:** Skeleton cards appear while loading tabs; errors render inline next to their cause with a top banner reserved for app-wide or sync faults.
-- **Voice & disclaimers:** Sentence-case, direct, action-oriented labels (`Commit`, `Export Schedule 112A CSV`). The `Tax & Income` screen carries a persistent footer: *"Estimates for planning. Not tax advice. Check with your CA before you file."*
+- **Voice & disclaimers:** Sentence-case, direct, action-oriented labels (`Commit`, `Export Schedule 112A CSV`). The `Tax & Income` screen carries a persistent footer: *"Estimate only. Known gaps may affect these figures."*

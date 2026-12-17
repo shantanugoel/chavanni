@@ -21,6 +21,7 @@ from chavanni.core.tax.rules import (
     add_months,
     classify_disposal,
     equity_ltcg_exemption,
+    open_lot_term,
 )
 
 
@@ -145,6 +146,82 @@ def _estimate_section_tax(
     return _q2(tax)
 
 
+def _section_totals(rows: list[RealizedGainRow]) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Net gain per bucket: (111A STCG, slab STCG incl. 50AA, 112A LTCG, 112 LTCG)."""
+    stcg_111a = sum((r.gain for r in rows if r.section == "111A"), ZERO)
+    stcg_slab = sum((r.gain for r in rows if r.section in ("50AA", "SLAB")), ZERO)
+    ltcg_112a = sum((r.gain for r in rows if r.section == "112A"), ZERO)
+    ltcg_112 = sum((r.gain for r in rows if r.section == "112"), ZERO)
+    return stcg_111a, stcg_slab, ltcg_112a, ltcg_112
+
+
+def _set_off_offsets(
+    stcg_111a: Decimal, stcg_slab: Decimal, ltcg_112a: Decimal, ltcg_112: Decimal
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Losses the estimate sets off against other buckets (Section 70).
+
+    Returns `(offset_111a, offset_112a, offset_112)`:
+    - 111A gains absorb a net slab/50AA short-term loss;
+    - 112A gains absorb the net short-term loss and a net section 112 loss (before the exemption);
+    - 112 gains absorb the short-term loss left after 112A gains, plus a net 112A loss.
+    """
+    stcl = max(ZERO, -(stcg_111a + stcg_slab))
+    ltcl_112 = max(ZERO, -ltcg_112)
+    ltcl_112a = max(ZERO, -ltcg_112a)
+    rem_stcl_after_112a = max(ZERO, stcl - max(ZERO, ltcg_112a))
+    offset_111a = max(ZERO, -stcg_slab)
+    return offset_111a, stcl + ltcl_112, rem_stcl_after_112a + ltcl_112a
+
+
+def estimate_capital_gains_tax(
+    rows: list[RealizedGainRow], limit: Decimal
+) -> tuple[Decimal, Decimal, Decimal]:
+    """Estimated tax `(111A, 112A, 112)` after Section 70 set-off and the 112A exemption `limit`."""
+    offset_111a, offset_112a, offset_112 = _set_off_offsets(*_section_totals(rows))
+    return (
+        _estimate_section_tax(rows, "111A", extra_offset=offset_111a),
+        _estimate_section_tax(rows, "112A", exemption=limit, extra_offset=offset_112a),
+        _estimate_section_tax(rows, "112", extra_offset=offset_112),
+    )
+
+
+def ltcg_112a_headroom(
+    *,
+    stcg_111a: Decimal,
+    stcg_slab: Decimal,
+    ltcg_112a: Decimal,
+    ltcg_112: Decimal,
+    limit: Decimal,
+) -> Decimal:
+    """Most new Section 112A gain that can be realized without raising the estimated tax.
+
+    It follows the set-off that `estimate_capital_gains_tax` applies, so it adds no rule of its own.
+    With A = net 112A gain, B = net 112 gain, STCL = net short-term loss (111A + slab), and
+    L112 = net 112 loss (B < 0):
+
+    1. 112A room. New 112A gains are set off first against a net 112A loss (they net inside 112A),
+       then against STCL and L112, then against the exemption:
+           room_112a = limit + STCL + L112 - A
+       (A is negative when 112A is a net loss, so the loss adds to the room.)
+    2. Losses that section 112 gains already use. The estimate gives 112 gains
+           offset_112 = max(0, STCL - max(0, A)) + max(0, -A)
+       and they use `used = min(max(0, B), offset_112)` of it. Each rupee of new 112A gain takes
+       one rupee from `offset_112`, so once more than `offset_112 - used` is realized, the 112 gain
+       loses its set-off and the estimate rises. If `used` is 0 there is no such limit.
+
+           headroom = max(0, min(room_112a, offset_112 - used))   (second term only when used > 0)
+
+    Examples: no gains -> limit; net 112A gain of 50,000 -> limit - 50,000; net 112A loss of
+    50,000 -> limit + 50,000; net STCL of 30,000 and no LTCG -> limit + 30,000.
+    """
+    _, offset_112a, offset_112 = _set_off_offsets(stcg_111a, stcg_slab, ltcg_112a, ltcg_112)
+    room = limit + offset_112a - ltcg_112a
+    used_by_112 = min(max(ZERO, ltcg_112), offset_112)
+    if used_by_112 > ZERO:
+        room = min(room, offset_112 - used_by_112)
+    return _q2(max(ZERO, room))
+
+
 def realized_gains(
     ledger: Ledger,
     fy: str,
@@ -241,39 +318,28 @@ def realized_gains(
 
     rows.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
 
-    stcg_111a = sum((r.gain for r in rows if r.section == "111A"), ZERO)
-    stcg_slab = sum((r.gain for r in rows if r.section in ("50AA", "SLAB")), ZERO)
-    ltcg_112a = sum((r.gain for r in rows if r.section == "112A"), ZERO)
-    ltcg_112 = sum((r.gain for r in rows if r.section == "112"), ZERO)
+    stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
     exempt = sum((r.gain for r in rows if r.term == "EXEMPT"), ZERO)
 
     # Section 70 intra-head loss set-off: net STCL can offset LTCG; net 112 LTCL can offset 112A LTCG
     net_stcg = stcg_111a + stcg_slab
     stcl_offset = -net_stcg if net_stcg < ZERO else ZERO
     ltcl_112_offset = -ltcg_112 if ltcg_112 < ZERO else ZERO
-    ltcl_112a_offset = -ltcg_112a if ltcg_112a < ZERO else ZERO
 
     eff_112a = ltcg_112a - min(max(ZERO, ltcg_112a), stcl_offset + ltcl_112_offset)
-    rem_stcl_after_112a = max(ZERO, stcl_offset - max(ZERO, ltcg_112a))
 
     limit = equity_ltcg_exemption(fy)
     if eff_112a > ZERO:
         exemption_used = min(eff_112a, limit)
         taxable_112a = max(ZERO, eff_112a - limit)
-        headroom = max(ZERO, limit - eff_112a)
     else:
         exemption_used = ZERO
         taxable_112a = ZERO
-        headroom = limit
+    headroom = ltcg_112a_headroom(
+        stcg_111a=stcg_111a, stcg_slab=stcg_slab, ltcg_112a=ltcg_112a, ltcg_112=ltcg_112, limit=limit
+    )
 
-    stcg_111a_offset = -stcg_slab if stcg_slab < ZERO else ZERO
-    est_stcg_111a = _estimate_section_tax(rows, "111A", extra_offset=stcg_111a_offset)
-    est_ltcg_112a = _estimate_section_tax(
-        rows, "112A", exemption=limit, extra_offset=stcl_offset + ltcl_112_offset
-    )
-    est_ltcg_112 = _estimate_section_tax(
-        rows, "112", extra_offset=rem_stcl_after_112a + ltcl_112a_offset
-    )
+    est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
     return GainsReport(
         fy=fy,
@@ -402,7 +468,13 @@ def tax_harvesting(
 
         unrealized = _q2(mkt_val - cost)
         days = (eval_date - lot.acq_date).days
-        term = "LTCG" if eval_date > add_months(lot.acq_date, 12) else "STCG"
+        term = open_lot_term(
+            kind=inst.kind,
+            scheme_basis=basis,
+            acq_date=lot.acq_date,
+            on_date=eval_date,
+            is_sgb_primary=lot.is_sgb_primary,
+        ).term
 
         cand = HarvestCandidate(
             lot_id=lot.lot_id,

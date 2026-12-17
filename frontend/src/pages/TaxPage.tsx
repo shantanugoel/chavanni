@@ -5,7 +5,7 @@ import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
-import { Money } from "../components/money/Money";
+import { formatIndianNumber, Money } from "../components/money/Money";
 
 type PanDto = components["schemas"]["PanDto"];
 type GainsResponse = components["schemas"]["GainsResponse"];
@@ -405,6 +405,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const limitNum = Number(gains?.ltcg_112a_exemption_limit || 125000);
   const usedNum = Number(gains?.ltcg_112a_exemption_used || 0);
   const pctUsed = limitNum > 0 ? Math.min(100, (usedNum / limitNum) * 100) : 0;
+  // Headroom is the exemption plus losses that new 112A gains would set off first, so it can
+  // exceed the exemption itself (e.g. ₹1.75 L after a ₹50,000 net 112A loss).
+  const limitLabel = `₹${formatIndianNumber(limitNum, { compact: true })}`;
+  const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
+  const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
+  const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
+  const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
   const barTone =
     pctUsed >= 100
       ? "bg-[var(--cv-loss)]"
@@ -523,7 +530,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <div className={`h-full transition-all ${barTone}`} style={{ width: `${pctUsed}%` }} />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Headroom: <Money value={gains.ltcg_112a_headroom} privacy={privacy} /> of ₹1.25 L
+              Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+            </div>
+            <div className="text-[11px] text-[var(--cv-ink-muted)]">
+              {gainsHeadroomNum > limitNum
+                ? `${limitLabel} exemption plus losses new gains offset first`
+                : gainsHeadroomNum <= 0
+                ? "New 112A gains would add to the estimated tax"
+                : `Yearly exemption: ${limitLabel}`}
             </div>
           </div>
 
@@ -627,13 +641,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
-              <strong>LTCG Exemption Harvesting:</strong> You have{" "}
+              <strong>LTCG Exemption Harvesting:</strong> You can realize about{" "}
               <strong className="text-[var(--cv-accent)]">
                 <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
               </strong>{" "}
-              remaining of your ₹1.25 L tax-free Section 112A allowance for FY {selectedFy}.
-              Selling &amp; re-buying eligible long-term equity lots up to this headroom resets your
-              cost basis higher at 0% tax.
+              more Section 112A long-term gains in FY {selectedFy} without adding to the estimated
+              tax.{" "}
+              {harvestHeadroomNum > harvestLimitNum
+                ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
+                : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
+              Selling &amp; re-buying eligible long-term equity lots up to this amount resets your
+              cost basis higher.
             </div>
           </div>
 
@@ -732,7 +750,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       <footer className="text-[12px] text-[var(--cv-ink-muted)] pt-3 border-t border-[var(--cv-rule)]">
-        Estimates for planning. Not tax advice. Check with your CA before you file.
+        Estimate only. Known gaps may affect these figures.
       </footer>
     </div>
   );

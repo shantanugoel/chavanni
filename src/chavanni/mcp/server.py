@@ -34,7 +34,7 @@ from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import check_mcp_token_ro, get_app_settings, touch_mcp_token
 from chavanni.core.tax.gains import GainsReport, HarvestCandidate, realized_gains, tax_harvesting
-from chavanni.core.tax.rules import classify_disposal
+from chavanni.core.tax.rules import open_lot_term
 
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed_gold"]
 
@@ -338,12 +338,11 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             px = latest_price(ledger, lot.instrument_id)
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis = scheme_basis_on(ledger, lot.instrument_id, eff_date)
-            decision = classify_disposal(
+            decision = open_lot_term(
                 kind=inst.kind,
                 scheme_basis=basis,
                 acq_date=lot.acq_date,
-                sell_date=eff_date,
-                sell_event_type="SELL",
+                on_date=eff_date,
                 is_sgb_primary=lot.is_sgb_primary,
             )
             if decision.term in ("LTCG", "EXEMPT"):

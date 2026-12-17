@@ -88,6 +88,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
+from chavanni.core.tax.rules import open_lot_term
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
     begin_authentication,
@@ -864,7 +865,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 continue
             acc = ledger.accounts[lot.account_id]
             days = (ledger.as_of - lot.acq_date).days
-            term = "LTCG" if (h.scheme_basis == "equity_oriented" and days > 365) or (h.scheme_basis != "equity_oriented" and days > 730) else "STCG"
+            term = open_lot_term(
+                kind=ledger.instruments[lot.instrument_id].kind,
+                scheme_basis=h.scheme_basis,
+                acq_date=lot.acq_date,
+                on_date=ledger.as_of,
+                is_sgb_primary=lot.is_sgb_primary,
+            ).term
             mv = (lot.remaining_units * cur_px) if cur_px is not None else None
             cost = lot.remaining_cost + lot.remaining_fees
             lots_out.append(
@@ -993,7 +1000,13 @@ def create_app(config: Config | None = None) -> FastAPI:
                 continue
             acc = ledger.accounts[lot.account_id]
             days = (ledger.as_of - lot.acq_date).days
-            term = "LTCG" if (h.scheme_basis == "equity_oriented" and days > 365) or (h.scheme_basis != "equity_oriented" and days > 730) else "STCG"
+            term = open_lot_term(
+                kind=ledger.instruments[lot.instrument_id].kind,
+                scheme_basis=h.scheme_basis,
+                acq_date=lot.acq_date,
+                on_date=ledger.as_of,
+                is_sgb_primary=lot.is_sgb_primary,
+            ).term
             mv = (lot.remaining_units * h.latest_price) if h.latest_price is not None else None
             cost = lot.remaining_cost + lot.remaining_fees
             out.append(
