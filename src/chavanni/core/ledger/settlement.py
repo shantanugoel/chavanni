@@ -42,7 +42,7 @@ SETTLEMENT_WINDOW_DAYS = 5
 
 DEPOSITORY_ACCOUNT_KINDS = ("demat", "broker")
 # Read-time debit routing pools only these instruments across a PAN's demat and broker accounts.
-POOLED_INSTRUMENT_KINDS = frozenset({"equity", "etf", "sgb"})
+POOLED_INSTRUMENT_KINDS = frozenset({"equity", "etf", "sgb", "mutual_fund"})
 
 # Keys in `ledger_events.detail`.
 DEPOSITORY_TXN_KEY = "cdsl_depository_txn"
@@ -53,9 +53,9 @@ KIND_OFF_MARKET = "off_market"
 KIND_UNKNOWN = "unknown"
 
 _OFF_MARKET_RE = re.compile(
-    r"off[\s\-]*market|inter[\s\-]*depository|\bgift|\bipo\b|\ballot|\bbonus\b|corporate\s+action"
+    r"off\s*market|inter\s*depository|\bgift|\bipo\b|\ballot|\bbonus\b|corporate\s+action"
     r"|\brights?\b|transmission|\bpledge|\bremat|\bsplit\b|\bmerger|\bdemerger|\bamalgamation"
-    r"|\bbuy[\s\-]*back|\bdelivery[\s\-]*out",
+    r"|\bbuy\s*back|\bdelivery\s*out",
     re.IGNORECASE,
 )
 _MARKET_RE = re.compile(
@@ -63,6 +63,12 @@ _MARKET_RE = re.compile(
     re.IGNORECASE,
 )
 _SALE_RE = re.compile(r"\b(sale|sell|pay[\s\-]*(?:in|out))\b", re.IGNORECASE)
+# `-`, `_` and whitespace are equal separators in depository narrations.
+_SEPARATOR_RE = re.compile(r"[\s_-]+")
+
+
+def _normalize_narration(text: str) -> str:
+    return _SEPARATOR_RE.sub(" ", text).strip()
 # The parser's own placeholder when a row has no narration: not text from the statement.
 _PLACEHOLDER_RE = re.compile(r"^CDSL\s+(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
 
@@ -78,9 +84,10 @@ def classify_narration(detail: Mapping[str, Any]) -> str:
     text = narration_of(detail)
     if not text:
         return KIND_UNKNOWN
-    if _OFF_MARKET_RE.search(text):
+    norm = _normalize_narration(text)
+    if _OFF_MARKET_RE.search(norm):
         return KIND_OFF_MARKET
-    if _MARKET_RE.search(text):
+    if _MARKET_RE.search(norm):
         return KIND_MARKET
     return KIND_UNKNOWN
 
@@ -95,7 +102,7 @@ def is_market_sale(event_type: str, detail: Mapping[str, Any]) -> bool:
         return False
     if classify_narration(detail) != KIND_MARKET:
         return False
-    return bool(_SALE_RE.search(narration_of(detail)))
+    return bool(_SALE_RE.search(_normalize_narration(narration_of(detail))))
 
 
 # --------------------------------------------------------------------------------------

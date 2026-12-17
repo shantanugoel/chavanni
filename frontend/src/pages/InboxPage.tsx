@@ -43,6 +43,7 @@ export interface InboxPageProps {
     panConfirmations: Record<string, string>,
     includeConflicts: boolean,
     conflictResolutions: Record<number, string>,
+    depositoryAnswers: Record<string, string>,
     accountOverrides: Record<string, number>,
     skipRefresh?: boolean
   ) => Promise<{
@@ -63,6 +64,7 @@ interface BatchItem {
   preview: ImportPreviewResponse | null;
   error: string | null;
   conflictResolutions: Record<number, string>;
+  depositoryAnswers: Record<string, string>;
   commitResult: {
     inserted_events: number;
     skipped_duplicates: number;
@@ -168,12 +170,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           const val = (nextPanMap[acc.account_key] || "").trim().toUpperCase();
           if (val) confs[acc.account_key] = val;
         }
-        if (Object.keys(confs).length === 0) continue;
         const fd = new FormData();
         fd.append("file", item.file);
         if (password) fd.append("password", password);
         if (sourceKind) fd.append("source_kind", sourceKind);
-        fd.append("pan_confirmations", JSON.stringify(confs));
+        if (Object.keys(confs).length > 0) {
+          fd.append("pan_confirmations", JSON.stringify(confs));
+        }
         try {
           patched[item.id] = await onPreview(fd);
         } catch (err) {
@@ -203,8 +206,13 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                 old && ["skip", "keep_both", "replace_existing"].includes(old)
                   ? old
                   : "skip";
-            } else if (d.status === "question" && (old === "add" || old === "skip")) {
-              nextResolutions[rowIdx] = old;
+            }
+          }
+          const nextDepositoryAnswers: Record<string, string> = {};
+          for (const g of res.depository_groups ?? []) {
+            const old = it.depositoryAnswers[g.group_key];
+            if (g.needs_answer && (old === "add" || old === "skip")) {
+              nextDepositoryAnswers[g.group_key] = old;
             }
           }
           return {
@@ -213,6 +221,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             error: null,
             commitError: null,
             conflictResolutions: nextResolutions,
+            depositoryAnswers: nextDepositoryAnswers,
           };
         })
       );
@@ -319,6 +328,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             preview: res,
             error: null,
             conflictResolutions: initConflicts,
+            depositoryAnswers: {},
             commitResult: null,
             commitError: null,
           });
@@ -332,6 +342,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             preview: null,
             error: err instanceof Error ? err.message : "Failed to parse file",
             conflictResolutions: {},
+            depositoryAnswers: {},
             commitResult: null,
             commitError: null,
           });
@@ -388,6 +399,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             panMap,
             false,
             item.conflictResolutions,
+            item.depositoryAnswers,
             accountOverrides,
             true
           );
@@ -475,11 +487,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const totalSettles = batchItems.reduce((s, it) => s + (it.preview?.settles_count || 0), 0);
   const totalQuestions = batchItems.reduce((s, it) => s + (it.preview?.question_count || 0), 0);
   const totalSnaps = batchItems.reduce((s, it) => s + (it.preview?.snapshot_count || 0), 0);
-  // Every unmatched depository row needs an answer before its file can be committed.
+  // Each depository question group needs one add/skip answer before its file can be committed.
   const unansweredFor = (item: BatchItem): number =>
     item.preview
-      ? item.preview.diff_events.filter(
-          (d) => d.status === "question" && !item.conflictResolutions[d.row_index ?? 0]
+      ? (item.preview.depository_groups ?? []).filter(
+          (g) => g.needs_answer && !item.depositoryAnswers[g.group_key]
         ).length
       : 0;
   const unansweredTotal = committableItems.reduce((n, it) => n + unansweredFor(it), 0);
@@ -491,9 +503,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         d.status === "conflict" &&
         (item.conflictResolutions[d.row_index ?? 0] || "skip") !== "skip"
     ).length;
-    const addedQuestions = item.preview.diff_events.filter(
-      (d) => d.status === "question" && item.conflictResolutions[d.row_index ?? 0] === "add"
-    ).length;
+    const addedQuestions = (item.preview.depository_groups ?? [])
+      .filter((g) => g.needs_answer && item.depositoryAnswers[g.group_key] === "add")
+      .reduce((n, g) => n + g.row_indices.length, 0);
     return sum + item.preview.new_count + conflictCount + addedQuestions;
   }, 0);
 
@@ -1252,6 +1264,75 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                 ))}
                               </div>
 
+                              {(prev.depository_groups ?? []).map((g) => (
+                                <div
+                                  key={g.group_key}
+                                  className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] space-y-1.5"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div>
+                                      <span className="font-semibold">{g.instrument_name}</span>
+                                      {g.pan && (
+                                        <span className="ml-1.5 font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+                                          {maskPan(g.pan)}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                      Add: {Number(g.add_units) > 0 ? "+" : ""}
+                                      {g.add_units} units · Skip: {Number(g.skip_units) > 0 ? "+" : ""}
+                                      {g.skip_units} units
+                                    </div>
+                                  </div>
+                                  {g.needs_answer ? (
+                                    <>
+                                      <div className="text-[var(--cv-warning)]">{g.reason}</div>
+                                      <select
+                                        aria-label={`Depository answer for ${g.instrument_name} ${g.pan ?? ""}`}
+                                        value={item.depositoryAnswers[g.group_key] || ""}
+                                        onChange={(e) => {
+                                          const val = e.target.value;
+                                          setBatchItems((cur) =>
+                                            cur.map((it) =>
+                                              it.id === item.id
+                                                ? {
+                                                    ...it,
+                                                    depositoryAnswers: {
+                                                      ...it.depositoryAnswers,
+                                                      [g.group_key]: val,
+                                                    },
+                                                  }
+                                                : it
+                                            )
+                                          );
+                                        }}
+                                        className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
+                                      >
+                                        <option value="">Choose…</option>
+                                        <option value="add">
+                                          {g.question_kind === "bonus"
+                                            ? "Add as bonus (cost ₹0)"
+                                            : g.question_kind === "credit"
+                                            ? "Add as transfer in (cost unknown)"
+                                            : g.question_kind === "market_sale"
+                                            ? "Add as a sale (price unknown)"
+                                            : "Add as transfer out"}
+                                        </option>
+                                        <option value="skip">
+                                          {g.question_kind === "credit" || g.question_kind === "bonus"
+                                            ? "Skip (already counted)"
+                                            : "Skip (leave the units)"}
+                                        </option>
+                                      </select>
+                                    </>
+                                  ) : (
+                                    <div className="text-[var(--cv-ink-muted)]">
+                                      No question: these rows settle broker trades.
+                                    </div>
+                                  )}
+                                </div>
+                              ))}
+
                               {(prev.settled_depository ?? []).length > 0 && (
                                 <div className="p-2.5 rounded-[6px] border border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[12px] space-y-1">
                                   <div className="font-semibold text-[var(--cv-accent)]">
@@ -1368,45 +1449,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                                   )}
                                               </select>
                                             )}
-                                            {d.status === "question" && (
-                                              <select
-                                                aria-label={`Answer for row ${rowIdx}`}
-                                                value={item.conflictResolutions[rowIdx] || ""}
-                                                onChange={(e) => {
-                                                  const val = e.target.value;
-                                                  setBatchItems((cur) =>
-                                                    cur.map((it) =>
-                                                      it.id === item.id
-                                                        ? {
-                                                            ...it,
-                                                            conflictResolutions: {
-                                                              ...it.conflictResolutions,
-                                                              [rowIdx]: val,
-                                                            },
-                                                          }
-                                                        : it
-                                                    )
-                                                  );
-                                                }}
-                                                className="mt-1 max-w-full px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
-                                              >
-                                                <option value="">Choose…</option>
-                                                <option value="add">
-                                                  {d.question_kind === "bonus"
-                                                    ? "Add as bonus (cost ₹0)"
-                                                    : d.question_kind === "credit"
-                                                    ? "Add as transfer in (cost unknown)"
-                                                    : d.question_kind === "market_sale"
-                                                    ? "Add as a sale (price unknown)"
-                                                    : "Add as transfer out"}
-                                                </option>
-                                                <option value="skip">
-                                                  {d.question_kind === "credit" || d.question_kind === "bonus"
-                                                    ? "Skip (already counted)"
-                                                    : "Skip (leave the units)"}
-                                                </option>
-                                              </select>
-                                            )}
+
                                           </td>
                                         </tr>
                                       );

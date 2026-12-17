@@ -588,9 +588,32 @@ class DiffEventDto(BaseModel):
     )
     question_kind: str | None = Field(
         default=None,
-        description="For status 'question': credit | bonus | debit | market_sale. Answer it in "
-        "conflict_resolutions with 'add' or 'skip'; the import is refused until every question has an answer.",
+        description="For a row in a question group: credit | bonus | debit | market_sale. "
+        "Answer the group in depository_answers with 'add' or 'skip'.",
     )
+    group_key: str | None = Field(
+        default=None,
+        description="The (PAN, instrument) depository group this row belongs to, if any.",
+    )
+
+
+class DepositoryGroupDto(BaseModel):
+    """One (PAN, instrument) group of incoming depository rows and both preview answers."""
+
+    group_key: str
+    pan: str | None = None
+    instrument_key: str
+    instrument_name: str
+    isin: str | None
+    row_indices: list[int]
+    add_units: str = Field(description="Holdings units change if all incoming rows are added.")
+    skip_units: str = Field(description="Holdings units change if only settled rows are kept.")
+    question_kind: str | None = Field(
+        default=None,
+        description="credit | bonus | debit | market_sale when this group needs an add/skip answer.",
+    )
+    needs_answer: bool = False
+    reason: str = ""
 
 
 class SettledDepositoryRowDto(BaseModel):
@@ -621,11 +644,16 @@ class ImportPreviewResponse(BaseModel):
         default=0, description="Depository rows that existing broker trades settle: no units are added."
     )
     question_count: int = Field(
-        default=0, description="Depository rows no broker trade explains; each needs an add or skip answer."
+        default=0,
+        description="Depository groups no broker trade explains; each needs one add or skip answer.",
     )
     snapshot_count: int
     unconfirmed_accounts: list[UnconfirmedAccountDto]
     diff_events: list[DiffEventDto]
+    depository_groups: list[DepositoryGroupDto] = Field(
+        default_factory=list,
+        description="Per (PAN, instrument) holdings change for the add and skip answers.",
+    )
     settled_depository: list[SettledDepositoryRowDto] = Field(
         default_factory=list,
         description="Stored depository rows that this file's broker trades settle when it is committed.",
@@ -638,6 +666,10 @@ class CommitImportRequest(BaseModel):
     pan_confirmations: dict[str, str] = Field(default_factory=dict)
     include_conflicts: bool = False
     conflict_resolutions: dict[int, str] = Field(default_factory=dict)
+    depository_answers: dict[str, str] = Field(
+        default_factory=dict,
+        description="One 'add' or 'skip' per question group_key (depository_groups[].group_key).",
+    )
     account_overrides: dict[str, int] = Field(default_factory=dict)
 
 

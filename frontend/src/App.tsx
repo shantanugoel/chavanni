@@ -929,6 +929,7 @@ export const App: React.FC = () => {
                 panConfirmations,
                 includeConflicts,
                 conflictResolutions,
+                depositoryAnswers,
                 accountOverrides,
                 skipRefresh
               ) => {
@@ -946,6 +947,7 @@ export const App: React.FC = () => {
                     pan_confirmations: panConfirmations,
                     include_conflicts: includeConflicts,
                     conflict_resolutions: conflictResolutions,
+                    depository_answers: depositoryAnswers,
                     account_overrides: accountOverrides,
                   }),
                 });

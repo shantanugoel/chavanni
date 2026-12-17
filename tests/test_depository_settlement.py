@@ -1108,8 +1108,9 @@ def test_round3_xiii_edit_reverted_and_overlapping_files(env) -> None:
         settle_id="",
     )
     prev = preview_import(conn, overlap2, "o2.csv")
-    assert [d.status for d in prev.diff_events] == ["duplicate", "conflict"]
-    _, overlap_id = do_import(env, overlap2, "o2.csv", answers={1: "keep_both"})
+    assert [d.status for d in prev.diff_events] == ["duplicate", "question"]
+    assert prev.question_count == 1
+    _, overlap_id = do_import(env, overlap2, "o2.csv", answers={1: "add"})
     assert units(conn, REL) == Decimal("30")
     assert holding(conn, REL).cost_unknown_units == Decimal("15")
     reverse_import(conn, overlap_id)
@@ -1438,7 +1439,10 @@ def test_api_unmatched_credit_needs_answer_and_can_be_added_or_skipped(env) -> N
         diff = body["diff_events"][0]
         assert diff["status"] == "question" and diff["question_kind"] == "credit"
         assert diff["settled_quantity"] == "10.0000"
-        assert "10 of 15 units settle existing broker trades" in diff["reason"]
+        group = body["depository_groups"][0]
+        assert group["add_units"] == "5.0000" and group["skip_units"] == "0.0000"
+        assert "adds 5 units of RELIANCE" in group["reason"]
+        assert "add them (cost unknown) or skip them" in group["reason"]
         confirmations = {u["account_key"]: PAN for u in body["unconfirmed_accounts"]}
         refused = client.post(
             "/api/imports/commit",
@@ -1634,8 +1638,9 @@ def test_skipped_row_releases_its_capacity_for_the_same_commit(env) -> None:
     )
     prev = preview_import(conn, raw, "cdsl.csv")
     assert [(d.status, d.settled_quantity) for d in prev.diff_events] == [
-        ("question", Decimal("10")), ("question", Decimal("0")),
+        ("question", Decimal("10")), ("settles", Decimal("10")),
     ]
+    assert prev.question_count == 1
     result = commit_import(conn, cfg, prev, raw, conflict_resolutions={0: "skip"})
     assert result.settled_events == 1
     assert result.inserted_events == 0
@@ -1797,7 +1802,9 @@ def test_incoming_cdsl_row_displacing_stored_settled_row_is_question(env, answer
     (d,) = prev.diff_events
     assert d.status == "question"
     assert "No units are added" not in d.reason
-    assert d.settled_quantity == Decimal("0")
+    assert prev.question_count == 1
+    (group,) = prev.depository_groups
+    assert group.add_units == Decimal("10") and group.skip_units == Decimal("0")
     with pytest.raises(IngestionError):
         commit_import(
             conn,
@@ -1927,36 +1934,24 @@ def _effective_depository_units(conn) -> tuple[Decimal, dict[int, Decimal]]:
         for ev in ledger.events
         if is_depository_row(ev)
     }
-    return sum(remainders.values(), Decimal("0")), remainders
+    signed = sum(
+        (ev.quantity for ev in ledger.events if is_depository_row(ev)),
+        Decimal("0"),
+    )
+    return signed, remainders
 
 
 def _preview_depository_change(
     conn, prev: ImportPreview, answer: str | None
 ) -> Decimal:
-    """Units the preview labels as adding to effective depository units for these answers."""
+    """Predicted holdings change for the preview's per-group answers."""
     total = Decimal("0")
-    for d in prev.diff_events:
-        ev = d.event
-        if not (
-            ev.event_type in ("TRANSFER_IN", "TRANSFER_OUT")
-            and ev.detail.get("cdsl_depository_txn")
-        ):
-            continue
-        if d.status == "new":
-            total += abs(d.quantity)
-        elif d.status == "question" and answer == "add":
-            total += max(Decimal("0"), abs(d.quantity) - d.settled_quantity)
-    _, before_remainders = _effective_depository_units(conn)
-    for st in prev.settled_depository:
-        row = conn.execute(
-            "SELECT quantity FROM ledger_events WHERE id = ?", (st.event_id,)
-        ).fetchone()
-        if row is None:
-            continue
-        before_rem = before_remainders.get(st.event_id, Decimal("0"))
-        total += st.remainder - before_rem
+    for g in getattr(prev, "depository_groups", []):
+        if g.needs_answer and answer == "skip":
+            total += g.skip_units
+        else:
+            total += g.add_units
     return total
-
 
 def _ledger_rows(conn):
     return [tuple(row) for row in conn.execute("SELECT * FROM ledger_events ORDER BY id")]
@@ -2047,16 +2042,31 @@ def test_randomized_source_order_and_undo_preserve_portfolio(env, seed: int) -> 
                 assert current[:len(history)] == history
                 history = current
 
+            def _units_by_isin():
+                ledger_now = load_ledger(conn)
+                rep_now = replay_lots(ledger_now)
+                return {
+                    h.isin: h.units
+                    for h in compute_holdings(ledger_now, rep_now, pan=PAN)
+                }
+
             def import_file(key, raw, answers="add"):
                 before = _ledger_rows(conn)
                 prev = preview_import(conn, raw, f"{key}.csv")
                 assert prev == preview_import(conn, raw, f"{key}.csv")
                 assert _ledger_rows(conn) == before
-                dep_before, _ = _effective_depository_units(conn)
-                labelled = _preview_depository_change(conn, prev, answers)
+                units_before = _units_by_isin()
+                predicted: dict[str, Decimal] = {}
+                for g in getattr(prev, "depository_groups", []):
+                    if g.isin is None:
+                        continue
+                    chosen = g.skip_units if (g.needs_answer and answers == "skip") else g.add_units
+                    predicted[g.isin] = predicted.get(g.isin, Decimal("0")) + chosen
                 _, import_id = do_import(case_env, raw, f"{key}.csv", answers=answers)
-                dep_after, _ = _effective_depository_units(conn)
-                assert labelled == dep_after - dep_before
+                units_after = _units_by_isin()
+                for isin, delta in predicted.items():
+                    actual = units_after.get(isin, Decimal("0")) - units_before.get(isin, Decimal("0"))
+                    assert actual == delta, (key, isin, actual, delta)
                 check_append_only()
                 return import_id
 
@@ -2130,8 +2140,10 @@ def test_randomized_displacing_cdsl_preview_matches_commit(env, seed: int) -> No
         settle_ids.append(f"C2B-{seed}")
     c2 = cdsl(rows, pan=PAN, settle_ids=settle_ids)
     prev = preview_import(conn, c2, "c2.csv")
-    dep_before, _ = _effective_depository_units(conn)
+    before_h = holding(conn, REL)
+    units_before = before_h.units if before_h else Decimal("0")
     labelled = _preview_depository_change(conn, prev, "add")
+    assert any(g.needs_answer for g in prev.depository_groups)
     assert any(d.status == "question" for d in prev.diff_events)
     for d in prev.diff_events:
         if d.status == "question":
@@ -2146,5 +2158,6 @@ def test_randomized_displacing_cdsl_preview_matches_commit(env, seed: int) -> No
             d.row_index: "add" for d in prev.diff_events if d.status == "question"
         },
     )
-    dep_after, _ = _effective_depository_units(conn)
-    assert labelled == dep_after - dep_before
+    after_h = holding(conn, REL)
+    units_after = after_h.units if after_h else Decimal("0")
+    assert labelled == units_after - units_before

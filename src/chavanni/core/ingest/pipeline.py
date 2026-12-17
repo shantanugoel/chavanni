@@ -20,6 +20,7 @@ from chavanni.core.ingest.depository import (
     plan_settlements,
 )
 from chavanni.core.ingest.models import (
+    DepositoryGroupPreview,
     DiffEvent,
     ImportPreview,
     ImportResult,
@@ -341,6 +342,7 @@ def _find_same_day_conflict(
           AND le.trade_date = ? AND le.event_type = ?
           AND le.dedup_key != ?
           AND le.event_type != 'REVERSAL'
+          AND COALESCE(json_extract(le.detail, '$.cdsl_depository_txn'), 0) = 0
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
@@ -603,7 +605,12 @@ def preview_import(
                         "(closing balance saved for Reconcile only)"
                     )
 
-        if status == "new" and acc_id is not None and inst_row is not None:
+        if (
+            status == "new"
+            and acc_id is not None
+            and inst_row is not None
+            and not ev.detail.get("cdsl_depository_txn")
+        ):
             srow = _find_same_day_conflict(conn, acc_id, int(inst_row["id"]), ev)
             if srow is not None:
                 status = "conflict"
@@ -712,10 +719,15 @@ def preview_import(
                     pan=eff_pan or assumed_pan,
                     instrument_id=int(inst_row["id"]) if inst_row is not None else None,
                     account_identity=account_identities[ev.account_key],
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    instrument_kind=inst.kind,
                 )
             )
 
-    settled_depository = _apply_settlement_preview(conn, diff_events, incoming_rows, parsed.source_kind)
+    settled_depository, depository_groups = _apply_settlement_preview(
+        conn, diff_events, incoming_rows, parsed.source_kind
+    )
 
     filtered_snapshots = []
     ignored_snap_count = 0
@@ -767,6 +779,7 @@ def preview_import(
         snapshots=filtered_snapshots,
         warnings=warnings,
         settled_depository=settled_depository,
+        depository_groups=depository_groups,
     )
 
 
@@ -775,14 +788,14 @@ def _apply_settlement_preview(
     diff_events: list[DiffEvent],
     incoming_rows: list[IncomingRow],
     source_kind: str,
-) -> list[SettledDepositoryRow]:
-    """Mark depository rows that broker trades settle (or that need a decision), in place.
+) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview]]:
+    """Label depository rows and compute per-group add/skip holdings changes, in place.
 
     Also lists the stored depository rows that this file's broker trades will settle. Read only.
     """
     settled_stored: list[SettledDepositoryRow] = []
     if not incoming_rows:
-        return settled_stored
+        return settled_stored, []
     plan = plan_settlements(conn, incoming_rows, source_kind=source_kind)
     for idx, d in enumerate(diff_events):
         decision = plan.incoming.get(d.row_index)
@@ -794,6 +807,7 @@ def _apply_settlement_preview(
             reason=decision.reason,
             settled_quantity=max(Decimal("0"), abs(d.quantity) - decision.remainder),
             question_kind=decision.question,
+            group_key=decision.group_key or None,
         )
     for st in plan.stored:
         settled_stored.append(
@@ -808,7 +822,7 @@ def _apply_settlement_preview(
                 reason=st.reason,
             )
         )
-    return settled_stored
+    return settled_stored, list(plan.groups.values())
 
 
 def preview_import_with_auto_unlock(
@@ -1037,6 +1051,7 @@ def commit_import(
     pan_confirmations: Mapping[str, str] | None = None,
     include_conflicts: bool = False,
     conflict_resolutions: Mapping[int, str] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
     force_reparse: bool = False,
 ) -> ImportResult:
@@ -1058,6 +1073,13 @@ def commit_import(
         if act not in VALID_CONFLICT_RESOLUTIONS and act not in VALID_QUESTION_ANSWERS:
             raise IngestionError(f"Unsupported conflict resolution '{raw_act}'.")
         resolutions[int(raw_idx)] = act
+
+    group_answers: dict[str, str] = {}
+    for raw_key, raw_act in (depository_answers or {}).items():
+        act = str(raw_act).strip().lower()
+        if act not in VALID_QUESTION_ANSWERS:
+            raise IngestionError(f"Unsupported depository answer '{raw_act}'.")
+        group_answers[str(raw_key)] = act
 
     overrides: dict[str, int] = {}
     for acc_k, target_id in (account_overrides or {}).items():
@@ -1288,7 +1310,8 @@ def commit_import(
                 )
 
         # Re-plan under the write lock using the confirmed accounts and the rows that will be
-        # imported. Skipped rows and replaced trades contribute no settlement capacity.
+        # imported, separately for each (PAN, instrument) group. The preview is checked against
+        # this recomputation so commit never stores a different holdings change.
         incoming_rows: list[IncomingRow] = []
         conflict_actions = {
             diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
@@ -1313,11 +1336,6 @@ def commit_import(
                 if action == "skip":
                     continue
             else:
-                action = resolutions.get(diff.row_index)
-                # An add/skip answer only applies to a depository question row. A `new` or
-                # `settles` row is stored exactly as previewed even if a caller passed an answer.
-                if action == "skip" and diff.status == "question" and is_dep_candidate:
-                    continue
                 action = None
             if ev.event_type not in BROKER_EVENT_TYPES and not is_dep_candidate:
                 continue
@@ -1339,22 +1357,119 @@ def commit_import(
                     pan=account_pans[ev.account_key],
                     instrument_id=instrument_ids[ev.instrument_key],
                     account_identity=account_identities[ev.account_key],
+                    instrument_name=preview.instruments[ev.instrument_key].name,
+                    isin=preview.instruments[ev.instrument_key].isin,
+                    instrument_kind=preview.instruments[ev.instrument_key].kind,
                 )
             )
         plan = plan_settlements(
             conn, incoming_rows, source_kind=preview.source_kind, replaced_ids=replaced_ids,
         )
-        unanswered = [
-            d for d in plan.incoming.values()
-            if d.question is not None
-            and d.row_index not in conflict_actions
-            and resolutions.get(d.row_index) != "add"
-        ]
+        preview_groups = {g.group_key: g for g in preview.depository_groups}
+        # Pair preview groups with recomputed groups. A PAN confirmation may have changed the
+        # effective PAN since preview (for example overriding a detected PAN), so fall back to
+        # the instrument key when it identifies one remaining group.
+        matched_preview: dict[str, str] = {}
+        remaining_plan_keys = set(plan.groups)
+        for pg_key in preview_groups:
+            if pg_key in plan.groups:
+                matched_preview[pg_key] = pg_key
+                remaining_plan_keys.discard(pg_key)
+        for pg_key, pg in preview_groups.items():
+            if pg_key in matched_preview:
+                continue
+            candidates = [
+                k
+                for k in remaining_plan_keys
+                if plan.groups[k].instrument_key == pg.instrument_key
+            ]
+            if len(candidates) == 1:
+                matched_preview[pg_key] = candidates[0]
+                remaining_plan_keys.discard(candidates[0])
+        expected_for_plan = {
+            plan_key: preview_groups[pg_key] for pg_key, plan_key in matched_preview.items()
+        }
+        # Row-index answers from the older single-resolution API still map onto their group.
+        for raw_idx, act in resolutions.items():
+            if act in VALID_QUESTION_ANSWERS:
+                gkey = plan.row_group.get(int(raw_idx))
+                if gkey is not None and gkey not in group_answers:
+                    group_answers[gkey] = act
+
+        unanswered: list[str] = []
+        chosen_answers: dict[str, str] = {}
+        for gkey, group in plan.groups.items():
+            expected_group = expected_for_plan.get(gkey)
+            answer = group_answers.get(gkey)
+            if answer is None and expected_group is not None and expected_group.group_key != gkey:
+                answer = group_answers.get(expected_group.group_key)
+            if group.question_kind is not None and answer is None:
+                if expected_group is not None and (
+                    group.add_units != expected_group.add_units
+                    or group.skip_units != expected_group.skip_units
+                ):
+                    raise IngestionError(
+                        f"Commit refused: the preview no longer matches the ledger for "
+                        f"{group.instrument_name}: it would change holdings by "
+                        f"{format(group.add_units.normalize(), 'f')} units for add and "
+                        f"{format(group.skip_units.normalize(), 'f')} for skip, but the preview "
+                        f"showed {format(expected_group.add_units.normalize(), 'f')} and "
+                        f"{format(expected_group.skip_units.normalize(), 'f')}. Preview the file again."
+                    )
+                unanswered.append(gkey)
+                continue
+            chosen = answer or "add"
+            chosen_answers[gkey] = chosen
+            if expected_group is not None:
+                expected = expected_group.add_units if chosen == "add" else expected_group.skip_units
+                recomputed = group.add_units if chosen == "add" else group.skip_units
+                if recomputed != expected:
+                    raise IngestionError(
+                        f"Commit refused: the preview no longer matches the ledger for "
+                        f"{group.instrument_name} ({group.group_key}, {chosen}): the chosen answer "
+                        f"would change holdings by {format(recomputed.normalize(), 'f')} units "
+                        f"(add {format(group.add_units.normalize(), 'f')}, skip "
+                        f"{format(group.skip_units.normalize(), 'f')}), but the preview showed "
+                        f"{format(expected.normalize(), 'f')} (add "
+                        f"{format(expected_group.add_units.normalize(), 'f')}, skip "
+                        f"{format(expected_group.skip_units.normalize(), 'f')}). Preview the file again."
+                    )
+            elif group.question_kind is not None:
+                raise IngestionError(
+                    f"Commit refused: the preview no longer matches the ledger for "
+                    f"{group.instrument_name}: a depository question was not in the preview. "
+                    "Preview the file again."
+                )
+        for pg_key, expected_group in preview_groups.items():
+            if pg_key in matched_preview:
+                continue
+            answer = group_answers.get(pg_key)
+            if expected_group.question_kind is not None and answer is None:
+                unanswered.append(gkey)
+                continue
+            chosen = answer or "add"
+            expected = (
+                expected_group.add_units if chosen == "add" else expected_group.skip_units
+            )
+            if expected != Decimal("0"):
+                raise IngestionError(
+                    f"Commit refused: the preview no longer matches the ledger for "
+                    f"{expected_group.instrument_name}: no depository change remains "
+                    f"(0 units), but the preview showed {format(expected.normalize(), 'f')} units. "
+                    "Preview the file again."
+                )
         if unanswered:
             raise IngestionError(
-                f"{len(unanswered)} unmatched depository row(s) need an answer: broker trades do not "
-                "settle them, so choose to add or skip each one. Preview the file again to see them."
+                f"{len(unanswered)} depository group(s) need an answer: unmatched rows are not "
+                "settled by broker trades, so choose to add or skip each group. "
+                "Preview the file again to see them."
             )
+        keep_dep_rows: set[int] = set()
+        for gkey, group in plan.groups.items():
+            if group.question_kind is not None and chosen_answers.get(gkey) == "skip":
+                keep_dep_rows.update(group.skip_row_indices)
+            else:
+                keep_dep_rows.update(group.row_indices)
         settled_stored_rows = len(plan.stored)
         settled_events = 0
 
@@ -1403,16 +1518,18 @@ def commit_import(
                 continue
 
             decision = plan.incoming.get(diff.row_index)
-            answer = resolutions.get(diff.row_index)
+            gkey = plan.row_group.get(diff.row_index)
             is_depository = ev.event_type in DEPOSITORY_EVENT_TYPES and ev.detail.get(DEPOSITORY_TXN_KEY)
-            is_question = diff.status == "question" or (
-                decision is not None and decision.question is not None
-            )
-            if is_depository and is_question and answer == "skip":
+            if is_depository and gkey is not None and diff.row_index not in keep_dep_rows:
                 skipped_dups += 1
                 continue
             detail = _link_replacement(ev.detail, replaced_event_id)
-            if is_depository and is_question and (answer == "add" or decision is not None):
+            if (
+                is_depository
+                and gkey is not None
+                and plan.groups[gkey].question_kind is not None
+                and chosen_answers.get(gkey) == "add"
+            ):
                 detail[USER_ADDED_KEY] = True
 
             if not is_opening_only:

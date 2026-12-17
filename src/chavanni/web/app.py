@@ -138,6 +138,7 @@ from chavanni.web.schemas import (
     CommitImportRequest,
     CorporateActionDto,
     CorporateActionRequest,
+    DepositoryGroupDto,
     DiffEventDto,
     EventUpdateRequest,
     FreshnessChipDto,
@@ -1817,8 +1818,25 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     fees=_s(d.fees) or "0.00",
                     settled_quantity=f"{d.settled_quantity:.4f}",
                     question_kind=d.question_kind,
+                    group_key=d.group_key,
                 )
                 for d in prev.diff_events
+            ],
+            depository_groups=[
+                DepositoryGroupDto(
+                    group_key=g.group_key,
+                    pan=g.pan,
+                    instrument_key=g.instrument_key,
+                    instrument_name=g.instrument_name,
+                    isin=g.isin,
+                    row_indices=list(g.row_indices),
+                    add_units=f"{g.add_units:.4f}",
+                    skip_units=f"{g.skip_units:.4f}",
+                    question_kind=g.question_kind,
+                    needs_answer=g.needs_answer,
+                    reason=g.reason,
+                )
+                for g in prev.depository_groups
             ],
             settled_depository=[
                 SettledDepositoryRowDto(
@@ -1855,6 +1873,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 pan_confirmations=body.pan_confirmations,
                 include_conflicts=body.include_conflicts,
                 conflict_resolutions=body.conflict_resolutions,
+                depository_answers=body.depository_answers,
                 account_overrides=body.account_overrides,
             )
         except IngestionError as exc:

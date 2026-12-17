@@ -536,17 +536,30 @@ def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, 
     return (0 if broker else 1, acc.institution, acc.external_id, account_id)
 
 
-def _pool_cross_account_sort_key(
-    ev: LedgerEvent, order_by_account: dict[int, int]
+def _pool_total_sort_key(
+    ev: LedgerEvent,
+    order_by_account: dict[int, int],
+    file_order: dict[tuple[int, int], tuple[object, ...]],
+    file_ids: dict[int, tuple[int, int]],
+    intra_order: dict[int, int],
 ) -> tuple[object, ...]:
-    trade_date, prio, exec_time, _, _ = _event_sort_key(ev)
+    """One total FIFO key over every event in a pool (issue #14).
+
+    Orders by date, event priority, market-sale flag (same-day off-market debits before
+    market-sale debits), execution time, account order, then a stable per-file fingerprint and
+    the event's `_event_sort_key()` position within its file. No-CDSL single accounts do not
+    enter a pool, so they keep main's exact `_event_sort_key()` FIFO order.
+    """
+    trade_date, prio, exec_time, _position, ev_id = _event_sort_key(ev)
     return (
         trade_date,
         prio,
-        # CDSL gives dates only. Apply same-day off-market debits before market-sale debits.
         is_market_sale(ev.event_type, ev.detail),
         exec_time,
         order_by_account[ev.account_id],
+        file_order[file_ids[ev.id]],
+        intra_order[ev.id],
+        ev_id,
     )
 
 
@@ -580,14 +593,7 @@ def _merge_pool_events(
     grouped_events: dict[tuple[int, int], list[LedgerEvent]],
     account_ids: list[int],
 ) -> list[LedgerEvent]:
-    """Merge each account's events in a pool, preserving that account's FIFO order.
-
-    Within one import file the order is exactly `_event_sort_key()` (including restored_root).
-    Events from different files on the same account and timestamp are ordered by a stable file
-    fingerprint so import order does not change FIFO cost; never by quantity or string trade id.
-    """
-    import heapq
-
+    """Sort every event in a pool with one total key (never merge differently sorted lists)."""
     order_by_account = {aid: i for i, aid in enumerate(account_ids)}
     all_events: list[LedgerEvent] = []
     for key in keys:
@@ -607,29 +613,12 @@ def _merge_pool_events(
             intra_order[ev.id] = idx
         fingerprints = [_pool_file_fingerprint(ev) for ev in evs]
         file_order[file_key] = (min(fingerprints), max(fingerprints), len(fingerprints))
-
-    def _account_sort_key(ev: LedgerEvent) -> tuple[object, ...]:
-        trade_date, prio, exec_time, _, _ = _event_sort_key(ev)
-        return (
-            trade_date,
-            prio,
-            exec_time,
-            file_order[file_ids[ev.id]],
-            intra_order[ev.id],
-            ev.id,
-        )
-
-    lists: list[list[LedgerEvent]] = []
-    for key in keys:
-        evs = list(grouped_events[key])
-        evs.sort(key=_account_sort_key)
-        lists.append(evs)
-    return list(
-        heapq.merge(
-            *lists,
-            key=lambda ev: _pool_cross_account_sort_key(ev, order_by_account),
+    all_events.sort(
+        key=lambda ev: _pool_total_sort_key(
+            ev, order_by_account, file_order, file_ids, intra_order
         )
     )
+    return all_events
 
 
 def _replay(
@@ -885,7 +874,9 @@ def _replay(
                     sell_fees_rem = total_sell_fees
                     stt_rem = total_stt
                     source_aids = [aid]
-                    if pooled and (ev.event_type == "SELL" or is_depository_row(ev)):
+                    if pooled and (
+                        ev.event_type in ("SELL", "REDEMPTION") or is_depository_row(ev)
+                    ):
                         source_aids.extend(
                             other for other in account_ids if other != aid
                         )

@@ -2,9 +2,17 @@
 
 The matching rule itself is in `core/ledger/settlement.py` and is derived at read time by
 `load_ledger`. This module runs the same matcher over the ledger plus the rows of a file being
-previewed or committed, to label incoming rows `settles`, `question` or `new` and to explain which
-stored depository rows the file's broker trades now settle. Preview and commit both read the ledger;
-nothing here writes to it.
+previewed or committed, separately for each `(PAN, instrument)` group. For every group that has
+incoming depository rows it computes the holdings change for two answers:
+
+* **add** - the stored rows plus every incoming row;
+* **skip** - the stored rows plus only the incoming rows the matcher fully settles against
+  capacity left after the stored rows. Unmatched rows are dropped and the matcher is run again
+  until the kept set stops changing.
+
+The preview shows the per-group holdings change for both answers. Commit stores exactly the rows
+the chosen answer used and checks that the recomputed change equals the previewed value. Nothing
+here writes to the ledger.
 """
 
 from __future__ import annotations
@@ -17,25 +25,30 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from chavanni.core.ingest.models import ParsedEvent
-from chavanni.core.ledger.models import Account, LedgerEvent
+from chavanni.core.ingest.models import DepositoryGroupPreview, ParsedEvent
+from chavanni.core.ledger.models import (
+    ZERO,
+    Account,
+    CorporateAction,
+    Instrument,
+    Ledger,
+    LedgerEvent,
+)
 from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
-    KIND_OFF_MARKET,
-    SETTLEMENT_WINDOW_DAYS,
     USER_ADDED_KEY,
     Allocation,
-    classify_narration,
+    BrokerTrade,
     depository_order_key,
+    depository_row_of,
     is_depository_row,
     is_market_sale,
     match_live_events,
-    narration_of,
+    match_settlements,
 )
 
-ZERO = Decimal("0")
 BROKER_EVENT_TYPES = frozenset({"BUY", "SELL"})
 DEPOSITORY_EVENT_TYPES = frozenset({"TRANSFER_IN", "TRANSFER_OUT"})
 
@@ -44,6 +57,7 @@ QUESTION_CREDIT = "credit"
 QUESTION_BONUS = "bonus"
 QUESTION_DEBIT = "debit"
 QUESTION_MARKET_SALE = "market_sale"
+
 
 @dataclass(frozen=True, slots=True)
 class IncomingRow:
@@ -54,6 +68,9 @@ class IncomingRow:
     pan: str | None
     instrument_id: int | None
     account_identity: tuple[str, str, str]
+    instrument_name: str = ""
+    isin: str | None = None
+    instrument_kind: str = ""
 
     @property
     def account_label(self) -> str:
@@ -63,13 +80,14 @@ class IncomingRow:
 
 @dataclass(frozen=True, slots=True)
 class DepositoryDecision:
-    """What to do with one incoming depository row."""
+    """How one incoming depository row is labelled in the preview (information only)."""
 
     row_index: int
     allocations: tuple[Allocation, ...]
     remainder: Decimal
-    question: str | None  # a QUESTION_* kind when the user must decide about `remainder`
+    question: str | None  # a QUESTION_* kind when this row belongs to a question group
     reason: str
+    group_key: str = ""
 
     @property
     def settled(self) -> Decimal:
@@ -93,8 +111,10 @@ class StoredSettlement:
 
 @dataclass(slots=True)
 class SettlementPlan:
+    groups: dict[str, DepositoryGroupPreview] = field(default_factory=dict)
     incoming: dict[int, DepositoryDecision] = field(default_factory=dict)
     stored: list[StoredSettlement] = field(default_factory=list)
+    row_group: dict[int, str] = field(default_factory=dict)
 
 
 def _trade_text(
@@ -108,8 +128,7 @@ def _trade_text(
             {
                 labels[events_by_id[ref].account_id]
                 for ref in a.refs
-                if ref in events_by_id
-                and events_by_id[ref].account_id in labels
+                if ref in events_by_id and events_by_id[ref].account_id in labels
             }
         )
         where = f" ({', '.join(where_labels)})" if where_labels else ""
@@ -118,8 +137,7 @@ def _trade_text(
 
 
 def _qty(q: Decimal) -> str:
-    s = format(q.normalize(), "f")
-    return s
+    return format(q.normalize(), "f")
 
 
 def _question_kind_for(ev: ParsedEvent) -> str:
@@ -130,128 +148,62 @@ def _question_kind_for(ev: ParsedEvent) -> str:
     return QUESTION_DEBIT
 
 
-def _depository_reason(
-    ev: ParsedEvent, settled: Decimal, remainder: Decimal, allocs_text: str, kind: str
-) -> tuple[str | None, str]:
-    """(question kind or None, preview text) for one incoming depository row."""
-    side = "credit" if ev.event_type == "TRANSFER_IN" else "debit"
-    narration = narration_of(ev.detail)
-    if remainder <= ZERO:
-        return None, f"Settles existing broker trades: {allocs_text}. No units are added."
-    qkind = _question_kind_for(ev)
-    why = (
-        f"The statement calls it '{narration}', which is not a broker trade. "
-        if kind == KIND_OFF_MARKET and narration
-        else ""
-    )
-    if settled > ZERO:
-        head = (
-            f"{_qty(settled)} of {_qty(ev.quantity)} units settle existing broker trades ({allocs_text}); "
-            f"{_qty(remainder)} units match no broker trade within {SETTLEMENT_WINDOW_DAYS} days before this {side}."
-        )
-    else:
-        head = (
-            f"{_qty(remainder)} units of this {side} match no broker trade within "
-            f"{SETTLEMENT_WINDOW_DAYS} days before it. {why}"
-        )
-    if qkind == QUESTION_BONUS:
-        tail = (
-            "The statement calls this a bonus issue, whose cost is zero. Choose whether to add the units "
-            "(cost \u20b90) or skip them."
-        )
-    elif qkind == QUESTION_CREDIT:
-        tail = (
-            "An off-market transfer or IPO allotment? Choose whether to add the units (cost unknown) or skip them. "
-            "Adding counts them for now; a later broker tradebook that explains them will still settle them."
-        )
-    elif qkind == QUESTION_MARKET_SALE:
-        tail = (
-            "The statement calls this a market sale but gives no price, and no broker sell matches. "
-            "Adding it counts the sale for now with unknown proceeds, left out of capital gains until you import the "
-            "broker's tradebook; a later broker sell will still settle it. Skipping leaves the units in your holdings."
-        )
-    else:
-        tail = (
-            "A transfer out to another demat account? Choose whether to record it or skip it. "
-            "Adding counts it for now; a later broker tradebook that explains it will still settle it."
-        )
-    return qkind, f"{head} {tail}".strip()
+def _group_question_kind(dep_rows: Sequence[IncomingRow], dropped: Sequence[IncomingRow]) -> str:
+    rows = list(dropped) or list(dep_rows)
+    if rows and all(r.event.event_type == "TRANSFER_IN" and is_bonus_credit(r.event.detail) for r in rows):
+        return QUESTION_BONUS
+    debits = [r for r in rows if r.event.event_type == "TRANSFER_OUT"]
+    if debits:
+        if any(is_market_sale(r.event.event_type, r.event.detail) for r in debits):
+            return QUESTION_MARKET_SALE
+        return QUESTION_DEBIT
+    return QUESTION_CREDIT
 
 
-def _displacement_reason(
-    ev: ParsedEvent,
-    settled: Decimal,
-    own_remainder: Decimal,
-    extra: Decimal,
-    allocs_text: str,
-    kind: str,
-    lost_text: str,
-) -> tuple[str, str]:
-    side = "credit" if ev.event_type == "TRANSFER_IN" else "debit"
-    narration = narration_of(ev.detail)
-    qkind = _question_kind_for(ev)
-    why = (
-        f"The statement calls it '{narration}', which is not a broker trade. "
-        if kind == KIND_OFF_MARKET and narration
-        else ""
-    )
-    if own_remainder > ZERO:
-        if settled > ZERO:
-            head = (
-                f"{_qty(settled)} of {_qty(ev.quantity)} units settle existing broker trades "
-                f"({allocs_text}); {_qty(own_remainder)} units match no broker trade within "
-                f"{SETTLEMENT_WINDOW_DAYS} days before this {side}. {why}"
-            )
-        else:
-            head = (
-                f"{_qty(own_remainder)} units of this {side} match no broker trade within "
-                f"{SETTLEMENT_WINDOW_DAYS} days before it. {why}"
-            )
-        displaced = (
-            f"Adding this row also takes the broker match from stored depository units ({lost_text}), "
-            f"leaving {_qty(extra)} more unit(s) unexplained by broker trades."
+def _group_reason(
+    instrument_name: str,
+    question_kind: str,
+    added: Decimal,
+) -> str:
+    amount = _qty(abs(added))
+    if added > ZERO:
+        head = f"This file adds {amount} units of {instrument_name} that no broker trade explains"
+    elif added < ZERO:
+        head = f"This file removes {amount} units of {instrument_name} that no broker trade explains"
+    else:
+        head = f"This file changes {instrument_name} in a way no broker trade explains"
+    if question_kind == QUESTION_BONUS:
+        tail = "add them (cost ₹0) or skip them."
+    elif question_kind == QUESTION_CREDIT:
+        tail = "add them (cost unknown) or skip them."
+    elif question_kind == QUESTION_MARKET_SALE:
+        tail = (
+            "add them as a sale with unknown proceeds, left out of capital gains until you import "
+            "the broker's tradebook, or skip them."
         )
     else:
-        head = (
-            f"{_qty(ev.quantity)} units of this {side} settle existing broker trades "
-            f"({allocs_text}), but adding this row takes the match from stored depository units "
-            f"({lost_text}), leaving {_qty(extra)} unit(s) unexplained by broker trades."
-        )
-        displaced = ""
-    total_add = own_remainder + extra
-    if qkind == QUESTION_BONUS:
-        tail = (
-            f"Choose whether to add this row (counts {_qty(total_add)} unit(s) at cost "
-            f"\u20b90) or skip it."
-        )
-    elif qkind == QUESTION_CREDIT:
-        tail = (
-            f"Choose whether to add this row (counts {_qty(total_add)} extra unit(s), cost unknown) "
-            "or skip it (leaves holdings unchanged)."
-        )
-    elif qkind == QUESTION_MARKET_SALE:
-        tail = (
-            f"Choose whether to add this row (counts {_qty(total_add)} unit(s) as a sale with "
-            "unknown proceeds) or skip it (leaves holdings unchanged)."
-        )
-    else:
-        tail = (
-            f"Choose whether to record this row (counts {_qty(total_add)} extra unit(s), cost unknown) "
-            "or skip it (leaves holdings unchanged)."
-        )
-    return qkind, " ".join(part for part in (head, displaced, tail) if part)
+        tail = "record them or skip them."
+    return f"{head}: {tail}"
 
 
 def _load_source_events(
     conn: sqlite3.Connection, instrument_ids: Sequence[int]
-) -> tuple[list[LedgerEvent], dict[int, Account], dict[int, str]]:
-    """Live source events of the given instruments on active demat/broker accounts."""
+) -> tuple[
+    list[LedgerEvent],
+    dict[int, Account],
+    dict[int, str],
+    dict[int, Instrument],
+    dict[int, list[CorporateAction]],
+]:
+    """Live source events, accounts, instruments and corporate actions for the given instruments."""
     ids = sorted(set(int(i) for i in instrument_ids))
     events: list[LedgerEvent] = []
     accounts: dict[int, Account] = {}
     labels: dict[int, str] = {}
+    instruments: dict[int, Instrument] = {}
+    actions: dict[int, list[CorporateAction]] = defaultdict(list)
     if not ids:
-        return events, accounts, labels
+        return events, accounts, labels, instruments, actions
     placeholders = ",".join("?" for _ in ids)
     kinds = ",".join("?" for _ in DEPOSITORY_ACCOUNT_KINDS)
     rows = conn.execute(
@@ -261,7 +213,7 @@ def _load_source_events(
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         WHERE le.instrument_id IN ({placeholders})
-          AND le.event_type IN ('BUY', 'SELL', 'TRANSFER_IN', 'TRANSFER_OUT')
+          AND le.event_type != 'REVERSAL'
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
@@ -314,11 +266,57 @@ def _load_source_events(
                 detail=detail,
             )
         )
-    return events, accounts, labels
+
+    for r in conn.execute(
+        f"SELECT * FROM instruments WHERE id IN ({placeholders})", tuple(ids)
+    ).fetchall():
+        instruments[int(r["id"])] = Instrument(
+            id=int(r["id"]),
+            kind=r["kind"],
+            isin=r["isin"],
+            amfi_code=r["amfi_code"],
+            ticker=r["ticker"],
+            exchange=r["exchange"],
+            name=r["name"],
+            amc=r["amc"],
+            category=r["category"],
+            sub_category=r["sub_category"],
+            plan_type=r["plan_type"],
+            option_type=r["option_type"],
+            sector=r["sector"],
+            market_cap=r["market_cap"],
+            ter=Decimal(r["ter"]) if r["ter"] is not None else None,
+            currency=r["currency"],
+            metadata=json.loads(r["metadata"] or "{}"),
+        )
+
+    for r in conn.execute(
+        f"""
+        SELECT * FROM corporate_actions WHERE instrument_id IN ({placeholders})
+        ORDER BY ex_date ASC,
+                 CASE action_kind WHEN 'SPLIT' THEN 0 WHEN 'DEMERGER' THEN 1 ELSE 2 END ASC,
+                 id ASC
+        """,
+        tuple(ids),
+    ).fetchall():
+        actions[int(r["instrument_id"])].append(
+            CorporateAction(
+                id=int(r["id"]),
+                instrument_id=int(r["instrument_id"]),
+                action_kind=r["action_kind"],
+                ex_date=date.fromisoformat(r["ex_date"]),
+                record_date=date.fromisoformat(r["record_date"]) if r["record_date"] else None,
+                ratio_num=Decimal(r["ratio_num"]),
+                ratio_den=Decimal(r["ratio_den"]),
+                detail=json.loads(r["detail"] or "{}"),
+                source=r["source"],
+            )
+        )
+    return events, accounts, labels, instruments, actions
 
 
 def _synthetic(
-    row: IncomingRow, instrument_id: int, source_kind: str,
+    row: IncomingRow, instrument_id: int, source_kind: str
 ) -> tuple[LedgerEvent, Account]:
     ev = row.event
     acc_id = -(row.row_index + 1)
@@ -356,6 +354,179 @@ def _synthetic(
     return ledger_ev, acc
 
 
+def _group_units(
+    events: Sequence[LedgerEvent],
+    accounts: Mapping[int, Account],
+    instruments: Mapping[int, Instrument],
+    actions: Mapping[int, list[CorporateAction]],
+    instrument_id: int,
+) -> Decimal:
+    """Holdings units for one instrument after read-time settlement, via the real lot replay."""
+    from chavanni.core.ledger.engine import replay_lots
+    from chavanni.core.ledger.settlement import apply_settlement
+
+    effective = apply_settlement(events, accounts).events
+    if not effective:
+        return ZERO
+    used_accounts = {e.account_id: accounts[e.account_id] for e in effective if e.account_id in accounts}
+    used_instruments = {
+        iid: inst for iid, inst in instruments.items() if iid == instrument_id
+    }
+    if instrument_id not in used_instruments:
+        return ZERO
+    as_of = max(e.trade_date for e in effective)
+    mini = Ledger(
+        as_of=as_of,
+        pans={},
+        accounts=dict(used_accounts),
+        instruments=used_instruments,
+        events=list(effective),
+        corporate_actions={iid: list(actions.get(iid, [])) for iid in used_instruments},
+        prices_by_inst={},
+        scheme_classes={},
+        nav_2018={},
+        snapshots=[],
+        mf_holdings={},
+        import_latest_dates={},
+    )
+    replay = replay_lots(mini)
+    return sum(
+        (v for (aid, iid), v in replay.units_by_acc_inst.items() if iid == instrument_id),
+        ZERO,
+    )
+
+
+def _skip_kept_rows(
+    stored_events: Sequence[LedgerEvent],
+    incoming_other: Sequence[LedgerEvent],
+    dep_records: Sequence[tuple[IncomingRow, LedgerEvent, Account]],
+    accounts: dict[int, Account],
+    instruments: Mapping[int, Instrument],
+    actions: Mapping[int, list[CorporateAction]],
+    instrument_id: int,
+) -> set[int]:
+    """Row indices of incoming depository rows kept by the `skip` answer.
+
+    Only rows the matcher settles completely against capacity left after the stored rows are kept.
+    Dropping partially matched rows frees capacity, so repeat until the kept set is stable; then
+    verify with the real matcher ordering that the combined settlement adds no units.
+    """
+    if not dep_records:
+        return set()
+    base_source = list(stored_events) + list(incoming_other)
+    broker_evs = [
+        e
+        for e in base_source
+        if e.event_type in BROKER_EVENT_TYPES and not e.detail.get(DEPOSITORY_TXN_KEY)
+    ]
+    net_by_day: dict[date, Decimal] = defaultdict(lambda: ZERO)
+    for e in broker_evs:
+        q = abs(e.quantity)
+        net_by_day[e.trade_date] += q if e.event_type == "BUY" else -q
+    capacity: dict[tuple[str, int], Decimal] = {}
+    for day, net in net_by_day.items():
+        if net > ZERO:
+            capacity[("buy", day.toordinal())] = net
+        elif net < ZERO:
+            capacity[("sell", day.toordinal())] = -net
+
+    base_matches = match_live_events(base_source, accounts)
+    for m in base_matches.values():
+        for a in m.allocations:
+            key = (a.side, a.trade_date.toordinal())
+            capacity[key] = max(ZERO, capacity.get(key, ZERO) - a.quantity)
+
+    pseudo_trades = [
+        BrokerTrade(
+            ref=-(i + 1),
+            trade_date=date.fromordinal(ordinal),
+            quantity=qty,
+            side=side,
+        )
+        for i, ((side, ordinal), qty) in enumerate(sorted(capacity.items()))
+        if qty > ZERO
+    ]
+
+    sorted_records = sorted(
+        dep_records,
+        key=lambda rec: depository_order_key(rec[1], rec[2]),
+    )
+    keep = list(sorted_records)
+    while keep:
+        rows = [depository_row_of(rec[1], idx) for idx, rec in enumerate(keep)]
+        matches = {m.row.key: m for m in match_settlements(rows, pseudo_trades)}
+        # A partially matched row steals capacity from a later row that may settle fully on
+        # its own. Drop partial rows first, then rows with no match at all, and rerun the
+        # matcher so released capacity is used.
+        partial = {
+            rec[1].id
+            for rec in keep
+            if rec[1].id in matches and ZERO < matches[rec[1].id].settled < abs(rec[1].quantity)
+        }
+        if partial:
+            keep = [rec for rec in keep if rec[1].id not in partial]
+            continue
+        zero = {
+            rec[1].id
+            for rec in keep
+            if rec[1].id not in matches or matches[rec[1].id].settled <= ZERO
+        }
+        if zero:
+            keep = [rec for rec in keep if rec[1].id not in zero]
+            continue
+        break
+
+    base_units = _group_units(
+        base_source, accounts, instruments, actions, instrument_id
+    )
+    while keep:
+        combined = base_source + [rec[1] for rec in keep]
+        combined_matches = match_live_events(combined, accounts)
+        # Drop rows that became partially matched in the real matcher ordering.
+        dropped_combined = [
+            rec
+            for rec in keep
+            if combined_matches.get(rec[1].id) is None
+            or combined_matches[rec[1].id].settled < abs(rec[1].quantity)
+        ]
+        if dropped_combined:
+            drop_ids = {rec[1].id for rec in dropped_combined}
+            keep = [rec for rec in keep if rec[1].id not in drop_ids]
+            continue
+        if _group_units(combined, accounts, instruments, actions, instrument_id) == base_units:
+            break
+        # All kept rows are fully matched, yet stored rows woke up: drop rows using trade-day
+        # capacity that the stored rows used without them.
+        stored_dep_ids = {e.id for e in stored_events if is_depository_row(e)}
+        base_usage: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)
+        for ev_id, m in base_matches.items():
+            if ev_id in stored_dep_ids:
+                for a in m.allocations:
+                    base_usage[(a.side, a.trade_date)] += a.quantity
+        after_usage: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)
+        for ev_id, m in combined_matches.items():
+            if ev_id in stored_dep_ids:
+                for a in m.allocations:
+                    after_usage[(a.side, a.trade_date)] += a.quantity
+        lost = {
+            key
+            for key in set(base_usage) | set(after_usage)
+            if after_usage.get(key, ZERO) < base_usage.get(key, ZERO)
+        }
+        culprits = {
+            rec[1].id
+            for rec in keep
+            if any(
+                (a.side, a.trade_date) in lost
+                for a in (combined_matches.get(rec[1].id).allocations if combined_matches.get(rec[1].id) else ())
+            )
+        }
+        if not culprits:
+            culprits = {keep[-1][1].id}
+        keep = [rec for rec in keep if rec[1].id not in culprits]
+    return {rec[0].row_index for rec in keep}
+
+
 def plan_settlements(
     conn: sqlite3.Connection,
     rows: Sequence[IncomingRow],
@@ -363,243 +534,302 @@ def plan_settlements(
     source_kind: str,
     replaced_ids: frozenset[int] = frozenset(),
 ) -> SettlementPlan:
-    """Plan how the rows of an incoming file settle against the ledger (read only).
+    """Plan the incoming file separately for each `(PAN, instrument)` group (read only).
 
     `rows` are only the rows that would otherwise be added (not duplicates, not ignored).
-    Preview labels carry the net effect on depository units: an incoming row that takes a broker
-    trade match away from an already-stored row is a question for the units that would wake up.
     """
     plan = SettlementPlan()
-
     relevant = [
         (r, r.instrument_id)
         for r in rows
-        if r.pan and r.instrument_id is not None and r.account_identity[0] in DEPOSITORY_ACCOUNT_KINDS
+        if r.pan
+        and r.account_identity[0] in DEPOSITORY_ACCOUNT_KINDS
         and (
-            r.event.event_type in BROKER_EVENT_TYPES
-            or (
+            (
                 r.event.event_type in DEPOSITORY_EVENT_TYPES
                 and r.event.detail.get(DEPOSITORY_TXN_KEY)
             )
+            or (r.instrument_id is not None and r.event.event_type in BROKER_EVENT_TYPES)
         )
     ]
     if not relevant:
         return plan
 
-    real_events, real_accounts, labels = _load_source_events(
-        conn, [instrument_id for _, instrument_id in relevant]
+    real_events, real_accounts, labels, instruments, actions = _load_source_events(
+        conn, [instrument_id for _, instrument_id in relevant if instrument_id is not None]
     )
     events_by_id: dict[int, LedgerEvent] = {ev.id: ev for ev in real_events}
     base_events = [ev for ev in real_events if ev.id not in replaced_ids]
-    all_events = list(base_events)
-    accounts: dict[int, Account] = dict(real_accounts)
-    incoming_depository: list[IncomingRow] = []
-    incoming_groups: set[tuple[str, int]] = set()
-    synthetic_by_row: dict[int, LedgerEvent] = {}
-    for r, instrument_id in relevant:
-        syn_ev, syn_acc = _synthetic(r, instrument_id, source_kind)
-        all_events.append(syn_ev)
-        accounts[syn_acc.id] = syn_acc
-        labels[syn_acc.id] = r.account_label
-        events_by_id[syn_ev.id] = syn_ev
-        synthetic_by_row[r.row_index] = syn_ev
-        if is_depository_row(syn_ev):
-            incoming_depository.append(r)
-        else:
-            incoming_groups.add((str(r.pan), instrument_id))
 
-    baseline = match_live_events(base_events, real_accounts)
-    combined = match_live_events(all_events, accounts)
-
-    def _usage(match: object) -> dict[tuple[str, date], Decimal]:
-        usage: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)
-        allocations = getattr(match, "allocations", ())
-        for a in allocations:
-            usage[(a.side, a.trade_date)] += a.quantity
-        return usage
-
-    stored_net = ZERO
-    day_loss: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)
-    lost_stored: list[tuple[LedgerEvent, Decimal, str]] = []
+    stored_by_group: dict[tuple[str, int], list[LedgerEvent]] = defaultdict(list)
     for ev in base_events:
-        if not is_depository_row(ev):
-            continue
-        before_m = baseline.get(ev.id)
-        after_m = combined.get(ev.id)
-        before_settled = before_m.settled if before_m is not None else ZERO
-        after_settled = after_m.settled if after_m is not None else ZERO
-        if before_settled == after_settled:
-            continue
-        stored_net += before_settled - after_settled
-        if after_settled < before_settled:
-            lost_stored.append(
-                (ev, before_settled - after_settled, labels.get(ev.account_id, ""))
+        acc = real_accounts.get(ev.account_id)
+        if acc is not None and acc.owner_pan:
+            stored_by_group[(acc.owner_pan, int(ev.instrument_id))].append(ev)
+
+    grouped_rows: dict[
+        tuple[str, int | None, str], list[tuple[IncomingRow, LedgerEvent, Account]]
+    ] = defaultdict(list)
+    for r, instrument_id in relevant:
+        syn_ev, syn_acc = _synthetic(r, instrument_id or 0, source_kind)
+        group_key_tuple = (
+            str(r.pan),
+            instrument_id,
+            r.event.instrument_key if instrument_id is None else "",
+        )
+        grouped_rows[group_key_tuple].append((r, syn_ev, syn_acc))
+        events_by_id[syn_ev.id] = syn_ev
+        labels[syn_acc.id] = r.account_label
+
+    for key, records in grouped_rows.items():
+        pan, instrument_id, _instrument_key = key
+        first_dep = next((rec[0] for rec in records if is_depository_row(rec[1])), None)
+        if instrument_id is None:
+            if first_dep is None:
+                continue
+            dep_records = [rec for rec in records if is_depository_row(rec[1])]
+            accounts: dict[int, Account] = {}
+            for _, _syn_ev, syn_acc in records:
+                accounts[syn_acc.id] = syn_acc
+                labels[syn_acc.id] = f"{syn_acc.institution} · {syn_acc.external_id}"
+            instrument_id = 0
+            inst = Instrument(
+                id=0,
+                kind=first_dep.instrument_kind or "equity",
+                isin=first_dep.isin,
+                amfi_code=None,
+                ticker=None,
+                exchange=None,
+                name=first_dep.instrument_name or first_dep.event.instrument_key,
+                amc=None,
+                category=None,
+                sub_category=None,
+                plan_type=None,
+                option_type=None,
+                sector=None,
+                market_cap=None,
+                ter=None,
+                currency="INR",
+                metadata={},
             )
-        before_use = _usage(before_m)
-        after_use = _usage(after_m)
-        for key in set(before_use) | set(after_use):
-            day_loss[key] += before_use.get(key, ZERO) - after_use.get(key, ZERO)
+            synthetic_instruments = {0: inst}
+            source_events = [rec[1] for rec in records]
+            add_units = _group_units(
+                source_events, accounts, synthetic_instruments, {}, 0
+            )
+            group_key = f"{pan}:{first_dep.event.instrument_key}"
+            all_dep_row_indices = tuple(sorted(rec[0].row_index for rec in dep_records))
+            plan.groups[group_key] = DepositoryGroupPreview(
+                group_key=group_key,
+                pan=pan,
+                instrument_key=first_dep.event.instrument_key,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                row_indices=all_dep_row_indices,
+                add_units=add_units,
+                skip_units=add_units,
+                skip_row_indices=all_dep_row_indices,
+                question_kind=None,
+                reason="",
+            )
+            for rec in dep_records:
+                plan.row_group[rec[0].row_index] = group_key
+            continue
+        stored_events = stored_by_group.get((pan, instrument_id), [])
+        dep_records = [rec for rec in records if is_depository_row(rec[1])]
+        other_records = [rec for rec in records if not is_depository_row(rec[1])]
+        accounts: dict[int, Account] = dict(real_accounts)
+        for _, _syn_ev, syn_acc in records:
+            accounts[syn_acc.id] = syn_acc
+            labels[syn_acc.id] = f"{syn_acc.institution} · {syn_acc.external_id}"
 
-    infos: dict[int, tuple[IncomingRow, object | None, Decimal]] = {}
-    for r in incoming_depository:
-        m = combined.get(-(r.row_index + 1))
-        qty = abs(r.event.quantity)
-        own_remainder = max(ZERO, qty - (m.settled if m is not None else ZERO))
-        infos[r.row_index] = (r, m, own_remainder)
+        first_dep = dep_records[0][0] if dep_records else records[0][0]
+        instrument_key = first_dep.event.instrument_key
+        inst = instruments.get(instrument_id)
+        instrument_name = inst.name if inst is not None else (first_dep.event.instrument_key or "")
+        isin = inst.isin if inst is not None else None
+        group_key = f"{pan}:{instrument_key}"
 
-    extra_by_row: dict[int, Decimal] = {}
-    if stored_net > ZERO and incoming_depository:
-        allocated_on: dict[tuple[str, date], dict[int, Decimal]] = defaultdict(
-            lambda: defaultdict(lambda: ZERO)
-        )
-        for r_idx, (_, m, _) in infos.items():
-            if m is None:
-                continue
-            for a in m.allocations:
-                allocated_on[(a.side, a.trade_date)][r_idx] += a.quantity
-        scores: dict[int, Decimal] = {r_idx: ZERO for r_idx in infos}
-        for key, by_row in allocated_on.items():
-            loss = day_loss.get(key, ZERO)
-            if loss <= ZERO:
-                continue
-            total_alloc = sum(by_row.values(), ZERO)
-            if total_alloc <= ZERO:
-                continue
-            for r_idx, qty in by_row.items():
-                scores[r_idx] += loss * qty / total_alloc
-        ordered_rows = sorted(
-            incoming_depository,
-            key=lambda r: depository_order_key(
-                synthetic_by_row[r.row_index],
-                accounts[synthetic_by_row[r.row_index].account_id],
-            ),
-        )
-        ordered_ids = [r.row_index for r in ordered_rows]
-        caps: dict[int, Decimal] = {}
-        for r_idx in ordered_ids:
-            m = infos[r_idx][1]
-            caps[r_idx] = m.settled if m is not None else ZERO
-        active = [r_idx for r_idx in ordered_ids if caps[r_idx] > ZERO]
-        if not active:
-            active = ordered_ids
-        weights = {r_idx: scores.get(r_idx, ZERO) for r_idx in active}
-        if sum(weights.values(), ZERO) <= ZERO:
-            weights = {r_idx: Decimal("1") for r_idx in active}
-        remaining = stored_net
-        while remaining > ZERO and active:
-            total_weight = sum((weights[r_idx] for r_idx in active), ZERO)
-            if total_weight <= ZERO:
-                weights = {r_idx: Decimal("1") for r_idx in active}
-                total_weight = Decimal(len(active))
-            capped_now: list[tuple[int, Decimal]] = []
-            for r_idx in active:
-                share = remaining * weights[r_idx] / total_weight
-                room = caps[r_idx] - extra_by_row.get(r_idx, ZERO)
-                if share >= room:
-                    capped_now.append((r_idx, room))
-            if capped_now:
-                capped_ids = set()
-                for r_idx, room in capped_now:
-                    if room > ZERO:
-                        extra_by_row[r_idx] = extra_by_row.get(r_idx, ZERO) + room
-                        remaining -= room
-                    capped_ids.add(r_idx)
-                active = [r_idx for r_idx in active if r_idx not in capped_ids]
-                continue
-            distributed = ZERO
-            for idx, r_idx in enumerate(active):
-                if idx == len(active) - 1:
-                    share = remaining - distributed
-                else:
-                    share = (remaining * weights[r_idx] / total_weight).quantize(
-                        Decimal("0.000000000001")
+        if not dep_records:
+            # Broker-only incoming group: report stored depository rows this file settles.
+            combined_matches = match_live_events(
+                stored_events + [rec[1] for rec in other_records], accounts
+            )
+            base_matches = match_live_events(stored_events, accounts)
+            for ev in stored_events:
+                if not is_depository_row(ev):
+                    continue
+                before = base_matches.get(ev.id)
+                after = combined_matches.get(ev.id)
+                before_settled = before.settled if before is not None else ZERO
+                after_settled = after.settled if after is not None else ZERO
+                if after is None or after_settled <= before_settled:
+                    continue
+                qty = abs(ev.quantity)
+                remainder = max(ZERO, qty - after_settled)
+                days = _trade_text(after.allocations, events_by_id, labels)
+                added_note = (
+                    " This row was added earlier; these trades now explain it."
+                    if ev.detail.get(USER_ADDED_KEY)
+                    else ""
+                )
+                plan.stored.append(
+                    StoredSettlement(
+                        event=ev,
+                        account_label=labels.get(ev.account_id, ""),
+                        allocations=after.allocations,
+                        remainder=remainder,
+                        reason=(
+                            f"Settled by this file's trades ({days}); the units stay counted once, "
+                            f"with the cost from the trades.{added_note}"
+                        ),
                     )
-                if share > ZERO:
-                    extra_by_row[r_idx] = extra_by_row.get(r_idx, ZERO) + share
-                    distributed += share
-            remaining = ZERO
+                )
+            continue
 
-    lost_text = ", ".join(
-        f"#{ev.id} {_qty(lost)} units on {ev.trade_date.isoformat()}"
-        + (f" ({label})" if label else "")
-        for ev, lost, label in lost_stored[:4]
-    )
-    if len(lost_stored) > 4:
-        lost_text += f", and {len(lost_stored) - 4} more"
-    if not lost_text:
-        lost_text = "an existing depository row"
+        # A group with incoming depository rows.
+        stored_dep_ids = {ev.id for ev in stored_events if is_depository_row(ev)}
+        base_has_broker = any(
+            ev.event_type in BROKER_EVENT_TYPES and not is_depository_row(ev)
+            for ev in stored_events
+        )
+        incoming_has_broker = any(
+            rec[1].event_type in BROKER_EVENT_TYPES and not is_depository_row(rec[1])
+            for rec in other_records
+        )
+        has_broker = base_has_broker or incoming_has_broker
 
-    for r in incoming_depository:
-        m = infos[r.row_index][1]
-        if m is None:
-            continue  # no broker trades for this PAN and instrument: stays `new`
-        own_remainder = infos[r.row_index][2]
-        ev = r.event
-        alloc_text = _trade_text(m.allocations, events_by_id, labels)
-        extra = extra_by_row.get(r.row_index, ZERO)
-        if extra > ZERO:
-            qkind, reason = _displacement_reason(
-                ev,
-                m.settled,
-                own_remainder,
-                extra,
-                alloc_text,
-                classify_narration(ev.detail),
-                lost_text,
-            )
-            remainder = own_remainder + extra
+        base_units = _group_units(
+            stored_events, accounts, instruments, actions, instrument_id
+        )
+        add_source = stored_events + [rec[1] for rec in records]
+        add_units = _group_units(add_source, accounts, instruments, actions, instrument_id)
+        add_change = add_units - base_units
+
+        all_dep_row_indices = tuple(sorted(rec[0].row_index for rec in dep_records))
+        if not has_broker:
+            kept_indices = set(all_dep_row_indices)
+            skip_change = add_change
+            question_kind: str | None = None
+            reason = ""
+            dropped_rows: list[IncomingRow] = []
         else:
-            qkind, reason = _depository_reason(
-                ev,
-                m.settled,
-                own_remainder,
-                alloc_text,
-                classify_narration(ev.detail),
+            kept_indices = _skip_kept_rows(
+                stored_events,
+                [rec[1] for rec in other_records],
+                dep_records,
+                accounts,
+                instruments,
+                actions,
+                instrument_id,
             )
-            remainder = own_remainder
-        plan.incoming[r.row_index] = DepositoryDecision(
-            row_index=r.row_index,
-            allocations=m.allocations,
-            remainder=remainder,
-            question=qkind,
+            skip_source = stored_events + [rec[1] for rec in other_records] + [
+                rec[1] for rec in dep_records if rec[0].row_index in kept_indices
+            ]
+            skip_units = _group_units(skip_source, accounts, instruments, actions, instrument_id)
+            skip_change = skip_units - base_units
+            dropped_rows = [rec[0] for rec in dep_records if rec[0].row_index not in kept_indices]
+            if dropped_rows:
+                question_kind = _group_question_kind(
+                    [rec[0] for rec in dep_records], dropped_rows
+                )
+                reason = _group_reason(instrument_name, question_kind, add_change - skip_change)
+            else:
+                question_kind = None
+                reason = ""
+
+        plan.groups[group_key] = DepositoryGroupPreview(
+            group_key=group_key,
+            pan=pan,
+            instrument_key=instrument_key,
+            instrument_name=instrument_name,
+            isin=isin,
+            row_indices=all_dep_row_indices,
+            add_units=add_change,
+            skip_units=skip_change,
+            skip_row_indices=tuple(sorted(kept_indices)),
+            question_kind=question_kind,
             reason=reason,
         )
-    if not incoming_groups:
-        return plan
 
-    # Broker file: report stored depository rows whose settled quantity this file increases.
-    for ev in base_events:
-        if not is_depository_row(ev):
+        if not has_broker:
+            # A depository-only group stays ordinary `new` rows; no add/skip question.
+            for rec in dep_records:
+                plan.row_group[rec[0].row_index] = group_key
             continue
-        acc = real_accounts.get(ev.account_id)
-        if acc is None or acc.owner_pan is None:
-            continue
-        if (acc.owner_pan, ev.instrument_id) not in incoming_groups:
-            continue
-        before = baseline.get(ev.id)
-        after = combined.get(ev.id)
-        before_settled = before.settled if before is not None else ZERO
-        after_settled = after.settled if after is not None else ZERO
-        if after is None or after_settled <= before_settled:
-            continue
-        qty = abs(ev.quantity)
-        remainder = max(ZERO, qty - after_settled)
-        days = _trade_text(after.allocations, events_by_id, labels)
-        added_note = (
-            " This row was added earlier; these trades now explain it."
-            if ev.detail.get(USER_ADDED_KEY)
-            else ""
-        )
-        plan.stored.append(
-            StoredSettlement(
-                event=ev,
-                account_label=labels.get(ev.account_id, ""),
-                allocations=after.allocations,
-                remainder=remainder,
-                reason=(
-                    f"Settled by this file's trades ({days}); the units stay counted once, "
-                    f"with the cost from the trades.{added_note}"
-                ),
+
+        combined_matches = match_live_events(add_source, accounts)
+        skip_source = stored_events + [rec[1] for rec in other_records] + [
+            rec[1] for rec in dep_records if rec[0].row_index in kept_indices
+        ]
+        skip_matches = match_live_events(skip_source, accounts)
+        for r, syn_ev, _syn_acc in dep_records:
+            plan.row_group[r.row_index] = group_key
+            qty = abs(r.event.quantity)
+            if r.row_index in kept_indices:
+                m = skip_matches.get(syn_ev.id) or combined_matches.get(syn_ev.id)
+                own_remainder = max(ZERO, qty - (m.settled if m is not None else ZERO))
+                allocations = m.allocations if m is not None else ()
+                alloc_text = _trade_text(allocations, events_by_id, labels)
+                row_reason = (
+                    f"Settles existing broker trades: {alloc_text}. No units are added."
+                    if m is not None and own_remainder <= ZERO
+                    else "Settles existing broker trades. No units are added."
+                )
+                plan.incoming[r.row_index] = DepositoryDecision(
+                    row_index=r.row_index,
+                    allocations=allocations,
+                    remainder=own_remainder,
+                    question=None,
+                    reason=row_reason,
+                    group_key=group_key,
+                )
+            else:
+                m = combined_matches.get(syn_ev.id)
+                own_remainder = max(ZERO, qty - (m.settled if m is not None else ZERO))
+                allocations = m.allocations if m is not None else ()
+                plan.incoming[r.row_index] = DepositoryDecision(
+                    row_index=r.row_index,
+                    allocations=allocations,
+                    remainder=own_remainder,
+                    question=question_kind or QUESTION_CREDIT,
+                    reason=reason,
+                    group_key=group_key,
+                )
+
+        # Report stored rows that incoming broker rows settle (if any are in this file).
+        if incoming_has_broker:
+            combined_all = match_live_events(
+                stored_events + [rec[1] for rec in records], accounts
             )
-        )
+            base_matches = match_live_events(stored_events, accounts)
+            for ev in stored_events:
+                if ev.id not in stored_dep_ids:
+                    continue
+                before = base_matches.get(ev.id)
+                after = combined_all.get(ev.id)
+                before_settled = before.settled if before is not None else ZERO
+                after_settled = after.settled if after is not None else ZERO
+                if after is None or after_settled <= before_settled:
+                    continue
+                qty = abs(ev.quantity)
+                remainder = max(ZERO, qty - after_settled)
+                days = _trade_text(after.allocations, events_by_id, labels)
+                added_note = (
+                    " This row was added earlier; these trades now explain it."
+                    if ev.detail.get(USER_ADDED_KEY)
+                    else ""
+                )
+                plan.stored.append(
+                    StoredSettlement(
+                        event=ev,
+                        account_label=labels.get(ev.account_id, ""),
+                        allocations=after.allocations,
+                        remainder=remainder,
+                        reason=(
+                            f"Settled by this file's trades ({days}); the units stay counted once, "
+                            f"with the cost from the trades.{added_note}"
+                        ),
+                    )
+                )
     return plan

@@ -130,9 +130,9 @@ def main(argv: list[str] | None = None) -> None:
         "--unmatched-depository",
         choices=("add", "skip"),
         help=(
-            "What to do with CDSL credits and debits that no broker trade explains (off-market "
-            "transfers, IPO allotments, bonus, sales). There is no default: the import is refused "
-            "until you choose."
+            "What to do with every (PAN, instrument) group of CDSL rows that no broker trade "
+            "explains (off-market transfers, IPO allotments, bonus, sales). Applies to every "
+            "group in the file. There is no default: the import is refused until you choose."
         ),
     )
     p_imp.add_argument("--force-reparse", action="store_true")
@@ -574,6 +574,17 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 f"~{prev.settles_count} settle broker trades, ?{prev.question_count} unmatched"
                 + (" [already imported]" if prev.already_imported else "")
             )
+            for g in prev.depository_groups:
+                if g.needs_answer:
+                    print(
+                        f"  question {g.group_key}: {g.reason} "
+                        f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                    )
+                else:
+                    print(
+                        f"  group {g.group_key}: "
+                        f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                    )
             for d in prev.diff_events:
                 if d.status in ("settles", "question"):
                     print(f"  {d.status} row {d.row_index}: {d.reason}")
@@ -594,11 +605,11 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                     raw,
                     pan_confirmations=confs,
                     include_conflicts=args.include_conflicts,
-                    conflict_resolutions=(
+                    depository_answers=(
                         {
-                            d.row_index: args.unmatched_depository
-                            for d in prev.diff_events
-                            if d.status == "question" and d.event.detail.get("cdsl_depository_txn")
+                            g.group_key: args.unmatched_depository
+                            for g in prev.depository_groups
+                            if g.needs_answer
                         }
                         if args.unmatched_depository
                         else None

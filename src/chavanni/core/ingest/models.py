@@ -154,6 +154,28 @@ class DiffEvent:
     # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")
     question_kind: str | None = None
+    group_key: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DepositoryGroupPreview:
+    """One (PAN, instrument) depository group's two preview answers (issue #14)."""
+
+    group_key: str
+    pan: str | None
+    instrument_key: str
+    instrument_name: str
+    isin: str | None
+    row_indices: tuple[int, ...]
+    add_units: Decimal
+    skip_units: Decimal
+    skip_row_indices: tuple[int, ...] = ()
+    question_kind: str | None = None
+    reason: str = ""
+
+    @property
+    def needs_answer(self) -> bool:
+        return self.question_kind is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +207,7 @@ class ImportPreview:
     snapshots: list[ParsedSnapshot]
     warnings: list[str]
     settled_depository: list[SettledDepositoryRow] = field(default_factory=list)
+    depository_groups: list[DepositoryGroupPreview] = field(default_factory=list)
 
     @property
     def new_count(self) -> int:
@@ -204,6 +227,8 @@ class ImportPreview:
 
     @property
     def question_count(self) -> int:
+        if self.depository_groups:
+            return sum(1 for g in self.depository_groups if g.needs_answer)
         return sum(1 for d in self.diff_events if d.status == "question")
 
 

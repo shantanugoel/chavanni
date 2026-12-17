@@ -1077,6 +1077,13 @@ export interface components {
             conflict_resolutions?: {
                 [key: string]: string;
             };
+            /**
+             * Depository Answers
+             * @description One 'add' or 'skip' per question group_key (depository_groups[].group_key).
+             */
+            depository_answers?: {
+                [key: string]: string;
+            };
             /** Account Overrides */
             account_overrides?: {
                 [key: string]: number;
@@ -1121,6 +1128,49 @@ export interface components {
              */
             retained_cost_pct: string;
         };
+        /**
+         * DepositoryGroupDto
+         * @description One (PAN, instrument) group of incoming depository rows and both preview answers.
+         */
+        DepositoryGroupDto: {
+            /** Group Key */
+            group_key: string;
+            /** Pan */
+            pan?: string | null;
+            /** Instrument Key */
+            instrument_key: string;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Row Indices */
+            row_indices: number[];
+            /**
+             * Add Units
+             * @description Holdings units change if all incoming rows are added.
+             */
+            add_units: string;
+            /**
+             * Skip Units
+             * @description Holdings units change if only settled rows are kept.
+             */
+            skip_units: string;
+            /**
+             * Question Kind
+             * @description credit | bonus | debit | market_sale when this group needs an add/skip answer.
+             */
+            question_kind?: string | null;
+            /**
+             * Needs Answer
+             * @default false
+             */
+            needs_answer: boolean;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
         /** DiffEventDto */
         DiffEventDto: {
             /**
@@ -1164,9 +1214,14 @@ export interface components {
             settled_quantity: string;
             /**
              * Question Kind
-             * @description For status 'question': credit | bonus | debit | market_sale. Answer it in conflict_resolutions with 'add' or 'skip'; the import is refused until every question has an answer.
+             * @description For a row in a question group: credit | bonus | debit | market_sale. Answer the group in depository_answers with 'add' or 'skip'.
              */
             question_kind?: string | null;
+            /**
+             * Group Key
+             * @description The (PAN, instrument) depository group this row belongs to, if any.
+             */
+            group_key?: string | null;
         };
         /**
          * EventUpdateRequest
@@ -1502,7 +1557,7 @@ export interface components {
             settles_count: number;
             /**
              * Question Count
-             * @description Depository rows no broker trade explains; each needs an add or skip answer.
+             * @description Depository groups no broker trade explains; each needs one add or skip answer.
              * @default 0
              */
             question_count: number;
@@ -1512,6 +1567,11 @@ export interface components {
             unconfirmed_accounts: components["schemas"]["UnconfirmedAccountDto"][];
             /** Diff Events */
             diff_events: components["schemas"]["DiffEventDto"][];
+            /**
+             * Depository Groups
+             * @description Per (PAN, instrument) holdings change for the add and skip answers.
+             */
+            depository_groups?: components["schemas"]["DepositoryGroupDto"][];
             /**
              * Settled Depository
              * @description Stored depository rows that this file's broker trades settle when it is committed.
