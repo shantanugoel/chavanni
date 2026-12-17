@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
+
+from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.tax.gains import export_schedule_112a_csv, realized_gains, tax_harvesting
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests use FY 2026-27 data, so "today" must be inside that FY whatever the real date."""
+    fixed = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
 
 
 def _setup_base(tmp_path: Path):

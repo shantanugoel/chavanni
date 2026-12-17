@@ -41,3 +41,10 @@ def to_ist_date(ts: str | datetime) -> date:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(IST).date()
+
+
+def current_fy_label() -> str:
+    """Indian financial year (e.g. '2026-27') containing today's IST business date."""
+    d = today_ist()
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start}-{(start + 1) % 100:02d}"

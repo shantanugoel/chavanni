@@ -16,12 +16,16 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # Fail on a stale uv.lock, and stop later `uv run` calls from silently re-locking.
+      UV_LOCKED: "1"
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up uv and Python 3.12
         uses: astral-sh/setup-uv@v10.4.2
         with:
+          version: "0.13.15"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: uv.lock
@@ -40,7 +44,7 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
 
       - name: Install Python dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
 
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile

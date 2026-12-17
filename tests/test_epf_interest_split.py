@@ -12,11 +12,14 @@ import csv
 import io
 import json
 import sqlite3
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -227,3 +230,29 @@ def test_mcp_income_summary_keeps_unequal_split(tmp_path: Path) -> None:
     family = call({"fy": FY})
     assert family["taxable_interest"] == "5000.00"
     assert family["exempt_interest"] == "70000.00"
+
+
+def test_income_default_fy_follows_the_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no `fy`, /api/income uses the current IST FY, not a hard-coded one."""
+    cfg = _init(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    sess = create_session(conn, scope="full")
+    conn.close()
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+
+    # 2027-04-02 10:00 IST is FY 2027-28; the FY 2024-25 EPF data must not appear.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2027, 4, 2, 4, 30, tzinfo=UTC))
+    r = client.get(f"/api/income?pan={PAN_SPLIT}")
+    assert r.status_code == 200
+    assert r.json()["fy"] == "2027-28"
+    assert r.json()["taxable_interest"] == "0.00"
+    csv = client.get("/api/income.csv")
+    assert csv.status_code == 200
+    assert "2027-28" in csv.headers["content-disposition"]
+
+    # 31 March 2025 23:00 IST is still FY 2024-25, where the test data lives.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2025, 3, 31, 17, 30, tzinfo=UTC))
+    r = client.get(f"/api/income?pan={PAN_SPLIT}")
+    assert r.json()["fy"] == FY
+    assert r.json()["taxable_interest"] == "5000.00"

@@ -40,7 +40,7 @@ from chavanni.core.analytics.returns import (
     xirr,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
-from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.clock import current_fy_label, to_ist_date, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.ingest.models import ImportPreview
@@ -1160,7 +1160,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def get_gains(
         request: Request,
         conn: DbDep,
-        fy: str = Query(default="2026-27"),
+        fy: str = Query(default_factory=current_fy_label),
         pan: str = Query(...),
         bucket: str = Query(default="all"),
     ) -> GainsResponse:
@@ -1218,7 +1218,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def get_schedule_112a_csv(
         request: Request,
         conn: DbDep,
-        fy: str = Query(default="2026-27"),
+        fy: str = Query(default_factory=current_fy_label),
         pan: str = Query(...),
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
@@ -1240,7 +1240,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def get_tax_harvest(
         request: Request,
         conn: DbDep,
-        fy: str = Query(default="2026-27"),
+        fy: str = Query(default_factory=current_fy_label),
         pan: str = Query(...),
         bucket: str = Query(default="all"),
     ) -> TaxHarvestResponse:
@@ -1737,7 +1737,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def get_income(
         request: Request,
         conn: DbDep,
-        fy: str = Query(default="2026-27"),
+        fy: str = Query(default_factory=current_fy_label),
         pan: str | None = Query(default=None),
         bucket: str = Query(default="all"),
     ) -> IncomeResponse:
@@ -1800,7 +1800,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     def get_income_csv(
         request: Request,
         conn: DbDep,
-        fy: str = Query(default="2026-27"),
+        fy: str = Query(default_factory=current_fy_label),
         pan: str | None = Query(default=None),
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
