@@ -66,9 +66,12 @@ class MetaResponse(BaseModel):
 class FreshnessChipDto(BaseModel):
     source_kind: str
     label: str
+    # Statements: date of the latest import. Feeds: date of the data last fetched (IST trading/NAV day).
     last_date: str | None
     age_days: int | None
     stale: bool
+    # Feeds only: when the feed last ran successfully (UTC timestamp), whatever data it found.
+    last_checked_at: str | None = None
 
 
 class RiskNoteDto(BaseModel):
@@ -642,6 +645,7 @@ class ScheduledJobDto(BaseModel):
     last_started_at: str | None = None
     last_finished_at: str | None = None
     last_error: str | None = None
+    last_data_date: str | None = None
 
 
 class ScheduleUpdateRequest(BaseModel):

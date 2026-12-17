@@ -97,7 +97,7 @@ def sync_nifty_benchmark(
     if not rows:
         if last_exc is not None:
             raise last_exc
-        return {"prices_upserted": 0, "source": source_used}
+        return {"prices_upserted": 0, "source": source_used, "data_date": None}
 
     with write_tx(conn):
         row = conn.execute(
@@ -130,4 +130,4 @@ def sync_nifty_benchmark(
             [(bench_id, d, source_used, px) for d, px in rows],
         )
 
-    return {"prices_upserted": len(rows), "source": source_used}
+    return {"prices_upserted": len(rows), "source": source_used, "data_date": max(d for d, _ in rows)}

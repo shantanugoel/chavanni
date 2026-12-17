@@ -40,7 +40,7 @@ from chavanni.core.analytics.returns import (
     xirr,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
-from chavanni.core.clock import current_fy_label, to_ist_date, today_ist
+from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.ingest.models import ImportPreview
@@ -50,7 +50,7 @@ from chavanni.core.ingest.pipeline import (
     preview_import_with_auto_unlock,
     reverse_import,
 )
-from chavanni.core.jobs import JOBS, run_job
+from chavanni.core.jobs import JOBS, latest_feed_check, run_job
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
@@ -533,16 +533,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                         stale=(age > thresh),
                     )
                 )
-        # Feed freshness chips
+        # Feed freshness chips: age is the date of the data fetched, not when the job last ran, so a
+        # job that succeeds but only finds old prices still shows as old.
         for jname, label, thresh in [
             ("sync-nav", "AMFI NAV", nav_thresh),
             ("sync-bhavcopy", "NSE Bhavcopy", bhav_thresh),
         ]:
-            jrow = conn.execute(
-                "SELECT finished_at AS d FROM job_runs WHERE job_name IN (?, 'sync-all') AND status = 'ok' ORDER BY id DESC LIMIT 1",
-                (jname,),
-            ).fetchone()
-            ld = to_ist_date(jrow["d"]) if jrow and jrow["d"] else None
+            check = latest_feed_check(conn, jname)
+            ld = check.data_date
             age = (today - ld).days if ld else None
             chips.append(
                 FreshnessChipDto(
@@ -551,6 +549,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     last_date=ld.isoformat() if ld else None,
                     age_days=age,
                     stale=(age is None or age > thresh),
+                    last_checked_at=check.last_checked_at,
                 )
             )
         brow = conn.execute(
@@ -569,6 +568,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 last_date=bld.isoformat() if bld else None,
                 age_days=bage,
                 stale=(bage is None or bage > max(nav_thresh, 5)),
+                last_checked_at=latest_feed_check(conn, "sync-benchmark").last_checked_at,
             )
         )
 

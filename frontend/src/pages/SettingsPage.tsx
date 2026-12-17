@@ -17,7 +17,7 @@ import {
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
-import { formatIst, formatIstDate } from "../lib/istDate";
+import { formatDayMonth, formatIst, formatIstDate } from "../lib/istDate";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -468,7 +468,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <p className="text-[12px] text-[var(--cv-ink-muted)] mt-0.5">
                   Toggle automated jobs or customize their 5-field cron schedules (Asia/Kolkata).
                   Changes apply live to <span className="font-mono-code">chavanni scheduler</span>{" "}
-                  with no container restart required.
+                  (Docker or systemd) with no restart. A run missed while it was stopped is made up
+                  once when it starts again.
                 </p>
               </div>
             </div>
@@ -604,6 +605,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               {job.last_started_at && (
                                 <div className="font-mono-code text-[10px] text-[var(--cv-ink-muted)]">
                                   {formatIst(job.last_started_at)}
+                                </div>
+                              )}
+                              {job.last_data_date && (
+                                <div className="text-[10px] text-[var(--cv-ink-muted)]">
+                                  Data as of {formatDayMonth(job.last_data_date)}
                                 </div>
                               )}
                               {job.last_error && (

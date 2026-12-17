@@ -57,7 +57,7 @@ Open `http://127.0.0.1:8765` (`CHAVANNI_COOKIE_SECURE=0` is for local plain HTTP
 
 ### Option 2: Docker Compose (Web + Scheduler)
 
-Run the workbench (`web`) and DB-backed IST cron scheduler (`scheduler`, configurable in Settings) sharing one image and bind mounts (`~/.local/share/chavanni` and `~/.config/chavanni`):
+Run the workbench (`web`) and DB-backed IST cron scheduler (`scheduler`, configurable in Settings; see [Scheduler behaviour](#scheduler-behaviour)) sharing one image and bind mounts (`~/.local/share/chavanni` and `~/.config/chavanni`):
 
 ```bash
 mkdir -p ~/.local/share/chavanni ~/.config/chavanni
@@ -75,7 +75,7 @@ docker compose exec web chavanni auth bootstrap
 | --- | --- |
 | `chavanni migrate` | Apply SQLite migrations and enable WAL mode (backs up an existing database to `backups/pre-migration/` first) |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and `/mcp` Streamable HTTP endpoint |
-| `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler loop for sync & backup jobs |
+| `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler for sync & backup jobs (the only scheduler; catches up missed runs once at startup) |
 | `chavanni mcp [--http] [--host 0.0.0.0] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`) |
 | `chavanni mcp-token create [--label "..."] \| list \| revoke <token_id>` | Manage Bearer tokens for remote Streamable HTTP MCP clients |
 | `chavanni import <file> [--source ...] [--password ...] [--pan ...] [--include-conflicts] [--force-reparse] [--commit]` | Preview (default) or commit a CAS PDF, Zerodha, CDSL DPC9/CSV, or Chavanni CSV file |
@@ -92,7 +92,7 @@ Backups live under the data directory (`~/.local/share/chavanni/backups/`, or `$
 
 | Folder | Written by | Kept |
 | --- | --- | --- |
-| `daily/`, `monthly/` | the `backup` job (`chavanni run backup`, the scheduler or the systemd timer) | 14 daily, 12 monthly |
+| `daily/`, `monthly/` | the `backup` job (`chavanni run backup` or the scheduler) | 14 daily, 12 monthly |
 | `pre-migration/` | any command that upgrades an existing database to a new schema, named `chavanni-v<old>-to-v<new>-<time>.db` | all |
 | `pre-restore/` | `chavanni restore`, holding the database as it was just before the restore | all |
 
@@ -114,7 +114,38 @@ Before changing anything, `restore` checks the file: it must be a readable SQLit
 
 ## Native Systemd & Internal HTTPS
 
-For bare-metal Linux hosts instead of Docker Compose, `deploy/` provides `deploy/Caddyfile` (LAN HTTPS with Cloudflare DNS-01 TLS and no cloud proxying) and `deploy/systemd/` units (`chavanni-web.service`, `chavanni-sync-nav.{service,timer}`, `chavanni-sync-bhavcopy.{service,timer}`, `chavanni-sync-mf-portfolios.{service,timer}`, and `chavanni-backup.{service,timer}`).
+For bare-metal Linux hosts instead of Docker Compose, `deploy/` provides `deploy/Caddyfile` (LAN HTTPS with Cloudflare DNS-01 TLS and no cloud proxying) and two systemd user units: `chavanni-web.service` and `chavanni-scheduler.service`. The scheduler is the same `chavanni scheduler` that Docker Compose runs, so job times come from **Settings → Sync & Backups** on every install, and changing a time there takes effect without a restart.
+
+The units run `~/.local/bin/chavanni`, so they work wherever you cloned the repo. Point that path at your clone's virtual environment once:
+
+```bash
+# in your clone, after `uv sync` and `pnpm --dir frontend build`
+mkdir -p ~/.local/bin ~/.config/systemd/user
+ln -sf "$PWD/.venv/bin/chavanni" ~/.local/bin/chavanni
+cp deploy/systemd/chavanni-web.service deploy/systemd/chavanni-scheduler.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now chavanni-web.service chavanni-scheduler.service
+loginctl enable-linger "$USER"   # keep them running when you are logged out
+```
+
+Both units read optional `KEY=value` lines (for example `CHAVANNI_DATA_DIR=...` or `CHAVANNI_HOSTNAME=...`) from `~/.config/chavanni/chavanni.env`. To run a `chavanni` installed somewhere else, override `ExecStart` with `systemctl --user edit <unit>`.
+
+**Switching from the old timers.** Earlier versions shipped `chavanni-{sync-nav,sync-bhavcopy,sync-mf-portfolios,backup}.{service,timer}` with the clone path `~/dev/chavanni` built in. They ignored the times in Settings and, run alongside the scheduler, would run jobs twice. Remove them, then install the units as above:
+
+```bash
+systemctl --user disable --now chavanni-sync-nav.timer chavanni-sync-bhavcopy.timer \
+  chavanni-sync-mf-portfolios.timer chavanni-backup.timer
+rm -f ~/.config/systemd/user/chavanni-{sync-nav,sync-bhavcopy,sync-mf-portfolios,backup}.{service,timer}
+systemctl --user daemon-reload
+```
+
+If you changed a timer's `OnCalendar`, set the same time in Settings. The Docker image no longer contains `supercronic` or `deploy/crontab`; the `scheduler` service in `docker-compose.yml` was already the one in use.
+
+### Scheduler behaviour
+
+- **Missed runs are made up once.** When the scheduler starts, each enabled job whose latest scheduled time came after its last successful run (or that has never succeeded) runs once, one job after another. A machine that was off for five days runs each job once, not five times. A laptop that sleeps through a scheduled time runs the job once on waking. Changing a time to one that has already passed today does not start the job straight away.
+- **NSE price gaps are filled.** `sync-bhavcopy` fetches the latest Bhavcopy, then fetches any missing weekday in the last 14 days (never before your first trade) for stocks, ETFs and SGBs in your ledger. A day with no Bhavcopy (a market holiday) is recorded as "no data" and not fetched again; network or server errors are retried on the next run.
+- **Data dates.** Each feed run records the date of the data it fetched (`data_date` in the job summary). Overview and Inbox show it as "Prices as of 16 Dec · Last checked 23:30" (IST), and a feed counts as stale by the age of its data, using the thresholds in Settings. A run that succeeds but finds only old prices is shown as old.
 
 ## Development & Verification
 

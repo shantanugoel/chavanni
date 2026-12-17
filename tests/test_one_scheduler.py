@@ -1,0 +1,444 @@
+"""One scheduler, catch-up after downtime, NSE gap filling and data dates (issue #32)."""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from collections import Counter
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from chavanni.core import clock
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.feeds.amfi import sync_amfi_nav
+from chavanni.core.feeds.nse_bhavcopy import sync_nse_bhavcopy
+from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.scheduler import (
+    IST,
+    SCHEDULED_JOBS,
+    SchedulerLoop,
+    get_job_schedules,
+    prev_run_ist,
+    update_job_schedule,
+)
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _cfg(tmp_path: Path) -> Config:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    return cfg
+
+
+def _ist(*args: int) -> datetime:
+    return datetime(*args, tzinfo=IST)
+
+
+def _record_ok(cfg: Config, job_name: str, started: datetime, summary: dict | None = None) -> None:
+    conn = connect_rw(cfg.db_path)
+    try:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES (?, 'ok', ?, ?, ?)",
+                (
+                    job_name,
+                    started.astimezone(UTC).isoformat(),
+                    started.astimezone(UTC).isoformat(),
+                    json.dumps(summary or {}),
+                ),
+            )
+    finally:
+        conn.close()
+
+
+class _FakeRunner:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self, _config: Config, job_name: str) -> object:
+        self.calls.append(job_name)
+        return type("R", (), {"status": "ok"})()
+
+
+def _loop(cfg: Config, runner: _FakeRunner) -> SchedulerLoop:
+    # Run jobs inline so the test sees every call as it happens.
+    return SchedulerLoop(cfg, runner=runner, spawn=lambda _name, fn: fn())
+
+
+# ---------------------------------------------------------------------------
+# Cron helper
+# ---------------------------------------------------------------------------
+
+
+def test_prev_run_ist_finds_latest_scheduled_minute() -> None:
+    # Weekdays 19:00: on Monday 21:00 the last scheduled time is Monday 19:00.
+    assert prev_run_ist("0 19 * * 1-5", _ist(2026, 12, 14, 21, 0)) == _ist(2026, 12, 14, 19, 0)
+    # On Sunday it is the previous Friday.
+    assert prev_run_ist("0 19 * * 1-5", _ist(2026, 12, 13, 12, 0)) == _ist(2026, 12, 11, 19, 0)
+    # Exactly on the minute counts as scheduled.
+    assert prev_run_ist("30 23 * * *", _ist(2026, 12, 16, 23, 30, 40)) == _ist(2026, 12, 16, 23, 30)
+    # Monthly on the 15th.
+    assert prev_run_ist("0 6 15 * *", _ist(2026, 12, 14, 0, 0)) == _ist(2026, 11, 15, 6, 0)
+    # 29 February only exists every four years.
+    assert prev_run_ist("0 0 29 2 *", _ist(2026, 12, 1, 0, 0)) == _ist(2024, 2, 29, 0, 0)
+
+
+# ---------------------------------------------------------------------------
+# Catch-up after downtime
+# ---------------------------------------------------------------------------
+
+
+def _all_jobs_ok_at(cfg: Config, when: datetime) -> None:
+    for spec in SCHEDULED_JOBS:
+        _record_ok(cfg, spec.job_name, when)
+
+
+def test_downtime_over_several_scheduled_times_gives_one_catch_up_run(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    now = _ist(2026, 12, 15, 10, 0, 5)
+    # Everything ran a minute ago, except the AMFI NAV sync, last done on 10 Dec at 23:30.
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 15, 9, 59))
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute("DELETE FROM job_runs WHERE job_name = 'sync-nav'")
+    conn.close()
+    _record_ok(cfg, "sync-nav", _ist(2026, 12, 10, 23, 30, 4))
+
+    # The machine was off from 11 Dec to 15 Dec: four sync-nav times (11, 12, 13, 14 Dec) were missed.
+    runner = _FakeRunner()
+    loop = _loop(cfg, runner)
+    assert loop.tick(now) == ["sync-nav"]
+    assert runner.calls == ["sync-nav"]
+
+    # Later ticks the same morning do not run it again.
+    assert loop.tick(_ist(2026, 12, 15, 10, 0, 25)) == []
+    assert loop.tick(_ist(2026, 12, 15, 10, 30, 0)) == []
+    assert runner.calls == ["sync-nav"]
+
+    # A restart after the catch-up succeeded does not run it again either.
+    _record_ok(cfg, "sync-nav", _ist(2026, 12, 15, 10, 0, 6))
+    runner2 = _FakeRunner()
+    assert _loop(cfg, runner2).tick(_ist(2026, 12, 15, 11, 0)) == []
+    assert runner2.calls == []
+
+
+def test_catch_up_skips_paused_jobs_and_runs_never_run_jobs_once(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    update_job_schedule(conn, "backup", enabled=False, cron="30 3 * * *")
+    conn.close()
+    runner = _FakeRunner()
+    loop = _loop(cfg, runner)
+    started = loop.tick(_ist(2026, 12, 15, 10, 0))
+    assert "backup" not in started
+    assert sorted(started) == sorted(s.job_name for s in SCHEDULED_JOBS if s.job_name != "backup")
+    assert loop.tick(_ist(2026, 12, 15, 10, 0, 20)) == []
+    assert Counter(runner.calls) == Counter(started)
+
+
+def test_scheduled_minute_runs_once_and_suspend_gap_runs_once(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 14, 18, 0))
+    runner = _FakeRunner()
+    loop = _loop(cfg, runner)
+    assert loop.tick(_ist(2026, 12, 14, 18, 59, 50)) == []
+    assert loop.tick(_ist(2026, 12, 14, 19, 0, 10)) == ["sync-bhavcopy"]
+    assert loop.tick(_ist(2026, 12, 14, 19, 0, 30)) == []
+    # Laptop suspended from 19:01 Monday to 10:00 Wednesday: the scheduler keeps running but sleeps
+    # through 23:30 and 23:45 on Monday and Tuesday, 19:00 on Tuesday, the 03:30 backups and the
+    # monthly 06:00 run on the 15th. One run each on wake-up.
+    assert loop.tick(_ist(2026, 12, 14, 19, 1, 0)) == []
+    woke = loop.tick(_ist(2026, 12, 16, 10, 0, 0))
+    assert sorted(woke) == ["backup", "sync-benchmark", "sync-bhavcopy", "sync-mf-portfolios", "sync-nav"]
+    assert loop.tick(_ist(2026, 12, 16, 10, 0, 20)) == []
+    assert Counter(runner.calls) == Counter(["sync-bhavcopy", *woke])
+
+
+def test_settings_change_takes_effect_without_restart(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 14, 17, 0))
+    runner = _FakeRunner()
+    loop = _loop(cfg, runner)
+    assert loop.tick(_ist(2026, 12, 14, 17, 0, 30)) == []
+
+    conn = connect_rw(cfg.db_path)
+    update_job_schedule(conn, "sync-bhavcopy", enabled=True, cron="30 18 * * 1-5")
+    conn.close()
+
+    assert loop.tick(_ist(2026, 12, 14, 18, 29, 50)) == []
+    assert loop.tick(_ist(2026, 12, 14, 18, 30, 10)) == ["sync-bhavcopy"]
+    # The old 19:00 time no longer runs.
+    assert loop.tick(_ist(2026, 12, 14, 19, 0, 10)) == []
+    assert runner.calls == ["sync-bhavcopy"]
+
+
+def test_changing_to_an_earlier_time_does_not_run_immediately(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 14, 17, 0))
+    runner = _FakeRunner()
+    loop = _loop(cfg, runner)
+    assert loop.tick(_ist(2026, 12, 14, 18, 40, 0)) == []
+    conn = connect_rw(cfg.db_path)
+    update_job_schedule(conn, "sync-bhavcopy", enabled=True, cron="30 18 * * 1-5")
+    conn.close()
+    assert loop.tick(_ist(2026, 12, 14, 18, 40, 20)) == []
+    assert runner.calls == []
+
+
+# ---------------------------------------------------------------------------
+# NSE Bhavcopy gap filling
+# ---------------------------------------------------------------------------
+
+HELD_ISIN = "INE009A01021"
+OTHER_ISIN = "INE040A01034"
+
+
+def _bhav_zip(d: date) -> bytes:
+    ymd = d.isoformat()
+    csv_text = (
+        "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
+        f"{ymd},{ymd},CM,NSE,STK,1594,{HELD_ISIN},INFY,EQ,{1800 + d.day}.00,1790.00\n"
+        f"{ymd},{ymd},CM,NSE,STK,1333,{OTHER_ISIN},HDFCBANK,EQ,1792.40,1780.10\n"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"BhavCopy_NSE_CM_0_0_0_{d:%Y%m%d}_F_0000.csv", csv_text)
+    return buf.getvalue()
+
+
+class _FakeNse:
+    """Serves Bhavcopy zips for listed days, 404 for holidays and unknown days."""
+
+    def __init__(self, available: set[date], errors: dict[date, int] | None = None) -> None:
+        self.available = set(available)
+        self.errors = dict(errors or {})
+        self.requests: Counter[date] = Counter()
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        ymd = str(request.url).split("_0_0_0_")[1][:8]
+        d = datetime.strptime(ymd, "%Y%m%d").date()
+        self.requests[d] += 1
+        if d in self.errors:
+            return httpx.Response(self.errors.pop(d))
+        if d in self.available:
+            return httpx.Response(200, content=_bhav_zip(d))
+        return httpx.Response(404, content=b"Not Found")
+
+    def client(self) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(self.handler))
+
+
+def _held_equity_db(tmp_path: Path) -> tuple[Config, object]:
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    z_csv = (
+        b"symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
+        + f"INFY,{HELD_ISIN},2026-11-02,NSE,buy,5,1700.00,T1\n".encode()
+    )
+    prev = preview_import(conn, z_csv, "tradebook.csv")
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        z_csv,
+        pan_confirmations={u.account_key: "ABCDE1234F" for u in prev.unconfirmed_accounts},
+    )
+    return cfg, conn
+
+
+def _bhav_days(conn, isin: str) -> list[str]:
+    return [
+        str(r["as_of"])
+        for r in conn.execute(
+            """
+            SELECT p.as_of FROM prices p JOIN instruments i ON i.id = p.instrument_id
+            WHERE i.isin = ? AND p.source = 'nse_bhavcopy' ORDER BY p.as_of
+            """,
+            (isin,),
+        )
+    ]
+
+
+def test_bhavcopy_fills_five_day_gap_and_does_not_retry_a_holiday(tmp_path: Path) -> None:
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        for d in ("2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08"):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, ?, 'nse_bhavcopy', '1750', 'INR')",
+                (inst_id, d),
+            )
+
+    # 9 Dec is a market holiday (no file). 10, 11, 14, 15 and 16 Dec are missing; 17 Dec is the latest.
+    trading = {date(2026, 12, d) for d in (10, 11, 14, 15, 16, 17)}
+    nse = _FakeNse(trading)
+    with nse.client() as http:
+        res = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 17))
+    assert res["data_date"] == "2026-12-17"
+    assert res["gaps_filled"] == ["2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16"]
+    assert res["no_data_days"] == ["2026-12-09"]
+    assert _bhav_days(conn, HELD_ISIN) == [
+        "2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08",
+        "2026-12-10", "2026-12-11", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17",
+    ]
+    assert nse.requests[date(2026, 12, 9)] == 1
+
+    # Run again (and again): the holiday is not fetched again and filled days are not refetched.
+    for _ in range(3):
+        with nse.client() as http:
+            res2 = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 17))
+        assert res2["gaps_filled"] == []
+    assert nse.requests[date(2026, 12, 9)] == 1
+    for d in (10, 11, 14, 15, 16):
+        assert nse.requests[date(2026, 12, d)] == 1
+    conn.close()
+
+
+def test_bhavcopy_gap_retries_errors_and_unpublished_days(tmp_path: Path) -> None:
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-14', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    # 15 Dec fails with a server error once; 18 Dec is not published yet at the time of the first run.
+    nse = _FakeNse({date(2026, 12, d) for d in (15, 16, 17)}, errors={date(2026, 12, 15): 503})
+    with nse.client() as http:
+        res = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 18), gap_fill_days=4)
+    assert res["data_date"] == "2026-12-17"
+    assert res["gaps_filled"] == ["2026-12-16"]
+    assert res["no_data_days"] == []
+    assert res["gap_errors"] and "2026-12-15" in res["gap_errors"][0]
+
+    # Next evening 18 Dec is out and 15 Dec works: both are fetched; 18 Dec was never marked as no data.
+    nse.available.add(date(2026, 12, 18))
+    with nse.client() as http:
+        res2 = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 18), gap_fill_days=4)
+    assert res2["data_date"] == "2026-12-18"
+    assert res2["gaps_filled"] == ["2026-12-15"]
+    assert "2026-12-15" in _bhav_days(conn, HELD_ISIN)
+    conn.close()
+
+
+def test_bhavcopy_gap_fill_writes_only_held_instruments(tmp_path: Path) -> None:
+    cfg, conn = _held_equity_db(tmp_path)
+    nse = _FakeNse({date(2026, 12, d) for d in (15, 16)})
+    with nse.client() as http:
+        res = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 16), gap_fill_days=3)
+    assert res["gaps_filled"] == ["2026-12-15"]
+    # The latest file keeps adding the wider catalogue (unchanged behaviour); gap days do not.
+    assert _bhav_days(conn, OTHER_ISIN) == ["2026-12-16"]
+    conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Data dates
+# ---------------------------------------------------------------------------
+
+
+def test_amfi_sync_records_data_date(tmp_path: Path) -> None:
+    amfi_txt = (
+        "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n"
+        "PPFAS Mutual Fund\n"
+        "122639;INF879O01027;-;Parag Parikh Flexi Cap Fund - Direct Plan - Growth;85.1234;15-Dec-2026\n"
+        "135759;INF846K01WJ1;-;Axis Flexi Cap Fund;Regular Plan;Growth Option;27.7615;16-Dec-2026\n"
+    )
+    cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    res = sync_amfi_nav(conn, raw_text=amfi_txt)
+    conn.close()
+    assert res["data_date"] == "2026-12-16"
+
+
+def _pin_clock(monkeypatch: pytest.MonkeyPatch, when: datetime) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: when.astimezone(UTC))
+
+
+def test_job_that_succeeds_with_old_data_is_shown_as_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 23, 40))
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-09', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+    # Both feeds "succeeded" tonight, but NSE only had 9 Dec data and AMFI had nothing for us.
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 17, 19, 0, 5), {"data_date": "2026-12-09"})
+    _record_ok(cfg, "sync-nav", _ist(2026, 12, 17, 23, 30, 2))
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    with client:
+        ov = client.get("/api/overview").json()
+    chips = {c["source_kind"]: c for c in ov["freshness_chips"]}
+    bhav = chips["sync-bhavcopy"]
+    assert bhav["last_date"] == "2026-12-09"
+    assert bhav["age_days"] == 8
+    assert bhav["stale"] is True
+    assert bhav["last_checked_at"] is not None
+    assert clock.to_ist_date(bhav["last_checked_at"]) == date(2026, 12, 17)
+
+    nav = chips["sync-nav"]
+    assert nav["last_date"] is None  # no AMFI prices at all: unknown, not "today"
+    assert nav["stale"] is True
+    assert nav["last_checked_at"] is not None
+
+
+def test_fresh_data_is_not_stale_and_schedule_shows_last_data_date(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 23, 40))
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-17', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    conn.close()
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 17, 19, 0, 5), {"data_date": "2026-12-17"})
+    conn = connect_rw(cfg.db_path)
+    sched = {j["job_name"]: j for j in get_job_schedules(conn)}
+    conn.close()
+    assert sched["sync-bhavcopy"]["last_data_date"] == "2026-12-17"
+    assert sched["sync-nav"]["last_data_date"] is None
+
+
+# ---------------------------------------------------------------------------
+# Deployment: one scheduler, no clone-path assumptions
+# ---------------------------------------------------------------------------
+
+
+def test_deploy_uses_only_the_db_scheduler() -> None:
+    systemd = REPO / "deploy" / "systemd"
+    assert not list(systemd.glob("*.timer")), "systemd timers duplicate the DB schedule"
+    assert not (REPO / "deploy" / "crontab").exists()
+    units = {p.name: p.read_text() for p in systemd.glob("*.service")}
+    assert set(units) == {"chavanni-web.service", "chavanni-scheduler.service"}
+    for name, text in units.items():
+        assert "dev/chavanni" not in text, f"{name} assumes where the repo was cloned"
+        exec_lines = [ln for ln in text.splitlines() if ln.startswith("ExecStart=")]
+        assert exec_lines and exec_lines[0].startswith("ExecStart=%h/.local/bin/chavanni "), name
+    assert "chavanni scheduler" in units["chavanni-scheduler.service"]
+    dockerfile = (REPO / "Dockerfile").read_text()
+    assert "supercronic" not in dockerfile
+    assert "crontab" not in dockerfile
+    compose = (REPO / "docker-compose.yml").read_text()
+    assert '["chavanni", "scheduler"]' in compose

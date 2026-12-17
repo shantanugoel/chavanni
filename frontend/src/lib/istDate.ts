@@ -50,3 +50,33 @@ export function formatIstDate(ts: string): string {
   const p = istParts(d);
   return `${p.year}-${p.month}-${p.day}`;
 }
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Business date "YYYY-MM-DD" as "16 Dec" (with the year when it is not this IST year). */
+export function formatDayMonth(isoDate: string, now: Date = new Date()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoDate);
+  if (!m) return isoDate;
+  const label = `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]}`;
+  return m[1] === istParts(now).year ? label : `${label} ${m[1]}`;
+}
+
+/** Stored timestamp as IST "23:30" when it is today in IST, else "16 Dec 23:30". */
+export function formatIstTimeOrDay(ts: string, now: Date = new Date()): string {
+  const d = parseStored(ts);
+  if (!d) return ts;
+  const p = istParts(d);
+  const time = `${p.hour}:${p.minute}`;
+  const day = `${p.year}-${p.month}-${p.day}`;
+  return day === todayIst(now) ? time : `${formatDayMonth(day, now)} ${time}`;
+}
+
+/** "Prices as of 16 Dec" for a feed's data date, or a plain statement when there is none. */
+export function pricesAsOfLabel(dataDate: string | null | undefined): string {
+  return dataDate ? `Prices as of ${formatDayMonth(dataDate)}` : "No prices yet";
+}
+
+/** "Last checked 23:30" (IST) for when a feed last ran successfully. */
+export function lastCheckedLabel(checkedAt: string | null | undefined): string {
+  return checkedAt ? `Last checked ${formatIstTimeOrDay(checkedAt)}` : "Never checked";
+}

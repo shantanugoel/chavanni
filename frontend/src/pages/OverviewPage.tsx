@@ -21,6 +21,7 @@ import { readChartTokens } from "../charts/theme";
 import { InfoTip } from "../components/common/InfoTip";
 import { Money, ReturnBadge } from "../components/money/Money";
 import type { NavTab } from "../components/shell/AppShell";
+import { lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -637,12 +638,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   inboxTab: chip.source_kind.startsWith("sync-") ? "jobs" : "upload",
                 })
               }
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[12px] font-semibold hover:border-[var(--cv-warning)]"
+              className="inline-flex items-center gap-1.5 text-left px-2.5 py-1 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[12px] font-semibold hover:border-[var(--cv-warning)]"
             >
               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
               <span>
-                {chip.label} · {chip.age_days !== null ? `${chip.age_days}d old` : "never"} · Update
-                →
+                {chip.source_kind.startsWith("sync-")
+                  ? `${chip.label} · ${pricesAsOfLabel(chip.last_date)} · ${lastCheckedLabel(chip.last_checked_at)}`
+                  : `${chip.label} · ${chip.age_days !== null ? `${chip.age_days}d old` : "never"}`}{" "}
+                · Update →
               </span>
             </button>
           ))}
@@ -659,7 +662,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     inboxTab: chip.source_kind.startsWith("sync-") ? "jobs" : "upload",
                   })
                 }
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] border text-[12px] ${
+                className={`inline-flex items-center gap-1.5 text-left px-2.5 py-1 rounded-[5px] border text-[12px] ${
                   chip.stale
                     ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold"
                     : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
@@ -671,7 +674,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <CheckCircle2 className="w-3 h-3 text-[var(--cv-gain)]" />
                 )}
                 <span>
-                  {chip.label} · {chip.age_days !== null ? `${chip.age_days} d` : "never"}
+                  {chip.source_kind.startsWith("sync-")
+                    ? `${chip.label} · ${pricesAsOfLabel(chip.last_date)} · ${lastCheckedLabel(chip.last_checked_at)}`
+                    : `${chip.label} · ${chip.age_days !== null ? `${chip.age_days} d` : "never"}`}
                 </span>
               </button>
             ))}

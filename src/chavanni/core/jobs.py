@@ -7,7 +7,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from chavanni.core.clock import to_ist_date, today_ist
@@ -165,6 +165,69 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
     "sync-all": _sync_all,
     "backup": backup_database,
 }
+
+
+# Feed jobs whose results also come from `sync-all`, with the key of their part of its summary and
+# the `prices.source` they write.
+FEED_JOBS: dict[str, tuple[str, str]] = {
+    "sync-nav": ("sync_nav", "amfi_nav"),
+    "sync-bhavcopy": ("sync_bhavcopy", "nse_bhavcopy"),
+    "sync-benchmark": ("sync_benchmark", ""),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class FeedCheck:
+    last_checked_at: str | None  # finished_at (UTC) of the latest successful run
+    data_date: date | None  # trading/NAV date of the data that run fetched
+
+
+def _parse_data_date(raw: object) -> date | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return date.fromisoformat(raw[:10])
+    except ValueError:
+        return None
+
+
+def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
+    """When a feed last succeeded (its own job or `sync-all`) and the date of the data it fetched.
+
+    A run that succeeded but found only old data reports that old date. Runs recorded before data
+    dates were stored fall back to the newest price of that source for instruments in the ledger.
+    """
+    part_key, source = FEED_JOBS[job_name]
+    row = conn.execute(
+        """
+        SELECT job_name, finished_at, summary FROM job_runs
+        WHERE job_name IN (?, 'sync-all') AND status = 'ok'
+        ORDER BY id DESC LIMIT 1
+        """,
+        (job_name,),
+    ).fetchone()
+    if row is None:
+        return FeedCheck(last_checked_at=None, data_date=None)
+    summary: object = None
+    try:
+        summary = json.loads(row["summary"]) if row["summary"] else None
+    except ValueError:
+        summary = None
+    if isinstance(summary, dict) and row["job_name"] == "sync-all":
+        summary = summary.get(part_key)
+    data_d: date | None = None
+    if isinstance(summary, dict) and "data_date" in summary:
+        data_d = _parse_data_date(summary.get("data_date"))
+    elif source:
+        prow = conn.execute(
+            """
+            SELECT MAX(as_of) AS d FROM prices
+            WHERE source = ? AND instrument_id IN (SELECT DISTINCT instrument_id FROM ledger_events)
+            """,
+            (source,),
+        ).fetchone()
+        data_d = _parse_data_date(prow["d"]) if prow else None
+    return FeedCheck(last_checked_at=str(row["finished_at"]) if row["finished_at"] else None, data_date=data_d)
 
 
 def run_job(config: Config, job_name: str) -> JobResult:

@@ -34,11 +34,16 @@ def _hash_mcp_token(raw_token: str) -> str:
 
 
 def get_app_settings(conn: sqlite3.Connection) -> dict[str, str]:
-    """Return all application settings merged with defaults."""
+    """Return all application settings merged with defaults.
+
+    Rows that are not settings (internal feed state such as known market holidays) are left out.
+    """
     out = dict(DEFAULT_SETTINGS)
     rows = conn.execute("SELECT key, value FROM app_settings").fetchall()
     for r in rows:
-        out[str(r["key"])] = str(r["value"])
+        key = str(r["key"])
+        if key in ALLOWED_SETTING_KEYS:
+            out[key] = str(r["value"])
     return out
 
 

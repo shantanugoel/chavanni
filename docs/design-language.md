@@ -41,6 +41,7 @@ All monetary figures and return rates render through `<Money>` and `<ReturnBadge
 | Change / delta | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` using true minus `−` |
 | Returns | Always labeled `TWR · portfolio` or `XIRR · your money` to 1 decimal place (`p.a.` when annualised) |
 | Unavailable data | `—`, never `₹0` |
+| Feed freshness | `Prices as of 16 Dec · Last checked 23:30` (IST; the time alone when it is today). Staleness follows the data date, not the run time |
 | Privacy mask active | Fixed-width `₹ •••••` (percentages stay visible) |
 
 ## Layout, Navigation & Shortcuts

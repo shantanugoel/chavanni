@@ -13,7 +13,7 @@ import {
 import React, { useRef, useState } from "react";
 import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
-import { formatIst } from "../lib/istDate";
+import { formatIst, lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type ImportFileDto = components["schemas"]["ImportFileDto"];
@@ -440,7 +440,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           <ul className="space-y-1.5 text-[12px]">
             {staleChips.map((chip) => {
               const isFeed = chip.source_kind.startsWith("sync-");
-              const ageLabel = chip.age_days !== null ? `${chip.age_days}d old` : "never synced";
+              const ageLabel = isFeed
+                ? `${pricesAsOfLabel(chip.last_date)}, ${lastCheckedLabel(chip.last_checked_at).toLowerCase()}`
+                : chip.age_days !== null
+                  ? `${chip.age_days}d old`
+                  : "never synced";
               return (
                 <li
                   key={chip.source_kind}

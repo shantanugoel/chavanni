@@ -1071,6 +1071,8 @@ export interface components {
             age_days: number | null;
             /** Stale */
             stale: boolean;
+            /** Last Checked At */
+            last_checked_at?: string | null;
         };
         /** GainsResponse */
         GainsResponse: {
@@ -2012,6 +2014,8 @@ export interface components {
             last_finished_at?: string | null;
             /** Last Error */
             last_error?: string | null;
+            /** Last Data Date */
+            last_data_date?: string | null;
         };
         /** SecretSetRequest */
         SecretSetRequest: {

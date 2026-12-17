@@ -59,7 +59,7 @@ def test_sync_nifty_benchmark_mfapi_primary_yahoo_fallback_and_idempotency(tmp_p
 
     with httpx.Client(transport=httpx.MockTransport(_mfapi_handler)) as http:
         res1 = sync_nifty_benchmark(conn, http=http)
-        assert res1 == {"prices_upserted": 2, "source": "mfapi_nifty50_tri"}
+        assert res1 == {"prices_upserted": 2, "source": "mfapi_nifty50_tri", "data_date": "2026-12-15"}
 
         # Idempotent re-run updates cleanly without duplicating rows
         mfapi_payload["data"][0]["nav"] = "166.0000"
@@ -101,7 +101,7 @@ def test_sync_nifty_benchmark_mfapi_primary_yahoo_fallback_and_idempotency(tmp_p
 
     with httpx.Client(transport=httpx.MockTransport(_yahoo_fallback_handler)) as http:
         res3 = sync_nifty_benchmark(conn, http=http)
-    assert res3 == {"prices_upserted": 1, "source": "yahoo_nse"}
+    assert res3 == {"prices_upserted": 1, "source": "yahoo_nse", "data_date": "2025-12-12"}
     sources_left = {
         r["source"]
         for r in conn.execute(

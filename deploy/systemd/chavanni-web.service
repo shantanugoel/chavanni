@@ -4,7 +4,10 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/uv run --directory %h/dev/chavanni chavanni web --host 127.0.0.1 --port 8765
+# Optional KEY=value settings (CHAVANNI_DATA_DIR, CHAVANNI_HOSTNAME, ...), shared with the scheduler.
+EnvironmentFile=-%h/.config/chavanni/chavanni.env
+# ~/.local/bin/chavanni links to the chavanni in your clone's .venv, wherever the clone is (see README).
+ExecStart=%h/.local/bin/chavanni web --host 127.0.0.1 --port 8765
 Restart=on-failure
 RestartSec=3
 

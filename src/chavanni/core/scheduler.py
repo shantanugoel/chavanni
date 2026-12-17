@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import calendar
+import json
 import signal
 import sqlite3
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from chavanni.core import clock
 from chavanni.core.clock import IST
@@ -221,12 +223,51 @@ def next_run_ist(expr: str, after: datetime | None = None) -> datetime | None:
     return None
 
 
+def prev_run_ist(expr: str, at: datetime | None = None) -> datetime | None:
+    """Latest scheduled IST minute at or before `at` (looking back at most four years)."""
+    mins, hours, doms, dom_wild, months, dows, dow_wild = _compile_cron(expr)
+    desc_hours = sorted(hours, reverse=True)
+    desc_mins = sorted(mins, reverse=True)
+    ref = (at or clock.now_ist()).astimezone(IST).replace(second=0, microsecond=0)
+    day = ref.replace(hour=0, minute=0)
+    for back in range(4 * 366 + 1):
+        cur = day - timedelta(days=back)
+        if cur.month not in months or not _day_matches(cur, doms, dom_wild, dows, dow_wild):
+            continue
+        for h in desc_hours:
+            if back == 0 and h > ref.hour:
+                continue
+            for m in desc_mins:
+                if back == 0 and h == ref.hour and m > ref.minute:
+                    continue
+                return cur.replace(hour=h, minute=m)
+    return None
+
+
+def _summary_data_date(raw: object) -> str | None:
+    """`data_date` (YYYY-MM-DD) a job recorded in its job_runs summary, if any."""
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(str(raw))
+    except ValueError:
+        return None
+    val = parsed.get("data_date") if isinstance(parsed, dict) else None
+    if not isinstance(val, str):
+        return None
+    try:
+        return date.fromisoformat(val[:10]).isoformat()
+    except ValueError:
+        return None
+
+
 def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
     """Return configured schedule and latest run status for every managed job."""
     from chavanni.core.settings import get_app_settings
 
     prefs = get_app_settings(conn)
     latest_runs: dict[str, sqlite3.Row] = {}
+    last_data_dates: dict[str, str | None] = {}
     for spec in SCHEDULED_JOBS:
         row = conn.execute(
             """
@@ -240,6 +281,16 @@ def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
         ).fetchone()
         if row is not None:
             latest_runs[spec.job_name] = row
+        ok_row = conn.execute(
+            """
+            SELECT summary FROM job_runs
+            WHERE job_name = ? AND status = 'ok'
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (spec.job_name,),
+        ).fetchone()
+        last_data_dates[spec.job_name] = _summary_data_date(ok_row["summary"] if ok_row else None)
 
     now_ist = clock.now_ist()
     items: list[dict[str, object]] = []
@@ -270,6 +321,7 @@ def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
                     str(last["finished_at"]) if last is not None and last["finished_at"] else None
                 ),
                 "last_error": str(last["error"]) if last is not None and last["error"] else None,
+                "last_data_date": last_data_dates.get(spec.job_name),
             }
         )
     return items
@@ -297,16 +349,125 @@ def update_job_schedule(
     raise RuntimeError(f"Schedule missing after update for '{job_name}'.")
 
 
-def _run_job_thread(config: Config, job_name: str) -> None:
+def _run_one(config: Config, job_name: str, runner: Callable[[Config, str], object]) -> None:
     try:
-        res = run_job(config, job_name)
-        print(f"[scheduler] job={job_name} status={res.status}", file=sys.stdout, flush=True)
+        res = runner(config, job_name)
+        status = getattr(res, "status", "?")
+        print(f"[scheduler] job={job_name} status={status}", file=sys.stdout, flush=True)
     except Exception as exc:
         print(
             f"[scheduler] job={job_name} error={type(exc).__name__}: {exc}",
             file=sys.stderr,
             flush=True,
         )
+
+
+def _spawn_thread(name: str, fn: Callable[[], None]) -> None:
+    threading.Thread(target=fn, name=name, daemon=True).start()
+
+
+def _last_ok_starts(conn: sqlite3.Connection) -> dict[str, datetime]:
+    """Start time of each scheduled job's latest successful run."""
+    out: dict[str, datetime] = {}
+    for spec in SCHEDULED_JOBS:
+        row = conn.execute(
+            "SELECT started_at FROM job_runs WHERE job_name = ? AND status = 'ok' ORDER BY id DESC LIMIT 1",
+            (spec.job_name,),
+        ).fetchone()
+        if row is None or not row["started_at"]:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(row["started_at"]))
+        except ValueError:
+            continue
+        out[spec.job_name] = dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+    return out
+
+
+class SchedulerLoop:
+    """The one scheduler: runs each enabled job when its IST cron time passes.
+
+    A job is due when its latest scheduled time (`prev_run_ist`) falls after the previous tick. On the
+    first tick there is no previous tick, so a job is due if its latest scheduled time is after its
+    last successful run in `job_runs` (or it never succeeded). Either way a job runs at most once per
+    tick however many scheduled times were missed: downtime, a suspended laptop or a long poll gap
+    gives one catch-up run, not one per missed time.
+    """
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        runner: Callable[[Config, str], object] | None = None,
+        spawn: Callable[[str, Callable[[], None]], None] | None = None,
+    ) -> None:
+        self.config = config
+        self._runner = runner or run_job
+        self._spawn = spawn or _spawn_thread
+        self._last_tick: datetime | None = None
+        self._triggered: dict[str, datetime] = {}
+
+    def due_jobs(self, conn: sqlite3.Connection, now: datetime) -> list[tuple[str, datetime]]:
+        from chavanni.core.settings import get_app_settings
+
+        prefs = get_app_settings(conn)
+        last_ok = _last_ok_starts(conn) if self._last_tick is None else {}
+        due: list[tuple[str, datetime]] = []
+        for spec in SCHEDULED_JOBS:
+            en_key, cron_key = scheduler_setting_keys(spec)
+            if prefs.get(en_key, spec.default_enabled) != "true":
+                continue
+            cron_expr = prefs.get(cron_key, spec.default_cron)
+            try:
+                prev = prev_run_ist(cron_expr, now)
+            except ValueError as exc:
+                print(
+                    f"[scheduler] invalid cron for {spec.job_name} ({cron_expr!r}): {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                continue
+            if prev is None or self._triggered.get(spec.job_name) == prev:
+                continue
+            if self._last_tick is None:
+                ok_at = last_ok.get(spec.job_name)
+                missed = ok_at is None or ok_at < prev
+            else:
+                missed = prev > self._last_tick
+            if missed:
+                due.append((spec.job_name, prev))
+        return due
+
+    def tick(self, now: datetime | None = None) -> list[str]:
+        """Start every due job and return their names. The first tick runs catch-ups one by one."""
+        now_ist = (now or clock.now_ist()).astimezone(IST)
+        conn = connect_rw(self.config.db_path)
+        try:
+            due = self.due_jobs(conn, now_ist)
+        finally:
+            conn.close()
+        first = self._last_tick is None
+        self._last_tick = now_ist
+        for job_name, scheduled in due:
+            self._triggered[job_name] = scheduled
+        names = [job_name for job_name, _ in due]
+        if not names:
+            return names
+        if first:
+            print(f"[scheduler] catching up missed runs: {', '.join(names)}", file=sys.stdout, flush=True)
+
+            def _catch_up() -> None:
+                for job_name in names:
+                    _run_one(self.config, job_name, self._runner)
+
+            self._spawn("sched-catch-up", _catch_up)
+        else:
+            for job_name in names:
+                self._spawn(
+                    f"sched-{job_name}",
+                    lambda jn=job_name: _run_one(self.config, jn, self._runner),
+                )
+        return names
 
 
 def run_scheduler_loop(
@@ -316,8 +477,6 @@ def run_scheduler_loop(
     stop_event: threading.Event | None = None,
 ) -> None:
     """Poll DB schedules in IST and execute due jobs until stopped."""
-    from chavanni.core.settings import get_app_settings
-
     ev = stop_event or threading.Event()
     if stop_event is None:
         def _handle_sig(_signum: int, _frame: object) -> None:
@@ -326,42 +485,12 @@ def run_scheduler_loop(
         signal.signal(signal.SIGTERM, _handle_sig)
         signal.signal(signal.SIGINT, _handle_sig)
 
-    last_triggered: dict[str, tuple[int, int, int, int, int]] = {}
+    loop = SchedulerLoop(config)
     print(f"[scheduler] started (poll={poll_seconds:.1f}s, tz=Asia/Kolkata)", file=sys.stdout, flush=True)
 
     while not ev.is_set():
-        now_ist = clock.now_ist()
-        minute_key = (now_ist.year, now_ist.month, now_ist.day, now_ist.hour, now_ist.minute)
         try:
-            conn = connect_rw(config.db_path)
-            try:
-                prefs = get_app_settings(conn)
-            finally:
-                conn.close()
-
-            for spec in SCHEDULED_JOBS:
-                en_key, cron_key = scheduler_setting_keys(spec)
-                if prefs.get(en_key, spec.default_enabled) != "true":
-                    continue
-                cron_expr = prefs.get(cron_key, spec.default_cron)
-                try:
-                    due = cron_matches(cron_expr, now_ist)
-                except ValueError as exc:
-                    print(
-                        f"[scheduler] invalid cron for {spec.job_name} ({cron_expr!r}): {exc}",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    continue
-                if due and last_triggered.get(spec.job_name) != minute_key:
-                    last_triggered[spec.job_name] = minute_key
-                    t = threading.Thread(
-                        target=_run_job_thread,
-                        args=(config, spec.job_name),
-                        name=f"sched-{spec.job_name}",
-                        daemon=True,
-                    )
-                    t.start()
+            loop.tick()
         except Exception as exc:
             print(
                 f"[scheduler] tick error: {type(exc).__name__}: {exc}",

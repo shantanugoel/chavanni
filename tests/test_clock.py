@@ -96,14 +96,15 @@ def test_fy_boundary_business_dates_use_ist(tmp_path: Path, monkeypatch: pytest.
             "UPDATE import_files SET imported_at = ? WHERE id = ?",
             ("2026-03-31T19:45:00+00:00", res.import_file_id),
         )
-        # NAV feed finished at 00:45 IST on 1 April; bhavcopy at 23:30 IST on 31 March.
+        # NAV feed finished at 00:45 IST on 1 April with 1 April NAVs; bhavcopy at 23:30 IST on
+        # 31 March with 31 March prices. Chips age by the data date, measured from IST "today".
         conn.execute(
-            "INSERT INTO job_runs (job_name, status, started_at, finished_at) VALUES (?, 'ok', ?, ?)",
-            ("sync-nav", "2026-03-31T19:14:00+00:00", "2026-03-31T19:15:00+00:00"),
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES (?, 'ok', ?, ?, ?)",
+            ("sync-nav", "2026-03-31T19:14:00+00:00", "2026-03-31T19:15:00+00:00", '{"data_date": "2026-04-01"}'),
         )
         conn.execute(
-            "INSERT INTO job_runs (job_name, status, started_at, finished_at) VALUES (?, 'ok', ?, ?)",
-            ("sync-bhavcopy", "2026-03-31T17:59:00+00:00", "2026-03-31T18:00:00+00:00"),
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES (?, 'ok', ?, ?, ?)",
+            ("sync-bhavcopy", "2026-03-31T17:59:00+00:00", "2026-03-31T18:00:00+00:00", '{"data_date": "2026-03-31"}'),
         )
 
     ledger = load_ledger(conn)
@@ -129,6 +130,8 @@ def test_fy_boundary_business_dates_use_ist(tmp_path: Path, monkeypatch: pytest.
         assert chips["sync-nav"]["age_days"] == 0
         assert chips["sync-bhavcopy"]["last_date"] == "2026-03-31"
         assert chips["sync-bhavcopy"]["age_days"] == 1
+        assert clock.to_ist_date(chips["sync-nav"]["last_checked_at"]) == date(2026, 4, 1)
+        assert clock.to_ist_date(chips["sync-bhavcopy"]["last_checked_at"]) == date(2026, 3, 31)
 
         r = client.post(
             "/api/notes/stale:demo/dismiss",

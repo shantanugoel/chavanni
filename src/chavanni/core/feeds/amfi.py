@@ -184,7 +184,7 @@ def sync_amfi_nav(
     *,
     raw_text: str | None = None,
     held_only: bool = False,
-) -> dict[str, int]:
+) -> dict[str, object]:
     """Download bulk AMFI NAVAll.txt and upsert prices + scheme classifications."""
     if raw_text is None:
         if http is None:
@@ -310,4 +310,11 @@ def sync_amfi_nav(
                 (matched_id, basis),
             )
 
-    return {"parsed_rows": len(parsed), "schemes_upserted": schemes_upserted, "prices_upserted": prices_upserted}
+    # The NAV date of the file (latest date in it); some schemes in it carry older NAVs.
+    data_date = max((r.nav_date for r in parsed), default=None)
+    return {
+        "parsed_rows": len(parsed),
+        "schemes_upserted": schemes_upserted,
+        "prices_upserted": prices_upserted,
+        "data_date": data_date.isoformat() if data_date else None,
+    }

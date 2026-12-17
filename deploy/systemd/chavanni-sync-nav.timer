@@ -1,9 +1,0 @@
-[Unit]
-Description=Run Chavanni AMFI NAV sync daily at 23:30 IST
-
-[Timer]
-OnCalendar=*-*-* 23:30:00
-Persistent=true
-
-[Install]
-WantedBy=timers.target

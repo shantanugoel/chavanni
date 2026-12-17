@@ -1,6 +1,0 @@
-[Unit]
-Description=Chavanni NSE UDiFF CM Bhavcopy EOD price sync
-
-[Service]
-Type=oneshot
-ExecStart=%h/.local/bin/uv run --directory %h/dev/chavanni chavanni run sync-bhavcopy
