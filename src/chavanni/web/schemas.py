@@ -588,8 +588,8 @@ class DiffEventDto(BaseModel):
     )
     question_kind: str | None = Field(
         default=None,
-        description="For status 'question': credit | debit | market_sale. Answer it in conflict_resolutions "
-        "with 'add' or 'skip'; the import is refused until every question has an answer.",
+        description="For status 'question': credit | bonus | debit | market_sale. Answer it in "
+        "conflict_resolutions with 'add' or 'skip'; the import is refused until every question has an answer.",
     )
 
 

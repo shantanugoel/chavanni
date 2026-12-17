@@ -320,7 +320,7 @@ export interface paths {
         };
         /**
          * Get Possible Double Counts
-         * @description Shares counted twice: broker trades plus a depository credit that the trades already explain.
+         * @description Shares counted twice: broker trades plus a depository row that the trades already explain.
          *
          *     Report only; nothing is changed.
          */
@@ -1162,7 +1162,7 @@ export interface components {
             settled_quantity: string;
             /**
              * Question Kind
-             * @description For status 'question': credit | debit | market_sale. Answer it in conflict_resolutions with 'add' or 'skip'; the import is refused until every question has an answer.
+             * @description For status 'question': credit | bonus | debit | market_sale. Answer it in conflict_resolutions with 'add' or 'skip'; the import is refused until every question has an answer.
              */
             question_kind?: string | null;
         };

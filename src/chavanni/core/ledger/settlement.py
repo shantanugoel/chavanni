@@ -28,7 +28,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -46,6 +46,7 @@ DEPOSITORY_ACCOUNT_KINDS = ("demat", "broker")
 DEPOSITORY_TXN_KEY = "cdsl_depository_txn"
 SETTLES_KEY = "settles"
 CONFIRMED_TRANSFER_KEY = "confirmed_transfer"
+USER_ADDED_KEY = "user_added"
 SETTLED_QUANTITY_KEY = "settled_quantity"
 
 KIND_MARKET = "market"
@@ -62,7 +63,7 @@ _MARKET_RE = re.compile(
     r"\bmarket\s+(purchase|sale|buy|sell|trade)\b|\bpay[\s\-]*(in|out)\b|\bclearing\b|\bexchange\s+(trade|settlement)\b",
     re.IGNORECASE,
 )
-_SALE_RE = re.compile(r"\b(sale|sell|pay[\s\-]*out)\b", re.IGNORECASE)
+_SALE_RE = re.compile(r"\b(sale|sell|pay[\s\-]*(?:in|out))\b", re.IGNORECASE)
 # The parser's own placeholder when a row has no narration: not text from the statement.
 _PLACEHOLDER_RE = re.compile(r"^CDSL\s+(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
 
@@ -230,33 +231,59 @@ def settles_entry(allocation: Allocation) -> dict[str, Any]:
     }
 
 
-def lineage_ids(
+_LINEAGE_KEYS = ("edited_from_event_id", "replaces_event_id", "restored_from", "restored_root")
+
+
+def lineage_roots(
     events: Iterable[tuple[int, Mapping[str, Any]]],
-) -> set[int]:
-    """Ids that stand for a live event: its own id and every ancestor it was edited, replaced or restored from.
+) -> dict[int, int]:
+    """Connected lineage components over every event, reversed rows included.
 
     A user edit appends a reversal and a new row (`edited_from_event_id`); a conflict resolution with
     `replace_existing` appends a new row (`replaces_event_id`); undoing an import appends a copy of a
-    replaced row (`restored_from`). A settlement that points at the old id still has a live trade
-    behind it.
+    replaced row (`restored_from`, and the original position as `restored_root`). All links are
+    followed transitively in both directions, so an intermediate reversed row never hides an
+    ancestor.
     """
     parent: dict[int, int] = {}
-    live: list[int] = []
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
     for ev_id, detail in events:
-        live.append(ev_id)
-        for key in ("edited_from_event_id", "replaces_event_id", "restored_from"):
+        find(ev_id)
+        for key in _LINEAGE_KEYS:
             p = detail.get(key)
             if isinstance(p, int):
-                parent[ev_id] = p
-    out: set[int] = set()
-    for ev_id in live:
-        cur: int | None = ev_id
-        seen: set[int] = set()
-        while cur is not None and cur not in seen:
-            seen.add(cur)
-            out.add(cur)
-            cur = parent.get(cur)
-    return out
+                union(ev_id, p)
+    return {node: find(node) for node in parent}
+
+
+def lineage_ids(
+    events: Iterable[tuple[int, Mapping[str, Any]]],
+    live_ids: Iterable[int] | None = None,
+) -> set[int]:
+    """Every event id in a lineage component that still has a live event.
+
+    Pass every event (including reversed rows) so chains A <- B <- C survive a reversed middle row.
+    `live_ids` defaults to all supplied ids; callers that include reversed rows pass the live set.
+    """
+    roots = lineage_roots(events)
+    if live_ids is None:
+        live = [ev_id for ev_id, _ in events]
+    else:
+        live = list(live_ids)
+    live_roots = {roots.get(i, i) for i in live}
+    return {ev_id for ev_id, root in roots.items() if root in live_roots}
 
 
 def is_dormant(detail: Mapping[str, Any], live_lineage: set[int]) -> bool:
@@ -265,6 +292,102 @@ def is_dormant(detail: Mapping[str, Any], live_lineage: set[int]) -> bool:
     if not entries:
         return False
     return all(int(i) in live_lineage for e in entries for i in e["event_ids"])
+
+
+def _scale_amount(amount: Decimal, part: Decimal, whole: Decimal) -> Decimal:
+    if whole <= ZERO or part == whole:
+        return amount
+    return (amount * part / whole).quantize(Decimal("0.01"))
+
+
+def _live_settled_entries(
+    detail: Mapping[str, Any],
+    roots: Mapping[int, int],
+    live_trades_by_root: Mapping[int, list[tuple[str, Decimal]]],
+) -> tuple[list[dict[str, Any]], Decimal]:
+    """Settlement entries still backed by live broker trades, and their total quantity.
+
+    A settlement can point at several fills of one netted trade day. If one fill is deleted or
+    edited, the rest of that day's net still settles the same side up to the remaining capacity.
+    """
+    adjusted: list[dict[str, Any]] = []
+    total = ZERO
+    for entry in settles_of(detail):
+        side = str(entry["side"])
+        qty = Decimal(str(entry["quantity"]))
+        ref_roots = {roots.get(int(i), int(i)) for i in entry["event_ids"]}
+        net = ZERO
+        for root in ref_roots:
+            for event_type, trade_qty in live_trades_by_root.get(root, ()):
+                if event_type == "BUY":
+                    net += trade_qty
+                elif event_type == "SELL":
+                    net -= trade_qty
+        supported = abs(net) if (side == "buy" and net > ZERO) or (side == "sell" and net < ZERO) else ZERO
+        take = min(qty, supported)
+        if take > ZERO:
+            adjusted.append({**entry, "quantity": str(take)})
+            total += take
+    return adjusted, total
+
+
+def partition_dormant(
+    all_events: Sequence[LedgerEvent],
+    live_ids: set[int],
+) -> tuple[list[LedgerEvent], list[LedgerEvent]]:
+    """Split live events into effective rows and dormant settlement rows.
+
+    `all_events` must include reversed rows too so multi-hop lineage is visible. A stored settlement
+    whose live trade capacity is only partial keeps the settled part dormant and leaves the rest as
+    an active remainder row (with its original detail minus `settles`). `dormant` rows carry only
+    the live settlement capacity in `detail.settles`, which is what `consumed_capacity()` reads.
+    """
+    roots = lineage_roots((ev.id, ev.detail) for ev in all_events)
+    live_events = [ev for ev in all_events if ev.id in live_ids]
+    live_trades_by_root: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
+    for ev in live_events:
+        if ev.event_type in ("BUY", "SELL") and not ev.detail.get(DEPOSITORY_TXN_KEY):
+            live_trades_by_root[roots.get(ev.id, ev.id)].append((ev.event_type, abs(ev.quantity)))
+
+    effective: list[LedgerEvent] = []
+    dormant: list[LedgerEvent] = []
+    for ev in live_events:
+        entries = settles_of(ev.detail)
+        if not entries:
+            effective.append(ev)
+            continue
+        adjusted_entries, settled = _live_settled_entries(ev.detail, roots, live_trades_by_root)
+        qty = abs(ev.quantity)
+        settled = min(qty, settled)
+        if settled <= ZERO:
+            effective.append(ev)
+            continue
+        dormant_detail = {
+            **ev.detail,
+            SETTLES_KEY: adjusted_entries,
+            SETTLED_QUANTITY_KEY: str(settled),
+        }
+        dormant.append(
+            replace(
+                ev,
+                quantity=settled,
+                amount=_scale_amount(ev.amount, settled, qty),
+                detail=dormant_detail,
+            )
+        )
+        if settled < qty:
+            remainder = qty - settled
+            active_detail = {k: v for k, v in ev.detail.items() if k != SETTLES_KEY}
+            active_detail[SETTLED_QUANTITY_KEY] = str(settled)
+            effective.append(
+                replace(
+                    ev,
+                    quantity=remainder,
+                    amount=_scale_amount(ev.amount, remainder, qty),
+                    detail=active_detail,
+                )
+            )
+    return effective, dormant
 
 
 def consumed_capacity(dormant: Iterable[LedgerEvent]) -> dict[tuple[str, date], Decimal]:
@@ -286,8 +409,12 @@ def is_depository_row(ev: LedgerEvent) -> bool:
 
 
 def is_hand_made(detail: Mapping[str, Any], source_kind: str) -> bool:
-    """A depository row the user added on purpose or edited: never taken over automatically."""
-    return bool(detail.get(CONFIRMED_TRANSFER_KEY)) or source_kind == "manual_edit" or "edited_from_event_id" in detail
+    """A depository row the user manually edited: never taken over automatically.
+
+    An `add` answer to an unmatched question is not hand-made: those units count only until a
+    later broker tradebook explains them and then settle through an append-only reversal.
+    """
+    return source_kind == "manual_edit" or "edited_from_event_id" in detail
 
 
 def depository_row_of(ev: LedgerEvent, order: int = 0) -> DepositoryRow:
@@ -323,6 +450,7 @@ class PossibleDoubleCount:
     broker_event_ids: tuple[int, ...]
     depository_accounts: tuple[str, ...] = field(default_factory=tuple)
     broker_accounts: tuple[str, ...] = field(default_factory=tuple)
+    depository_noun: str = "depository credit"
 
 
 def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
@@ -365,6 +493,13 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
         inst = ledger.instruments[inst_id]
         broker_ids = sorted({int(r) for m in hit for a in m.allocations for r in a.refs})  # type: ignore[call-overload]
         dep_ids = sorted(int(m.row.key) for m in hit)  # type: ignore[call-overload]
+        dep_types = {dep_by_id[i].event_type for i in dep_ids}
+        if dep_types == {"TRANSFER_OUT"}:
+            dep_noun = "depository debit"
+        elif dep_types == {"TRANSFER_IN"}:
+            dep_noun = "depository credit"
+        else:
+            dep_noun = "depository row"
         found.append(
             PossibleDoubleCount(
                 pan=pan,
@@ -383,6 +518,7 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
                 broker_accounts=tuple(
                     sorted({_label(ledger, broker_by_id[i].account_id) for i in broker_ids if i in broker_by_id})
                 ),
+                depository_noun=dep_noun,
             )
         )
     found.sort(key=lambda f: (f.instrument_name, f.pan))

@@ -1442,7 +1442,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         pan_id: str | None = Query(default=None),
         pan: str | None = Query(default=None, include_in_schema=False),
     ) -> list[PossibleDoubleCountDto]:
-        """Shares counted twice: broker trades plus a depository credit that the trades already explain.
+        """Shares counted twice: broker trades plus a depository row that the trades already explain.
 
         Report only; nothing is changed.
         """

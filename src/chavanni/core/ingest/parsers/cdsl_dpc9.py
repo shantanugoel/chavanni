@@ -658,7 +658,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     if events:
         warnings.append(
             "CDSL depository statement transactions carry quantities without execution prices. "
-            "Use Zerodha tradebook for exact stock cost basis and link/dedup overlapping depository transfers."
+            "Use Zerodha tradebook for exact stock cost basis; matching broker trades settle automatically."
         )
 
     accounts = [

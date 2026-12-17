@@ -121,7 +121,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                 {doubleCounts.length} holding{doubleCounts.length === 1 ? " may" : "s may"} be counted
                 twice.
               </strong>{" "}
-              The same shares appear as your broker&apos;s trades and again as a depository credit. To
+              The same shares appear as your broker&apos;s trades and again as a depository row. To
               fix it, undo the depository import (Inbox &amp; Sync → Import history), then import the
               file again: it will settle the broker trades instead of adding units. Chavanni does not
               change your ledger by itself.

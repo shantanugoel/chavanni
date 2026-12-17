@@ -44,9 +44,8 @@ from chavanni.core.ledger.quality import (
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
-    is_dormant,
     is_market_sale,
-    lineage_ids,
+    partition_dormant,
 )
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
@@ -168,11 +167,11 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         if r["event_type"] == "REVERSAL" and r["related_event_id"] is not None:
             reversed_ids.add(int(r["related_event_id"]))
 
-    events: list[LedgerEvent] = []
+    all_events: list[LedgerEvent] = []
     for r in raw_events:
-        if r["event_type"] == "REVERSAL" or r["id"] in reversed_ids:
+        if r["event_type"] == "REVERSAL":
             continue
-        events.append(
+        all_events.append(
             LedgerEvent(
                 id=r["id"],
                 event_type=r["event_type"],
@@ -194,15 +193,15 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
             )
         )
 
+    live_ids = {ev.id for ev in all_events if ev.id not in reversed_ids}
     # A stored depository row that broker trades settle counts for no units while those trades are
-    # live (issue #14); if they are undone or deleted it counts again.
+    # live (issue #14); if they are undone or deleted it counts again, partially if only some of a
+    # netted trade day's fills remain.
     dormant_events: list[LedgerEvent] = []
-    if any("settles" in ev.detail for ev in events):
-        lineage = lineage_ids((ev.id, ev.detail) for ev in events)
-        dormant_events = [ev for ev in events if is_dormant(ev.detail, lineage)]
-        if dormant_events:
-            dormant_ids = {ev.id for ev in dormant_events}
-            events = [ev for ev in events if ev.id not in dormant_ids]
+    if any("settles" in ev.detail for ev in all_events):
+        events, dormant_events = partition_dormant(all_events, live_ids)
+    else:
+        events = [ev for ev in all_events if ev.id in live_ids]
 
     if any("restored_root" in ev.detail for ev in events):
         # An event restored by import undo is a new row; list it at the original row's place.

@@ -18,6 +18,7 @@ from chavanni.core.ingest.depository import (
     SettlementPlan,
     append_settlement_reversal,
     plan_settlements,
+    plan_stored_debit_rehomes,
     remainder_detail,
     scale_amount,
     settled_detail,
@@ -286,9 +287,9 @@ def _active_events_for_dedup(
     account_id: int,
     dedup_key: str,
 ) -> list[sqlite3.Row]:
-    return conn.execute(
+    rows = conn.execute(
         """
-        SELECT le.id, le.trade_date, le.quantity, le.amount, le.price
+        SELECT le.id, le.trade_date, le.quantity, le.amount, le.price, le.occurrence_index, le.detail
         FROM ledger_events le
         WHERE le.source_kind = ?
           AND (le.account_id = ? OR json_extract(le.detail, '$.depository_account_id') = ?)
@@ -302,6 +303,16 @@ def _active_events_for_dedup(
         """,
         (source_kind, account_id, account_id, dedup_key),
     ).fetchall()
+    # A settlement split creates two active rows (settled part + remainder) for ONE source row.
+    # Group them by the source occurrence so a later overlapping file still sees one imported row,
+    # not two.
+    logical: dict[int, sqlite3.Row] = {}
+    for row in rows:
+        detail = _detail_of(row)
+        src_occ = detail.get("source_occurrence_index")
+        key = int(src_occ) if isinstance(src_occ, int) else int(row["occurrence_index"])
+        logical.setdefault(key, row)
+    return list(logical.values())
 
 
 def _user_suppressed_count_for_dedup(
@@ -1356,6 +1367,7 @@ def commit_import(
             if decision is not None:
                 qty = abs(ev.quantity)
                 answer = resolutions.get(diff.row_index)
+                source_occ = int(ev.detail.get("source_occurrence_index", ev.occurrence_index))
                 if decision.allocations:
                     # The settled part is kept as a row that counts for no units while the broker
                     # trades that settle it are live.
@@ -1365,7 +1377,12 @@ def commit_import(
                         inst_id,
                         quantity=decision.settled,
                         amount=scale_amount(ev.amount, decision.settled, qty),
-                        detail=settled_detail(ev.detail, decision.allocations, decision.settled),
+                        detail=settled_detail(
+                            ev.detail,
+                            decision.allocations,
+                            decision.settled,
+                            source_occurrence=source_occ,
+                        ),
                     )
                     settled_events += 1
                 if decision.remainder > 0:
@@ -1374,7 +1391,10 @@ def commit_import(
                     else:
                         home = decision.home_account_id
                         rem_detail = remainder_detail(
-                            ev.detail, decision.settled, confirmed=decision.question is not None
+                            ev.detail,
+                            decision.settled,
+                            confirmed=decision.question is not None,
+                            source_occurrence=source_occ,
                         )
                         if home is not None and home != acc_id:
                             rem_detail["depository_account_id"] = acc_id
@@ -1415,12 +1435,14 @@ def commit_import(
                         pan=account_pans.get(ev.account_key),
                         instrument_id=inst_id,
                         account_label=diff.account_label,
+                        ledger_event_id=new_id,
                     )
                 )
 
         # Depository credits stored by an earlier file that this file's trades now settle: reverse
         # each one and keep a settled copy (and a remainder row for what nothing settles).
         settled_stored_rows = 0
+        settled_stored_accounts: set[int] = set()
         if broker_inserted:
             for st in plan_settlements(conn, broker_inserted, depository_file=False).stored:
                 target = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (st.event.id,)).fetchone()
@@ -1428,6 +1450,7 @@ def commit_import(
                     continue
                 append_settlement_reversal(conn, target, import_file_id, now)
                 base = st.event
+                settled_stored_accounts.add(base.account_id)
                 parsed_like = ParsedEvent(
                     account_key="",
                     instrument_key="",
@@ -1442,20 +1465,34 @@ def commit_import(
                     dedup_key=base.dedup_key,
                     occurrence_index=base.occurrence_index,
                 )
+                def _settled_ref(ref: object) -> int | None:
+                    value = int(ref)  # type: ignore[call-overload]
+                    if value < 0:
+                        return inserted_ids.get(-value - 1)
+                    return value
+
                 allocs = tuple(
                     dataclasses.replace(
-                        a, refs=tuple(inserted_ids[int(r)] for r in a.refs if int(r) in inserted_ids)
+                        a,
+                        refs=tuple(
+                            mapped
+                            for r in a.refs
+                            if (mapped := _settled_ref(r)) is not None
+                        ),
                     )
                     for a in st.allocations
                 )
                 qty = abs(base.quantity)
+                source_occ = int(base.detail.get("source_occurrence_index", base.occurrence_index))
                 _append_event(
                     parsed_like,
                     base.account_id,
                     base.instrument_id,
                     quantity=st.settled,
                     amount=scale_amount(base.amount, st.settled, qty),
-                    detail=settled_detail(base.detail, allocs, st.settled),
+                    detail=settled_detail(
+                        base.detail, allocs, st.settled, source_occurrence=source_occ
+                    ),
                     source_kind=base.source_kind,
                     event_import_id=base.import_file_id,
                 )
@@ -1466,11 +1503,61 @@ def commit_import(
                         base.instrument_id,
                         quantity=st.remainder,
                         amount=scale_amount(base.amount, st.remainder, qty),
-                        detail=remainder_detail(base.detail, st.settled, confirmed=False, remainder_of=base.id),
+                        detail=remainder_detail(
+                            base.detail,
+                            st.settled,
+                            confirmed=False,
+                            remainder_of=base.id,
+                            source_occurrence=source_occ,
+                        ),
                         source_kind=base.source_kind,
                         event_import_id=base.import_file_id,
                     )
                 settled_stored_rows += 1
+
+            # A debit on the same demat account can be left with no lots once its credits became
+            # dormant. Re-home it to the account that holds enough units at that date (usually the
+            # broker account) so the sale is not silently dropped.
+            rehome_instruments = sorted(
+                {instrument_ids[ir.event.instrument_key] for ir in broker_inserted}
+            )
+            for base, target_acc_id in plan_stored_debit_rehomes(
+                conn, rehome_instruments, settled_stored_accounts
+            ):
+                if not _append_reversal_for_event(
+                    conn,
+                    base.id,
+                    import_file_id,
+                    now,
+                    {"reason": "rehomed_with_settled_credit"},
+                ):
+                    continue
+                detail = _link_replacement(base.detail, base.id)
+                if target_acc_id != base.account_id:
+                    detail.setdefault("depository_account_id", base.account_id)
+                parsed_like = ParsedEvent(
+                    account_key="",
+                    instrument_key="",
+                    event_type=base.event_type,
+                    trade_date=base.trade_date,
+                    settle_date=base.settle_date,
+                    quantity=base.quantity,
+                    price=base.price,
+                    amount=base.amount,
+                    fees=base.fees,
+                    currency=base.currency,
+                    dedup_key=base.dedup_key,
+                    occurrence_index=base.occurrence_index,
+                )
+                _append_event(
+                    parsed_like,
+                    target_acc_id,
+                    base.instrument_id,
+                    quantity=abs(base.quantity),
+                    amount=base.amount,
+                    detail=detail,
+                    source_kind=base.source_kind,
+                )
 
         for snap in preview.snapshots:
             if snap.account_key in secondary_joint_keys:

@@ -181,13 +181,14 @@ def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
 
 
 _HEADROOM_UNKNOWN_NOTE = (
-    "ltcg_112a_headroom is null: some sales need a cost or purchase date (excluded_sales_count), and "
-    "each may hold a gain or a loss, so the Section 112A room left is unknown until they are entered."
+    "ltcg_112a_headroom is null: some sales need a cost, purchase date or sale price "
+    "(excluded_sales_count), and each may hold a gain or a loss, so the Section 112A room left is "
+    "unknown until they are entered."
 )
 
 
 def _headroom(value: Decimal, complete: bool) -> str | None:
-    """The 112A room left as text, or None while sales with an unknown cost or date are left out (#13)."""
+    """The 112A room left as text, or None while sales with an unknown cost, date or price are left out (#13)."""
     return f"{value:.2f}" if complete else None
 
 

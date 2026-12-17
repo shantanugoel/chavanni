@@ -151,7 +151,7 @@ class DiffEvent:
     row_index: int = 0
     conflicting_event_id: int | None = None
     # Depository rows (issue #14): how many units broker trades already settle, and for a
-    # `question` row what the user is asked (credit | debit | market_sale).
+    # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")
     question_kind: str | None = None
 

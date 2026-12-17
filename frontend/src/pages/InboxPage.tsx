@@ -1310,14 +1310,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                               >
                                                 <option value="">Choose…</option>
                                                 <option value="add">
-                                                  {d.question_kind === "credit"
+                                                  {d.question_kind === "bonus"
+                                                    ? "Add as bonus (cost ₹0)"
+                                                    : d.question_kind === "credit"
                                                     ? "Add as transfer in (cost unknown)"
                                                     : d.question_kind === "market_sale"
                                                     ? "Add as a sale (price unknown)"
                                                     : "Add as transfer out"}
                                                 </option>
                                                 <option value="skip">
-                                                  {d.question_kind === "credit"
+                                                  {d.question_kind === "credit" || d.question_kind === "bonus"
                                                     ? "Skip (already counted)"
                                                     : "Skip (leave the units)"}
                                                 </option>

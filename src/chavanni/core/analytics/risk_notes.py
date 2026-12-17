@@ -71,7 +71,7 @@ def compute_risk_notes(
             )
         )
 
-    # 1b. Shares counted twice: broker trades plus a depository credit for the same shares (#14)
+    # 1b. Shares counted twice: broker trades plus a depository row for the same shares (#14)
     doubles = [d for d in find_possible_double_counts(ledger) if pan is None or d.pan == pan]
     if doubles:
         notes.append(
@@ -81,7 +81,7 @@ def compute_risk_notes(
                 title=f"{len(doubles)} holding{'s' if len(doubles) > 1 else ''} may be counted twice",
                 body=(
                     f"{doubles[0].instrument_name}: {doubles[0].units:.3f} units appear as broker trades "
-                    "and again as a depository credit. Undo the depository import and import it again."
+                    f"and again as a {doubles[0].depository_noun}. Undo the depository import and import it again."
                 ),
                 link_path="/reconcile",
                 link_label="Review Reconcile",
