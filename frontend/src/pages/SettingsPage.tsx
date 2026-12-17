@@ -52,7 +52,8 @@ export interface SettingsPageProps {
   onRevokeMcpToken: (id: number) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
-  onDeletePasskey: (id: number) => Promise<void>;
+  /** Resolves to how many other sessions were signed out with the passkey. */
+  onDeletePasskey: (id: number) => Promise<number>;
   onSignOutSession: (id: number) => Promise<void>;
   /** Resolves to how many sessions were signed out. */
   onSignOutOtherSessions: () => Promise<number>;
@@ -996,14 +997,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         </td>
                         <td>
                           {confirmPasskeyId === pk.id ? (
-                            <span className="inline-flex items-center gap-1.5 text-[11px]">
+                            <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-[var(--cv-ink-muted)]">
+                                Also signs out every other device.
+                              </span>
                               <button
                                 type="button"
                                 onClick={async () => {
                                   setErrMsg(null);
                                   try {
-                                    await onDeletePasskey(pk.id);
+                                    const n = await onDeletePasskey(pk.id);
                                     setConfirmPasskeyId(null);
+                                    setStatusMsg(
+                                      n === 0
+                                        ? "Passkey removed."
+                                        : `Passkey removed. ${n} other session${n === 1 ? " was" : "s were"} signed out.`
+                                    );
                                   } catch (err) {
                                     setErrMsg(
                                       err instanceof Error
@@ -1231,17 +1240,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     sessions.map((x) => (
                       <tr key={x.id}>
                         <td className="font-semibold">
-                          <span>{x.user_agent}</span>
-                          {x.current && (
-                            <span className="ml-2 px-1.5 py-0.5 text-[11px] rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
-                              This device
-                            </span>
-                          )}
-                          {x.scope !== "full" && (
-                            <span className="ml-2 text-[11px] font-normal text-[var(--cv-ink-muted)]">
-                              recovery sign-in
-                            </span>
-                          )}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span>{x.user_agent}</span>
+                            {x.current && (
+                              <span className="inline-block whitespace-nowrap px-1.5 py-0.5 text-[11px] rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
+                                This device
+                              </span>
+                            )}
+                            {x.scope !== "full" && (
+                              <span className="text-[11px] font-normal text-[var(--cv-ink-muted)]">
+                                recovery sign-in
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="font-mono-code text-[12px]">{formatIst(x.created_at)}</td>
                         <td className="font-mono-code text-[12px]">{formatIst(x.last_seen_at)}</td>
@@ -1252,6 +1263,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           ) : (
                             <button
                               type="button"
+                              aria-label={`Sign out session: ${x.user_agent}, signed in ${formatIst(x.created_at, { seconds: true })}`}
                               onClick={async () => {
                                 setErrMsg(null);
                                 try {
@@ -1430,6 +1442,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   );
                   setCreatedToken(res);
                   setTokenLabel("");
+                  // Back to the safe defaults, so the next token is not made with this one's
+                  // "never expires" or PAN choice by accident.
+                  setTokenExpiry("90");
+                  setTokenPanIds([]);
                 } catch (err) {
                   setErrMsg(err instanceof Error ? err.message : "Failed to create token");
                 }
