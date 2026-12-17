@@ -10,7 +10,6 @@ import asyncio
 import logging
 import random
 import re
-import sqlite3
 import string
 from pathlib import Path
 from urllib.parse import unquote
@@ -20,8 +19,8 @@ from fastapi.testclient import TestClient
 
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
-from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
-from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import indian_fy
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
@@ -275,50 +274,6 @@ def test_standalone_mcp_http_passes_the_redacting_log_config(
 # --- Migration ---------------------------------------------------------------------------------
 
 
-def _make_v2_db(db_path: Path) -> None:
-    conn = connect_rw(db_path, check_version=False)
-    conn.execute("PRAGMA journal_mode = WAL")
-    for name in ("001_initial.sql", "002_settings_and_mcp_tokens.sql"):
-        conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 2")
-    conn.executescript(
-        f"""
-        INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('{PRIMARY}', 'One', 1, '2026-01-01');
-        INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('{SPOUSE}', 'Two', 0, '2026-01-01');
-        INSERT INTO dismissed_notes (note_key, action, until_date, updated_at)
-            VALUES ('tax:headroom:{PRIMARY}:2026-27', 'dismiss', NULL, '2026-01-01');
-        INSERT INTO dismissed_notes (note_key, action, until_date, updated_at)
-            VALUES ('tax:headroom:ZZZZZ9999Z:2026-27', 'snooze', '2026-02-01', '2026-01-01');
-        INSERT INTO dismissed_notes (note_key, action, until_date, updated_at)
-            VALUES ('plan:regular_drag', 'dismiss', NULL, '2026-01-01');
-        """
-    )
-    conn.close()
-
-
-def test_upgrade_from_v2_assigns_ids_and_rewrites_dismissed_note_keys(tmp_path: Path) -> None:
-    db = tmp_path / "data" / "chavanni.db"
-    db.parent.mkdir(parents=True)
-    _make_v2_db(db)
-    assert migrate(db) == SCHEMA_VERSION
-    conn = connect_rw(db)
-    ids = {r["pan"]: r["pan_id"] for r in conn.execute("SELECT pan, pan_id FROM pans")}
-    assert set(ids) == {PRIMARY, SPOUSE}
-    assert all(ids.values()) and len(set(ids.values())) == 2
-    keys = {r["note_key"] for r in conn.execute("SELECT note_key FROM dismissed_notes")}
-    # A note for a PAN that is no longer in the table keeps its old key (it can never be shown).
-    assert keys == {
-        f"tax:headroom:{ids[PRIMARY]}:2026-27",
-        "tax:headroom:ZZZZZ9999Z:2026-27",
-        "plan:regular_drag",
-    }
-    # The id column is unique.
-    with pytest.raises(sqlite3.IntegrityError):
-        with write_tx(conn):
-            conn.execute("UPDATE pans SET pan_id = ? WHERE pan = ?", (ids[PRIMARY], SPOUSE))
-    conn.close()
-
-
 # --- Review follow-ups (PR #67) ----------------------------------------------------------------
 
 COMPACT_PAN = re.compile(r"[A-Za-z]{5}[ -]?[0-9]{4}[ -]?[A-Za-z]")
@@ -385,7 +340,7 @@ def test_pan_shaped_labels_are_masked_in_api_mcp_and_file_names(tmp_path: Path) 
 
     client, cfg = _client(tmp_path)
     conn = connect_rw(cfg.db_path)
-    with write_tx(conn):  # an old database where a blank label defaulted to the PAN
+    with write_tx(conn):  # a PAN-shaped label, as can happen if a row is inserted directly
         conn.execute("UPDATE pans SET label = pan WHERE pan = ?", (SPOUSE,))
     conn.close()
     pid = _ids(client)[SPOUSE]
@@ -401,22 +356,6 @@ def test_pan_shaped_labels_are_masked_in_api_mcp_and_file_names(tmp_path: Path) 
     rows = payload["result"] if isinstance(payload, dict) else payload
     labels = [row["label"] for row in rows]
     assert labels and not any(PAN_SHAPE.search(lbl) for lbl in labels), labels
-
-
-def test_upgrade_from_v2_renames_labels_that_are_the_pan(tmp_path: Path) -> None:
-    db = tmp_path / "data" / "chavanni.db"
-    db.parent.mkdir(parents=True)
-    _make_v2_db(db)
-    conn = connect_rw(db, check_version=False)
-    conn.execute(
-        "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('PQRST6789K', ' pqrst6789k ', 0, '2026-01-01')"
-    )
-    conn.close()
-    migrate(db)
-    conn = connect_rw(db)
-    labels = {r["pan"]: r["label"] for r in conn.execute("SELECT pan, label FROM pans")}
-    conn.close()
-    assert labels == {PRIMARY: "One", SPOUSE: "Two", "PQRST6789K": "Member 789K"}
 
 
 def test_many_generated_ids_never_look_like_a_pan(tmp_path: Path) -> None:

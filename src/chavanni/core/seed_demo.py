@@ -10,6 +10,9 @@ from decimal import Decimal
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.parsers.cas_pdf import PARSER_VERSION as CAS_PARSER_VERSION
+from chavanni.core.ingest.parsers.cdsl_dpc9 import PARSER_VERSION as CDSL_DPC9_PARSER_VERSION
+from chavanni.core.ingest.parsers.zerodha import PARSER_VERSION as ZERODHA_PARSER_VERSION
 
 
 def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
@@ -219,16 +222,16 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
 
         # Import file records for Freshness chips & Reconcile
         imp_cas = conn.execute(
-            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_cas_sha', 'cams_kfintech_family_cas.pdf', 'cas-v1', 'cas_cams', ?, 'committed')",
-            ((today - timedelta(days=4)).isoformat() + "T10:00:00+00:00",),
+            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_cas_sha', 'cams_kfintech_family_cas.pdf', ?, 'cas_cams', ?, 'committed')",
+            (CAS_PARSER_VERSION, (today - timedelta(days=4)).isoformat() + "T10:00:00+00:00"),
         ).lastrowid
         imp_zrd = conn.execute(
-            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_zrd_sha', 'zerodha_tradebook_2026.csv', 'zerodha-v1', 'zerodha_tradebook', ?, 'committed')",
-            ((today - timedelta(days=6)).isoformat() + "T10:00:00+00:00",),
+            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_zrd_sha', 'zerodha_tradebook_2026.csv', ?, 'zerodha_tradebook', ?, 'committed')",
+            (ZERODHA_PARSER_VERSION, (today - timedelta(days=6)).isoformat() + "T10:00:00+00:00"),
         ).lastrowid
         imp_cdsl = conn.execute(
-            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_cdsl_sha', 'cdsl_easi_dpc9.txt', 'cdsl-dpc9-v1', 'cdsl_dpc9', ?, 'committed')",
-            ((today - timedelta(days=42)).isoformat() + "T10:00:00+00:00",),
+            "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) VALUES ('demo_cdsl_sha', 'cdsl_easi_dpc9.txt', ?, 'cdsl_dpc9', ?, 'committed')",
+            (CDSL_DPC9_PARSER_VERSION, (today - timedelta(days=42)).isoformat() + "T10:00:00+00:00"),
         ).lastrowid
 
         events_added = 0
@@ -485,19 +488,25 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 )
 
         # Record sample recent job runs
-        conn.execute(
-            """
-            INSERT INTO job_runs (job_name, status, started_at, finished_at, summary)
-            VALUES ('sync-nav', 'ok', ?, ?, '{"parsed_rows": 14210, "prices_upserted": 8}')
-            """,
-            (now, now),
+        nav_summary = json.dumps(
+            {"parsed_rows": 14210, "prices_upserted": 8, "data_date": today.isoformat()}
+        )
+        bhav_summary = json.dumps(
+            {"parsed_rows": 2180, "prices_upserted": 14, "data_date": today.isoformat()}
         )
         conn.execute(
             """
             INSERT INTO job_runs (job_name, status, started_at, finished_at, summary)
-            VALUES ('sync-bhavcopy', 'ok', ?, ?, '{"parsed_rows": 2180, "prices_upserted": 14}')
+            VALUES ('sync-nav', 'ok', ?, ?, ?)
             """,
-            (now, now),
+            (now, now, nav_summary),
+        )
+        conn.execute(
+            """
+            INSERT INTO job_runs (job_name, status, started_at, finished_at, summary)
+            VALUES ('sync-bhavcopy', 'ok', ?, ?, ?)
+            """,
+            (now, now, bhav_summary),
         )
 
     return {"already_seeded": 0, "events": events_added}

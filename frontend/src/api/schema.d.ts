@@ -668,7 +668,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/settings/pans/{pan_ref}": {
+    "/api/settings/pans/{pan_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -683,9 +683,9 @@ export interface paths {
         head?: never;
         /**
          * Rename Pan
-         * @description Rename a PAN using its opaque `pan_id` as `pan_ref`.
+         * @description Rename a PAN using its opaque `pan_id`.
          */
-        patch: operations["rename_pan_api_settings_pans__pan_ref__patch"];
+        patch: operations["rename_pan_api_settings_pans__pan_id__patch"];
         trace?: never;
     };
     "/api/settings/accounts/{account_id}/reassign-pan": {
@@ -3763,12 +3763,12 @@ export interface operations {
             };
         };
     };
-    rename_pan_api_settings_pans__pan_ref__patch: {
+    rename_pan_api_settings_pans__pan_id__patch: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                pan_ref: string;
+                pan_id: string;
             };
             cookie?: never;
         };

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import os
 import shutil
-import sqlite3
 import stat
 from pathlib import Path
 
@@ -15,7 +14,7 @@ from fastapi.testclient import TestClient
 from chavanni.cli.main import main as cli_main
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
-from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.db.migrate import migrate
 from chavanni.core.db.restore import database_access_lock, restore_database
 from chavanni.core.jobs import backup_database, run_job
 from chavanni.core.seed_demo import seed_demo_data
@@ -149,19 +148,10 @@ def test_migrate_tightens_an_existing_loose_database(tmp_path: Path) -> None:
     assert _mode(cfg.db_path) == 0o600
 
 
-def _make_v1_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), isolation_level=None)
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 1")
-    conn.close()
-
-
-def test_pre_migration_backup_is_private(tmp_path: Path) -> None:
+def test_pre_migration_backup_is_private(tmp_path: Path, next_migration) -> None:
     cfg = _cfg(tmp_path)
     cfg.ensure_dirs()
-    _make_v1_db(cfg.db_path)
+    next_migration.make_older_db(cfg.db_path)
     migrate(cfg.db_path, backups_dir=cfg.backups_dir)
     pre = cfg.backups_dir / "pre-migration"
     assert list(pre.glob("*.db"))
