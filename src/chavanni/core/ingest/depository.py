@@ -22,6 +22,7 @@ from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
+    KIND_OFF_MARKET,
     SETTLEMENT_WINDOW_DAYS,
     USER_ADDED_KEY,
     Allocation,
@@ -42,9 +43,6 @@ QUESTION_BONUS = "bonus"
 QUESTION_DEBIT = "debit"
 QUESTION_MARKET_SALE = "market_sale"
 
-SYNTHETIC_ACCOUNT_BASE = -10_000_000
-
-
 @dataclass(frozen=True, slots=True)
 class IncomingRow:
     """A row of the file being imported, with the PAN and instrument it resolves to."""
@@ -53,7 +51,12 @@ class IncomingRow:
     event: ParsedEvent
     pan: str | None
     instrument_id: int | None
-    account_label: str
+    account_identity: tuple[str, str, str]
+
+    @property
+    def account_label(self) -> str:
+        _, institution, external_id = self.account_identity
+        return f"{institution} · {external_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +136,7 @@ def _depository_reason(
         qkind = QUESTION_DEBIT
     why = (
         f"The statement calls it '{narration}', which is not a broker trade. "
-        if kind == "off_market" and narration
+        if kind == KIND_OFF_MARKET and narration
         else ""
     )
     if settled > ZERO:
@@ -246,16 +249,16 @@ def _load_source_events(
 
 
 def _synthetic(
-    row: IncomingRow,
+    row: IncomingRow, instrument_id: int, source_kind: str,
 ) -> tuple[LedgerEvent, Account]:
     ev = row.event
-    is_dep = ev.event_type in DEPOSITORY_EVENT_TYPES and bool(ev.detail.get(DEPOSITORY_TXN_KEY))
-    acc_id = SYNTHETIC_ACCOUNT_BASE - row.row_index - 1
+    acc_id = -(row.row_index + 1)
+    kind, institution, external_id = row.account_identity
     acc = Account(
         id=acc_id,
-        kind="demat" if is_dep else "broker",
-        institution=row.account_label,
-        external_id="",
+        kind=kind,
+        institution=institution,
+        external_id=external_id,
         owner_pan=row.pan,
         holding_pattern="single",
         owner_confirmed_at=None,
@@ -263,10 +266,10 @@ def _synthetic(
         superseded_by=None,
     )
     ledger_ev = LedgerEvent(
-        id=-(row.row_index + 1),
+        id=acc_id,
         event_type=ev.event_type,
         account_id=acc_id,
-        instrument_id=int(row.instrument_id),  # type: ignore[arg-type]
+        instrument_id=instrument_id,
         trade_date=ev.trade_date,
         settle_date=ev.settle_date,
         quantity=ev.quantity,
@@ -275,7 +278,7 @@ def _synthetic(
         fees=ev.fees,
         currency=ev.currency,
         related_event_id=None,
-        source_kind="preview",
+        source_kind=source_kind,
         import_file_id=None,
         dedup_key=ev.dedup_key,
         occurrence_index=ev.occurrence_index,
@@ -288,7 +291,8 @@ def plan_settlements(
     conn: sqlite3.Connection,
     rows: Sequence[IncomingRow],
     *,
-    depository_file: bool,
+    source_kind: str,
+    replaced_ids: frozenset[int] = frozenset(),
 ) -> SettlementPlan:
     """Plan how the rows of an incoming file settle against the ledger (read only).
 
@@ -296,60 +300,65 @@ def plan_settlements(
     """
     plan = SettlementPlan()
 
-    def _wanted(ev: ParsedEvent) -> bool:
-        if depository_file:
-            return ev.event_type in DEPOSITORY_EVENT_TYPES and bool(
-                ev.detail.get(DEPOSITORY_TXN_KEY)
+    relevant = [
+        (r, r.instrument_id)
+        for r in rows
+        if r.pan and r.instrument_id is not None and r.account_identity[0] in DEPOSITORY_ACCOUNT_KINDS
+        and (
+            r.event.event_type in BROKER_EVENT_TYPES
+            or (
+                r.event.event_type in DEPOSITORY_EVENT_TYPES
+                and r.event.detail.get(DEPOSITORY_TXN_KEY)
             )
-        return ev.event_type in BROKER_EVENT_TYPES
-
-    relevant = [r for r in rows if r.pan and r.instrument_id is not None and _wanted(r.event)]
+        )
+    ]
     if not relevant:
         return plan
 
     real_events, real_accounts, labels = _load_source_events(
-        conn, [int(r.instrument_id) for r in relevant]  # type: ignore[arg-type]
+        conn, [instrument_id for _, instrument_id in relevant]
     )
     events_by_id: dict[int, LedgerEvent] = {ev.id: ev for ev in real_events}
-    all_events: list[LedgerEvent] = list(real_events)
+    all_events = [ev for ev in real_events if ev.id not in replaced_ids]
     accounts: dict[int, Account] = dict(real_accounts)
-    synthetic_ids: dict[int, int] = {}
-    for r in relevant:
-        syn_ev, syn_acc = _synthetic(r)
+    incoming_depository: list[IncomingRow] = []
+    incoming_groups: set[tuple[str, int]] = set()
+    for r, instrument_id in relevant:
+        syn_ev, syn_acc = _synthetic(r, instrument_id, source_kind)
         all_events.append(syn_ev)
         accounts[syn_acc.id] = syn_acc
         labels[syn_acc.id] = r.account_label
         events_by_id[syn_ev.id] = syn_ev
-        synthetic_ids[r.row_index] = syn_ev.id
+        if is_depository_row(syn_ev):
+            incoming_depository.append(r)
+        else:
+            incoming_groups.add((str(r.pan), instrument_id))
 
     combined = match_live_events(all_events, accounts)
 
-    if depository_file:
-        for r in relevant:
-            m = combined.get(synthetic_ids[r.row_index])
-            if m is None:
-                continue  # no broker trades for this PAN and instrument: stays `new`
-            ev = r.event
-            qty = abs(ev.quantity)
-            settled = m.settled
-            remainder = max(ZERO, qty - settled)
-            alloc_text = _trade_text(m.allocations, events_by_id, labels)
-            kind = classify_narration(ev.detail)
-            qkind, reason = _depository_reason(ev, settled, remainder, alloc_text, kind)
-            plan.incoming[r.row_index] = DepositoryDecision(
-                row_index=r.row_index,
-                allocations=m.allocations,
-                remainder=remainder,
-                question=qkind,
-                reason=reason,
-            )
+    for r in incoming_depository:
+        m = combined.get(-(r.row_index + 1))
+        if m is None:
+            continue  # no broker trades for this PAN and instrument: stays `new`
+        ev = r.event
+        alloc_text = _trade_text(m.allocations, events_by_id, labels)
+        qkind, reason = _depository_reason(
+            ev, m.settled, m.remainder, alloc_text, classify_narration(ev.detail),
+        )
+        plan.incoming[r.row_index] = DepositoryDecision(
+            row_index=r.row_index,
+            allocations=m.allocations,
+            remainder=m.remainder,
+            question=qkind,
+            reason=reason,
+        )
+    if not incoming_groups:
         return plan
 
     # Broker file: report stored depository rows whose settled quantity this file increases.
-    incoming_groups = {(str(r.pan), int(r.instrument_id)) for r in relevant}  # type: ignore[arg-type]
     baseline = match_live_events(real_events, real_accounts)
     for ev in real_events:
-        if not is_depository_row(ev):
+        if ev.id in replaced_ids or not is_depository_row(ev):
             continue
         acc = real_accounts.get(ev.account_id)
         if acc is None or acc.owner_pan is None:

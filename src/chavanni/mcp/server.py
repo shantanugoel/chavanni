@@ -89,9 +89,9 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
         accounts=accounts,
         events=[e for e in ledger.events if e.account_id in accounts],
-        settlement_remainder_ids=frozenset(
-            e.id for e in ledger.events if e.account_id in accounts and e.id in ledger.settlement_remainder_ids
-        ),
+        settlement_remainders={
+            eid: e for eid, e in ledger.settlement_remainders.items() if e.account_id in accounts
+        },
         snapshots=[sn for sn in ledger.snapshots if sn.account_id in accounts],
         memo={_RESTRICTED_KEY: True},
     )

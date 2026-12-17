@@ -13,8 +13,8 @@ The rule (deterministic, one to one, documented in docs/architecture.md):
    `SETTLEMENT_WINDOW_DAYS` (5) calendar days before the row's date. That covers T+1 and T+2 settlement
    over weekends and holidays. A row never settles a trade that happened after it.
 3. Rows are taken in date order (credits before debits on the same date, then a stable source key).
-   Each row takes quantity from the matching trade day nearest before it first, then from earlier days,
-   until the row is used up or no capacity is left. A trade day's quantity can be used once.
+   Each row takes quantity from the nearest matching trade day first, then earlier days in the
+   window. A trade day's quantity can be used once.
 4. A row whose narration says off-market, gift, IPO, bonus, corporate action and so on is never matched:
    those units did not come from a broker trade. It is asked about instead.
 5. Whatever a row could not settle is its remainder. The importer asks the user what to do with it.
@@ -28,13 +28,14 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Hashable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from chavanni.core.ledger.models import ZERO, Account, Ledger, LedgerEvent
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, COST_KNOWN_KEY
 
 # How many calendar days before a depository row's date a broker trade may have happened.
 SETTLEMENT_WINDOW_DAYS = 5
@@ -106,7 +107,7 @@ def is_market_sale(event_type: str, detail: Mapping[str, Any]) -> bool:
 class DepositoryRow:
     """One depository credit (`side` "in") or debit ("out") to settle."""
 
-    key: Hashable
+    key: int
     trade_date: date
     quantity: Decimal  # positive
     side: str  # "in" | "out"
@@ -118,7 +119,7 @@ class DepositoryRow:
 class BrokerTrade:
     """One broker fill. `ref` identifies it to the caller (a ledger event id)."""
 
-    ref: Hashable
+    ref: int
     trade_date: date
     quantity: Decimal  # positive
     side: str  # "buy" | "sell"
@@ -131,7 +132,7 @@ class Allocation:
     trade_date: date
     side: str  # "buy" | "sell": the direction of the trade day
     quantity: Decimal
-    refs: tuple[Hashable, ...]  # every trade of that day, for liveness checks
+    refs: tuple[int, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,15 +165,16 @@ def match_settlements(
         if t.quantity > ZERO:
             by_day[t.trade_date].append(t)
 
-    capacity: dict[tuple[str, date], Decimal] = {}
-    day_refs: dict[tuple[str, date], tuple[Hashable, ...]] = {}
+    capacity: dict[tuple[str, int], Decimal] = {}
+    trade_days: dict[int, tuple[date, tuple[int, ...]]] = {}
     for day, day_trades in by_day.items():
         net = sum((t.quantity if t.side == "buy" else -t.quantity for t in day_trades), ZERO)
         if net == ZERO:
             continue
         side = "buy" if net > ZERO else "sell"
-        capacity[(side, day)] = abs(net)
-        day_refs[(side, day)] = tuple(t.ref for t in day_trades)
+        ordinal = day.toordinal()
+        capacity[(side, ordinal)] = abs(net)
+        trade_days[ordinal] = day, tuple(t.ref for t in day_trades)
 
     ordered = sorted(rows, key=lambda r: (r.trade_date, 0 if r.side == "in" else 1, r.order))
     out: list[RowMatch] = []
@@ -182,20 +184,19 @@ def match_settlements(
             side = _side_for(row)
             need = row.quantity
             # Nearest trade day on or before the row first.
-            days = sorted(
-                (d for (s, d) in capacity if s == side and 0 <= (row.trade_date - d).days <= window_days),
-                reverse=True,
-            )
-            for day in days:
+            nearest = row.trade_date.toordinal()
+            for ordinal in range(nearest, nearest - window_days - 1, -1):
                 if need <= ZERO:
                     break
-                free = capacity[(side, day)]
+                key = (side, ordinal)
+                free = capacity.get(key, ZERO)
                 if free <= ZERO:
                     continue
                 take = min(free, need)
-                capacity[(side, day)] = free - take
+                capacity[key] = free - take
                 need -= take
-                allocations.append(Allocation(day, side, take, day_refs[(side, day)]))
+                day, refs = trade_days[ordinal]
+                allocations.append(Allocation(day, side, take, refs))
         out.append(RowMatch(row, tuple(allocations)))
     return out
 
@@ -221,21 +222,30 @@ def _eligible_account(acc: Account | None) -> bool:
     )
 
 
-def _row_stable_key(ev: LedgerEvent, accounts: Mapping[int, Account]) -> tuple[object, ...]:
-    """Deterministic order for same-day rows that does not depend on import order."""
-    acc = accounts.get(ev.account_id)
+def account_order_key(acc: Account) -> tuple[str, str, str]:
+    return acc.kind, acc.institution, acc.external_id
+
+
+def source_event_order_key(ev: LedgerEvent) -> tuple[object, ...]:
+    """Order economically distinct same-day events by their source attributes."""
     detail = ev.detail
     return (
-        str(acc.kind) if acc is not None else "",
-        str(acc.institution) if acc is not None else "",
-        str(acc.external_id) if acc is not None else "",
         str(detail.get("settlement_id") or ""),
-        narration_of(detail).casefold(),
         str(detail.get("trade_id") or ""),
+        narration_of(detail).casefold(),
+        ev.event_type,
+        ev.quantity,
+        ev.amount,
+        ev.price,
+        ev.fees,
+        str(detail.get("stt") or ""),
+        str(detail.get("original_acq_date") or ""),
+        str(detail.get("cost_known")),
+        str(detail.get("acquired_known")),
+        str(detail.get("post_2018_split_factor") or ""),
+        ev.source_kind,
         ev.dedup_key,
-        int(ev.occurrence_index),
-        format(ev.quantity.normalize(), "f"),
-        int(ev.id),
+        ev.occurrence_index,
     )
 
 
@@ -264,8 +274,7 @@ def match_live_events(
                 trades_by_group[key].append(ev)
 
     matches: dict[int, RowMatch] = {}
-    for key in sorted(dep_by_group):
-        dep_events = dep_by_group[key]
+    for key, dep_events in dep_by_group.items():
         trade_events = trades_by_group.get(key)
         if not trade_events:
             continue
@@ -274,44 +283,23 @@ def match_live_events(
             key=lambda ev: (
                 ev.trade_date,
                 0 if ev.event_type == "TRANSFER_IN" else 1,
-                _row_stable_key(ev, accounts),
+                account_order_key(accounts[ev.account_id]),
+                str(ev.detail.get("settlement_id") or ""),
+                narration_of(ev.detail).casefold(),
+                ev.quantity,
+                # Equally plausible credits can overlap. Keep the unsupported cost or date
+                # visible in the remainder when the broker already supplies the matched facts.
+                not bool(ev.detail.get(COST_KNOWN_KEY)),
+                not bool(ev.detail.get(ACQUIRED_ON_KEY)),
+                source_event_order_key(ev),
+                ev.id < 0,
+                abs(ev.id),
             ),
         )
-        rows = [
-            DepositoryRow(
-                key=ev.id,
-                trade_date=ev.trade_date,
-                quantity=abs(ev.quantity),
-                side="in" if ev.event_type == "TRANSFER_IN" else "out",
-                kind=classify_narration(ev.detail),
-                order=idx,
-            )
-            for idx, ev in enumerate(ordered)
-        ]
-        trades = [
-            BrokerTrade(
-                ref=ev.id,
-                trade_date=ev.trade_date,
-                quantity=abs(ev.quantity),
-                side="buy" if ev.event_type == "BUY" else "sell",
-            )
-            for ev in sorted(
-                trade_events,
-                key=lambda ev: (
-                    ev.trade_date,
-                    _row_stable_key(ev, accounts),
-                ),
-            )
-        ]
-        for m in match_settlements(rows, trades):
-            matches[int(m.row.key)] = m  # type: ignore[arg-type]
+        rows = [depository_row_of(ev, idx) for idx, ev in enumerate(ordered)]
+        for m in match_settlements(rows, broker_trades_of(trade_events)):
+            matches[m.row.key] = m
     return matches
-
-
-def _scale_amount(amount: Decimal, part: Decimal, whole: Decimal) -> Decimal:
-    if whole <= ZERO or part == whole:
-        return amount
-    return (amount * part / whole).quantize(Decimal("0.01"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,8 +307,7 @@ class SettlementResult:
     """Derived live events plus the settlement matches used to make them."""
 
     events: list[LedgerEvent]
-    matches: dict[int, RowMatch]
-    remainder_ids: frozenset[int] = field(default_factory=frozenset)
+    remainders: dict[int, LedgerEvent]
 
 
 def apply_settlement(
@@ -336,10 +323,10 @@ def apply_settlement(
     """
     matches = match_live_events(events, accounts)
     effective: list[LedgerEvent] = []
-    remainder_ids: set[int] = set()
+    remainders: dict[int, LedgerEvent] = {}
     for ev in events:
         match = matches.get(ev.id)
-        if match is None or not is_depository_row(ev):
+        if match is None:
             effective.append(ev)
             continue
         qty = abs(ev.quantity)
@@ -350,21 +337,20 @@ def apply_settlement(
         if settled >= qty:
             continue
         remainder = qty - settled
-        detail = dict(ev.detail)
+        detail = ev.detail
+        if "stt" in detail:
+            detail = {**detail, "stt": str(Decimal(str(detail["stt"])) * remainder / qty)}
         effective.append(
             replace(
                 ev,
-                quantity=remainder,
-                amount=_scale_amount(ev.amount, remainder, qty),
+                quantity=remainder.copy_sign(ev.quantity),
+                amount=ev.amount * remainder / qty,
+                fees=ev.fees * remainder / qty,
                 detail=detail,
             )
         )
-        remainder_ids.add(ev.id)
-    return SettlementResult(
-        events=effective,
-        matches=matches,
-        remainder_ids=frozenset(remainder_ids),
-    )
+        remainders[ev.id] = ev
+    return SettlementResult(events=effective, remainders=remainders)
 
 
 def depository_row_of(ev: LedgerEvent, order: int = 0) -> DepositoryRow:
@@ -416,7 +402,6 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
     settlement id) that a broker trade in the same PAN and instrument could also explain. Report
     only: nothing is changed.
     """
-    remainder_ids = getattr(ledger, "settlement_remainder_ids", frozenset())
     per_key: dict[tuple[str, int], tuple[list[LedgerEvent], list[LedgerEvent]]] = defaultdict(
         lambda: ([], [])
     )
@@ -427,7 +412,7 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
         if acc.status == "superseded" or acc.superseded_by is not None:
             continue
         if is_depository_row(ev):
-            if ev.id not in remainder_ids:
+            if ev.id not in ledger.settlement_remainders:
                 per_key[(acc.owner_pan, ev.instrument_id)][0].append(ev)
         elif ev.event_type in ("BUY", "SELL"):
             per_key[(acc.owner_pan, ev.instrument_id)][1].append(ev)
@@ -436,7 +421,14 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
     for (pan, inst_id), (dep_events, broker_events) in sorted(per_key.items()):
         if not dep_events or not broker_events:
             continue
-        ordered = sorted(dep_events, key=lambda ev: (ev.trade_date, 0 if ev.event_type == "TRANSFER_IN" else 1, ev.id))
+        ordered = sorted(
+            dep_events,
+            key=lambda ev: (
+                ev.trade_date,
+                account_order_key(ledger.accounts[ev.account_id]),
+                source_event_order_key(ev),
+            ),
+        )
         rows = [depository_row_of(ev, i) for i, ev in enumerate(ordered)]
         matches = match_settlements(rows, broker_trades_of(broker_events))
         hit = [m for m in matches if m.settled > ZERO]
@@ -445,8 +437,8 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
         dep_by_id = {ev.id: ev for ev in dep_events}
         broker_by_id = {ev.id: ev for ev in broker_events}
         inst = ledger.instruments[inst_id]
-        broker_ids = sorted({int(r) for m in hit for a in m.allocations for r in a.refs})  # type: ignore[call-overload]
-        dep_ids = sorted(int(m.row.key) for m in hit)  # type: ignore[call-overload]
+        broker_ids = sorted({ref for m in hit for a in m.allocations for ref in a.refs})
+        dep_ids = sorted(m.row.key for m in hit)
         dep_types = {dep_by_id[i].event_type for i in dep_ids}
         if dep_types == {"TRANSFER_OUT"}:
             dep_noun = "depository debit"

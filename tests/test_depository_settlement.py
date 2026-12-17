@@ -8,6 +8,8 @@ Everything here uses made-up PANs, ISINs and statements.
 from __future__ import annotations
 
 import json
+import random
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from chavanni.core.ledger.mutations import delete_events, edit_event
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.tax.gains import realized_gains
 from chavanni.web.app import create_app
@@ -514,7 +517,7 @@ def test_reimporting_overlapping_cdsl_file_adds_nothing(env) -> None:
     _, conn = env
     do_import(env, FILLS, "tb.csv")
     do_import(env, CREDIT_10, "c.csv")
-    prev, _ = preview_import(conn, CREDIT_10, "c_again.csv")
+    prev = preview_import(conn, CREDIT_10, "c_again.csv")
     assert prev.already_imported or [d.status for d in prev.diff_events] == ["duplicate"]
     assert units(conn, REL) == Decimal("10")
 
@@ -526,8 +529,9 @@ def test_partial_match_add_skips_or_records_the_remainder(env) -> None:
     prev = preview_import(conn, raw15, "c15.csv")
     assert prev.diff_events[0].status == "question"
     assert prev.diff_events[0].settled_quantity == Decimal("10")
-    do_import(env, raw15, "c15.csv", answers="skip")
+    _, skipped_id = do_import(env, raw15, "c15.csv", answers="skip")
     assert units(conn, REL) == Decimal("10")
+    assert reverse_import(conn, skipped_id).reversed_events == 0
     do_import(env, raw15, "c15.csv", answers="add")
     assert units(conn, REL) == Decimal("15")
     h = holding(conn, REL)
@@ -625,6 +629,7 @@ def test_two_demat_accounts_same_pan_sum_for_reconcile(env) -> None:
     _, conn = env
     other_bo = "1208160099999999"
     raw1 = cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")])
+    do_import(env, FILLS, "tradebook.csv")
     do_import(env, raw1, "c1.csv")
     raw2 = cdsl(
         [("24-11-2026", REL, "CR", "5.000", "Off Market Transfer")],
@@ -844,13 +849,14 @@ def test_round2_a3_b3_deleted_fill_replacement_preserves_units(env) -> None:
     assert units(conn, REL) == Decimal("10")
 
 
-def test_round2_a4_b2_covered_demat_debit_stays_on_demat(env) -> None:
+@pytest.mark.parametrize("narration", ["Off-Market Transfer", "Market Sale"])
+def test_round2_a4_b2_covered_demat_debit_stays_on_demat(env, narration: str) -> None:
     _, conn = env
     raw = cdsl(
         [
             ("20-11-2026", REL, "CR", "5.000", "Off-Market Transfer"),
             ("21-11-2026", REL, "CR", "10.000", "Market Purchase"),
-            ("24-11-2026", REL, "DR", "5.000", "Off-Market Transfer"),
+            ("24-11-2026", REL, "DR", "5.000", narration),
         ],
         [(REL, "RELIANCE", "10.000")],
         settle_id="",
@@ -863,7 +869,12 @@ def test_round2_a4_b2_covered_demat_debit_stays_on_demat(env) -> None:
     do_import(env, zerodha(("RELIANCE", REL, "2026-12-01", "sell", "10", "1200.00", "T2")), "sell.csv")
     assert units(conn, REL) == Decimal("0")
     rep = realized(conn)
-    assert rep.excluded_sales_count == 0
+    if narration == "Market Sale":
+        assert [(r.status, r.units, r.actual_cost) for r in rep.incomplete_rows] == [
+            ("needs_sale_price", Decimal("5"), None),
+        ]
+    else:
+        assert rep.incomplete_rows == []
     assert sum((r.units for r in rep.rows), Decimal("0")) == Decimal("10")
     assert sum((r.gain for r in rep.rows), Decimal("0")) == Decimal("2000.00")
 
@@ -1011,18 +1022,18 @@ def test_round3_xi_delete_reimport_broker_fills_then_undo_reverse(env) -> None:
     from chavanni.core.ledger.mutations import delete_events
 
     _, conn = env
-    z1 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "4", "1000.00", "T1")), "z1.csv")[1]
+    _, z1 = do_import(env, BUY10_10600, "z1.csv")
     _, c1 = do_import(env, cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")]), "c1.csv")
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_basis == Decimal("10600.00")
     t1 = int(conn.execute("SELECT id FROM ledger_events WHERE json_extract(detail,'$.trade_id')='T1'").fetchone()[0])
     delete_events(conn, [t1])
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_unknown_units == Decimal("4")
-    z2 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "4", "1005.00", "T2")), "z2.csv")[1]
+    z2 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "4", "1005.00", "T3")), "z2.csv")[1]
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_basis == Decimal("10620.00")
     t2 = int(conn.execute("SELECT id FROM ledger_events WHERE json_extract(detail,'$.trade_id')='T2'").fetchone()[0])
     delete_events(conn, [t2])
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_unknown_units == Decimal("6")
-    z3 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "6", "1105.00", "T3")), "z3.csv")[1]
+    z3 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "6", "1105.00", "T4")), "z3.csv")[1]
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_basis == Decimal("10650.00")
     reverse_import(conn, z3)
     assert units(conn, REL) == Decimal("10") and holding(conn, REL).cost_unknown_units == Decimal("6")
@@ -1082,10 +1093,10 @@ def test_round3_xiii_edit_reverted_and_overlapping_files(env) -> None:
     assert units(conn, REL) == Decimal("15")
     assert holding(conn, REL).cost_unknown_units == Decimal("5")
     credit = int(conn.execute("SELECT id FROM ledger_events WHERE event_type='TRANSFER_IN'").fetchone()[0])
-    edit_event(conn, credit, amount="15000.00", cost_known=True, acquired_on="2025-04-08")
+    edit_event(conn, credit, amount="13500.00", cost_known=True, acquired_on="2025-04-08")
     h = holding(conn, REL)
     assert h.units == Decimal("15") and h.cost_known is True
-    assert h.cost_basis == Decimal("15000.00")
+    assert h.cost_basis == Decimal("14500.00")
     overlap1 = cdsl([("11-04-2025", REL, "CR", "15.000", "Market Purchase")], settle_id="")
     assert [d.status for d in preview_import(conn, overlap1, "o1.csv").diff_events] == ["duplicate"]
     overlap2 = cdsl(
@@ -1097,6 +1108,10 @@ def test_round3_xiii_edit_reverted_and_overlapping_files(env) -> None:
     )
     prev = preview_import(conn, overlap2, "o2.csv")
     assert [d.status for d in prev.diff_events] == ["duplicate", "conflict"]
+    _, overlap_id = do_import(env, overlap2, "o2.csv", answers={1: "keep_both"})
+    assert units(conn, REL) == Decimal("30")
+    assert holding(conn, REL).cost_unknown_units == Decimal("15")
+    reverse_import(conn, overlap_id)
     # Undo the edit (append a new row with the original unknown cost/date facts).
     live_credit = int(
         conn.execute(
@@ -1214,6 +1229,9 @@ def test_round3_a1_same_date_covered_debit_stays_covered(env) -> None:
     ir = realized(conn).incomplete_rows[0]
     assert ir.units == Decimal("4") and ir.actual_cost == Decimal("4000.00")
     assert all(r.status == "match" for r in reconcile(conn))
+    do_import(env, zerodha(("RELIANCE", REL, "2026-12-01", "sell", "6", "1200", "T2")), "sell.csv")
+    assert units(conn, REL) == 0
+    assert [(r.units, r.gain) for r in realized(conn).rows] == [(Decimal("6"), Decimal("1200"))]
 
 
 @pytest.mark.parametrize("cdsl_first", [True, False])
@@ -1231,7 +1249,7 @@ def test_round3_a2_undo_broker_buy_keeps_later_sell_settled(env, cdsl_first: boo
         zb1 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-20", "buy", "10", "1000.00", "T1")), "zb1.csv")[1]
     else:
         zb1 = do_import(env, zerodha(("RELIANCE", REL, "2026-11-20", "buy", "10", "1000.00", "T1")), "zb1.csv")[1]
-        do_import(env, raw, "c.csv")
+        do_import(env, raw, "c.csv", answers="add")
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "sell", "5", "1200.00", "T2")), "zs.csv")
     do_import(env, zerodha(("RELIANCE", REL, "2026-11-01", "buy", "5", "900.00", "T0")), "zb0.csv")
     assert units(conn, REL) == Decimal("10")
@@ -1342,13 +1360,13 @@ def test_round3_b3_cdsl_first_with_separate_broker_files_order_independent(env) 
     assert [(r.units, r.gain) for r in t1.rows] == [(r.units, r.gain) for r in t2.rows]
 
 
-@pytest.mark.parametrize("case", ["bonus_sale", "offmarket_sale_next_to_broker"])
+@pytest.mark.parametrize("case", ["Bonus Issue", "IPO Allotment", "Off-Market Transfer", "mixed"])
 def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: str) -> None:
     _, conn = env
-    if case == "bonus_sale":
+    if case != "mixed":
         raw = cdsl(
             [
-                ("01-05-2025", REL, "CR", "10.000", "Bonus Issue"),
+                ("01-05-2025", REL, "CR", "10.000", case),
                 ("19-05-2025", REL, "DR", "10.000", "Market Sale"),
             ],
             [(REL, "RELIANCE", "0.000")],
@@ -1359,7 +1377,12 @@ def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: st
         assert units(conn, REL) == Decimal("0")
         assert all(r.status == "match" for r in reconcile(conn))
         rep = realized(conn, fy="2025-26")
-        assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("10")
+        if case == "Bonus Issue":
+            assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("10")
+            assert rep.rows[0].actual_cost == 0
+        else:
+            assert len(rep.incomplete_rows) == 1 and rep.incomplete_rows[0].units == Decimal("10")
+            assert rep.incomplete_rows[0].actual_cost is None
     else:
         do_import(
             env,
@@ -1384,7 +1407,9 @@ def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: st
         assert units(conn, REL) == Decimal("5")
         assert all(r.status == "match" for r in reconcile(conn))
         rep = realized(conn, fy="2025-26")
-        assert len(rep.rows) + len(rep.incomplete_rows) >= 1
+        assert [(r.units, r.gain) for r in rep.rows] == [(Decimal("10"), Decimal("200"))]
+        assert [r.units for r in rep.incomplete_rows] == [Decimal("5")]
+        assert replay_lots(load_ledger(conn)).unmatched_disposals == []
 
 
 # --------------------------------------------------------------------------------------
@@ -1514,3 +1539,256 @@ def test_legacy_doubled_database_is_settled_at_read_time_without_writes(env) -> 
     assert all(r.status == "match" for r in reconcile(conn))
     assert find_possible_double_counts(load_ledger(conn)) == []
     assert tuple(conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()) == before
+
+
+@pytest.mark.parametrize("action", ["sell", "delete", "edit"])
+def test_round3_b1_undo_buy_preserves_live_sale_or_user_change(env, action: str) -> None:
+    _, conn = env
+    statement = cdsl(
+        [
+            ("11-01-2026", REL, "CR", "10", "Market Purchase"),
+            ("15-01-2026", REL, "DR", "5", "Market Sale"),
+        ],
+        [(REL, "RELIANCE", "5")],
+    )
+    do_import(env, statement, "cdsl.csv")
+    _, buy = do_import(
+        env, zerodha(("RELIANCE", REL, "2026-01-10", "buy", "10", "1000", "T1")), "buy.csv",
+    )
+    debit = next(e for e in load_ledger(conn).events if e.event_type == "TRANSFER_OUT")
+    if action == "sell":
+        do_import(
+            env, zerodha(("RELIANCE", REL, "2026-01-14", "sell", "5", "1200", "T2")), "sell.csv",
+        )
+        expected = Decimal("5")
+    elif action == "delete":
+        delete_events(conn, [debit.id])
+        expected = Decimal("10")
+    else:
+        edit_event(conn, debit.id, quantity="4")
+        expected = Decimal("6")
+    assert units(conn, REL) == expected
+
+    reverse_import(conn, buy)
+    assert units(conn, REL) == expected
+    ledger = load_ledger(conn)
+    assert find_possible_double_counts(ledger) == []
+    report = realized(conn, fy="2025-26")
+    if action == "edit":
+        assert [(r.status, r.units) for r in report.incomplete_rows] == [
+            ("needs_sale_price", Decimal("4")),
+        ]
+    elif action == "sell":
+        assert [r.units for r in report.incomplete_rows] == [Decimal("5")]
+        assert all("sale_price_unknown" not in r.reasons for r in report.incomplete_rows)
+        assert all(r.status == "match" for r in reconcile(conn))
+    else:
+        assert report.incomplete_rows == []
+
+
+def test_round3_b3_newer_debit_before_broker_and_older_credit(env) -> None:
+    _, conn = env
+    do_import(
+        env,
+        cdsl([("24-11-2026", REL, "DR", "2", "Off-Market Transfer")], [(REL, "RELIANCE", "1")]),
+        "newer.csv",
+    )
+    do_import(
+        env, zerodha(("RELIANCE", REL, "2026-11-19", "buy", "3", "100", "T1")), "buy.csv",
+    )
+    credit = cdsl([("21-11-2026", REL, "CR", "3", "Market Purchase")])
+    prev, _ = do_import(env, credit, "older.csv")
+    assert [d.status for d in prev.diff_events] == ["settles"]
+    assert holding(conn, REL).cost_basis == Decimal("100")
+    assert [r.status for r in reconcile(conn)] == ["match"]
+
+
+def test_preview_and_replay_break_same_day_ties_by_demat_identity(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "buy.csv")
+    earlier_account = cdsl(
+        [("24-11-2026", REL, "CR", "10", "Market Purchase")], bo="1208160011111111",
+    )
+    later_account = cdsl(
+        [("24-11-2026", REL, "CR", "10", "Market Purchase")], bo="1208160022222222",
+    )
+    do_import(env, later_account, "later.csv")
+    preview, import_id = do_import(env, earlier_account, "earlier.csv")
+    assert [d.status for d in preview.diff_events] == ["settles"]
+    assert units(conn, REL) == 20
+    excess = find_possible_double_counts(load_ledger(conn))
+    assert excess[0].depository_accounts == ("CDSL · 1208160022222222",)
+    reverse_import(conn, import_id)
+    assert units(conn, REL) == 10
+
+
+def test_skipped_row_releases_its_capacity_for_the_same_commit(env) -> None:
+    cfg, conn = env
+    do_import(env, FILLS, "buy.csv")
+    raw = cdsl(
+        [
+            ("24-11-2026", REL, "CR", "15", "Market Purchase"),
+            ("25-11-2026", REL, "CR", "10", "Market Purchase"),
+        ],
+    )
+    prev = preview_import(conn, raw, "cdsl.csv")
+    assert [(d.status, d.settled_quantity) for d in prev.diff_events] == [
+        ("question", Decimal("10")), ("question", Decimal("0")),
+    ]
+    result = commit_import(conn, cfg, prev, raw, conflict_resolutions={0: "skip"})
+    assert result.settled_events == 1
+    assert result.inserted_events == 0
+    assert units(conn, REL) == 10
+    assert reverse_import(conn, result.import_file_id).reversed_events == 1
+
+
+def test_api_cost_edit_uses_full_source_row_for_partial_match(env) -> None:
+    cfg, conn = env
+    do_import(env, FILLS, "buy.csv")
+    raw = cdsl([("24-11-2026", REL, "CR", "15", "Market Purchase")])
+    do_import(env, raw, "cdsl.csv", answers="add")
+    with _api_client(cfg, conn) as client:
+        events = client.get("/api/events").json()
+        credit = next(e for e in events if e["event_type"] == "TRANSFER_IN")
+        assert credit["quantity"] == "15.0000"
+        response = client.patch(
+            f"/api/events/{credit['id']}",
+            json={"quantity": credit["quantity"], "amount": "15000", "cost_known": True,
+                  "acquired_on": "2026-11-20"},
+            headers={"Origin": "https://localhost"},
+        )
+        assert response.status_code == 200, response.text
+    h = holding(conn, REL)
+    assert h.units == 15 and h.cost_basis == Decimal("34506.00")
+
+
+def _ledger_rows(conn):
+    return [tuple(row) for row in conn.execute("SELECT * FROM ledger_events ORDER BY id")]
+
+
+def _portfolio_facts(conn):
+    ledger = load_ledger(conn)
+    replay = replay_lots(ledger)
+    holdings = {
+        row.isin: (row.units, row.cost_basis, row.cost_unknown_units)
+        for row in compute_holdings(ledger, replay, pan=PAN)
+    }
+    reconciliation = {
+        row.isin: (row.status, row.computed_units, row.reported_units, row.breakdown)
+        for row in compute_reconcile(ledger, pan=PAN)
+    }
+    gains = realized_gains(ledger, "2026-27", PAN, replay=replay)
+    tax = (
+        sorted(
+            (r.isin, r.sell_date, r.acq_date, r.account_label, r.units, r.actual_cost,
+             r.sale_consideration, r.gain, r.term)
+            for r in gains.rows
+        ),
+        sorted(
+            (r.isin, r.sell_date, r.account_label, r.units, str(r.actual_cost),
+             str(r.sale_consideration), r.reasons)
+            for r in gains.incomplete_rows
+        ),
+        gains.stcg_111a_gain,
+        gains.ltcg_112a_gain,
+        gains.excluded_sales_count,
+    )
+    return holdings, reconciliation, tax
+
+
+@pytest.mark.parametrize("seed", range(300))
+def test_randomized_source_order_and_undo_preserve_portfolio(env, seed: int) -> None:
+    cfg, template = env
+    rng = random.Random(seed)
+    west, east = [], []
+    sales, primary, overlap, snapshot, unwanted = [], [], [], [], []
+    expected_units = {}
+    securities = [("RELIANCE", REL), ("INFY", INFY), ("SAMPLE", "INE123A01016")]
+    for i, (symbol, isin) in enumerate(securities[:rng.randint(1, 3)]):
+        a, b, received = rng.randint(2, 9), rng.randint(1, 7), rng.randint(1, 5)
+        bonus, sent, sold = rng.randint(1, 5), rng.randint(1, received), rng.randint(1, a + b)
+        unpriced = rng.randint(1, a + b + received + bonus - sent - sold)
+        west.append((symbol, isin, "2026-11-02", "buy", str(a), str(rng.randint(75, 110)), f"A{i}"))
+        east.append((symbol, isin, "2026-11-02", "buy", str(b), str(rng.randint(75, 110)), f"B{i}"))
+        sales.append((symbol, isin, "2026-11-17", "sell", str(sold), str(rng.randint(125, 200)), f"S{i}"))
+        credit = ("04-11-2026", isin, "CR", str(a + b), "Market Purchase")
+        primary += [
+            credit,
+            ("07-11-2026", isin, "CR", str(received), "Off-Market Transfer"),
+            ("08-11-2026", isin, "CR", str(bonus), "Bonus Issue"),
+        ]
+        overlap += [
+            credit,
+            ("14-11-2026", isin, "DR", str(sent), "Off-Market Transfer"),
+            ("19-11-2026", isin, "DR", str(sold), rng.choice(["Market Sale", "Pay-in", "Early Pay-In"])),
+            ("23-11-2026", isin, "DR", str(unpriced), "Market Sale"),
+        ]
+        unwanted.append(("24-11-2026", isin, "CR", str(rng.randint(1, 7)), "Off-Market Transfer"))
+        true_position = a + b + received + bonus - sent - sold - unpriced
+        expected_units[isin] = Decimal(true_position)
+        snapshot.append((isin, symbol, str(true_position)))
+
+    files = {
+        "a": zerodha(*west),
+        "b": zerodha(*east),
+        "sell": zerodha(*sales),
+        "cdsl": cdsl(primary, snapshot, settle_id=""),
+        "overlap": cdsl(overlap, settle_id=""),
+    }
+    change = rng.choice(("edit", "delete"))
+    trade_id = f"A{rng.randrange(len(west))}"
+    undo_keys = ["b", "sell"]
+
+    def run():
+        with closing(connect_rw(Path(":memory:"), check_version=False)) as conn:
+            template.backup(conn)
+            case_env = (cfg, conn)
+            history = []
+
+            def check_append_only():
+                nonlocal history
+                current = _ledger_rows(conn)
+                assert current[:len(history)] == history
+                history = current
+
+            def import_file(key, raw, answers="add"):
+                before = _ledger_rows(conn)
+                prev = preview_import(conn, raw, f"{key}.csv")
+                assert prev == preview_import(conn, raw, f"{key}.csv")
+                assert _ledger_rows(conn) == before
+                _, import_id = do_import(case_env, raw, f"{key}.csv", answers=answers)
+                check_append_only()
+                return import_id
+
+            order = list(files)
+            rng.shuffle(order)
+            imports = {key: import_file(key, files[key]) for key in order}
+            import_file("skip", cdsl(unwanted), answers="skip")
+            initial = _portfolio_facts(conn)
+            holdings, reconciliation, _ = initial
+            assert {isin: holdings[isin][0] if isin in holdings else 0 for isin in expected_units} == expected_units
+            assert {isin: row[:3] for isin, row in reconciliation.items()} == {
+                isin: ("match", qty, qty) for isin, qty in expected_units.items()
+            }
+
+            target = next(e for e in load_ledger(conn).events if e.detail.get("trade_id") == trade_id)
+            actions = rng.sample([change, *undo_keys], len(undo_keys) + 1)
+            for action in actions:
+                if action == "edit":
+                    edit_event(conn, target.id, amount=str(target.amount + 13))
+                elif action == "delete":
+                    delete_events(conn, [target.id])
+                else:
+                    reverse_import(conn, imports[action])
+                check_append_only()
+            undone = _portfolio_facts(conn)
+            for key in rng.sample(undo_keys, len(undo_keys)):
+                import_file(key, files[key])
+            restored = _portfolio_facts(conn)
+            for facts in (undone, restored):
+                assert {isin: row[:3] for isin, row in facts[1].items()} == {
+                    isin: ("match", qty, qty) for isin, qty in expected_units.items()
+                }
+            return initial, undone, restored
+
+    assert run() == run()

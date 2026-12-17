@@ -1189,6 +1189,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         for ev in reversed(ledger.events):
             if ev.instrument_id != instrument_id:
                 continue
+            ev = ledger.settlement_remainders.get(ev.id, ev)
             acc = ledger.accounts[ev.account_id]
             if pan and acc.owner_pan != pan:
                 continue
@@ -1324,6 +1325,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = ledger_cache.get()
         out: list[RecentEventDto] = []
         for ev in reversed(ledger.events):
+            ev = ledger.settlement_remainders.get(ev.id, ev)
             acc = ledger.accounts[ev.account_id]
             inst = ledger.instruments[ev.instrument_id]
             if pan and acc.owner_pan != pan:
@@ -1511,7 +1513,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
         lot_events = (
-            {ev.id: ev for ev in ledger.events if ev.event_type in ACQUISITION_EVENTS}
+            {
+                ev.id: ledger.settlement_remainders.get(ev.id, ev)
+                for ev in ledger.events
+                if ev.event_type in ACQUISITION_EVENTS
+            }
             if rep.incomplete_rows
             else {}
         )

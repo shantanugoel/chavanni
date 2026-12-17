@@ -45,8 +45,11 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     POOLED_INSTRUMENT_KINDS,
+    account_order_key,
     apply_settlement,
+    is_depository_row,
     is_market_sale,
+    source_event_order_key,
 )
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
@@ -342,7 +345,7 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
-        settlement_remainder_ids=settled.remainder_ids,
+        settlement_remainders=settled.remainders,
     )
 
 
@@ -450,7 +453,7 @@ def _apply_corporate_action(
                     remaining_cost=ZERO,
                     remaining_fees=ZERO,
                     post_2018_split_factor=ONE,
-                    fifo_key=f"~bonus:{ca.id}:{account_id}",
+                    fifo_key=(ca.ex_date, -1, ca.id),
                 )
             )
     elif ca.action_kind == "DEMERGER":
@@ -471,24 +474,6 @@ def _apply_corporate_action(
                     if lot.remaining_units > ZERO
                     else ZERO
                 )
-
-
-def _stable_fifo_key(ev: LedgerEvent) -> str:
-    """Same-day lot order from source attributes, not import order or event id."""
-    d = ev.detail
-    return "|".join(
-        (
-            str(d.get("trade_id") or ""),
-            str(d.get("settlement_id") or ""),
-            format(abs(ev.quantity).normalize(), "f"),
-            format(abs(ev.amount).normalize(), "f"),
-            format(abs(ev.price).normalize(), "f"),
-            ev.event_type,
-            ev.dedup_key,
-            str(ev.occurrence_index),
-            str(d.get("description") or d.get("narration") or ""),
-        )
-    )
 
 
 def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
@@ -548,18 +533,19 @@ def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
 
 def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, int]:
     acc = ledger.accounts[account_id]
-    return (0 if acc.kind == "broker" else 1, str(acc.institution or ""), str(acc.external_id or ""), account_id)
+    broker = acc.kind == "broker" or acc.institution == "Zerodha"
+    return (0 if broker else 1, acc.institution, acc.external_id, account_id)
 
 
-def _pool_event_sort_key(ev: LedgerEvent, ledger: Ledger) -> tuple[object, ...]:
-    trade_date, prio, exec_time, position, eid = _event_sort_key(ev)
+def _pool_event_sort_key(ev: LedgerEvent) -> tuple[object, ...]:
+    trade_date, prio, exec_time, _, _ = _event_sort_key(ev)
     return (
         trade_date,
         prio,
+        # CDSL gives dates only. Apply same-day off-market debits before market-sale debits.
+        is_market_sale(ev.event_type, ev.detail),
         exec_time,
-        _account_order_key(ledger, ev.account_id),
-        position,
-        eid,
+        source_event_order_key(ev),
     )
 
 
@@ -599,6 +585,7 @@ def _replay(
         acc = ledger.accounts[account_id]
         if (
             acc.kind in DEPOSITORY_ACCOUNT_KINDS
+            and acc.status == "active"
             and acc.owner_pan
             and inst.kind in POOLED_INSTRUMENT_KINDS
         ):
@@ -699,8 +686,7 @@ def _replay(
         cash_balances[key] = state
         units_by_acc_inst[key] = state.balance
 
-    for pkey in sorted(pools, key=lambda k: (k[0], str(k[1]), k[2])):
-        keys = pools[pkey]
+    for pkey, keys in pools.items():
         instrument_id = keys[0][1]
         account_ids = sorted(
             {aid for aid, _ in keys}, key=lambda aid: _account_order_key(ledger, aid)
@@ -710,7 +696,13 @@ def _replay(
         events_all: list[LedgerEvent] = []
         for key in keys:
             events_all.extend(grouped_events[key])
-        events_all.sort(key=lambda ev: _pool_event_sort_key(ev, ledger))
+        if pooled:
+            order_by_account = {aid: i for i, aid in enumerate(account_ids)}
+            events_all.sort(
+                key=lambda ev: (_pool_event_sort_key(ev), order_by_account[ev.account_id], ev.id)
+            )
+        else:
+            events_all.sort(key=_event_sort_key)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
@@ -775,17 +767,19 @@ def _replay(
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
-                        fifo_key=_stable_fifo_key(ev),
+                        fifo_key=_pool_event_sort_key(ev) if pooled else (),
                     )
-                    new_key = (new_lot.acq_date, new_lot.fifo_key, new_lot.lot_id)
-                    if lots and new_key < (
-                        lots[-1].acq_date,
-                        lots[-1].fifo_key,
-                        lots[-1].lot_id,
+                    if lots and (
+                        new_lot.acq_date < lots[-1].acq_date
+                        or (
+                            pooled
+                            and new_lot.acq_date == lots[-1].acq_date
+                            and new_lot.fifo_key < lots[-1].fifo_key
+                        )
                     ):
                         ordered_lots = sorted(
                             [*lots, new_lot],
-                            key=lambda l_item: (l_item.acq_date, l_item.fifo_key, l_item.lot_id),
+                            key=lambda lot: (lot.acq_date, lot.fifo_key if pooled else (), lot.lot_id),
                         )
                         lots_by_acc[aid] = deque(ordered_lots)
                     else:
@@ -807,12 +801,9 @@ def _replay(
                     sell_fees_rem = total_sell_fees
                     stt_rem = total_stt
                     source_aids = [aid]
-                    if pooled:
+                    if pooled and (ev.event_type == "SELL" or is_depository_row(ev)):
                         source_aids.extend(
-                            other
-                            for other in account_ids
-                            if other != aid
-                            and any(lot.remaining_units > ZERO for lot in lots_by_acc[other])
+                            other for other in account_ids if other != aid
                         )
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
@@ -1279,7 +1270,10 @@ def compute_reconcile(
         kind, owner, inst_id = gk
         inst = ledger.instruments[inst_id]
         as_of = group_dates[gk]
-        sns = sorted(sns, key=lambda sn: (-sn.as_of.toordinal(), sn.account_id))
+        sns = sorted(
+            sns,
+            key=lambda sn: (-sn.as_of.toordinal(), account_order_key(ledger.accounts[sn.account_id])),
+        )
         top = sns[0]
         if kind == "pan":
             parts_accounts = sorted(
@@ -1288,7 +1282,8 @@ def compute_reconcile(
                     for a in ledger.accounts.values()
                     if a.owner_pan == owner and a.kind in DEPOSITORY_ACCOUNT_KINDS and _live(a)
                     and ((a.id, inst_id) in cps or any(sn.account_id == a.id for sn in sns))
-                }
+                },
+                key=lambda aid: account_order_key(ledger.accounts[aid]),
             )
         else:
             parts_accounts = [int(owner)]  # type: ignore[call-overload]

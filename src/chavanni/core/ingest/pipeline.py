@@ -14,8 +14,9 @@ from decimal import Decimal
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.depository import (
+    BROKER_EVENT_TYPES,
+    DEPOSITORY_EVENT_TYPES,
     IncomingRow,
-    SettlementPlan,
     plan_settlements,
 )
 from chavanni.core.ingest.models import (
@@ -37,7 +38,7 @@ from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_csv, parse_cdsl_dp
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
 from chavanni.core.ledger.mutations import list_ignored_instruments, match_ignored_instrument
-from chavanni.core.ledger.settlement import USER_ADDED_KEY
+from chavanni.core.ledger.settlement import DEPOSITORY_TXN_KEY, USER_ADDED_KEY
 from chavanni.core.secrets import get_secret, list_secret_names
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -388,6 +389,7 @@ def preview_import(
     acc_by_key = {a.account_key: a for a in parsed.accounts}
     unconfirmed: list[UnconfirmedAccount] = []
     existing_acc_ids: dict[str, int] = {}
+    account_identities: dict[str, tuple[str, str, str]] = {}
     effective_pan_by_key: dict[str, str | None] = {}
     secondary_joint_keys: set[str] = set()
 
@@ -396,6 +398,9 @@ def preview_import(
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
+            account_identities[acc.account_key] = (row["kind"], row["institution"], row["external_id"])
+        else:
+            account_identities[acc.account_key] = (acc.kind, acc.institution, acc.external_id)
 
         is_secondary = False
         if acc.holding_pattern == "joint" and existing_pan and acc.detected_pan and existing_pan != acc.detected_pan:
@@ -682,11 +687,11 @@ def preview_import(
                     event=ev,
                     pan=eff_pan or assumed_pan,
                     instrument_id=int(inst_row["id"]) if inst_row is not None else None,
-                    account_label=acc_label,
+                    account_identity=account_identities[ev.account_key],
                 )
             )
 
-    settled_depository = _apply_settlement_preview(conn, diff_events, incoming_rows)
+    settled_depository = _apply_settlement_preview(conn, diff_events, incoming_rows, parsed.source_kind)
 
     filtered_snapshots = []
     ignored_snap_count = 0
@@ -745,6 +750,7 @@ def _apply_settlement_preview(
     conn: sqlite3.Connection,
     diff_events: list[DiffEvent],
     incoming_rows: list[IncomingRow],
+    source_kind: str,
 ) -> list[SettledDepositoryRow]:
     """Mark depository rows that broker trades settle (or that need a decision), in place.
 
@@ -753,9 +759,9 @@ def _apply_settlement_preview(
     settled_stored: list[SettledDepositoryRow] = []
     if not incoming_rows:
         return settled_stored
-    dep_plan = plan_settlements(conn, incoming_rows, depository_file=True)
+    plan = plan_settlements(conn, incoming_rows, source_kind=source_kind)
     for idx, d in enumerate(diff_events):
-        decision = dep_plan.incoming.get(d.row_index)
+        decision = plan.incoming.get(d.row_index)
         if decision is None or d.status != "new":
             continue
         diff_events[idx] = dataclasses.replace(
@@ -765,8 +771,7 @@ def _apply_settlement_preview(
             settled_quantity=decision.settled,
             question_kind=decision.question,
         )
-    brk_plan = plan_settlements(conn, incoming_rows, depository_file=False)
-    for st in brk_plan.stored:
+    for st in plan.stored:
         settled_stored.append(
             SettledDepositoryRow(
                 event_id=st.event.id,
@@ -1123,6 +1128,7 @@ def commit_import(
 
         account_ids: dict[str, int] = {}
         account_pans: dict[str, str | None] = {}
+        account_identities: dict[str, tuple[str, str, str]] = {}
         for acc in preview.accounts:
             pan = confirmations.get(acc.account_key) or acc.detected_pan
             if pan and not PAN_FORMAT_RE.match(pan):
@@ -1131,20 +1137,23 @@ def commit_import(
                 _upsert_pan(conn, pan, now)
             if acc.account_key in overrides:
                 acc_id = overrides[acc.account_key]
-                acc_row = conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()
-                existing_acc_pan = acc_row["owner_pan"] if acc_row else None
-                eff_pan = existing_acc_pan or pan
-                if pan and acc_row and existing_acc_pan is None:
+                if pan:
                     conn.execute(
-                        "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
+                        "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? "
+                        "WHERE id = ? AND owner_pan IS NULL",
                         (pan, now, acc_id),
                     )
             else:
                 acc_id = _upsert_account(conn, acc, pan, now)
-                acc_row = conn.execute("SELECT owner_pan FROM accounts WHERE id = ?", (acc_id,)).fetchone()
-                eff_pan = pan or (acc_row["owner_pan"] if acc_row else None)
+            acc_row = conn.execute(
+                "SELECT owner_pan, kind, institution, external_id FROM accounts WHERE id = ?",
+                (acc_id,),
+            ).fetchone()
             account_ids[acc.account_key] = acc_id
-            account_pans[acc.account_key] = eff_pan
+            account_pans[acc.account_key] = acc_row["owner_pan"]
+            account_identities[acc.account_key] = (
+                acc_row["kind"], acc_row["institution"], acc_row["external_id"],
+            )
             conn.execute(
                 """
                 INSERT INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end)
@@ -1180,14 +1189,8 @@ def commit_import(
             ev: ParsedEvent,
             acc_id: int,
             inst_id: int,
-            *,
-            quantity: Decimal,
-            amount: Decimal,
             detail: Mapping[str, object],
-            source_kind: str | None = None,
-            event_import_id: int | None = None,
-        ) -> int:
-            src = source_kind or preview.source_kind
+        ) -> None:
             occ = ev.occurrence_index
             while (
                 conn.execute(
@@ -1195,12 +1198,12 @@ def commit_import(
                     SELECT 1 FROM ledger_events
                     WHERE source_kind = ? AND account_id = ? AND dedup_key = ? AND occurrence_index = ?
                     """,
-                    (src, acc_id, ev.dedup_key, occ),
+                    (preview.source_kind, acc_id, ev.dedup_key, occ),
                 ).fetchone()
                 is not None
             ):
                 occ += 1
-            cur_ins = conn.execute(
+            conn.execute(
                 """
                 INSERT INTO ledger_events (
                     event_type, account_id, instrument_id, trade_date, settle_date,
@@ -1214,20 +1217,19 @@ def commit_import(
                     inst_id,
                     ev.trade_date.isoformat(),
                     ev.settle_date.isoformat() if ev.settle_date else None,
-                    str(quantity),
+                    str(ev.quantity),
                     str(ev.price),
-                    str(amount),
+                    str(ev.amount),
                     str(ev.fees),
                     ev.currency,
-                    src,
-                    event_import_id if event_import_id is not None else import_file_id,
+                    preview.source_kind,
+                    import_file_id,
                     ev.dedup_key,
                     occ,
                     json.dumps(detail),
                     now,
                 ),
             )
-            return int(cur_ins.lastrowid)
 
         def _supersede_opening_balances(acc_id: int, inst_id: int) -> None:
             if (acc_id, inst_id) in reversed_demat_pairs:
@@ -1258,74 +1260,65 @@ def commit_import(
                     {"reason": "superseded_opening_balance"},
                 )
 
-        # Depository rows (CDSL) that broker trades already settle are not more units, and rows
-        # nothing settles are asked about (issue #14). Planned now, against the ledger as it is at
-        # commit, because the preview may be older (several files are previewed before the first is
-        # committed) and the PAN may only have been confirmed since. Settlement is derived at read
-        # time; this plan only labels rows and enforces answers.
-        dep_plan = SettlementPlan()
-        dep_candidates: list[IncomingRow] = []
-        broker_candidates: list[IncomingRow] = []
+        # Re-plan under the write lock using the confirmed accounts and the rows that will be
+        # imported. Skipped rows and replaced trades contribute no settlement capacity.
+        incoming_rows: list[IncomingRow] = []
+        conflict_actions = {
+            diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
+            for diff in preview.diff_events if diff.status == "conflict"
+        }
+        replaced_ids = frozenset(
+            diff.conflicting_event_id
+            for diff in preview.diff_events
+            if conflict_actions.get(diff.row_index) == "replace_existing"
+            and diff.conflicting_event_id is not None
+        )
         for diff in preview.diff_events:
             ev = diff.event
             if diff.status == "duplicate":
                 continue
-            action = "insert"
-            if diff.status == "conflict":
-                action = resolutions.get(
-                    diff.row_index,
-                    "keep_both" if include_conflicts else "skip",
-                )
-                if action == "skip":
-                    continue
-            c_acc = account_ids.get(ev.account_key)
-            if c_acc is None:
+            action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
+            if action == "skip":
                 continue
-            held_now = len(
-                _active_events_for_dedup(conn, preview.source_kind, c_acc, ev.dedup_key)
-            ) + _user_suppressed_count_for_dedup(conn, preview.source_kind, c_acc, ev.dedup_key)
-            if action != "keep_both" and ev.occurrence_index < held_now:
-                continue
-            if diff.status in ("new", "settles", "question") and (
-                ev.event_type in ("TRANSFER_IN", "TRANSFER_OUT")
-                and ev.detail.get("cdsl_depository_txn")
+            if ev.event_type not in BROKER_EVENT_TYPES and not (
+                ev.event_type in DEPOSITORY_EVENT_TYPES and ev.detail.get(DEPOSITORY_TXN_KEY)
             ):
-                dep_candidates.append(
-                    IncomingRow(
-                        row_index=diff.row_index,
-                        event=ev,
-                        pan=account_pans.get(ev.account_key),
-                        instrument_id=instrument_ids[ev.instrument_key],
-                        account_label=diff.account_label,
+                continue
+            acc_id = account_ids[ev.account_key]
+            if action != "keep_both":
+                held = _occurrences_held(acc_id, ev)
+                if replaced_ids and ev.occurrence_index < held:
+                    held -= sum(
+                        r["id"] in replaced_ids for r in _active_events_for_dedup(
+                            conn, preview.source_kind, acc_id, ev.dedup_key,
+                        )
                     )
+                if ev.occurrence_index < held:
+                    continue
+            incoming_rows.append(
+                IncomingRow(
+                    row_index=diff.row_index,
+                    event=ev,
+                    pan=account_pans[ev.account_key],
+                    instrument_id=instrument_ids[ev.instrument_key],
+                    account_identity=account_identities[ev.account_key],
                 )
-            elif ev.event_type in ("BUY", "SELL") and not ev.detail.get("cdsl_depository_txn"):
-                broker_candidates.append(
-                    IncomingRow(
-                        row_index=diff.row_index,
-                        event=ev,
-                        pan=account_pans.get(ev.account_key),
-                        instrument_id=instrument_ids[ev.instrument_key],
-                        account_label=diff.account_label,
-                    )
-                )
-        if dep_candidates:
-            dep_plan = plan_settlements(conn, dep_candidates, depository_file=True)
-            unanswered = [
-                d
-                for d in dep_plan.incoming.values()
-                if d.question is not None and resolutions.get(d.row_index) not in VALID_QUESTION_ANSWERS
-            ]
-            if unanswered:
-                raise IngestionError(
-                    f"{len(unanswered)} unmatched depository row(s) need an answer: broker trades do not "
-                    "settle them, so choose to add or skip each one. Preview the file again to see them."
-                )
-        settled_stored_rows = (
-            len(plan_settlements(conn, broker_candidates, depository_file=False).stored)
-            if broker_candidates
-            else 0
+            )
+        plan = plan_settlements(
+            conn, incoming_rows, source_kind=preview.source_kind, replaced_ids=replaced_ids,
         )
+        unanswered = [
+            d for d in plan.incoming.values()
+            if d.question is not None
+            and d.row_index not in conflict_actions
+            and resolutions.get(d.row_index) != "add"
+        ]
+        if unanswered:
+            raise IngestionError(
+                f"{len(unanswered)} unmatched depository row(s) need an answer: broker trades do not "
+                "settle them, so choose to add or skip each one. Preview the file again to see them."
+            )
+        settled_stored_rows = len(plan.stored)
         settled_events = 0
 
         for diff in preview.diff_events:
@@ -1334,10 +1327,7 @@ def commit_import(
             action = "insert"
             replaced_event_id: int | None = None
             if diff.status == "conflict":
-                action = resolutions.get(
-                    diff.row_index,
-                    "keep_both" if include_conflicts else "skip",
-                )
+                action = conflict_actions[diff.row_index]
                 if action == "add":
                     raise IngestionError(
                         f"Row #{diff.row_index} is a conflict: choose skip, keep_both or replace_existing."
@@ -1350,13 +1340,14 @@ def commit_import(
                         raise IngestionError(
                             f"Conflict row #{diff.row_index} has no conflicting_event_id to replace."
                         )
-                    _append_reversal_for_event(
+                    if _append_reversal_for_event(
                         conn,
                         diff.conflicting_event_id,
                         import_file_id,
                         now,
                         {"reason": "replace_existing"},
-                    )
+                    ):
+                        active_count_cache.clear()
                     # Link every replacing row to what it replaced (also when an earlier row of
                     # this file already reversed it), so undo can follow replacement chains.
                     replaced_event_id = int(diff.conflicting_event_id)
@@ -1374,50 +1365,24 @@ def commit_import(
                 skipped_dups += 1
                 continue
 
-            decision = dep_plan.incoming.get(diff.row_index) if diff.status != "conflict" else None
-            if decision is not None:
-                answer = resolutions.get(diff.row_index)
-                if decision.question is not None and answer != "add":
-                    # A skip answer means the row is not stored at all.
-                    skipped_dups += 1
-                    continue
-                detail = dict(ev.detail)
-                if decision.question is not None:
-                    detail[USER_ADDED_KEY] = True
-                if not is_opening_only:
-                    _supersede_opening_balances(acc_id, inst_id)
-                # Store the source row once, as parsed, on its demat account. Matching and routing
-                # are derived at read time.
-                _append_event(
-                    ev,
-                    acc_id,
-                    inst_id,
-                    quantity=ev.quantity,
-                    amount=ev.amount,
-                    detail=detail,
-                )
-                active_count_cache[ckey] += 1
-                if decision.question is None:
-                    settled_events += 1
-                else:
-                    inserted_events += 1
-                    if decision.settled > Decimal("0"):
-                        settled_events += 1
+            decision = plan.incoming.get(diff.row_index)
+            answer = resolutions.get(diff.row_index)
+            is_depository = ev.event_type in DEPOSITORY_EVENT_TYPES and ev.detail.get(DEPOSITORY_TXN_KEY)
+            if is_depository and answer == "skip":
+                skipped_dups += 1
                 continue
+            detail = _link_replacement(ev.detail, replaced_event_id)
+            if is_depository and (answer == "add" or (decision is not None and decision.question is not None)):
+                detail[USER_ADDED_KEY] = True
 
             if not is_opening_only:
                 _supersede_opening_balances(acc_id, inst_id)
-
-            _append_event(
-                ev,
-                acc_id,
-                inst_id,
-                quantity=ev.quantity,
-                amount=ev.amount,
-                detail=_link_replacement(ev.detail, replaced_event_id),
-            )
+            _append_event(ev, acc_id, inst_id, detail)
             active_count_cache[ckey] += 1
-            inserted_events += 1
+            if decision is None or decision.question is not None:
+                inserted_events += 1
+            if decision is not None and decision.settled > Decimal("0"):
+                settled_events += 1
 
         for snap in preview.snapshots:
             if snap.account_key in secondary_joint_keys:
@@ -1428,7 +1393,7 @@ def commit_import(
             eff_pan = account_pans.get(snap.account_key)
 
             snap_acc_id = acc_id
-            if eff_pan and not _has_active_history(conn, acc_id, inst_id):
+            if preview.source_kind != "cdsl_dpc9" and eff_pan and not _has_active_history(conn, acc_id, inst_id):
                 allowed_kinds = (
                     ("mf_folio", "demat", "broker")
                     if inst_obj.kind == "mutual_fund"
