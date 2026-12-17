@@ -457,7 +457,7 @@ def tax_harvesting(
 
         acc = ledger.accounts[lot.account_id]
         mkt_val = lot.remaining_units * pt.price
-        cost = lot.remaining_cost + lot.remaining_fees
+        cost = lot.cost_with_fees
         if lot.acq_date <= GRANDFATHERING_DATE and lot.instrument_id in ledger.nav_2018:
             fmv_u = (
                 ledger.nav_2018[lot.instrument_id] / lot.post_2018_split_factor

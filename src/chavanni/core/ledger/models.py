@@ -323,6 +323,15 @@ class OpenLot:
     is_sgb_primary: bool = False
     is_epf_taxable: bool = False
 
+    @property
+    def cost_with_fees(self) -> Decimal:
+        """Remaining cost basis including the acquisition fees still attached to the lot."""
+        return self.remaining_cost + self.remaining_fees
+
+    def unrealized_gain(self, market_value: Decimal | None) -> Decimal | None:
+        """Market value minus cost incl. fees; None when the lot has no price. Single source for web and MCP."""
+        return None if market_value is None else market_value - self.cost_with_fees
+
 
 @dataclass(frozen=True, slots=True)
 class ClosedLotMatch:

@@ -329,3 +329,51 @@ def _payload(res: object) -> list[dict]:
     sc = getattr(res, "structured_content", None)
     assert isinstance(sc, dict) and "result" in sc
     return sc["result"]
+
+
+@pytest.mark.parametrize("fees", ["0", "250.50"], ids=["no-fees", "with-fees"])
+def test_mcp_get_lots_unrealized_gain_matches_api_lots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fees: str) -> None:
+    """Issue #52: MCP get_lots and /api/lots must show the same unrealized gain, fees included."""
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2025-01-01')",
+            (PAN,),
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+            " VALUES ('demat', 'TestBroker', 'TB1', ?, '2025-01-01')",
+            (PAN,),
+        ).lastrowid
+        inst = _instrument(conn, name="Test fees", kind="equity", basis="equity_oriented")
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                source_kind, dedup_key, created_at
+            ) VALUES ('BUY', ?, ?, '2025-01-10', '100', '100', '10000', ?, 'manual', 'fee-lot', '2025-01-10')
+            """,
+            (acc, inst, fees),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2025-06-01', 'manual', '120')",
+            (inst,),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+    _pin_today(monkeypatch, date(2025, 6, 1))
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    api = [lot for lot in client.get("/api/lots").json() if lot["instrument_id"] == inst]
+    assert len(api) == 1
+    res = asyncio.run(create_mcp_server(cfg).call_tool("get_lots", {"instrument_id": inst}))
+    mcp_lots = _payload(res)
+    assert len(mcp_lots) == 1
+
+    expected = Decimal("12000") - Decimal("10000") - Decimal(fees)
+    assert Decimal(api[0]["unrealized_gain"]) == expected.quantize(Decimal("0.01"))
+    assert Decimal(mcp_lots[0]["unrealized_gain"]) == Decimal(api[0]["unrealized_gain"])

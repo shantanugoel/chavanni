@@ -366,7 +366,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "remaining_cost": f"{lot.remaining_cost:.2f}",
                     "latest_price": f"{px.price:.2f}" if px is not None else None,
                     "market_value": f"{mv:.2f}" if mv is not None else None,
-                    "unrealized_gain": f"{(mv - lot.remaining_cost):.2f}" if mv is not None else None,
+                    "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days,
                     "tax_term": decision.term,
                     "tax_section": decision.section,

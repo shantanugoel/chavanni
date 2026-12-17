@@ -873,7 +873,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                 is_sgb_primary=lot.is_sgb_primary,
             ).term
             mv = (lot.remaining_units * cur_px) if cur_px is not None else None
-            cost = lot.remaining_cost + lot.remaining_fees
             lots_out.append(
                 LotDto(
                     lot_id=lot.lot_id,
@@ -894,7 +893,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     holding_days=days,
                     term_status=term,
                     market_value=_s(mv),
-                    unrealized_gain=_s(mv - cost) if mv is not None else None,
+                    unrealized_gain=_s(lot.unrealized_gain(mv)),
                 )
             )
 
@@ -1008,7 +1007,6 @@ def create_app(config: Config | None = None) -> FastAPI:
                 is_sgb_primary=lot.is_sgb_primary,
             ).term
             mv = (lot.remaining_units * h.latest_price) if h.latest_price is not None else None
-            cost = lot.remaining_cost + lot.remaining_fees
             out.append(
                 LotDto(
                     lot_id=lot.lot_id,
@@ -1029,7 +1027,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     holding_days=days,
                     term_status=term,
                     market_value=_s(mv),
-                    unrealized_gain=_s(mv - cost) if mv is not None else None,
+                    unrealized_gain=_s(lot.unrealized_gain(mv)),
                 )
             )
         out.sort(key=lambda r: (r.acq_date, r.instrument_name))
