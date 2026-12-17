@@ -19,6 +19,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ledger.quality import is_bonus_credit
 
 PARSER_VERSION = "cdsl-dpc9-v2"
 
@@ -31,6 +32,18 @@ PERIOD_RANGE_RE = re.compile(
     re.I,
 )
 
+
+def transfer_quality(ev_type: str, detail: dict[str, Any]) -> dict[str, bool]:
+    """Flags for a depository credit (see core/ledger/quality.py).
+
+    A credit says units arrived, not what they cost or when they were bought; any price column is
+    not the holder's cost. A bonus credit really costs nothing and is dated by the allotment.
+    """
+    if ev_type != "TRANSFER_IN":
+        return {}
+    if is_bonus_credit(detail):
+        return {"cost_known": True, "acquired_known": True}
+    return {"cost_known": False, "acquired_known": False}
 
 def _parse_cdsl_date(val: str) -> date | None:
     s = val.strip()
@@ -358,6 +371,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     for bo_id, isin, ev_type, t_date, qty, price, desc, detail in raw_events:
         if qty <= Decimal("0"):
             continue
+        detail = {**detail, **transfer_quality(ev_type, detail)}
         acc_key = f"demat:CDSL:{bo_id}"
         amt = (qty * price).quantize(Decimal("0.01"))
         dkey = compute_dedup_key(
@@ -598,6 +612,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     events: list[ParsedEvent] = []
     for row_bo, isin, ev_type, t_date, qty, desc, detail, ext_ref in raw_events:
         acc_key = f"demat:CDSL:{row_bo}"
+        detail = {**detail, **transfer_quality(ev_type, detail)}
         dkey = compute_dedup_key(
             event_type=ev_type,
             instrument_key=isin,

@@ -36,9 +36,8 @@ from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
-    portfolio_cashflows,
+    portfolio_totals,
     twr_and_series,
-    xirr,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.clock import current_fy_label, today_ist
@@ -54,9 +53,11 @@ from chavanni.core.ingest.pipeline import (
 from chavanni.core.jobs import JOBS, latest_feed_check, run_job
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
+    ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
     compute_holdings,
     compute_reconcile,
+    event_facts,
     fy_bounds,
     indian_fy,
     replay_lots,
@@ -64,6 +65,9 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
+    Ledger,
+    LedgerEvent,
+    OpenLot,
     classify_asset_label,
     is_etf_instrument,
 )
@@ -74,6 +78,7 @@ from chavanni.core.ledger.mutations import (
     remove_ignored_instrument,
     remove_instrument_events,
 )
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import find_pan, pan_for_id, pan_ids
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
@@ -131,6 +136,7 @@ from chavanni.web.schemas import (
     ImportPreviewResponse,
     IncomeEventDto,
     IncomeResponse,
+    IncompleteGainRowDto,
     InstrumentIncomeDto,
     InstrumentSearchDto,
     JobRunDto,
@@ -314,6 +320,87 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
     if places == 1:
         return f"{v:.1f}"
     return f"{v:.2f}"
+
+
+def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
+    """Cost/purchase-date knowledge fields of RecentEventDto (see core/ledger/quality.py)."""
+    facts = event_facts(ledger, ev)
+    acq_on = ev.detail.get(ACQUIRED_ON_KEY) if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") else None
+    return {
+        "cost_known": facts.cost_known,
+        "acquired_known": facts.acquired_known,
+        "acquired_on": str(acq_on) if acq_on else None,
+        "quality_reasons": list(facts.reasons),
+        "quality_note": facts.note,
+    }
+
+
+def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
+    acc = ledger.accounts[ev.account_id]
+    inst = ledger.instruments[ev.instrument_id]
+    return RecentEventDto(
+        id=ev.id,
+        trade_date=ev.trade_date.isoformat(),
+        event_type=ev.event_type,
+        instrument_id=inst.id,
+        instrument_name=inst.name,
+        account_label=f"{acc.institution} · {acc.external_id}",
+        owner_pan=acc.owner_pan,
+        quantity=f"{ev.quantity:.4f}",
+        price=_s(ev.price) or "0.00",
+        amount=_s(ev.amount) or "0.00",
+        fees=_s(ev.fees) or "0.00",
+        source_kind=ev.source_kind,
+        **_event_quality(ledger, ev),
+    )
+
+
+def _lot_figures(
+    ledger: Ledger, lot: OpenLot, scheme_basis: str, price: Decimal | None
+) -> dict[str, object]:
+    """LotDto fields that depend on whether the lot's cost and purchase date are known.
+
+    An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
+    """
+    mv = (lot.remaining_units * price) if price is not None else None
+    term: str | None = None
+    days: int | None = None
+    if lot.acquired_known:
+        days = (ledger.as_of - lot.acq_date).days
+        term = open_lot_term(
+            kind=ledger.instruments[lot.instrument_id].kind,
+            scheme_basis=scheme_basis,
+            acq_date=lot.acq_date,
+            on_date=ledger.as_of,
+            is_sgb_primary=lot.is_sgb_primary,
+        ).term
+    known = lot.cost_known
+    return {
+        "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
+        "unit_cost": (_s(lot.unit_cost) or "0.00") if known else None,
+        "remaining_cost": (_s(lot.remaining_cost) or "0.00") if known else None,
+        "remaining_fees": (_s(lot.remaining_fees) or "0.00") if known else None,
+        "holding_days": days,
+        "term_status": term,
+        "market_value": _s(mv),
+        "unrealized_gain": _s(lot.unrealized_gain(mv)),
+        "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
+        "event_id": lot.lot_id if lot.lot_id > 0 else None,
+        "cost_known": lot.cost_known,
+        "acquired_known": lot.acquired_known,
+        "quality_reasons": list(lot.quality_reasons),
+        "quality_note": lot.quality_note,
+    }
+
+
+def _holding_quality(h) -> dict[str, object]:
+    return {
+        "cost_known": h.cost_known,
+        "acquired_known": h.acquired_known,
+        "cost_unknown_units": f"{h.cost_unknown_units:.4f}",
+        "quality_reasons": list(h.quality_reasons),
+        "quality_note": h.quality_note,
+    }
 
 
 def _bucket_label(bucket: str) -> str:
@@ -528,20 +615,12 @@ def create_app(config: Config | None = None) -> FastAPI:
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
 
-        total_invested = sum((h.cost_basis for h in holdings_list), ZERO)
-        valued = [h for h in holdings_list if h.market_value is not None]
-        net_worth = sum((h.market_value for h in valued), ZERO) if holdings_list else ZERO
-        if holdings_list and not valued:
-            net_worth_opt: Decimal | None = None
-        else:
-            net_worth_opt = net_worth
-
-        total_gain = (net_worth_opt - total_invested) if net_worth_opt is not None else None
-        total_gain_pct = (
-            (total_gain / total_invested * HUNDRED)
-            if total_gain is not None and total_invested > ZERO
-            else None
-        )
+        # Invested, gain and XIRR leave out holdings whose cost or purchase date is unknown
+        # (core/ledger/quality.py); net worth still includes their market value.
+        totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket)
+        net_worth_opt = totals.net_worth
+        total_gain = totals.gain
+        total_gain_pct = totals.gain_pct
         day_changes = [h.day_change for h in holdings_list if h.day_change is not None]
         day_change = sum(day_changes, ZERO) if day_changes else None
         day_chg_pct = (
@@ -554,13 +633,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         twr_res = twr_and_series(
             ledger, start_d, today, pan=pan or None, bucket=bucket, max_points=_MAX_CHART_POINTS
         )
-        cfs = portfolio_cashflows(
-            ledger,
-            pan=pan or None,
-            bucket=bucket,
-            current_value=net_worth_opt,
-        )
-        xirr_res = xirr(cfs)
+        xirr_res = totals.xirr
 
         scope_label = (
             f"PAN {redact_pans(ledger.pans[pan].label)}" if pan and pan in ledger.pans else "Family"
@@ -571,16 +644,31 @@ def create_app(config: Config | None = None) -> FastAPI:
         if net_worth_opt is None:
             lead = f"{scope_label} has no priced holdings yet. Sync AMFI NAVs or NSE Bhavcopy to value positions."
         else:
-            gain_word = "up" if (total_gain_pct or ZERO) >= ZERO else "down"
             twr_txt = f"{twr_res.twr_pct:.1f}%{' p.a.' if twr_res.annualised else ''}" if twr_res.twr_pct is not None else "—"
             xirr_txt = f"{xirr_res.rate_pct:.1f}%{' p.a.' if xirr_res.annualised else ''}" if xirr_res.rate_pct is not None else "—"
+            if total_gain_pct is not None:
+                gain_word = "up" if total_gain_pct >= ZERO else "down"
+                cost_txt = f"{gain_word} {abs(total_gain_pct):.1f}% on cost"
+            else:
+                cost_txt = "gain unknown until costs are entered"
             lead = (
-                f"{scope_label} net worth is {_fmt_inr_lead(net_worth_opt)}, "
-                f"{gain_word} {abs(total_gain_pct or ZERO):.1f}% on cost. "
+                f"{scope_label} net worth is {_fmt_inr_lead(net_worth_opt)}, {cost_txt}. "
                 f"TWR · portfolio is {twr_txt}; XIRR · your money is {xirr_txt}"
             )
             if not lead.endswith("."):
                 lead += "."
+            if totals.cost_unknown_count:
+                n_unknown = totals.cost_unknown_count
+                lead += (
+                    f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
+                    f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
+                )
+            n_date_only = totals.xirr_excluded_count - totals.cost_unknown_count
+            if n_date_only > 0:
+                lead += (
+                    f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
+                    "with an unknown purchase date."
+                )
 
         # Freshness chips (honoring live app_settings staleness overrides)
         prefs = get_app_settings(conn)
@@ -679,21 +767,25 @@ def create_app(config: Config | None = None) -> FastAPI:
                 sub_category=h.sub_category,
                 ticker=h.ticker,
             )
-            entry = alloc_map.setdefault(lbl, {"cost": ZERO, "val": ZERO, "day": ZERO})
-            entry["cost"] += h.cost_basis
+            entry = alloc_map.setdefault(lbl, {"cost": ZERO, "val": ZERO, "day": ZERO, "unknown": ZERO})
+            if h.cost_basis is None:
+                entry["unknown"] += Decimal("1")
+            else:
+                entry["cost"] += h.cost_basis
             entry["val"] += h.market_value or ZERO
             entry["day"] += h.day_change or ZERO
 
         alloc_rows: list[AllocationRowDto] = []
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
-            ug = d["val"] - d["cost"]
-            ug_pct = (ug / d["cost"] * HUNDRED) if d["cost"] > ZERO else None
+            cost_ok = d["unknown"] == ZERO
+            ug = (d["val"] - d["cost"]) if cost_ok else None
+            ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
             pct = (d["val"] / tot_v * HUNDRED) if tot_v > ZERO else ZERO
             alloc_rows.append(
                 AllocationRowDto(
                     label=lbl,
-                    cost_basis=_s(d["cost"]) or "0.00",
+                    cost_basis=(_s(d["cost"]) or "0.00") if cost_ok else None,
                     market_value=_s(d["val"]),
                     pct=f"{pct:.1f}",
                     day_change=_s(d["day"]) if d["day"] != ZERO else None,
@@ -725,6 +817,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     amount=_s(ev.amount) or "0.00",
                     fees=_s(ev.fees) or "0.00",
                     source_kind=ev.source_kind,
+                    **_event_quality(ledger, ev),
                 )
             )
             if len(recent) >= 12:
@@ -757,7 +850,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 name=h.name,
                 kind=h.kind,
                 market_value=_s(mv) or "0.00",
-                cost_basis=_s(h.cost_basis) or "0.00",
+                cost_basis=_s(h.cost_basis),
                 weight_pct=f"{wt:.1f}",
                 unrealized_gain=_s(h.unrealized_gain),
                 unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
@@ -804,7 +897,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             if mk not in cf_map:
                 continue
             if ev.event_type in INFLOW_TYPES:
-                cf_map[mk]["in"] += ev.amount + ev.fees
+                # Units with an unknown cost (opening balances, transfers) are not money put in.
+                if event_facts(ledger, ev).cost_known:
+                    cf_map[mk]["in"] += ev.amount + ev.fees
             elif ev.event_type in OUTFLOW_TYPES:
                 cf_map[mk]["out"] += max(ZERO, ev.amount - ev.fees)
             elif ev.event_type == "INTEREST" and inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
@@ -839,7 +934,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             as_of=today.isoformat(),
             scope_label=scope_label,
             net_worth=_s(net_worth_opt),
-            total_invested=_s(total_invested) or "0.00",
+            total_invested=_s(totals.invested),
             total_gain=_s(total_gain),
             total_gain_pct=_s(total_gain_pct, 1),
             day_change=_s(day_change),
@@ -889,6 +984,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             top_gainers=[_map_ov_h(h) for h in gainers],
             top_losers=[_map_ov_h(h) for h in losers],
             monthly_cashflows=monthly_cfs,
+            cost_unknown_count=totals.cost_unknown_count,
+            cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
+            xirr_excluded_count=totals.xirr_excluded_count,
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
@@ -921,7 +1019,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 ter=_s(h.ter),
                 units=f"{h.units:.4f}",
                 avg_cost=_s(h.avg_cost),
-                cost_basis=_s(h.cost_basis) or "0.00",
+                cost_basis=_s(h.cost_basis),
                 latest_price=_s(h.latest_price),
                 price_date=h.price_date.isoformat() if h.price_date else None,
                 price_source=h.price_source,
@@ -934,6 +1032,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 xirr_annualised=h.xirr_annualised,
                 owner_pans=list(h.owner_pans),
                 scheme_basis=h.scheme_basis,
+                **_holding_quality(h),
             )
             for h in rows
         ]
@@ -964,15 +1063,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             if pan and lot.owner_pan != pan:
                 continue
             acc = ledger.accounts[lot.account_id]
-            days = (ledger.as_of - lot.acq_date).days
-            term = open_lot_term(
-                kind=ledger.instruments[lot.instrument_id].kind,
-                scheme_basis=h.scheme_basis,
-                acq_date=lot.acq_date,
-                on_date=ledger.as_of,
-                is_sgb_primary=lot.is_sgb_primary,
-            ).term
-            mv = (lot.remaining_units * cur_px) if cur_px is not None else None
             lots_out.append(
                 LotDto(
                     lot_id=lot.lot_id,
@@ -983,17 +1073,10 @@ def create_app(config: Config | None = None) -> FastAPI:
                     instrument_name=h.name,
                     isin=h.isin,
                     kind=h.kind,
-                    acq_date=lot.acq_date.isoformat(),
                     event_type=lot.event_type,
                     original_units=f"{lot.original_units:.4f}",
                     remaining_units=f"{lot.remaining_units:.4f}",
-                    unit_cost=_s(lot.unit_cost) or "0.00",
-                    remaining_cost=_s(lot.remaining_cost) or "0.00",
-                    remaining_fees=_s(lot.remaining_fees) or "0.00",
-                    holding_days=days,
-                    term_status=term,
-                    market_value=_s(mv),
-                    unrealized_gain=_s(lot.unrealized_gain(mv)),
+                    **_lot_figures(ledger, lot, h.scheme_basis, cur_px),
                 )
             )
 
@@ -1018,6 +1101,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     amount=_s(ev.amount) or "0.00",
                     fees=_s(ev.fees) or "0.00",
                     source_kind=ev.source_kind,
+                    **_event_quality(ledger, ev),
                 )
             )
 
@@ -1056,7 +1140,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 ter=_s(h.ter),
                 units=f"{h.units:.4f}",
                 avg_cost=_s(h.avg_cost),
-                cost_basis=_s(h.cost_basis) or "0.00",
+                cost_basis=_s(h.cost_basis),
                 latest_price=_s(h.latest_price),
                 price_date=h.price_date.isoformat() if h.price_date else None,
                 price_source=h.price_source,
@@ -1069,6 +1153,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 xirr_annualised=h.xirr_annualised,
                 owner_pans=list(h.owner_pans),
                 scheme_basis=h.scheme_basis,
+                **_holding_quality(h),
             ),
             lots=lots_out,
             events=evs_out,
@@ -1100,15 +1185,6 @@ def create_app(config: Config | None = None) -> FastAPI:
             if h is None:
                 continue
             acc = ledger.accounts[lot.account_id]
-            days = (ledger.as_of - lot.acq_date).days
-            term = open_lot_term(
-                kind=ledger.instruments[lot.instrument_id].kind,
-                scheme_basis=h.scheme_basis,
-                acq_date=lot.acq_date,
-                on_date=ledger.as_of,
-                is_sgb_primary=lot.is_sgb_primary,
-            ).term
-            mv = (lot.remaining_units * h.latest_price) if h.latest_price is not None else None
             out.append(
                 LotDto(
                     lot_id=lot.lot_id,
@@ -1119,20 +1195,14 @@ def create_app(config: Config | None = None) -> FastAPI:
                     instrument_name=h.name,
                     isin=h.isin,
                     kind=h.kind,
-                    acq_date=lot.acq_date.isoformat(),
                     event_type=lot.event_type,
                     original_units=f"{lot.original_units:.4f}",
                     remaining_units=f"{lot.remaining_units:.4f}",
-                    unit_cost=_s(lot.unit_cost) or "0.00",
-                    remaining_cost=_s(lot.remaining_cost) or "0.00",
-                    remaining_fees=_s(lot.remaining_fees) or "0.00",
-                    holding_days=days,
-                    term_status=term,
-                    market_value=_s(mv),
-                    unrealized_gain=_s(lot.unrealized_gain(mv)),
+                    **_lot_figures(ledger, lot, h.scheme_basis, h.latest_price),
                 )
             )
-        out.sort(key=lambda r: (r.acq_date, r.instrument_name))
+        # Lots with an unknown purchase date sort by the date they were recorded.
+        out.sort(key=lambda r: (r.acq_date or r.recorded_on or "", r.instrument_name))
         return out
 
     @app.get("/api/events", response_model=list[RecentEventDto], tags=["portfolio"])
@@ -1169,6 +1239,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     amount=_s(ev.amount) or "0.00",
                     fees=_s(ev.fees) or "0.00",
                     source_kind=ev.source_kind,
+                    **_event_quality(ledger, ev),
                 )
             )
             if len(out) >= limit:
@@ -1193,6 +1264,8 @@ def create_app(config: Config | None = None) -> FastAPI:
                 price=body.price,
                 amount=body.amount,
                 fees=body.fees,
+                cost_known=body.cost_known,
+                acquired_on=body.acquired_on,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1287,6 +1360,11 @@ def create_app(config: Config | None = None) -> FastAPI:
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
+        lot_events = (
+            {ev.id: ev for ev in ledger.events if ev.event_type in ACQUISITION_EVENTS}
+            if rep.incomplete_rows
+            else {}
+        )
         return GainsResponse(
             fy=rep.fy,
             pan=rep.pan,
@@ -1319,6 +1397,37 @@ def create_app(config: Config | None = None) -> FastAPI:
                 )
                 for r in rep.rows
             ],
+            incomplete_rows=[
+                IncompleteGainRowDto(
+                    sell_event_id=r.sell_event_id,
+                    lot_id=r.lot_id,
+                    event_id=r.lot_id if r.lot_id > 0 else None,
+                    account_label=r.account_label,
+                    instrument_id=r.instrument_id,
+                    instrument_name=r.instrument_name,
+                    isin=r.isin,
+                    kind=r.kind,
+                    scheme_basis=r.scheme_basis,
+                    acq_date=r.acq_date.isoformat() if r.acq_date else None,
+                    sell_date=r.sell_date.isoformat(),
+                    holding_days=r.holding_days,
+                    units=f"{r.units:.4f}",
+                    actual_cost=_s(r.actual_cost),
+                    sale_consideration=_s(r.sale_consideration) or "0.00",
+                    transfer_expenses=_s(r.transfer_expenses) or "0.00",
+                    stt=_s(r.stt) or "0.00",
+                    term=r.term,
+                    section=r.section,
+                    status=r.status,
+                    quality_reasons=list(r.reasons),
+                    quality_note=r.note,
+                    lot_event=(
+                        _event_dto(ledger, lot_events[r.lot_id]) if r.lot_id in lot_events else None
+                    ),
+                )
+                for r in rep.incomplete_rows
+            ],
+            excluded_sales_count=rep.excluded_sales_count,
             stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",
             stcg_slab_gain=_s(rep.stcg_slab_gain) or "0.00",
             ltcg_112a_gain=_s(rep.ltcg_112a_gain) or "0.00",
@@ -1354,7 +1463,9 @@ def create_app(config: Config | None = None) -> FastAPI:
             content=csv_text,
             media_type="text/csv",
             headers={
-                "Content-Disposition": f'attachment; filename="schedule_112a_{safe_pan}_{safe_fy}.csv"'
+                "Content-Disposition": f'attachment; filename="schedule_112a_{safe_pan}_{safe_fy}.csv"',
+                # Sales left out of the totals because a cost or purchase date is unknown.
+                "X-Chavanni-Excluded-Sales": str(rep.excluded_sales_count),
             },
         )
 

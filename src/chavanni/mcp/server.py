@@ -16,13 +16,14 @@ from starlette.routing import Mount
 
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
-from chavanni.core.analytics.returns import portfolio_cashflows, twr_and_series, xirr
+from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
+    event_facts,
     fy_bounds,
     indian_fy,
     latest_price,
@@ -34,7 +35,13 @@ from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import check_mcp_token_ro, get_app_settings, touch_mcp_token
-from chavanni.core.tax.gains import GainsReport, HarvestCandidate, realized_gains, tax_harvesting
+from chavanni.core.tax.gains import (
+    GainsReport,
+    HarvestCandidate,
+    IncompleteGainRow,
+    realized_gains,
+    tax_harvesting,
+)
 from chavanni.core.tax.rules import open_lot_term
 
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed_gold"]
@@ -125,6 +132,10 @@ def _format_gains_report(
         "estimated_ltcg_112a_tax": f"{rep.estimated_ltcg_112a_tax:.2f}",
         "estimated_ltcg_112_tax": f"{rep.estimated_ltcg_112_tax:.2f}",
         "rows_count": len(rep.rows),
+        # Sales whose lot has an unknown cost or purchase date: listed, never in the totals above.
+        "excluded_sales_count": rep.excluded_sales_count,
+        "totals_complete": rep.totals_complete,
+        "incomplete_rows": [_format_incomplete_row(r, masked) for r in rep.incomplete_rows[:limit]],
     }
     if include_rows:
         out["rows"] = [
@@ -151,6 +162,29 @@ def _format_gains_report(
             for r in rep.rows[:limit]
         ]
     return out
+
+
+def _format_incomplete_row(r: IncompleteGainRow, masked_pan: str) -> dict[str, Any]:
+    return {
+        "sell_event_id": r.sell_event_id,
+        "lot_id": r.lot_id,
+        "owner_pan": masked_pan,
+        "account_label": r.account_label,
+        "instrument_id": r.instrument_id,
+        "instrument_name": r.instrument_name,
+        "isin": r.isin,
+        "status": r.status,
+        "reasons": list(r.reasons),
+        "note": r.note,
+        "acq_date": r.acq_date.isoformat() if r.acq_date else None,
+        "sell_date": r.sell_date.isoformat(),
+        "units": f"{r.units:.4f}",
+        "cost_of_acquisition": f"{r.actual_cost:.2f}" if r.actual_cost is not None else None,
+        "sale_consideration": f"{r.sale_consideration:.2f}",
+        "gain": None,
+        "term": r.term,
+        "section": r.section,
+    }
 
 
 def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dict[str, Any]:
@@ -231,7 +265,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
         hs = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
-        invested = sum((h.cost_basis for h in hs), ZERO)
+        totals = portfolio_totals(ledger, hs, pan=eff_pan, bucket=bucket)
         valued = [h for h in hs if h.market_value is not None]
         net_worth = sum((h.market_value for h in valued), ZERO) if valued else None
         day_changes = [h.day_change for h in hs if h.day_change is not None]
@@ -243,17 +277,23 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             pan=eff_pan,
             bucket=bucket,
         )
-        xirr_res = xirr(portfolio_cashflows(ledger, pan=eff_pan, bucket=bucket, current_value=net_worth))
-        gain = (net_worth - invested) if net_worth is not None else None
+        xirr_res = totals.xirr
+        invested = totals.invested
+        gain = totals.gain
         return {
             "as_of": eff_date.isoformat(),
             "scope": mask_pan(eff_pan) if eff_pan else "Family",
             "bucket": bucket,
             "holdings_count": len(hs),
             "priced_holdings_count": len(valued),
-            "total_invested": f"{invested:.2f}",
+            "total_invested": f"{invested:.2f}" if invested is not None else None,
             "net_worth": f"{net_worth:.2f}" if net_worth is not None else None,
             "unrealized_gain": f"{gain:.2f}" if gain is not None else None,
+            # Invested, gain and XIRR leave out holdings with an unknown cost (net worth includes
+            # them); XIRR also leaves out ones with an unknown purchase date.
+            "cost_unknown_count": totals.cost_unknown_count,
+            "cost_unknown_value": f"{totals.cost_unknown_value:.2f}" if totals.cost_unknown_count else None,
+            "xirr_excluded_count": totals.xirr_excluded_count,
             "day_change": f"{day_change:.2f}" if day_change is not None else None,
             "twr_pct": str(twr_res.twr_pct) if twr_res.twr_pct is not None else None,
             "twr_annualised": twr_res.annualised,
@@ -292,7 +332,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "ter": str(h.ter) if h.ter is not None else None,
                 "units": f"{h.units:.4f}",
                 "avg_cost": f"{h.avg_cost:.4f}" if h.avg_cost is not None else None,
-                "cost_basis": f"{h.cost_basis:.2f}",
+                "cost_basis": f"{h.cost_basis:.2f}" if h.cost_basis is not None else None,
                 "latest_price": f"{h.latest_price:.2f}" if h.latest_price is not None else None,
                 "price_date": h.price_date.isoformat() if h.price_date else None,
                 "price_source": h.price_source,
@@ -305,6 +345,10 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "xirr_annualised": h.xirr_annualised,
                 "scheme_basis": h.scheme_basis,
                 "owner_pans": [mask_pan(p) for p in h.owner_pans],
+                "cost_known": h.cost_known,
+                "acquired_known": h.acquired_known,
+                "quality_reasons": list(h.quality_reasons),
+                "quality_note": h.quality_note,
             }
             for h in hs
         ]
@@ -340,15 +384,22 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             px = latest_price(ledger, lot.instrument_id)
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis = scheme_basis_on(ledger, lot.instrument_id, eff_date)
-            decision = open_lot_term(
-                kind=inst.kind,
-                scheme_basis=basis,
-                acq_date=lot.acq_date,
-                on_date=eff_date,
-                is_sgb_primary=lot.is_sgb_primary,
+            # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
+            decision = (
+                open_lot_term(
+                    kind=inst.kind,
+                    scheme_basis=basis,
+                    acq_date=lot.acq_date,
+                    on_date=eff_date,
+                    is_sgb_primary=lot.is_sgb_primary,
+                )
+                if lot.acquired_known
+                else None
             )
-            if decision.term in ("LTCG", "EXEMPT"):
-                days_to_ltcg: int | None = 0
+            if decision is None:
+                days_to_ltcg: int | None = None
+            elif decision.term in ("LTCG", "EXEMPT"):
+                days_to_ltcg = 0
             elif decision.ltcg_threshold_days >= 999999:
                 days_to_ltcg = None
             else:
@@ -362,18 +413,23 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "kind": inst.effective_kind,
                     "owner_pan": mask_pan(lot.owner_pan) if lot.owner_pan else None,
                     "account_label": f"{acc.institution} · {acc.external_id}",
-                    "acq_date": lot.acq_date.isoformat(),
+                    "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
+                    "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
                     "remaining_units": f"{lot.remaining_units:.4f}",
-                    "unit_cost": f"{lot.unit_cost:.4f}",
-                    "remaining_cost": f"{lot.remaining_cost:.2f}",
+                    "unit_cost": f"{lot.unit_cost:.4f}" if lot.cost_known else None,
+                    "remaining_cost": f"{lot.remaining_cost:.2f}" if lot.cost_known else None,
                     "latest_price": f"{px.price:.2f}" if px is not None else None,
                     "market_value": f"{mv:.2f}" if mv is not None else None,
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
-                    "holding_days": decision.holding_days,
-                    "tax_term": decision.term,
-                    "tax_section": decision.section,
-                    "tax_rate_pct": str(decision.rate_pct) if decision.rate_pct is not None else None,
+                    "holding_days": decision.holding_days if decision else None,
+                    "tax_term": decision.term if decision else None,
+                    "tax_section": decision.section if decision else None,
+                    "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,
                     "days_to_ltcg": days_to_ltcg,
+                    "cost_known": lot.cost_known,
+                    "acquired_known": lot.acquired_known,
+                    "quality_reasons": list(lot.quality_reasons),
+                    "quality_note": lot.quality_note,
                 }
             )
         return out
@@ -433,6 +489,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "amount": f"{ev.amount:.2f}",
                     "fees": f"{ev.fees:.2f}",
                     "source_kind": ev.source_kind,
+                    "quality_reasons": list(event_facts(ledger, ev).reasons),
                 }
             )
             if len(out) >= safe_limit:
@@ -516,6 +573,12 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "estimated_ltcg_112a_tax": f"{sum((r.estimated_ltcg_112a_tax for r in reps), ZERO):.2f}",
             "estimated_ltcg_112_tax": f"{sum((r.estimated_ltcg_112_tax for r in reps), ZERO):.2f}",
             "rows_count": sum(len(r.rows) for r in reps),
+            "excluded_sales_count": sum(r.excluded_sales_count for r in reps),
+            "totals_complete": all(r.totals_complete for r in reps),
+            "incomplete_rows": sorted(
+                (_format_incomplete_row(ir, mask_pan(r.pan)) for r in reps for ir in r.incomplete_rows),
+                key=lambda x: (x["sell_date"], x["sell_event_id"], x["lot_id"]),
+            )[:safe_limit],
             "by_pan": [_format_gains_report(r, include_rows=False, limit=safe_limit) for r in reps],
         }
         if include_rows:

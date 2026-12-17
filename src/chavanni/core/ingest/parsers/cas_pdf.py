@@ -49,6 +49,23 @@ TXN_MAP: dict[str, str] = {
 }
 
 
+def _real_total_cost(raw: object) -> Decimal | None:
+    """The statement's total cost, or None when it gives none (zero is treated as none)."""
+    if raw is None:
+        return None
+    cost = abs(_dec(raw))
+    return cost if cost > Decimal("0") else None
+
+
+def _opening_quality(*, cost_known: bool) -> dict[str, bool]:
+    """Flags for an opening balance (see core/ledger/quality.py).
+
+    The amount stored is the statement's market value unless it reported a real total cost, and the
+    trade date is the statement date, never the purchase date.
+    """
+    return {"cost_known": cost_known, "acquired_known": False}
+
+
 def normalize_folio(folio: str) -> str:
     """Collapse excess whitespace and spaces around '/' in folio numbers."""
     collapsed = " ".join(str(folio or "").split())
@@ -240,7 +257,8 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     qty = abs(_dec(mf.get("balance")))
                     nav = abs(_dec(mf.get("nav")))
                     val = abs(_dec(mf.get("value")))
-                    cost = abs(_dec(mf.get("total_cost"))) if mf.get("total_cost") is not None else val
+                    cost_given = _real_total_cost(mf.get("total_cost"))
+                    cost = cost_given if cost_given is not None else val
                     avg_c = abs(_dec(mf.get("avg_cost"))) if mf.get("avg_cost") is not None else nav
                     if qty > Decimal("0"):
                         snapshots.append(
@@ -277,6 +295,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                                     "opening_balance_only": True,
                                     "demat_opening_balance": True,
                                     "soa_mf_from_demat_cas": True,
+                                    **_opening_quality(cost_known=cost_given is not None),
                                 },
                                 description=f"SOA MF holding {name} (folio {folio_ext})",
                             )
@@ -361,6 +380,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                                 "opening_balance_only": True,
                                 "demat_opening_balance": True,
                                 "broker_name": acc_name,
+                                **_opening_quality(cost_known=False),
                             },
                             description=f"{inst_label} demat holding {name}",
                         )
@@ -404,7 +424,8 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 qty = abs(_dec(mf.get("balance")))
                 nav = abs(_dec(mf.get("nav")))
                 val = abs(_dec(mf.get("value")))
-                cost = abs(_dec(mf.get("total_cost"))) if mf.get("total_cost") is not None else val
+                cost_given = _real_total_cost(mf.get("total_cost"))
+                cost = cost_given if cost_given is not None else val
                 avg_c = abs(_dec(mf.get("avg_cost"))) if mf.get("avg_cost") is not None else nav
                 if qty > Decimal("0"):
                     snapshots.append(
@@ -441,6 +462,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                                 "opening_balance_only": True,
                                 "demat_opening_balance": True,
                                 "broker_name": acc_name,
+                                **_opening_quality(cost_known=cost_given is not None),
                             },
                             description=f"{inst_label} demat MF holding {name}",
                         )
@@ -507,6 +529,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                                 "opening_balance_only": True,
                                 "demat_opening_balance": True,
                                 "broker_name": acc_name,
+                                **_opening_quality(cost_known=False),
                             },
                             description=f"{inst_label} bond/SGB holding {name}",
                         )
@@ -850,11 +873,8 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                     close_dec = abs(_dec(close_units))
                     if close_dec > Decimal("0"):
                         val_amt = abs(_dec(val_obj.get("value")))
-                        cost_amt = (
-                            abs(_dec(val_obj.get("cost")))
-                            if val_obj.get("cost") is not None
-                            else val_amt
-                        )
+                        summary_cost = _real_total_cost(val_obj.get("cost"))
+                        cost_amt = summary_cost if summary_cost is not None else val_amt
                         nav_val = abs(_dec(val_obj.get("nav"))) or (
                             (cost_amt / close_dec) if close_dec > Decimal("0") else Decimal("0")
                         )
@@ -882,6 +902,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                                 detail={
                                     "opening_balance_only": True,
                                     "summary_cas": True,
+                                    **_opening_quality(cost_known=summary_cost is not None),
                                 },
                                 description=f"Summary CAS opening balance {scheme_name}",
                             )

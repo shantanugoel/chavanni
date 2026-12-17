@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
+import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { Money, ReturnBadge } from "../components/money/Money";
 import { eventTypePillClass } from "./OverviewPage";
@@ -47,6 +48,23 @@ const EDIT_EVENT_TYPES = [
 ];
 
 type PosFilter = "all" | "profit" | "loss" | "regular";
+
+/** Totals over holdings with a known cost. `cost` and `gain` are null when none is known. */
+function knownCostTotals(rows: HoldingDto[]): {
+  cost: number | null;
+  gain: number | null;
+  gainPct: number | null;
+  unknownCount: number;
+} {
+  const known = rows.filter((h) => h.cost_basis !== null);
+  if (known.length === 0) {
+    return { cost: null, gain: null, gainPct: null, unknownCount: rows.length };
+  }
+  const cost = known.reduce((s, h) => s + Number(h.cost_basis), 0);
+  const value = known.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0);
+  const gain = value - cost;
+  return { cost, gain, gainPct: cost > 0 ? (gain / cost) * 100 : null, unknownCount: rows.length - known.length };
+}
 type EvFilter = "all" | "buys" | "sells" | "income" | "other";
 
 export const HoldingsPage: React.FC<HoldingsPageProps> = ({
@@ -82,16 +100,15 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
-  const totalCost = useMemo(
-    () => holdings.reduce((s, h) => s + Number(h.cost_basis), 0),
-    [holdings]
-  );
   const totalValue = useMemo(
     () => holdings.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0),
     [holdings]
   );
-  const totalGain = totalValue - totalCost;
-  const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : null;
+  // Invested and P&L only cover holdings whose cost is known; the rest are counted, never guessed.
+  const costTotals = useMemo(() => knownCostTotals(holdings), [holdings]);
+  const totalCost = costTotals.cost;
+  const totalGain = costTotals.gain;
+  const totalGainPct = costTotals.gainPct;
 
   const hasRegularPlans = useMemo(
     () => holdings.some((h) => h.plan_type === "regular"),
@@ -187,7 +204,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         accessorFn: (r) => (r.avg_cost !== null ? Number(r.avg_cost) : -1),
         header: "Avg cost",
         cell: ({ row }) =>
-          row.original.kind === "epf" || row.original.kind === "ppf" ? (
+          row.original.kind === "epf" || row.original.kind === "ppf" || row.original.avg_cost === null ? (
             <span className="text-[var(--cv-ink-muted)]">—</span>
           ) : (
             <Money value={row.original.avg_cost} privacy={privacy} decimals={2} />
@@ -213,9 +230,19 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       },
       {
         id: "cost_basis",
-        accessorFn: (r) => Number(r.cost_basis),
+        accessorFn: (r) => (r.cost_basis !== null ? Number(r.cost_basis) : -1),
         header: "Invested",
-        cell: ({ row }) => <Money value={row.original.cost_basis} privacy={privacy} />,
+        cell: ({ row }) =>
+          row.original.cost_basis === null ? (
+            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+          ) : (
+            <span className="inline-flex flex-col items-end">
+              <Money value={row.original.cost_basis} privacy={privacy} />
+              {!row.original.acquired_known && (
+                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} />
+              )}
+            </span>
+          ),
       },
       {
         id: "market_value",
@@ -231,7 +258,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "unrealized_gain",
         accessorFn: (r) => (r.unrealized_gain !== null ? Number(r.unrealized_gain) : -999999999),
         header: "Unrealized P&L",
-        cell: ({ row }) => (
+        cell: ({ row }) =>
+          row.original.cost_basis === null ? (
+            <span className="text-[var(--cv-ink-muted)]" title="Needs the cost: not guessed">
+              —
+            </span>
+          ) : (
           <Money
             value={row.original.unrealized_gain}
             privacy={privacy}
@@ -239,7 +271,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             showArrow
             pct={row.original.unrealized_gain_pct}
           />
-        ),
+          ),
       },
       {
         id: "xirr_pct",
@@ -268,7 +300,22 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
 
   const lotColumns = useMemo<ColumnDef<LotDto, unknown>[]>(
     () => [
-      { accessorKey: "acq_date", header: "Acq date" },
+      {
+        id: "acq_date",
+        accessorFn: (r) => r.acq_date ?? r.recorded_on ?? "",
+        header: "Acq date",
+        cell: ({ row }) =>
+          row.original.acq_date ?? (
+            <span>
+              <span className="text-[var(--cv-ink-muted)]">Unknown</span>
+              {row.original.recorded_on && (
+                <span className="block text-[10.5px] text-[var(--cv-ink-muted)]">
+                  held by {row.original.recorded_on}
+                </span>
+              )}
+            </span>
+          ),
+      },
       {
         accessorKey: "instrument_name",
         header: "Instrument",
@@ -287,9 +334,14 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       },
       {
         id: "remaining_cost",
-        accessorFn: (r) => Number(r.remaining_cost),
+        accessorFn: (r) => (r.remaining_cost !== null ? Number(r.remaining_cost) : -1),
         header: "Cost basis",
-        cell: ({ row }) => <Money value={row.original.remaining_cost} privacy={privacy} />,
+        cell: ({ row }) =>
+          row.original.remaining_cost === null ? (
+            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+          ) : (
+            <Money value={row.original.remaining_cost} privacy={privacy} />
+          ),
       },
       {
         id: "market_value",
@@ -299,9 +351,14 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       },
       {
         id: "holding_days",
-        accessorKey: "holding_days",
+        accessorFn: (r) => r.holding_days ?? -1,
         header: "Term",
-        cell: ({ row }) => (
+        cell: ({ row }) =>
+          row.original.term_status === null ? (
+            <span className="text-[11px] text-[var(--cv-ink-muted)]" title="Needs the purchase date">
+              Unknown
+            </span>
+          ) : (
           <span
             className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
               row.original.term_status === "LTCG"
@@ -311,7 +368,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           >
             {row.original.term_status} · {row.original.holding_days}d
           </span>
-        ),
+          ),
       },
     ],
     [privacy]
@@ -388,7 +445,17 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "amount",
         accessorFn: (r) => Number(r.amount),
         header: "Amount",
-        cell: ({ row }) => <Money value={row.original.amount} privacy={privacy} decimals={2} />,
+        cell: ({ row }) =>
+          row.original.cost_known ? (
+            <span className="inline-flex flex-col items-end">
+              <Money value={row.original.amount} privacy={privacy} decimals={2} />
+              {!row.original.acquired_known && (
+                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} align="right" />
+              )}
+            </span>
+          ) : (
+            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact align="right" />
+          ),
       },
       { accessorKey: "source_kind", header: "Source" },
       {
@@ -555,6 +622,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <div className="text-[16px] font-semibold mt-0.5">
               <Money value={totalCost} privacy={privacy} />
             </div>
+            {costTotals.unknownCount > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
+                Leaves out {costTotals.unknownCount} with unknown cost
+              </div>
+            )}
           </div>
           <div className="min-w-[110px]">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
@@ -650,10 +722,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 <td className="num">—</td>
                 <td className="num">—</td>
                 <td className="num">
-                  <Money
-                    value={filteredHoldings.reduce((s, h) => s + Number(h.cost_basis), 0)}
-                    privacy={privacy}
-                  />
+                  <Money value={knownCostTotals(filteredHoldings).cost} privacy={privacy} />
                 </td>
                 <td className="num">
                   <Money
@@ -666,16 +735,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 </td>
                 <td className="num">
                   {(() => {
-                    const fc = filteredHoldings.reduce((s, h) => s + Number(h.cost_basis), 0);
-                    const fv = filteredHoldings.reduce(
-                      (s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0),
-                      0
-                    );
-                    const fg = fv - fc;
-                    const fp = fc > 0 ? (fg / fc) * 100 : null;
-                    return (
-                      <Money value={fg} privacy={privacy} signed showArrow pct={fp} />
-                    );
+                    const t = knownCostTotals(filteredHoldings);
+                    return <Money value={t.gain} privacy={privacy} signed showArrow pct={t.gainPct} />;
                   })()}
                 </td>
                 <td className="num">—</td>
@@ -723,6 +784,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
               <div className="font-semibold">
                 Edit transaction #{editingEv.id} · {editingEv.instrument_name}
               </div>
+              {(editingEv.quality_reasons?.length ?? 0) > 0 && (
+                <p className="text-[12px] text-[var(--cv-warning)]">
+                  This transaction&apos;s cost or purchase date is unknown. Changing the amount here
+                  does not mark it as known: open the holding and use “Enter cost &amp; date”.
+                </p>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
                 <select
                   aria-label="Event type"

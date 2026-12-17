@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -16,6 +16,7 @@ from chavanni.core.ledger.engine import (
     scheme_basis_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
+from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
     add_months,
@@ -55,6 +56,48 @@ class RealizedGainRow:
 
 
 @dataclass(frozen=True, slots=True)
+class IncompleteGainRow:
+    """A sale (one FIFO slice of it) whose gain can't be worked out because the lot's cost or
+    purchase date is unknown. It is listed, but left out of every total and tax estimate.
+
+    `acq_date`, `section`, `term` and `holding_days` are None when the purchase date is unknown;
+    `actual_cost` is None when the cost is unknown.
+    """
+
+    sell_event_id: int
+    lot_id: int
+    account_id: int
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    scheme_basis: str
+    acq_date: date | None
+    sell_date: date
+    holding_days: int | None
+    units: Decimal
+    actual_cost: Decimal | None
+    sale_consideration: Decimal
+    transfer_expenses: Decimal
+    stt: Decimal
+    term: str | None
+    section: str | None
+    possibly_112a: bool
+    reasons: tuple[str, ...]
+    note: str | None
+
+    @property
+    def status(self) -> str:
+        """`needs_cost`, `needs_purchase_date` or `needs_cost_and_purchase_date`."""
+        cost = COST_UNKNOWN in self.reasons
+        when = PURCHASE_DATE_UNKNOWN in self.reasons
+        if cost and when:
+            return "needs_cost_and_purchase_date"
+        return "needs_cost" if cost else "needs_purchase_date"
+
+
+@dataclass(frozen=True, slots=True)
 class GainsReport:
     """Realized gains for one PAN and FY.
 
@@ -78,6 +121,14 @@ class GainsReport:
     estimated_ltcg_112a_tax: Decimal
     estimated_ltcg_112_tax: Decimal
     rows_filter: str = "all"
+    # Sales left out of every total above because a lot's cost or purchase date is unknown.
+    # `incomplete_rows` follows `rows_filter`; `excluded_sales_count` counts the whole PAN.
+    incomplete_rows: list[IncompleteGainRow] = field(default_factory=list)
+    excluded_sales_count: int = 0
+
+    @property
+    def totals_complete(self) -> bool:
+        return self.excluded_sales_count == 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -258,6 +309,7 @@ def realized_gains(
     rep = replay or replay_lots(ledger)
 
     rows: list[RealizedGainRow] = []
+    incomplete: list[IncompleteGainRow] = []
     for m in rep.closed_matches:
         if m.owner_pan != pan:
             continue
@@ -271,6 +323,58 @@ def realized_gains(
         inst = ledger.instruments[m.instrument_id]
         acc = ledger.accounts[m.account_id]
         basis = scheme_basis_on(ledger, m.instrument_id, m.sell_date)
+
+        if not (m.cost_known and m.acquired_known):
+            # See core/ledger/quality.py: never work out a gain or tax class from a made-up
+            # cost or date. The sale stays visible and out of the totals.
+            known_decision = (
+                classify_disposal(
+                    kind=inst.kind,
+                    scheme_basis=basis,
+                    acq_date=m.acq_date,
+                    sell_date=m.sell_date,
+                    sell_event_type=m.sell_event_type,
+                    is_sgb_primary=m.is_sgb_primary,
+                )
+                if m.acquired_known
+                else None
+            )
+            reasons = tuple(
+                r
+                for r, missing in ((COST_UNKNOWN, not m.cost_known), (PURCHASE_DATE_UNKNOWN, not m.acquired_known))
+                if missing
+            )
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=m.account_id,
+                    account_label=f"{acc.institution} · {acc.external_id}",
+                    instrument_id=m.instrument_id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=basis,
+                    acq_date=m.acq_date if m.acquired_known else None,
+                    sell_date=m.sell_date,
+                    holding_days=known_decision.holding_days if known_decision else None,
+                    units=m.units,
+                    actual_cost=_q2(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
+                    sale_consideration=_q2(m.sale_amount),
+                    transfer_expenses=_q2(m.allocated_sell_fees),
+                    stt=_q2(m.stt),
+                    term=known_decision.term if known_decision else None,
+                    section=known_decision.section if known_decision else None,
+                    possibly_112a=(
+                        known_decision.section == "112A"
+                        if known_decision
+                        else basis == "equity_oriented"
+                    ),
+                    reasons=reasons,
+                    note=m.quality_note,
+                )
+            )
+            continue
 
         decision = classify_disposal(
             kind=inst.kind,
@@ -366,6 +470,10 @@ def realized_gains(
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
+    incomplete.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
+    listed_incomplete = [
+        r for r in incomplete if ledger.instruments[r.instrument_id].matches_bucket(bucket)
+    ]
 
     return GainsReport(
         fy=fy,
@@ -384,11 +492,25 @@ def realized_gains(
         estimated_ltcg_112a_tax=est_ltcg_112a,
         estimated_ltcg_112_tax=est_ltcg_112,
         rows_filter=bucket or "all",
+        incomplete_rows=listed_incomplete,
+        excluded_sales_count=len({r.sell_event_id for r in incomplete}),
     )
 
 
+_STATUS_LABELS = {
+    "needs_cost": "Needs cost",
+    "needs_purchase_date": "Needs purchase date",
+    "needs_cost_and_purchase_date": "Needs cost and purchase date",
+}
+
+
 def export_schedule_112a_csv(report: GainsReport) -> str:
-    """Export Section 112A rows into ITR Schedule 112A compatible CSV."""
+    """Export Section 112A rows into ITR Schedule 112A compatible CSV.
+
+    Sales that may belong in Schedule 112A but whose cost or purchase date is unknown are listed
+    after the complete rows with empty cost and gain cells, and the Status column says what is
+    missing. They are not part of any total.
+    """
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
@@ -413,6 +535,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             "Lot ID",
             "Sell Event ID",
             "Rule Version",
+            "Status",
         ]
     )
 
@@ -446,6 +569,43 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
+                "Complete",
+            ]
+        )
+
+    for ir in report.incomplete_rows:
+        if not ir.possibly_112a:
+            continue
+        if ir.acq_date is None:
+            acquired_tag = "Unknown"
+        elif ir.acq_date <= GRANDFATHERING_DATE:
+            acquired_tag = "On or before 31st Jan 2018"
+        else:
+            acquired_tag = "After 31st Jan 2018"
+        sale_per_unit = (ir.sale_consideration / ir.units).quantize(Decimal("0.0001")) if ir.units else ZERO
+        writer.writerow(
+            [
+                _csv_safe(report.pan),
+                _csv_safe(report.fy),
+                acquired_tag,
+                _csv_safe(ir.isin or ""),
+                _csv_safe(ir.instrument_name),
+                f"{ir.units:.4f}",
+                f"{sale_per_unit:.4f}",
+                f"{ir.sale_consideration:.2f}",
+                "",
+                f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else "",
+                "",
+                "",
+                ir.acq_date.isoformat() if ir.acq_date else "",
+                ir.sell_date.isoformat(),
+                f"{ir.transfer_expenses:.2f}",
+                "",
+                "",
+                ir.lot_id,
+                ir.sell_event_id,
+                "",
+                _STATUS_LABELS[ir.status],
             ]
         )
 
@@ -474,6 +634,9 @@ def tax_harvesting(
 
     for lot in rep.open_lots:
         if lot.owner_pan != pan or lot.remaining_units <= ZERO:
+            continue
+        # A lot with an unknown cost or date has no gain or term to harvest.
+        if not (lot.cost_known and lot.acquired_known):
             continue
         inst = ledger.instruments[lot.instrument_id]
         if not inst.matches_bucket(bucket):
@@ -553,7 +716,7 @@ def has_approaching_ltcg_lot(
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
             continue
-        if lot.remaining_units <= ZERO:
+        if lot.remaining_units <= ZERO or not lot.acquired_known:
             continue
         inst = ledger.instruments[lot.instrument_id]
         if scheme_basis_on(ledger, lot.instrument_id, ledger.as_of) != "equity_oriented":

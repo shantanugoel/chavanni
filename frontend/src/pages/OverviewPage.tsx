@@ -381,13 +381,23 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     [monthlyCfs, privacy]
   );
 
-  const allocTotalCost = data.allocation_rows.reduce((s, r) => s + Number(r.cost_basis), 0);
+  // A row with an unknown cost has no cost or gain, so the totals cover only rows with a known cost.
   const allocTotalVal = data.allocation_rows.reduce(
     (s, r) => s + (r.market_value !== null ? Number(r.market_value) : 0),
     0
   );
-  const allocTotalGain = allocTotalVal - allocTotalCost;
-  const allocTotalGainPct = allocTotalCost > 0 ? (allocTotalGain / allocTotalCost) * 100 : null;
+  const allocKnown = data.allocation_rows.filter((r) => r.cost_basis !== null);
+  const allocTotalCost =
+    allocKnown.length > 0 ? allocKnown.reduce((s, r) => s + Number(r.cost_basis), 0) : null;
+  const allocTotalGain =
+    allocTotalCost !== null
+      ? allocKnown.reduce((s, r) => s + (r.market_value !== null ? Number(r.market_value) : 0), 0) -
+        allocTotalCost
+      : null;
+  const allocTotalGainPct =
+    allocTotalCost !== null && allocTotalGain !== null && allocTotalCost > 0
+      ? (allocTotalGain / allocTotalCost) * 100
+      : null;
 
   const staleChips = data.freshness_chips.filter((c) => c.stale);
   const freshCount = data.freshness_chips.length - staleChips.length;
@@ -538,7 +548,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <Money value={data.total_invested} privacy={privacy} />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
-              Cost basis across active lots
+              {data.cost_unknown_count > 0 ? (
+                <span className="text-[var(--cv-warning)]">
+                  Leaves out {data.cost_unknown_count} holding{data.cost_unknown_count === 1 ? "" : "s"} with
+                  unknown cost (<Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
+                </span>
+              ) : (
+                "Cost basis across active lots"
+              )}
             </div>
           </div>
 
@@ -604,6 +621,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
             </div>
+            {data.xirr_excluded_count > 0 && (
+              <div className="text-[12px] text-[var(--cv-warning)]">
+                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
+                unknown cost or date
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -1280,7 +1303,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                         </span>
                       </td>
                       <td className="num">
-                        <Money value={row.cost_basis} privacy={privacy} />
+                        {row.cost_basis === null ? (
+                          <span className="text-[11px] text-[var(--cv-warning)]" title="A holding in this row has an unknown cost">
+                            Cost unknown
+                          </span>
+                        ) : (
+                          <Money value={row.cost_basis} privacy={privacy} />
+                        )}
                       </td>
                       <td className="num font-semibold">
                         <Money value={row.market_value} privacy={privacy} />

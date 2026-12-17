@@ -859,6 +859,7 @@ export const App: React.FC = () => {
               income={income}
               privacy={privacy}
               themeKey={resolvedTheme}
+              onEditEvent={handleEditEvent}
             />
           )}
 

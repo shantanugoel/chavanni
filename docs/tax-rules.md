@@ -458,7 +458,7 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 **Evidence.**
 - **Verified:** trade date, FIFO per account, bonus, rights, split cost, merger, demerger, mutual fund scheme merger, segregated portfolio (2025 Act text), gift.
 - **Unverified:** when the holding period of split (or consolidated) shares starts. No Act, Rule or circular says; the two commentaries found disagree (decision 1).
-- **Unverified:** moves between one's own accounts (no official text). Keep the original cost and date; resetting them would invent a new acquisition.
+- **Unverified:** moves between one's own accounts (no official text). Keep the original cost and date; resetting them would invent a new acquisition. When a statement gives units without their original cost or date (a CDSL transfer credit, a demat CAS opening balance), the code marks them unknown and leaves sales from them out of every gain total until the user enters both (#13); it does not use the credit date or the statement value.
 - **Unverified:** mergers with cash or other non-share consideration, or into a foreign company (outside s.47(vii)). The demerger ratio comes from the company's announcement.
 
 **Checked.** 2026-12-17.

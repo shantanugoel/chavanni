@@ -33,6 +33,14 @@ from chavanni.core.ledger.models import (
     SchemeClassRow,
     StatementSnapshot,
 )
+from chavanni.core.ledger.quality import (
+    ACQUIRED_ON_KEY,
+    COST_KNOWN_KEY,
+    KNOWN,
+    AcquisitionFacts,
+    acquisition_facts,
+    is_opening_balance,
+)
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
 DATE_2018_01_31 = date(2018, 1, 31)
@@ -323,6 +331,49 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
     )
 
 
+def _statement_value(ledger: Ledger, ev: LedgerEvent) -> Decimal | None:
+    """Market value the event's own statement reported for its account, instrument and date."""
+    if ev.import_file_id is None:
+        return None
+    idx = ledger.memo.get("statement_values")
+    if idx is None:
+        idx = {}
+        # Snapshots are ordered newest first; keep the latest row per key.
+        for snap in ledger.snapshots:
+            key = (snap.import_file_id, snap.account_id, snap.instrument_id, snap.as_of)
+            idx.setdefault(key, snap.reported_value)
+        ledger.memo["statement_values"] = idx
+    return idx.get((ev.import_file_id, ev.account_id, ev.instrument_id, ev.trade_date))
+
+
+def event_facts(ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
+    """Whether an acquisition event's cost and purchase date are known (core/ledger/quality.py)."""
+    if ev.event_type not in ACQUISITION_EVENTS:
+        return KNOWN
+    stmt_val = None
+    if (
+        ev.event_type == "OPENING_LOT"
+        and COST_KNOWN_KEY not in ev.detail
+        and is_opening_balance(ev.detail)
+    ):
+        stmt_val = _statement_value(ledger, ev)
+    return acquisition_facts(
+        ev.event_type, ev.detail, ev.amount, ev.fees, statement_value=stmt_val
+    )
+
+
+def acquisition_date(ev: LedgerEvent) -> date:
+    """Date the units were acquired: the recorded original date if there is one, else the trade date."""
+    if ev.event_type in _ORIGINAL_DATE_EVENTS:
+        orig = ev.detail.get(ACQUIRED_ON_KEY)
+        if orig:
+            return date.fromisoformat(str(orig))
+    return ev.trade_date
+
+
+_ORIGINAL_DATE_EVENTS = frozenset({"SWITCH_IN_MERGER", "TRANSFER_IN", "SEGREGATION", "OPENING_LOT"})
+
+
 def _apply_corporate_action(
     lots: deque[OpenLot], ca: CorporateAction, owner_pan: str | None, account_id: int
 ) -> None:
@@ -412,8 +463,9 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
     return (ev.trade_date, prio, exec_time, position, ev.id)
 
 
-Checkpoint = tuple[Decimal, Decimal, Decimal | None]
-"""(units, remaining cost incl. fees, cash-ledger value or None) for one (account, instrument)."""
+Checkpoint = tuple[Decimal, Decimal, Decimal | None, Decimal]
+"""(units, remaining cost incl. fees, cash-ledger value or None, remaining cost of lots whose cost
+is known) for one (account, instrument)."""
 
 
 def replay_lots(ledger: Ledger, as_of: date | None = None) -> ReplayResult:
@@ -440,11 +492,14 @@ def replay_checkpoints(
 def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
     units = ZERO
     cost = ZERO
+    known_cost = ZERO
     for lot in lots:
         if lot.remaining_units > ZERO:
             units += lot.remaining_units
             cost += lot.remaining_cost + lot.remaining_fees
-    return (units, cost, None)
+            if lot.cost_known:
+                known_cost += lot.remaining_cost + lot.remaining_fees
+    return (units, cost, None, known_cost)
 
 
 def _replay(
@@ -487,7 +542,8 @@ def _replay(
             for ev in evs:
                 while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
                     bal = state.balance
-                    cash_cps.append((bal, state.total_contributions - state.total_withdrawals, bal))
+                    net_in = state.total_contributions - state.total_withdrawals
+                    cash_cps.append((bal, net_in, bal, net_in))
                 if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                     state.manual_valuation = None
                     state.total_contributions += ev.amount
@@ -552,7 +608,8 @@ def _replay(
                     state.manual_valuation_date = ev.trade_date
             while len(cash_cps) < n_cps:
                 bal = state.balance
-                cash_cps.append((bal, state.total_contributions - state.total_withdrawals, bal))
+                net_in = state.total_contributions - state.total_withdrawals
+                cash_cps.append((bal, net_in, bal, net_in))
             if n_cps:
                 cp_out[key] = cash_cps
             cash_balances[key] = state
@@ -579,13 +636,13 @@ def _replay(
                 qty = abs(ev.quantity)
                 if qty <= ZERO:
                     continue
-                acq_date = ev.trade_date
+                # An original acquisition date (a merger or transfer, or a purchase date the user
+                # entered for an opening balance) replaces the trade date for FIFO and term.
+                acq_date = acquisition_date(ev)
+                facts = event_facts(ledger, ev)
                 split_factor = ONE
                 # See docs/tax-rules.md#corporate-actions-and-transfers
-                if ev.event_type in ("SWITCH_IN_MERGER", "TRANSFER_IN", "SEGREGATION"):
-                    orig = ev.detail.get("original_acq_date")
-                    if orig:
-                        acq_date = date.fromisoformat(orig)
+                if ev.event_type in _ORIGINAL_DATE_EVENTS:
                     if ev.detail.get("post_2018_split_factor") is not None:
                         split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
                     elif acq_date <= DATE_2018_01_31:
@@ -614,6 +671,10 @@ def _replay(
                     post_2018_split_factor=split_factor,
                     # See docs/tax-rules.md#sgb-redemption-exemption
                     is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
+                    cost_known=facts.cost_known,
+                    acquired_known=facts.acquired_known,
+                    quality_note=facts.note,
+                    recorded_on=ev.trade_date,
                 )
                 if lots and new_lot.acq_date < lots[-1].acq_date:
                     ordered = sorted([*lots, new_lot], key=lambda l_item: (l_item.acq_date, l_item.lot_id))
@@ -689,6 +750,9 @@ def _replay(
                             stt=slice_stt,
                             post_2018_split_factor=lot.post_2018_split_factor,
                             is_sgb_primary=lot.is_sgb_primary,
+                            cost_known=lot.cost_known,
+                            acquired_known=lot.acquired_known,
+                            quality_note=lot.quality_note,
                         )
                     )
                     qty_to_close -= take
@@ -839,6 +903,37 @@ def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
     return "other"
 
 
+def instruments_with_unknown_acquisition(ledger: Ledger, *, pan: str | None = None) -> frozenset[int]:
+    """Instruments with any acquisition in scope whose cost or purchase date is unknown.
+
+    Covers lots already sold too, so returns built from every cashflow (XIRR) can leave them out.
+    """
+    key = ("unknown_acq_insts", pan)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    found: set[int] = set()
+    for ev in ledger.events:
+        if ev.event_type not in ACQUISITION_EVENTS or ev.instrument_id in found:
+            continue
+        if ev.trade_date > ledger.as_of:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if not event_facts(ledger, ev).complete:
+            found.add(ev.instrument_id)
+    result = frozenset(found)
+    ledger.memo[key] = result
+    return result
+
+
+def has_unknown_acquisition(ledger: Ledger, instrument_id: int, *, pan: str | None = None) -> bool:
+    return instrument_id in instruments_with_unknown_acquisition(ledger, pan=pan)
+
+
 def compute_holdings(
     ledger: Ledger,
     replay: ReplayResult | None = None,
@@ -922,8 +1017,18 @@ def compute_holdings(
         units = sum((lot.remaining_units for lot in inst_lots), ZERO)
         if units <= Decimal("0.0001"):
             continue
-        cost_basis = sum((lot.remaining_cost + lot.remaining_fees for lot in inst_lots), ZERO)
-        avg_cost = cost_basis / units if units > ZERO else None
+        # A holding's cost is only known when every open lot's cost is; never total a guess.
+        unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]
+        cost_known = not unknown_cost_lots
+        acquired_known = all(lot.acquired_known for lot in inst_lots)
+        quality_note = next(
+            (lot.quality_note for lot in inst_lots if lot.quality_note and not (lot.cost_known and lot.acquired_known)),
+            None,
+        )
+        cost_basis: Decimal | None = (
+            sum((lot.remaining_cost + lot.remaining_fees for lot in inst_lots), ZERO) if cost_known else None
+        )
+        avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
 
         pt = latest_price(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
@@ -934,15 +1039,18 @@ def compute_holdings(
             day_chg = (pt.price - pt.prev_close) * units
             day_chg_pct = (pt.price - pt.prev_close) / pt.prev_close * HUNDRED
 
-        unrealized = (market_val - cost_basis) if market_val is not None else None
+        unrealized = (
+            (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
+        )
         unrealized_pct = (
             (unrealized / cost_basis * HUNDRED)
-            if unrealized is not None and cost_basis > ZERO
+            if unrealized is not None and cost_basis is not None and cost_basis > ZERO
             else None
         )
+        # XIRR needs every amount and date the money went in, including lots already sold.
         xirr_res = (
             xirr_for_instrument(ledger, inst_id, pan=pan, current_value=market_val)
-            if market_val is not None
+            if market_val is not None and not has_unknown_acquisition(ledger, inst_id, pan=pan)
             else None
         )
 
@@ -979,6 +1087,10 @@ def compute_holdings(
                 account_ids=tuple(sorted({lot.account_id for lot in inst_lots})),
                 owner_pans=tuple(sorted({lot.owner_pan for lot in inst_lots if lot.owner_pan})),
                 scheme_basis=scheme_basis_on(ledger, inst_id, ledger.as_of),
+                cost_known=cost_known,
+                acquired_known=acquired_known,
+                cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),
+                quality_note=quality_note,
             )
         )
 

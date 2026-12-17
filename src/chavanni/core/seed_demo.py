@@ -87,6 +87,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ("HAL", "equity", "INE066F01020", None, "HAL", "NSE", "Hindustan Aeronautics Ltd", None, "Equity", "Aerospace & Defense", None, None, "Industrials", "Mid Cap", None, "equity_oriented", Decimal("4420.00")),
             ("SUNPHARMA", "equity", "INE044A01036", None, "SUNPHARMA", "NSE", "Sun Pharmaceutical Industries Ltd", None, "Equity", "Pharmaceuticals", None, None, "Healthcare", "Large Cap", None, "equity_oriented", Decimal("1860.00")),
             ("ITC", "equity", "INE154A01025", None, "ITC", "NSE", "ITC Ltd", None, "Equity", "FMCG", None, None, "Consumer Staples", "Large Cap", None, "equity_oriented", Decimal("478.00")),
+            ("WIPRO", "equity", "INE075A01022", None, "WIPRO", "NSE", "Wipro Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, "equity_oriented", Decimal("262.00")),
             ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, "equity_oriented", Decimal("2410.00")),
             ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Gold ETF", "Commodity", None, None, "Gold", "Commodity", "0.79", "other", Decimal("64.80")),
             # SGB, EPF, PPF
@@ -316,6 +317,29 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         add_ev("ZRD-MEERA-02", "ICICIBANK", "BUY", today - timedelta(days=190), "550", "1215.00", "668250.00", "334.00", "zerodha_tradebook", imp_zrd)
         add_ev("ZRD-MEERA-02", "SUNPHARMA", "BUY", date(today.year - 2, 2, 22), "550", "1340.00", "737000.00", "368.00", "zerodha_tradebook", imp_zrd)
         add_ev("ZRD-MEERA-02", "ASIANPAINT", "BUY", date(today.year - 1, 7, 9), "300", "2960.00", "888000.00", "444.00", "zerodha_tradebook", imp_zrd)
+
+        # Holdings a statement listed without what was paid or when (issue #13): a demat CAS
+        # opening balance, part of it sold this FY, and an inter-depository credit. Their cost and
+        # purchase date stay unknown until entered, so they are left out of costs, gains and XIRR.
+        opening_date = today - timedelta(days=200)
+        add_ev(
+            "ZRD-MEERA-02", "WIPRO", "OPENING_LOT", opening_date, "1200", "240.00", "288000.00", "0",
+            "cas_cdsl", imp_cdsl,
+            {"demat_opening_balance": True, "cost_known": False, "acquired_known": False},
+        )
+        conn.execute(
+            "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) VALUES (?, ?, ?, ?, '1200', '288000.00', 'cas_cdsl')",
+            (imp_cdsl, acc_ids["ZRD-MEERA-02"], inst_ids["WIPRO"], opening_date.isoformat()),
+        )
+        add_ev(
+            "ZRD-MEERA-02", "WIPRO", "SELL", max(fy_start, today - timedelta(days=35)), "400", "268.00", "107200.00", "54.00",
+            "zerodha_tradebook", imp_zrd, {"stt": "107.20"},
+        )
+        add_ev(
+            "ZRD-AARAV-01", "LT", "TRANSFER_IN", today - timedelta(days=120), "50", "0", "0", "0",
+            "cdsl_dpc9", imp_cdsl,
+            {"cdsl_depository_txn": True, "description": "INTER DEPOSITORY CREDIT", "cost_known": False, "acquired_known": False},
+        )
 
         # SGB Primary + Secondary + Half-yearly 2.5% Coupon Interest
         add_ev("ZRD-AARAV-01", "SGB", "SGB_ISSUE", date(2020, 9, 8), "180", "5117.00", "921060.00", "0", "chavanni_csv", None)

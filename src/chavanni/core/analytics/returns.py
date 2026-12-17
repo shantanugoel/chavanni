@@ -11,6 +11,8 @@ from decimal import Decimal
 
 from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
+    acquisition_date,
+    event_facts,
     latest_price,
     replay_checkpoints,
 )
@@ -175,8 +177,13 @@ def portfolio_cashflows(
     start_date: date | None = None,
     end_date: date | None = None,
     current_value: Decimal | None = None,
+    exclude_instruments: frozenset[int] | set[int] = frozenset(),
 ) -> list[tuple[date, Decimal]]:
-    """Extract investor cashflows (negative = invested, positive = withdrawn/terminal)."""
+    """Extract investor cashflows (negative = invested, positive = withdrawn/terminal).
+
+    `exclude_instruments` leaves out every flow of those instruments (for example ones with an
+    unknown cost); `current_value` must then exclude their value too.
+    """
     cutoff = end_date or ledger.as_of
     cfs: list[tuple[date, Decimal]] = []
 
@@ -194,12 +201,15 @@ def portfolio_cashflows(
         inst = ledger.instruments[ev.instrument_id]
         if instrument_id is not None and inst.id != instrument_id:
             continue
+        if inst.id in exclude_instruments:
+            continue
         if not inst.matches_bucket(bucket):
             continue
 
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
-            cfs.append((ev.trade_date, -(ev.amount + ev.fees)))
+            # Money went in on the purchase date, which a user may have entered for an opening balance.
+            cfs.append((acquisition_date(ev), -(ev.amount + ev.fees)))
         elif ev.event_type in OUTFLOW_TYPES:
             cfs.append((ev.trade_date, max(ZERO, ev.amount - ev.fees)))
         elif ev.event_type == "INTEREST":
@@ -225,6 +235,33 @@ def xirr_for_instrument(
         current_value=current_value,
     )
     return xirr(cfs)
+
+
+def _inflow_value(ledger: Ledger, ev: LedgerEvent) -> Decimal:
+    """Value an inflow brought into the portfolio, for TWR.
+
+    For units whose cost is unknown (a zero-cost transfer, an opening balance) the stored amount is
+    not what they were worth, so use their market value on the day when a price exists.
+    """
+    if not event_facts(ledger, ev).cost_known:
+        pt = latest_price(ledger, ev.instrument_id, ev.trade_date, max_step_back_days=45)
+        if pt is not None:
+            return abs(ev.quantity) * pt.price
+    return ev.amount + ev.fees
+
+
+def _outflow_value(ledger: Ledger, ev: LedgerEvent) -> Decimal:
+    """Value an outflow took out of the portfolio, for TWR.
+
+    A transfer out with no amount (a depository debit) still removed units worth their market value,
+    the same way `_inflow_value` values a transfer in. A fund merger's outgoing leg is left alone:
+    its incoming leg (SWITCH_IN_MERGER) is not an inflow either.
+    """
+    if ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger"):
+        pt = latest_price(ledger, ev.instrument_id, ev.trade_date, max_step_back_days=45)
+        if pt is not None:
+            return abs(ev.quantity) * pt.price
+    return max(ZERO, ev.amount - ev.fees)
 
 
 def _portfolio_value_on(
@@ -291,14 +328,15 @@ def _portfolio_values_on_dates(
         total_cost = ZERO
         px_cache: dict[int, Decimal | None] = {}
         for inst_id, series in scoped:
-            units, cost, cash_val = series[i]
+            units, cost, cash_val, known_cost = series[i]
             if cash_val is not None:
                 total_val += cash_val
                 total_cost += cost
                 continue
             if units <= ZERO:
                 continue
-            total_cost += cost
+            # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
+            total_cost += known_cost
             if inst_id not in px_cache:
                 pt = latest_price(ledger, inst_id, d, max_step_back_days=45)
                 if pt is not None:
@@ -386,9 +424,9 @@ def twr_and_series(
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
         if ev.event_type in INFLOW_TYPES:
-            flows_by_date[ev.trade_date] += ev.amount + ev.fees
+            flows_by_date[ev.trade_date] += _inflow_value(ledger, ev)
         elif ev.event_type in OUTFLOW_TYPES:
-            flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+            flows_by_date[ev.trade_date] -= _outflow_value(ledger, ev)
         elif ev.event_type == "INTEREST":
             if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
                 flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
@@ -489,4 +527,75 @@ def twr_and_series(
         annualised=annualised,
         benchmark_twr_pct=bench_headline,
         points=_downsample(points, max_points) if max_points else points,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PortfolioTotals:
+    """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
+
+    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
+    known (`cost_unknown_count` are left out). XIRR also needs every purchase date, so it leaves out
+    any instrument with an unknown cost or date anywhere in its history (`xirr_excluded_count`).
+    See core/ledger/quality.py. Web and MCP both use this.
+    """
+
+    net_worth: Decimal | None
+    invested: Decimal | None
+    gain: Decimal | None
+    gain_pct: Decimal | None
+    cost_unknown_count: int
+    cost_unknown_value: Decimal
+    xirr: XirrResult
+    xirr_excluded_count: int
+
+
+def portfolio_totals(
+    ledger: Ledger,
+    holdings_list: list,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> PortfolioTotals:
+    from chavanni.core.ledger.engine import instruments_with_unknown_acquisition
+
+    valued = [h for h in holdings_list if h.market_value is not None]
+    net_worth: Decimal | None = sum((h.market_value for h in valued), ZERO)
+    if holdings_list and not valued:
+        net_worth = None
+
+    cost_known_h = [h for h in holdings_list if h.cost_basis is not None]
+    cost_unknown_h = [h for h in holdings_list if h.cost_basis is None]
+    invested: Decimal | None = (
+        sum((h.cost_basis for h in cost_known_h), ZERO) if cost_known_h or not holdings_list else None
+    )
+    known_valued = [h for h in cost_known_h if h.market_value is not None]
+    gain: Decimal | None = None
+    if net_worth is not None and invested is not None and known_valued:
+        gain = sum((h.market_value for h in known_valued), ZERO) - invested
+    gain_pct = (gain / invested * HUNDRED) if gain is not None and invested and invested > ZERO else None
+
+    unknown_insts = instruments_with_unknown_acquisition(ledger, pan=pan)
+    xirr_excluded = [h for h in holdings_list if h.cost_basis is None or h.instrument_id in unknown_insts]
+    xirr_value = (
+        sum((h.market_value for h in valued if h.instrument_id not in unknown_insts and h.cost_basis is not None), ZERO)
+        if net_worth is not None
+        else None
+    )
+    cfs = portfolio_cashflows(
+        ledger,
+        pan=pan,
+        bucket=bucket,
+        current_value=xirr_value,
+        exclude_instruments=unknown_insts | {h.instrument_id for h in cost_unknown_h},
+    )
+    return PortfolioTotals(
+        net_worth=net_worth,
+        invested=invested,
+        gain=gain,
+        gain_pct=gain_pct,
+        cost_unknown_count=len(cost_unknown_h),
+        cost_unknown_value=sum((h.market_value or ZERO for h in cost_unknown_h), ZERO),
+        xirr=xirr(cfs),
+        xirr_excluded_count=len(xirr_excluded),
     )

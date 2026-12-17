@@ -41,6 +41,7 @@ All monetary figures and return rates render through `<Money>` and `<ReturnBadge
 | Change / delta | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` using true minus `−` |
 | Returns | Always labeled `TWR · portfolio` or `XIRR · your money` to 1 decimal place (`p.a.` when annualised) |
 | Unavailable data | `—`, never `₹0` |
+| Cost or purchase date unknown | `<QualityBadge>` (`components/common/QualityBadge.tsx`): a warning-tone "Cost unknown", "Purchase date unknown" or "Cost & date unknown" pill whose tip says why and points to "Enter cost & date". Never a statement value or date shown as a cost or purchase date; totals that leave such holdings out say so ("Leaves out 2 holdings with unknown cost") |
 | Feed freshness | `Prices as of 16 Dec · Last checked 23:30` (IST; the time alone when it is today). Staleness follows the data date, not the run time |
 | Privacy mask active | Fixed-width `₹ •••••` (percentages stay visible) |
 

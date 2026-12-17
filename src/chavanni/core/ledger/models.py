@@ -8,6 +8,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, NamedTuple
 
+from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN
+
 ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
@@ -322,15 +324,36 @@ class OpenLot:
     post_2018_split_factor: Decimal
     is_sgb_primary: bool = False
     is_epf_taxable: bool = False
+    # See core/ledger/quality.py: False when the statement gave no real cost / purchase date.
+    cost_known: bool = True
+    acquired_known: bool = True
+    quality_note: str | None = None
+    # Trade date of the event that opened the lot (the statement or transfer date for an opening
+    # balance whose purchase date is unknown).
+    recorded_on: date | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
-        """Remaining cost basis including the acquisition fees still attached to the lot."""
+        """Remaining cost basis including the acquisition fees still attached to the lot.
+
+        Only meaningful when `cost_known`; otherwise it is whatever the importer had to store.
+        """
         return self.remaining_cost + self.remaining_fees
 
+    @property
+    def quality_reasons(self) -> tuple[str, ...]:
+        out: list[str] = []
+        if not self.cost_known:
+            out.append(COST_UNKNOWN)
+        if not self.acquired_known:
+            out.append(PURCHASE_DATE_UNKNOWN)
+        return tuple(out)
+
     def unrealized_gain(self, market_value: Decimal | None) -> Decimal | None:
-        """Market value minus cost incl. fees; None when the lot has no price. Single source for web and MCP."""
-        return None if market_value is None else market_value - self.cost_with_fees
+        """Market value minus cost incl. fees; None without a price or a known cost. Single source for web and MCP."""
+        if market_value is None or not self.cost_known:
+            return None
+        return market_value - self.cost_with_fees
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,6 +375,9 @@ class ClosedLotMatch:
     stt: Decimal
     post_2018_split_factor: Decimal
     is_sgb_primary: bool
+    cost_known: bool = True
+    acquired_known: bool = True
+    quality_note: str | None = None
 
 
 class FyInterestSplit(NamedTuple):
@@ -441,7 +467,7 @@ class HoldingSummary:
     ter: Decimal | None
     units: Decimal
     avg_cost: Decimal | None
-    cost_basis: Decimal
+    cost_basis: Decimal | None  # None when any open lot's cost is unknown
     latest_price: Decimal | None
     price_date: date | None
     price_source: str | None
@@ -456,6 +482,19 @@ class HoldingSummary:
     account_ids: tuple[int, ...]
     owner_pans: tuple[str, ...]
     scheme_basis: str
+    cost_known: bool = True
+    acquired_known: bool = True
+    cost_unknown_units: Decimal = ZERO
+    quality_note: str | None = None
+
+    @property
+    def quality_reasons(self) -> tuple[str, ...]:
+        out: list[str] = []
+        if not self.cost_known:
+            out.append(COST_UNKNOWN)
+        if not self.acquired_known:
+            out.append(PURCHASE_DATE_UNKNOWN)
+        return tuple(out)
 
 
 @dataclass(frozen=True, slots=True)

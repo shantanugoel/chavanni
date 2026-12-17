@@ -1,0 +1,123 @@
+"""Whether a lot's cost and purchase date are known (issue #13).
+
+A demat or summary CAS lists the units held and their market value, not what they cost or when
+they were bought. A CDSL credit says units arrived, not what they cost. The importers still have to
+store some amount and date on the event, so this module says which of those are facts:
+
+- `cost_known`: the event's amount (plus fees) is what was paid for the units.
+- `acquired_known`: the acquisition date (`original_acq_date` in the detail, else the trade date)
+  is the real purchase date.
+
+New imports write both flags into the event `detail`. Older rows can't be updated (the ledger is
+append-only), so their state is inferred from the markers they already carry. The user supplies the
+real cost and date through the event edit (`PATCH /api/events/{id}`), which appends a reversal and a
+corrected row with `cost_known` / `acquired_known` set.
+
+Reason codes follow the names planned for the app-wide data-quality model (#17).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+
+COST_UNKNOWN = "cost_unknown"
+PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
+
+# Keys in `ledger_events.detail`.
+COST_KNOWN_KEY = "cost_known"
+ACQUIRED_KNOWN_KEY = "acquired_known"
+ACQUIRED_ON_KEY = "original_acq_date"
+
+OPENING_BALANCE_NOTE = (
+    "Opening balance from a statement that lists units and value, not what was paid or when."
+)
+TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
+USER_NOTE = "Cost or purchase date entered by you."
+
+_BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
+_OPENING_MARKERS = ("demat_opening_balance", "opening_balance_only", "summary_cas")
+
+
+@dataclass(frozen=True, slots=True)
+class AcquisitionFacts:
+    """What is known about one acquisition. `note` explains an unknown in plain words."""
+
+    cost_known: bool = True
+    acquired_known: bool = True
+    note: str | None = None
+
+    @property
+    def complete(self) -> bool:
+        return self.cost_known and self.acquired_known
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        out: list[str] = []
+        if not self.cost_known:
+            out.append(COST_UNKNOWN)
+        if not self.acquired_known:
+            out.append(PURCHASE_DATE_UNKNOWN)
+        return tuple(out)
+
+
+KNOWN = AcquisitionFacts()
+
+
+def is_opening_balance(detail: Mapping[str, object]) -> bool:
+    return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
+
+
+def is_bonus_credit(detail: Mapping[str, object]) -> bool:
+    """A depository credit whose narration says it is a bonus issue (cost is nil by law)."""
+    text = f"{detail.get('description') or ''} {detail.get('narration') or ''}"
+    return bool(_BONUS_RE.search(text))
+
+
+def _explicit(detail: Mapping[str, object], key: str) -> bool | None:
+    val = detail.get(key)
+    return val if isinstance(val, bool) else None
+
+
+def acquisition_facts(
+    event_type: str,
+    detail: Mapping[str, object],
+    amount: Decimal,
+    fees: Decimal,
+    *,
+    statement_value: Decimal | None = None,
+) -> AcquisitionFacts:
+    """Return whether an acquisition event's cost and purchase date are known.
+
+    `statement_value` is the market value the same statement reported for these units on the
+    event's date. It is only used for opening balances imported before the flags existed: the
+    importer then used that value as the cost unless the statement gave a real total cost.
+    """
+    explicit_cost = _explicit(detail, COST_KNOWN_KEY)
+    explicit_date = _explicit(detail, ACQUIRED_KNOWN_KEY)
+    has_acq_date = bool(detail.get(ACQUIRED_ON_KEY))
+
+    inferred_cost = True
+    inferred_date = True
+    note: str | None = None
+    if event_type == "OPENING_LOT" and is_opening_balance(detail):
+        note = OPENING_BALANCE_NOTE
+        inferred_date = has_acq_date
+        # Rows from before the flags: the cost is real only when it differs from the market value
+        # the statement reported (MF rows with a total cost). No value to compare means unknown.
+        inferred_cost = (
+            statement_value is not None and amount != statement_value and amount > Decimal("0")
+        )
+    elif event_type == "TRANSFER_IN" and not is_bonus_credit(detail):
+        if detail.get("cdsl_depository_txn") or (amount + fees) == Decimal("0"):
+            note = TRANSFER_NOTE
+            inferred_cost = False
+            inferred_date = has_acq_date
+
+    cost_known = explicit_cost if explicit_cost is not None else inferred_cost
+    acquired_known = explicit_date if explicit_date is not None else inferred_date
+    if cost_known and acquired_known:
+        return KNOWN
+    return AcquisitionFacts(cost_known=cost_known, acquired_known=acquired_known, note=note)
