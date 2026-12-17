@@ -30,6 +30,9 @@ def _cfg(tmp_path: Path) -> Config:
         "GET /%2541BCDE%2531234F HTTP/1.1",
         "GET /api/holdings?pan=ABCDE%2531234F HTTP/1.1",
         "GET /%252541BCDE1234F HTTP/1.1",
+        # Mixed-case hex escapes and mixed-case PAN letters, double- and triple-encoded.
+        "GET /%2561bCdE%2531234f HTTP/1.1",
+        "GET /%252541bCdE1234f HTTP/1.1",
     ],
 )
 def test_double_encoded_pan_in_a_request_path_is_masked(line: str) -> None:
@@ -62,7 +65,11 @@ def test_each_passkey_remove_button_has_its_own_accessible_name() -> None:
     root = Path(__file__).resolve().parent.parent
     source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
     passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
-    assert passkeys.count("aria-label={`Remove passkey ${pk.label}`}") == 2
+    label = (
+        "aria-label={`Remove passkey ${pk.label}, "
+        "created ${formatIst(pk.created_at, { seconds: true })}`}"
+    )
+    assert passkeys.count(label) == 2
 
 
 # --- 4. Percent decoding is linear on large invalid input ---------------------------------------
@@ -101,29 +108,133 @@ def test_cli_pans_reports_a_query_error_without_a_traceback(
     assert "Traceback" not in err
 
 
-# --- 6. Partly percent-encoded secrets are masked -----------------------------------------------
+# --- 6. Partly percent-encoded secrets: closed won't-fix per the #76 decision -------------------
+
+# Rule (option (a) from the third-agent decision on #76): mask a token or PAN that appears in the
+# raw text or after any full percent-decoding round (0-4). Do not split an escape across a secret
+# boundary, so partially encoded prefixes such as `%4chv%5f...` and `%2BBCDE%31234F` are left
+# unchanged: they decode to `Lhv_...` and `+BCDE1234F`, not to a token or PAN.
+
+MUST_MASK_CASES = [
+    (
+        "GET /mcp?token=chv_FakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=chv%5fFakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=chv%255fFakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%63%68%76%5FFakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%25%36%33hv_FakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%256%33hv_FakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%25%32%35%36%33hv_FakeToken1234 HTTP/1.1",
+        "GET /mcp?token=chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%4cchv%5fFakeToken1234 HTTP/1.1",
+        "GET /mcp?token=%4cchv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=10%254chv%5fFakeToken1234 HTTP/1.1",
+        "GET /mcp?token=10%254chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /mcp?token=%4chv_FakeToken1234 HTTP/1.1",
+        "GET /mcp?token=%4chv_*** HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=ABCDE1234F HTTP/1.1",
+        "GET /api/holdings?pan=******234F HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=ABCDE%31234F HTTP/1.1",
+        "GET /api/holdings?pan=******234F HTTP/1.1",
+    ),
+    (
+        "GET /%2541BCDE%2531234F HTTP/1.1",
+        "GET /******234F HTTP/1.1",
+    ),
+    (
+        "GET /%25%34%31BCDE%25%33%31234F HTTP/1.1",
+        "GET /******234F HTTP/1.1",
+    ),
+    (
+        "GET /%252541BCDE1234F HTTP/1.1",
+        "GET /******234F HTTP/1.1",
+    ),
+    (
+        "GET /%2561bCdE%2531234f HTTP/1.1",
+        "GET /******234F HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=ABCDE%201234%20F HTTP/1.1",
+        "GET /api/holdings?pan=******234F HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=ABCDE%25201234%2520F HTTP/1.1",
+        "GET /api/holdings?pan=******234F HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=%2BBBBBB%32222B HTTP/1.1",
+        "GET /api/holdings?pan=%2B******222B HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=%2BBBBBB%202222%20B HTTP/1.1",
+        "GET /api/holdings?pan=%2B******222B HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=10%ABCDE%201234%20F HTTP/1.1",
+        "GET /api/holdings?pan=10%******234F HTTP/1.1",
+    ),
+    (
+        "GET /api/holdings?pan=%2BBBBB2222B HTTP/1.1",
+        "GET /api/holdings?pan=%2******222B HTTP/1.1",
+    ),
+]
+
+MUST_NOT_MASK_LINES = [
+    "GET /?x=%4chv%5fSECRET1234 HTTP/1.1",
+    "GET /?x=%4chv%255fSECRET1234 HTTP/1.1",
+    "GET /?x=%4chv%5fSECR%2545T1234 HTTP/1.1",
+    "GET /?x=%2BBCDE%31234F HTTP/1.1",
+    "GET /?x=%2BBCDE%2531234F HTTP/1.1",
+    "GET /?x=%2BBCDE%201234%20F HTTP/1.1",
+    "GET /api/holdings?pan_id=p000000000001 HTTP/1.1",
+    "GET /api/holdings?isin=INE467B01029 HTTP/1.1",
+    "GET /api/x?a=%2B&b=%31 HTTP/1.1",
+]
 
 
-def test_partly_encoded_token_and_pan_are_masked() -> None:
-    token_line = "GET /?x=%4chv%5fSECRET1234 HTTP/1.1"
-    token_out = redact_text(token_line)
-    assert "SECRET" not in token_out
-    assert "chv_***" in token_out
-    assert token_out == "GET /?x=%4chv_*** HTTP/1.1"
-
-    pan_line = "GET /?x=%2ABCDE%31234F HTTP/1.1"
-    pan_out = redact_pans(pan_line)
-    assert "ABCDE" not in pan_out.upper()
-    assert pan_out == "GET /?x=%2******234F HTTP/1.1"
+@pytest.mark.parametrize(("line", "expected"), MUST_MASK_CASES)
+def test_redaction_rule_masks_raw_and_fully_decoded_secrets(line: str, expected: str) -> None:
+    assert redact_text(line) == expected
 
 
-def test_partial_redaction_leaves_ordinary_pan_id_urls_alone() -> None:
-    for line in (
-        "GET /api/holdings?pan_id=p000000000001 HTTP/1.1",
-        "GET /api/holdings?pan_id=p000000000001&bucket=stocks HTTP/1.1",
-        "GET /api/x?a=%2B&b=%31 HTTP/1.1",
-    ):
-        assert redact_text(line) == line
+@pytest.mark.parametrize("line", MUST_NOT_MASK_LINES)
+def test_redaction_rule_leaves_ordinary_and_partial_escape_lines_alone(line: str) -> None:
+    assert redact_text(line) == line
+
+
+@pytest.mark.parametrize(
+    "encoded", ["%25%36%33hv_FakeToken1234", "%256%33hv_FakeToken1234"]
+)
+def test_double_encoded_token_prefix_is_not_skipped_by_fast_path(encoded: str) -> None:
+    line = f"GET /mcp?token={encoded} HTTP/1.1"
+    assert redact_text(line) == "GET /mcp?token=chv_*** HTTP/1.1"
 
 
 # --- 7. Passkey confirmation stays visible while the table is scrolled sideways -----------------
@@ -133,6 +244,6 @@ def test_passkey_confirmation_row_sticks_to_the_left_edge() -> None:
     root = Path(__file__).resolve().parent.parent
     source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
     passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
-    assert "sticky left-0" in passkeys
+    assert "sticky left-3" in passkeys
     assert "<td colSpan={4}" in passkeys
-    assert "max-w-[calc(100vw-80px)]" in passkeys
+    assert "max-w-[calc(100vw-92px)]" in passkeys

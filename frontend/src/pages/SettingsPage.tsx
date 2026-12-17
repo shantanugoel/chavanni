@@ -1006,7 +1006,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             ) : (
                               <button
                                 type="button"
-                                aria-label={`Remove passkey ${pk.label}`}
+                                aria-label={`Remove passkey ${pk.label}, created ${formatIst(pk.created_at, { seconds: true })}`}
                                 onClick={() => setConfirmPasskeyId(pk.id)}
                                 className="text-[12px] text-[var(--cv-loss)] hover:underline"
                               >
@@ -1018,14 +1018,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         {confirmPasskeyId === pk.id && (
                           <tr>
                             <td colSpan={4} className="bg-[var(--cv-surface-sunken)]">
-                              <div className="sticky left-0 flex max-w-[calc(100vw-80px)] flex-wrap items-center gap-2 text-[12px] lg:max-w-[calc(50vw-180px)]">
+                              <div className="sticky left-3 flex max-w-[calc(100vw-92px)] flex-wrap items-center gap-2 text-[12px] lg:max-w-[calc(50vw-180px)]">
                                 <span className="min-w-0 break-words text-[var(--cv-ink-muted)]">
                                   Remove passkey &ldquo;{pk.label}&rdquo;? Also signs out every
                                   other device.
                                 </span>
                                 <button
                                   type="button"
-                                  aria-label={`Remove passkey ${pk.label}`}
+                                  aria-label={`Remove passkey ${pk.label}, created ${formatIst(pk.created_at, { seconds: true })}`}
                                   onClick={async () => {
                                     setErrMsg(null);
                                     try {
