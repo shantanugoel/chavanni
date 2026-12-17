@@ -502,9 +502,15 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 ).fetchall(),
             )
         except sqlite3.Error as exc:
-            raise SchemaVersionError(
-                f"Could not read PANs from {cfg.db_path}: {exc}. Run `chavanni migrate` first."
-            ) from exc
+            message = str(exc)
+            if message.startswith("Could not read "):
+                # run_read_only already explains the cause and the safe next step.
+                raise SchemaVersionError(message) from exc
+            if "no such table" in message or "no such column" in message:
+                raise SchemaVersionError(
+                    f"Could not read PANs from {cfg.db_path}: {exc}. Run `chavanni migrate` first."
+                ) from exc
+            raise SchemaVersionError(f"Could not read PANs from {cfg.db_path}: {exc}") from exc
         if not rows:
             print("No PANs yet. Import a statement or run `chavanni seed-demo`.")
         for r in rows:

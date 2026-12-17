@@ -1310,6 +1310,9 @@ def test_readonly_folder_with_sidecars_refuses_cleanly(
         assert "Traceback" not in captured.out + captured.err
         assert "read-only" in captured.err.lower()
         assert "sidecar" in captured.err.lower()
+        # The read-only-folder explanation is passed through, not wrapped in "migrate first" advice.
+        assert "Run `chavanni migrate` first" not in captured.err
+        assert "Could not read PANs" not in captured.err
         assert _folder_state(data, cfg) == before
         assert not (data / "locks").exists()
     finally:
@@ -1642,3 +1645,43 @@ def test_zero_table_v0_file_reports_no_database_yet_without_sidecars(
     assert "Traceback" not in err
     assert _folder_state(data, cfg) == before
     assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+
+
+@pytest.mark.parametrize(
+    ("error", "wants_migrate_advice"),
+    [
+        (
+            "Could not read /x/chavanni.db: SQLite could not open the database read-only (unable "
+            "to open database file), but the data folder is writable, so the immutable fallback "
+            "was not used. Nothing was changed.",
+            False,
+        ),
+        ("no such table: pans", True),
+        ("disk I/O error", False),
+    ],
+)
+def test_pans_read_errors_keep_the_right_advice(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: str,
+    wants_migrate_advice: bool,
+) -> None:
+    """`pans` passes run_read_only's own explanation through and only suggests `migrate` when
+    the schema itself looks wrong (missing table or column)."""
+    data, _cfg = _env(tmp_path, monkeypatch)
+    _seed_current_database(data / "chavanni.db")
+
+    def failing_read(*_args: object, **_kwargs: object) -> object:
+        raise sqlite3.OperationalError(error)
+
+    monkeypatch.setattr(cli_main, "run_read_only", failing_read)
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["pans"])
+    assert exc.value.code != 0
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    assert error in captured.err
+    assert ("Run `chavanni migrate` first" in captured.err) is wants_migrate_advice
+    if error.startswith("Could not read "):
+        assert "Could not read PANs" not in captured.err

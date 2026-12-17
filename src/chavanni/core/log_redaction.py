@@ -244,9 +244,10 @@ def _mask_spans(
     """
     if need_decode and "%" in text:
         rounds = _decode_rounds_with_spans(text)
-        # The guard only changes a later round when that round still has a `%` character; skip the
-        # duplicate decode work otherwise (for example a line full of invalid `%80` escapes).
-        if any("%" in round_text for round_text, _ in rounds[1:]):
+        # The guard only changes round 2 or later (in round 1 nothing has been decoded yet, so a raw
+        # `%` never meets a decoded character), and only while a later round still has a `%`. Skip
+        # the duplicate decode work otherwise (for example `10%` followed by many invalid `%80`).
+        if len(rounds) > 2 and any("%" in round_text for round_text, _ in rounds[1:]):
             # Round 0 is the raw text already in `rounds`; do not search it again.
             rounds += _decode_rounds_with_spans(text, guard_literal_percent=True)[1:]
         if allowed_decode_chars:
