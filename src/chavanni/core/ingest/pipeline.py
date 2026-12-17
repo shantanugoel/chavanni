@@ -1557,9 +1557,10 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
     - it was already restored once (so undoing twice is a no-op, and a restored copy the
       user later deleted stays deleted);
     - its own import has since been undone (undo A, then undo B, must not bring A back);
-    - an event with the same dedup identity, other than a restored copy, was added after
-      the replacement and is still active or was deleted/edited by the user (e.g. its
-      file was imported again meanwhile).
+    - an event with the same dedup identity, other than a restored copy or a row of this
+      import, was added after the replacement and is still active, was deleted/edited by
+      the user, or was itself replaced by this import (e.g. its file was imported again
+      meanwhile, or an earlier, already undone commit of a file without a floor).
 
     The result must equal never having imported this batch, so a restored event that
     another committed import still replaces stays replaced: it is appended and immediately
@@ -1622,6 +1623,7 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
             WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
               AND le.id > ? AND le.event_type != 'REVERSAL'
               AND json_extract(le.detail, '$.restored_from') IS NULL
+              AND IFNULL(le.import_file_id, -1) != ?
               AND (
                   NOT EXISTS (
                       SELECT 1 FROM ledger_events rev
@@ -1647,6 +1649,7 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
                 t["account_id"],
                 t["dedup_key"],
                 replacing_rev_id,
+                import_file_id,
                 import_file_id,
                 import_file_id,
             ),
@@ -1786,11 +1789,19 @@ def reverse_import(conn: sqlite3.Connection, import_file_id: int) -> ReverseImpo
 
     Appends REVERSAL events for every active event of the batch, then restores the older
     events the batch replaced or superseded (see `_restore_replaced_events`), drops the
-    batch's statement snapshots and marks it reversed. Safe to call more than once.
+    batch's statement snapshots and marks it reversed. Undoing a batch that is already
+    reversed writes nothing.
     """
     now = datetime.now(UTC).isoformat()
     reversed_count = 0
     with write_tx(conn):
+        status = conn.execute(
+            "SELECT status FROM import_files WHERE id = ?", (import_file_id,)
+        ).fetchone()
+        if status is not None and status["status"] == "reversed":
+            return ReverseImportResult(
+                import_file_id=import_file_id, reversed_events=0, restored_events=0
+            )
         rows = conn.execute(
             """
             SELECT le.* FROM ledger_events le

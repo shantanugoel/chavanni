@@ -68,7 +68,7 @@ All tables are `STRICT`, and monetary quantities, prices, and amounts are stored
   - **Not restored:**
     - an event that was already restored once. Undoing twice is a no-op, and a restored copy the user deletes stays deleted.
     - an event whose own import has since been undone.
-    - an event with the same dedup identity, other than a restored copy, that was added later and is still active, was deleted or edited by the user, or was itself replaced by this batch. The last case covers files committed before `ledger_id_floor` existed, whose earlier, already undone commits are otherwise indistinguishable.
+    - an event with the same dedup identity, other than a restored copy or a row of the batch itself, that was added later and is still active, was deleted or edited by the user, or was itself replaced by this batch. The last case covers files committed before `ledger_id_floor` existed, whose earlier, already undone commits are otherwise indistinguishable.
   - **Still replaced elsewhere:** in these cases the copy is appended and immediately reversed on the other import's behalf, so undoing that import later brings it back:
     - A later committed import replaced the batch's replacement (a chain A ← B ← C with B undone), and its row would also have matched the restored event. Matching means the same identity, or a same-day or cross-source conflict with compatible trade ids. If C's row carries a different trade id from A's, A's row comes back next to it.
     - A later committed import added a `replace_existing` row with the same broker trade id on the same account, day and event type. This happens after the event was replaced, so it is the same trade. A row the user kept alongside with `keep_both` does not count.
@@ -77,6 +77,8 @@ All tables are `STRICT`, and monetary quantities, prices, and amounts are stored
     A restored real trade supersedes active opening balances on its account and instrument, as a commit does.
 
     Apart from these rules, undo does not re-run later imports. Their rows are not re-matched against restored events, whether they were added as new rows or as replacements of other events.
+  - **Known limitation (databases upgraded from releases before this fix):** a file committed before `ledger_id_floor` existed can't tell its current commit from an earlier, already undone one. One rare history on such a database still double-counts when the batch is undone after the upgrade: import A, import B (replacing A's row), undo B, undo A, re-import A, import C (replacing A's row), re-import B (replacing C's row). Undoing B then restores A's original row next to C's. Undoing C, or deleting the extra row, corrects it. Histories made entirely on this release are not affected.
+  - **Repeat undo:** undoing a batch that is already `reversed` returns at once and writes nothing.
   - **Cost:** lookups are cached for the length of one undo, so undoing thousands of replacements takes well under a second while it holds the write lock.
   - **User changes:** events the user deleted or edited before the undo keep that state, and an edited event is restored as edited. If the user deleted the batch's own replacement row and then undoes the batch, the older version that row had replaced comes back, because undo means "as if this batch was never imported".
   - **Response:** `reversed_events` counts the batch's events that were removed. `restored_events` counts events that are active again; copies that were restored and immediately reversed on another import's behalf are not counted.

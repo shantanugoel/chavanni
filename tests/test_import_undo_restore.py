@@ -1093,3 +1093,98 @@ def test_undo_of_thousands_of_replacements_is_fast(tmp_path: Path) -> None:
     assert elapsed < 3.0, elapsed
     assert res_f.import_file_id
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review round 4 regressions
+# --------------------------------------------------------------------------------------
+
+
+def _import_linked(
+    conn: sqlite3.Connection, cfg: Config, raw: bytes, name: str, account_id: int
+) -> ImportResult:
+    """Import with every conflict replaced, linking the file's account to `account_id`."""
+    prev = preview_import(conn, raw, name)
+    return commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: "replace_existing" for d in prev.diff_events if d.status == "conflict"},
+        account_overrides={u.account_key: account_id for u in prev.unconfirmed_accounts},
+    )
+
+
+@pytest.mark.parametrize("user_action", ["edit", "delete"])
+def test_user_change_to_same_identity_replacement_then_undo_restores_original(
+    tmp_path: Path, user_action: str
+) -> None:
+    """B re-exports A's row (same dedup identity) and replaces it; the user then edits or
+    deletes B's row. Undoing B must bring A's row back, as for any other replacement."""
+    seed = HEADER + b"INFY,INE009A01021,2026-04-01,NSE,EQ,buy,1,1500.00,SEED-1\n"
+    tcs_row = _chavanni_row("BUY", "2026-05-05", "8", "3500.00")
+    itc_row = f"BROKER-XY9876,{PAN},equity,INE154A01025,ITC,ITC Ltd,BUY,2026-05-05,10,400.00,4000.00,0\n".encode()
+    a = CHAVANNI_HEADER + tcs_row
+    b = CHAVANNI_HEADER + tcs_row + itc_row
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, seed, "zerodha.csv")
+    broker = int(conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()["id"])
+    _import_linked(conn, cfg, a, "a.csv", broker)
+    after_a = _replay_state(conn)
+    res_b = _import_linked(conn, cfg, b, "b.csv", broker)
+    b_tcs = _active_event_id(conn, TCS, res_b.import_file_id)
+    if user_action == "edit":
+        edit_event(
+            conn, b_tcs, event_type="BUY", trade_date="2026-05-05", quantity="8", price="3501", amount="28008"
+        )
+    else:
+        assert delete_events(conn, [b_tcs]) == 1
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    assert undo.restored_events == 1
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28000.00")
+    assert _replay_state(conn) == after_a
+    conn.close()
+
+
+def test_undo_after_two_forced_reparses_restores_replaced_trade(tmp_path: Path) -> None:
+    itc = "INE154A01025"
+    e = HEADER + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,20,401.00,\n"
+    u = (
+        HEADER
+        + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,20,401.00,\n"
+        + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,20,400.00,I1\n"
+        + b"ITC,INE154A01025,2026-05-05,NSE,EQ,buy,20,400.00,I1\n"
+    )
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, e, "e.csv")
+    after_e = _replay_state(conn)
+    _, res_u = _import(conn, cfg, u, "u.csv", resolution="replace_existing")
+    for _ in range(2):
+        _import(conn, cfg, u, "u.csv", resolution="replace_existing", force_reparse=True)
+
+    reverse_import(conn, res_u.import_file_id)
+    # Without U, only E's buy remains.
+    assert _units(conn, itc) == Decimal("20")
+    assert _replay_state(conn) == after_e
+    conn.close()
+
+
+def test_second_undo_of_reversed_import_writes_nothing(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    res_x, demat_acc = _import_demat_a(conn, cfg)
+    res_y = _import_linked_zerodha(conn, cfg, ZERODHA_B, "z_b.csv", demat_acc)
+    reverse_import(conn, res_x.import_file_id)
+    reverse_import(conn, res_y.import_file_id)
+    _import_linked_zerodha(conn, cfg, ZERODHA_C, "z_c.csv", demat_acc)
+    _import_demat_a(conn, cfg)  # X again: its opening balances are reconcile-only now
+
+    rows = _row_count(conn)
+    state = _state(conn)
+    again = reverse_import(conn, res_y.import_file_id)
+    assert (again.reversed_events, again.restored_events) == (0, 0)
+    assert _row_count(conn) == rows
+    assert _state(conn) == state
+    conn.close()
