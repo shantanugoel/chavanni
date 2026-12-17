@@ -233,8 +233,7 @@ def verify_mcp_token(conn: sqlite3.Connection, raw_token: str) -> int | None:
 def list_mcp_tokens(conn: sqlite3.Connection) -> list[dict]:
     """List stored MCP tokens (metadata only; never hashes or secrets).
 
-    `expires_at` None means "no expiry" and `allowed_pan_ids` None means "all PANs"; both are what
-    tokens created before schema v4 have.
+    `expires_at` None means "no expiry" and `allowed_pan_ids` None means "all PANs".
     """
     rows = conn.execute(
         """

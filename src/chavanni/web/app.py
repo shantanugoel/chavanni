@@ -2289,13 +2289,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             pan=pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=body.is_primary
         )
 
-    @app.patch("/api/settings/pans/{pan_ref}", response_model=PanDto, tags=["settings"])
+    @app.patch("/api/settings/pans/{pan_id}", response_model=PanDto, tags=["settings"])
     def rename_pan(
-        pan_ref: str, body: PanRenameRequest, request: Request, conn: DbDep
+        pan_id: str, body: PanRenameRequest, request: Request, conn: DbDep
     ) -> PanDto:
-        """Rename a PAN using its opaque `pan_id` as `pan_ref`."""
+        """Rename a PAN using its opaque `pan_id`."""
         require_full_session(request, conn, cfg)
-        clean_pan = pan_for_id(conn, pan_ref)
+        clean_pan = pan_for_id(conn, pan_id)
         if clean_pan is None:
             raise HTTPException(status_code=404, detail="PAN not found.")
         row = conn.execute("SELECT * FROM pans WHERE pan = ?", (clean_pan,)).fetchone()

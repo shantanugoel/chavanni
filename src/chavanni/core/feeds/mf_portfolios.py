@@ -339,7 +339,6 @@ def sync_mf_portfolios(
     if not held:
         return {"held_schemes": 0, "matched_schemes": 0, "holdings_upserted": 0, "equity_sectors_backfilled": 0}
 
-    isin_to_id = {str(r["isin"]).upper(): int(r["id"]) for r in held if r["isin"]}
     dctx = zstd.ZstdDecompressor()
     upserted = 0
     matched_count = 0
@@ -395,78 +394,9 @@ def sync_mf_portfolios(
                 if "holdings" in tables
                 else set()
             )
-            legacy_cols = {"scheme_isin", "month", "isin", "name", "pct_nav", "industry", "asset_type"}
             captn_cols = {"scheme_id", "isin", "name", "pct_nav"}
 
-            if legacy_cols <= cols:
-                isins = list(isin_to_id.keys())
-                if isins:
-                    ph = ",".join("?" for _ in isins)
-                    rows = ext.execute(
-                        f"""
-                        SELECT scheme_isin, month, isin, name, pct_nav, industry, asset_type
-                        FROM holdings WHERE UPPER(scheme_isin) IN ({ph})
-                        """,
-                        isins,
-                    ).fetchall()
-                    matched_ids: set[int] = set()
-                    with write_tx(conn):
-                        for r in rows:
-                            scheme_id = isin_to_id.get(str(r["scheme_isin"]).upper())
-                            if scheme_id is None or not r["isin"]:
-                                continue
-                            month_str = _normalize_month(r["month"])
-                            if not month_str:
-                                continue
-                            try:
-                                w = Decimal(str(r["pct_nav"] or "0"))
-                            except InvalidOperation:
-                                continue
-                            if not w.is_finite() or w <= Decimal("0"):
-                                continue
-                            asset_t = str(r["asset_type"] or "equity").lower().strip()
-                            is_hedged = 1 if "hedg" in asset_t or "deriv" in asset_t else 0
-                            norm_asset = (
-                                "equity"
-                                if ("equity" in asset_t or asset_t in ("eq", "stock", "stocks"))
-                                else asset_t
-                            )
-                            conn.execute(
-                                """
-                                INSERT INTO mf_portfolio_holdings (
-                                    scheme_id, month, holding_isin, holding_name, weight,
-                                    asset_type, sector, is_hedged, source
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'india_mf_info')
-                                ON CONFLICT(scheme_id, month, holding_isin, source) DO UPDATE SET
-                                    holding_name = excluded.holding_name,
-                                    weight = excluded.weight,
-                                    asset_type = excluded.asset_type,
-                                    sector = excluded.sector,
-                                    is_hedged = excluded.is_hedged
-                                """,
-                                (
-                                    scheme_id,
-                                    month_str,
-                                    str(r["isin"]).upper(),
-                                    str(r["name"] or r["isin"]),
-                                    str(w),
-                                    norm_asset,
-                                    _clean_industry(r["industry"]),
-                                    is_hedged,
-                                ),
-                            )
-                            matched_ids.add(scheme_id)
-                            upserted += 1
-                    matched_count = len(matched_ids)
-                backfilled = _backfill_direct_equity_sectors(
-                    conn,
-                    ext,
-                    industry_col="industry",
-                    section_col="asset_type",
-                    subsection_col=None,
-                )
-
-            elif "schemes" in tables and captn_cols <= cols and ("period" in cols or "as_on" in cols):
+            if "schemes" in tables and captn_cols <= cols and ("period" in cols or "as_on" in cols):
                 scheme_cols = {r["name"] for r in ext.execute("PRAGMA table_info(schemes)").fetchall()}
                 isin_map: dict[str, str] = {}
                 amfi_map: dict[str, str] = {}
