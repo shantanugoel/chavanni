@@ -7,6 +7,7 @@ import getpass
 import json
 import os
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 
 import uvicorn
@@ -14,6 +15,12 @@ import uvicorn
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
+from chavanni.core.db.restore import (
+    DatabaseInUseError,
+    RestoreError,
+    database_access_lock,
+    restore_database,
+)
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
@@ -85,9 +92,57 @@ def main(argv: list[str] | None = None) -> None:
 
     sub.add_parser("seed-demo", help="Seed realistic 2-PAN Indian family demo portfolio")
 
+    p_restore = sub.add_parser(
+        "restore",
+        help="Replace the database with a backup file (checked first; the current database is saved)",
+    )
+    p_restore.add_argument("file", type=Path, help="Backup .db file, e.g. from backups/daily/")
+
     args = parser.parse_args(argv)
     cfg = Config.load()
 
+    if args.command == "restore":
+        _restore(cfg, args.file)
+        return
+    if args.command == "export-openapi":
+        _run_command(args, cfg)
+        return
+
+    # Every other command may open the database: hold the shared lock so `restore` cannot swap the
+    # file underneath it, and so this command does not start while a restore is running.
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(database_access_lock(cfg))
+        except DatabaseInUseError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        _run_command(args, cfg)
+
+
+def _restore(cfg: Config, file: Path) -> None:
+    try:
+        res = restore_database(cfg, file)
+    except (RestoreError, DatabaseInUseError) as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    upgraded = (
+        f", upgraded from schema version {res.source_version}"
+        if res.source_version != res.restored_version
+        else ""
+    )
+    print(f"Restored {res.source} into {cfg.db_path} (schema version {res.restored_version}{upgraded}).")
+    if res.saved_current is None:
+        print("There was no existing database to save.")
+    elif res.saved_current_verified:
+        print(f"The database as it was before the restore was saved to {res.saved_current}")
+    else:
+        print(
+            "The previous database could not be read as a valid database; its files were copied "
+            f"unchecked to {res.saved_current}"
+        )
+
+
+def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "migrate":
         cfg.ensure_dirs()
         ver = migrate(cfg.db_path)

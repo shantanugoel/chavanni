@@ -12,6 +12,7 @@ from pathlib import Path
 
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
+from chavanni.core.db.backup import write_checked_backup
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import sync_nifty_benchmark
@@ -39,39 +40,12 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
     monthly_dir.mkdir(parents=True, exist_ok=True)
 
     dest = daily_dir / f"chavanni-{today.isoformat()}.db"
-    tmp_dest = daily_dir / f".chavanni-{today.isoformat()}.db.tmp"
-    if tmp_dest.exists():
-        tmp_dest.unlink()
-
-    dst_conn = sqlite3.connect(str(tmp_dest))
-    try:
-        conn.backup(dst_conn)
-        check = dst_conn.execute("PRAGMA integrity_check").fetchone()
-        if check is None or check[0] != "ok":
-            raise RuntimeError(f"Backup integrity_check failed: {check}")
-    finally:
-        dst_conn.close()
-
-    tmp_dest.replace(dest)
+    write_checked_backup(conn, dest)
 
     # Monthly snapshot copy on 1st of month or if current month snapshot missing
     month_dest = monthly_dir / f"chavanni-{today.strftime('%Y-%m')}.db"
     if not month_dest.exists():
-        month_tmp = monthly_dir / f".chavanni-{today.strftime('%Y-%m')}.db.tmp"
-        if month_tmp.exists():
-            month_tmp.unlink()
-        month_conn = sqlite3.connect(str(month_tmp))
-        try:
-            conn.backup(month_conn)
-            check = month_conn.execute("PRAGMA integrity_check").fetchone()
-            if check is None or check[0] != "ok":
-                raise RuntimeError(f"Monthly backup integrity_check failed: {check}")
-        except Exception:
-            month_conn.close()
-            month_tmp.unlink(missing_ok=True)
-            raise
-        month_conn.close()
-        month_tmp.replace(month_dest)
+        write_checked_backup(conn, month_dest)
 
     # Retention: 14 daily, 12 monthly
     daily_files = sorted(daily_dir.glob("chavanni-*.db"), reverse=True)

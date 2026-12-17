@@ -73,7 +73,7 @@ docker compose exec web chavanni auth bootstrap
 
 | Command | Purpose |
 | --- | --- |
-| `chavanni migrate` | Apply SQLite migrations and enable WAL mode |
+| `chavanni migrate` | Apply SQLite migrations and enable WAL mode (backs up an existing database to `backups/pre-migration/` first) |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and `/mcp` Streamable HTTP endpoint |
 | `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler loop for sync & backup jobs |
 | `chavanni mcp [--http] [--host 0.0.0.0] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`) |
@@ -84,6 +84,33 @@ docker compose exec web chavanni auth bootstrap
 | `chavanni auth bootstrap \| create-session` | Issue a 15-minute passkey bootstrap token or create a local session |
 | `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema |
 | `chavanni seed-demo` | Seed a realistic 2-PAN Indian family demo dataset |
+| `chavanni restore <file>` | Replace the database with a backup file (checked first; the current database is saved). See [Backups & Restore](#backups--restore) |
+
+## Backups & Restore
+
+Backups live under the data directory (`~/.local/share/chavanni/backups/`, or `$CHAVANNI_DATA_DIR/backups/`):
+
+| Folder | Written by | Kept |
+| --- | --- | --- |
+| `daily/`, `monthly/` | the `backup` job (`chavanni run backup`, the scheduler or the systemd timer) | 14 daily, 12 monthly |
+| `pre-migration/` | any command that upgrades an existing database to a new schema, named `chavanni-v<old>-to-v<new>-<time>.db` | all |
+| `pre-restore/` | `chavanni restore`, holding the database as it was just before the restore | all |
+
+Every copy is made with SQLite's online backup and passes `PRAGMA integrity_check` before it is kept. If a schema upgrade fails, that upgrade is rolled back completely and the database stays at its previous version; the error message names the pre-migration backup.
+
+To restore a backup:
+
+1. Stop everything that uses the database: the web server, the scheduler, any `chavanni mcp` process (including one started by an AI client) and running jobs. `chavanni restore` refuses to run while any `chavanni` process has the database open, and other `chavanni` commands refuse to start during a restore.
+2. Run the restore:
+
+   ```bash
+   uv run chavanni restore ~/.local/share/chavanni/backups/daily/chavanni-2026-12-01.db
+   ```
+
+   With Docker Compose: `docker compose stop web scheduler`, then `docker compose run --rm web chavanni restore /data/backups/daily/chavanni-2026-12-01.db`.
+3. Start the app again.
+
+Before changing anything, `restore` checks the file: it must be a readable SQLite database, pass `PRAGMA integrity_check`, be a Chavanni database, and not come from a newer version of Chavanni (upgrade Chavanni first in that case). A backup from an older version is upgraded to the current schema as part of the restore. A refused file leaves everything as it was. The current database is then saved to `backups/pre-restore/`, so a restore can itself be undone by restoring that file. Your original backup file is never modified.
 
 ## Native Systemd & Internal HTTPS
 
