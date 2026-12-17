@@ -21,6 +21,7 @@ export interface AuthScreenProps {
   themeMode?: ThemeMode;
   onCycleTheme?: () => void;
   onAuthenticated: () => void;
+  webauthnError?: string | null;
 }
 
 async function readErrorDetail(res: Response, fallback: string): Promise<string> {
@@ -60,6 +61,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   themeMode = "system",
   onCycleTheme,
   onAuthenticated,
+  webauthnError = null,
 }) => {
   const [mode, setMode] = useState<"passkey" | "recovery" | "bootstrap">(
     scope === "passkey_recovery_only" || !hasPasskeys ? "bootstrap" : "passkey"
@@ -95,6 +97,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handlePasskeyLogin = async () => {
+    if (webauthnError) return;
     setBusy(true);
     setError(null);
     try {
@@ -146,6 +149,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
   const handleRegisterPasskey = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (webauthnError) return;
     setBusy(true);
     setError(null);
     try {
@@ -329,6 +333,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         )}
 
         <div className="w-full max-w-md cv-card p-6 sm:p-8 space-y-5">
+          {webauthnError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12.5px] leading-relaxed font-medium"
+            >
+              {webauthnError}
+            </div>
+          )}
           {issuedRecoveryKey ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-[var(--cv-gain)] font-semibold text-[14px]">
@@ -398,7 +410,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || Boolean(webauthnError)}
                 onClick={handlePasskeyLogin}
                 className="w-full py-2.5 px-4 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold text-[14px] flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
               >
@@ -417,9 +429,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 >
                   Use 128-bit recovery key
                 </button>
-                <span className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
-                  RP: {rpId}
-                </span>
+                {rpId && (
+                  <span className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+                    RP: {rpId}
+                  </span>
+                )}
               </div>
             </div>
           ) : mode === "recovery" ? (
@@ -557,8 +571,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full py-2.5 px-4 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold text-[13px] transition-colors"
+                disabled={busy || Boolean(webauthnError)}
+                className="w-full py-2.5 px-4 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold text-[13px] disabled:opacity-60 transition-colors"
               >
                 {busy ? "Creating passkey…" : "Register passkey"}
               </button>
@@ -573,7 +587,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Back to passkey sign in
                   </button>
                 ) : (
-                  <span>WebAuthn relying party: {rpId}</span>
+                  rpId && <span>WebAuthn relying party: {rpId}</span>
                 )}
               </div>
             </form>

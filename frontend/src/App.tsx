@@ -640,7 +640,8 @@ export const App: React.FC = () => {
     return (
       <AuthScreen
         hasPasskeys={auth.has_passkeys}
-        rpId={auth.rp_id}
+        rpId={auth.rp_id ?? ""}
+        webauthnError={auth.webauthn_error ?? null}
         scope={auth.scope}
         themeMode={themeMode}
         onCycleTheme={() =>

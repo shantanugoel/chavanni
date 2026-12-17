@@ -124,6 +124,7 @@ from chavanni.web.auth import (
     revoke_session,
     set_session_cookie,
     verify_recovery_key,
+    webauthn_status,
 )
 from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 from chavanni.web.schemas import (
@@ -542,12 +543,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def auth_status(request: Request, conn: DbDep) -> AuthStatusResponse:
         sess = current_session(request, conn, cfg)
         cnt = int(conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0])
+        rp_id, webauthn_error = webauthn_status(request, cfg)
         return AuthStatusResponse(
             authenticated=sess is not None,
             scope=sess.scope if sess else None,
             has_passkeys=cnt > 0,
-            rp_id=cfg.rp_id,
+            rp_id=rp_id,
             passkey_count=cnt,
+            webauthn_error=webauthn_error,
         )
 
     @app.post("/api/auth/register/options", tags=["auth"])

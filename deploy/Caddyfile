@@ -1,5 +1,7 @@
 # Example Caddy config for internal home HTTPS with Cloudflare DNS-01 TLS
-# Replace chavanni.home.example.com with your permanent internal hostname.
+# Replace chavanni.home.example.com with your permanent internal hostname (a domain name:
+# WebAuthn passkeys cannot use an IP address as their relying party).
+# Browser URL: https://chavanni.home.example.com
 
 chavanni.home.example.com {
     tls {

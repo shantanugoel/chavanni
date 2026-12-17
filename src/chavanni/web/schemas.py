@@ -22,8 +22,15 @@ class AuthStatusResponse(BaseModel):
     authenticated: bool
     scope: str | None = None
     has_passkeys: bool
-    rp_id: str
+    rp_id: str | None = Field(
+        default=None,
+        description="WebAuthn RP ID for this host; null when passkeys cannot be used here.",
+    )
     passkey_count: int = 0
+    webauthn_error: str | None = Field(
+        default=None,
+        description="Why passkey registration and sign-in are unavailable on this host, if they are.",
+    )
 
 
 class RecoveryLoginRequest(BaseModel):

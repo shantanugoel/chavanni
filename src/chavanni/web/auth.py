@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -442,11 +443,80 @@ def _pop_challenge(cid: str, expected_kind: str, *, owner: int | None = None) ->
     return challenge
 
 
+def _parse_host_header(value: str | None) -> tuple[str | None, str | None]:
+    """Split a Host header into (lowercase hostname, port), handling IPv6 brackets.
+
+    An unbracketed IPv6 literal (technically not a valid Host header) is kept whole so it is still
+    recognized as an IP address rather than split at its first colon.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return None, None
+    if raw.startswith("["):
+        end = raw.find("]")
+        if end == -1:
+            host, rest = raw[1:], ""
+        else:
+            host, rest = raw[1:end], raw[end + 1 :]
+        port = rest[1:] if rest.startswith(":") and rest[1:].isdigit() else None
+        return host.lower().rstrip(".") or None, port
+    if raw.count(":") == 1:
+        host, port = raw.rsplit(":", 1)
+        return host.lower().rstrip(".") or None, port if port.isdigit() else None
+    return raw.lower().rstrip(".") or None, None
+
+
+def _is_ip_address(host: str) -> bool:
+    candidate = host.strip()
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    candidate = candidate.rstrip(".").split("%", 1)[0]
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        return False
+    return True
+
+
+def _ip_host_error(port: str | None) -> str:
+    target = f"http://localhost:{port}" if port else "http://localhost"
+    return (
+        "Passkeys cannot be used on an IP address: WebAuthn does not allow an IP address as its "
+        f"relying party (RP ID). Open {target} instead."
+    )
+
+
+def _webauthn_rp_id(request: Request, config: Config) -> tuple[str | None, str | None]:
+    """Return (rp_id, error) for this request. Never returns an IP address as the RP ID."""
+    host, port = _parse_host_header(request.headers.get("host"))
+    if host is not None and _is_ip_address(host):
+        return None, _ip_host_error(port)
+    if host == "localhost":
+        return "localhost", None
+    rp_id = config.rp_id.strip().rstrip(".")
+    if not rp_id:
+        return None, (
+            "WebAuthn relying party ID (RP ID) is not configured. Set CHAVANNI_RP_ID to "
+            "localhost or your domain name."
+        )
+    if _is_ip_address(rp_id):
+        return None, (
+            "WebAuthn relying party ID (RP ID) cannot be an IP address. Set CHAVANNI_RP_ID to "
+            "localhost or your domain name."
+        )
+    return rp_id, None
+
+
+def webauthn_status(request: Request, config: Config) -> tuple[str | None, str | None]:
+    """The RP ID for this request, or why passkeys cannot be used on this host."""
+    return _webauthn_rp_id(request, config)
+
+
 def _effective_rp_id(request: Request, config: Config) -> str:
-    host = (request.headers.get("host") or "").split(":")[0].strip()
-    if host in ("127.0.0.1", "localhost"):
-        return host
-    return config.rp_id
+    rp_id, error = _webauthn_rp_id(request, config)
+    if error is not None or rp_id is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+    return rp_id
 
 
 def _expected_origins(request: Request, config: Config) -> list[str]:
@@ -468,6 +538,7 @@ def begin_registration(
     bootstrap_token: str | None = None,
     label: str = "Primary Passkey",
 ) -> dict[str, Any]:
+    rp_id = _effective_rp_id(request, config)
     sess = current_session(request, conn, config)
     if has_passkeys(conn):
         if sess is None:
@@ -488,7 +559,6 @@ def begin_registration(
             raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
         auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
 
-    rp_id = _effective_rp_id(request, config)
     existing_creds = [
         PublicKeyCredentialDescriptor(id=bytes(r["credential_id"]))
         for r in conn.execute("SELECT credential_id FROM webauthn_credentials").fetchall()
@@ -526,6 +596,7 @@ def complete_registration(
     bootstrap_token: str | None = None,
     label: str = "Primary Passkey",
 ) -> dict[str, Any]:
+    rp_id = _effective_rp_id(request, config)
     sess = current_session(request, conn, config)
     registered = has_passkeys(conn)
     full_session = sess is not None and sess.scope == "full"
@@ -538,7 +609,6 @@ def complete_registration(
     challenge = _pop_challenge(
         challenge_id, "reg", owner=sess.row_id if sess is not None else None
     )
-    rp_id = _effective_rp_id(request, config)
     try:
         verified = verify_registration_response(
             credential=credential,
@@ -608,11 +678,11 @@ def complete_registration(
 
 
 def begin_authentication(request: Request, conn: sqlite3.Connection, config: Config) -> dict[str, Any]:
+    rp_id = _effective_rp_id(request, config)
     rows = conn.execute("SELECT credential_id FROM webauthn_credentials").fetchall()
     if not rows:
         raise HTTPException(status_code=400, detail="No passkeys registered yet.")
     allow = [PublicKeyCredentialDescriptor(id=bytes(r["credential_id"])) for r in rows]
-    rp_id = _effective_rp_id(request, config)
     opts = generate_authentication_options(
         rp_id=rp_id,
         allow_credentials=allow,
@@ -631,6 +701,7 @@ def complete_authentication(
     challenge_id: str,
     credential: dict[str, Any],
 ) -> dict[str, Any]:
+    rp_id = _effective_rp_id(request, config)
     challenge = _pop_challenge(challenge_id, "auth")
     raw_id = credential.get("rawId") or credential.get("id")
     if not raw_id:
@@ -646,7 +717,6 @@ def complete_authentication(
     if row is None:
         raise HTTPException(status_code=401, detail="Unknown passkey credential.")
 
-    rp_id = _effective_rp_id(request, config)
     try:
         verified = verify_authentication_response(
             credential=credential,

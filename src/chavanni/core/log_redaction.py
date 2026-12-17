@@ -361,8 +361,28 @@ class PanRedactingFilter(logging.Filter):
 _FILTER_NAME = "chavanni_pan_redact"
 
 
-def uvicorn_log_config() -> dict[str, Any]:
-    """uvicorn's default log config with the PAN filter on every handler, plus a root handler."""
+class _LocalhostStartupFilter(logging.Filter):
+    """Show a loopback or wildcard bind address as localhost in uvicorn's startup URL."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if (
+            isinstance(record.msg, str)
+            and record.msg.startswith("Uvicorn running on ")
+            and isinstance(record.args, tuple)
+            and len(record.args) == 3
+        ):
+            scheme, host, port = record.args
+            if host in ("127.0.0.1", "0.0.0.0", "::1", "::"):
+                record.args = (scheme, "localhost", port)
+        return True
+
+
+def uvicorn_log_config(*, localhost_startup_url: bool = False) -> dict[str, Any]:
+    """uvicorn's default log config with the PAN filter on every handler, plus a root handler.
+
+    With `localhost_startup_url`, uvicorn's startup line says `http://localhost:<port>` instead
+    of the loopback or wildcard bind address (which cannot be used for passkeys).
+    """
     from uvicorn.config import LOGGING_CONFIG
 
     config = copy.deepcopy(LOGGING_CONFIG)
@@ -374,10 +394,16 @@ def uvicorn_log_config() -> dict[str, Any]:
         "chavanni_root",
         {"formatter": "default", "class": "logging.StreamHandler", "stream": "ext://sys.stderr"},
     )
+    if localhost_startup_url:
+        config["filters"]["chavanni_localhost_startup"] = {
+            "()": "chavanni.core.log_redaction._LocalhostStartupFilter"
+        }
     for handler in handlers.values():
         names = list(handler.get("filters", []))
         if _FILTER_NAME not in names:
             names.append(_FILTER_NAME)
+        if localhost_startup_url and "chavanni_localhost_startup" not in names:
+            names.append("chavanni_localhost_startup")
         handler["filters"] = names
     # Application loggers (`chavanni.*`, `httpx`, …) propagate to root; send warnings and above
     # through the same filter instead of Python's unfiltered last-resort handler.
