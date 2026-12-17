@@ -1033,6 +1033,8 @@ export interface components {
              * @default false
              */
             force_reparse: boolean;
+            /** Pan Confirmations */
+            pan_confirmations?: string | null;
         };
         /** BreakdownSliceDto */
         BreakdownSliceDto: {

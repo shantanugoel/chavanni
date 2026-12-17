@@ -149,6 +149,78 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [runningJob, setRunningJob] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [confirmReverseId, setConfirmReverseId] = useState<number | null>(null);
+  const previewSeqRef = useRef(0);
+
+  const repreviewWithPanMap = async (nextPanMap: Record<string, string>) => {
+    const targets = batchItems.filter(
+      (item) => item.preview && !item.preview.already_imported && !item.commitResult
+    );
+    if (targets.length === 0) return;
+    const seq = ++previewSeqRef.current;
+    setPreviewing(true);
+    try {
+      const patched: Record<string, ImportPreviewResponse> = {};
+      for (const item of targets) {
+        const current = item.preview;
+        if (!current) continue;
+        const confs: Record<string, string> = {};
+        for (const acc of current.unconfirmed_accounts) {
+          const val = (nextPanMap[acc.account_key] || "").trim().toUpperCase();
+          if (val) confs[acc.account_key] = val;
+        }
+        if (Object.keys(confs).length === 0) continue;
+        const fd = new FormData();
+        fd.append("file", item.file);
+        if (password) fd.append("password", password);
+        if (sourceKind) fd.append("source_kind", sourceKind);
+        fd.append("pan_confirmations", JSON.stringify(confs));
+        try {
+          patched[item.id] = await onPreview(fd);
+        } catch (err) {
+          setBatchItems((cur) =>
+            cur.map((it) =>
+              it.id === item.id
+                ? {
+                    ...it,
+                    error: err instanceof Error ? err.message : "Failed to parse file",
+                  }
+                : it
+            )
+          );
+        }
+      }
+      if (seq !== previewSeqRef.current) return;
+      setBatchItems((cur) =>
+        cur.map((it) => {
+          const res = patched[it.id];
+          if (!res) return it;
+          const nextResolutions: Record<number, string> = {};
+          for (const d of res.diff_events) {
+            const rowIdx = d.row_index ?? 0;
+            const old = it.conflictResolutions[rowIdx];
+            if (d.status === "conflict") {
+              nextResolutions[rowIdx] =
+                old && ["skip", "keep_both", "replace_existing"].includes(old)
+                  ? old
+                  : "skip";
+            } else if (d.status === "question" && (old === "add" || old === "skip")) {
+              nextResolutions[rowIdx] = old;
+            }
+          }
+          return {
+            ...it,
+            preview: res,
+            error: null,
+            commitError: null,
+            conflictResolutions: nextResolutions,
+          };
+        })
+      );
+      setStepText(null);
+    } finally {
+      if (seq === previewSeqRef.current) setPreviewing(false);
+    }
+  };
 
   const addFiles = (incoming: FileList | File[]) => {
     const arr = Array.from(incoming);
@@ -908,9 +980,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                       ...p,
                                       [acc.account_key]: true,
                                     }));
-                                    setPanMap({ ...panMap, [acc.account_key]: "" });
+                                    const nextMap = { ...panMap, [acc.account_key]: "" };
+                                    setPanMap(nextMap);
+                                    void repreviewWithPanMap(nextMap);
                                   } else {
-                                    setPanMap({ ...panMap, [acc.account_key]: e.target.value });
+                                    const nextMap = {
+                                      ...panMap,
+                                      [acc.account_key]: e.target.value,
+                                    };
+                                    setPanMap(nextMap);
+                                    void repreviewWithPanMap(nextMap);
                                   }
                                 }}
                                 className="max-w-[165px] px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
@@ -940,6 +1019,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                       [acc.account_key]: e.target.value.toUpperCase(),
                                     })
                                   }
+                                  onBlur={() => void repreviewWithPanMap(panMap)}
                                   placeholder="ABCDE1234F"
                                   className="w-28 px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
                                 />
@@ -1013,10 +1093,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   });
                                   const matched = accounts.find((a) => a.id === id);
                                   if (matched?.owner_pan) {
-                                    setPanMap({
+                                    const nextMap = {
                                       ...panMap,
                                       [acc.account_key]: matched.owner_pan,
-                                    });
+                                    };
+                                    setPanMap(nextMap);
+                                    void repreviewWithPanMap(nextMap);
                                   }
                                 }}
                                 className="max-w-[210px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"

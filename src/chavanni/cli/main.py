@@ -557,6 +557,17 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 source_kind=args.source,
                 force_reparse=args.force_reparse,
             )
+            if args.pan and prev.unconfirmed_accounts:
+                prev = preview_import_with_auto_unlock(
+                    conn,
+                    cfg,
+                    raw,
+                    args.file.name,
+                    password=args.password,
+                    source_kind=args.source,
+                    force_reparse=args.force_reparse,
+                    pan_confirmations={u.account_key: args.pan for u in prev.unconfirmed_accounts},
+                )
             print(
                 f"Preview {prev.source_kind} ({prev.parser_version}): +{prev.new_count} new, "
                 f"={prev.duplicate_count} duplicate, !{prev.conflict_count} conflict, "
@@ -587,7 +598,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                         {
                             d.row_index: args.unmatched_depository
                             for d in prev.diff_events
-                            if d.status in ("new", "settles", "question") and d.event.detail.get("cdsl_depository_txn")
+                            if d.status == "question" and d.event.detail.get("cdsl_depository_txn")
                         }
                         if args.unmatched_depository
                         else None

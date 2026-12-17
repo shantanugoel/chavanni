@@ -249,6 +249,25 @@ def source_event_order_key(ev: LedgerEvent) -> tuple[object, ...]:
     )
 
 
+def depository_order_key(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
+    """Deterministic order in which the matcher consumes depository rows (one group)."""
+    return (
+        ev.trade_date,
+        0 if ev.event_type == "TRANSFER_IN" else 1,
+        account_order_key(acc),
+        str(ev.detail.get("settlement_id") or ""),
+        narration_of(ev.detail).casefold(),
+        ev.quantity,
+        # Equally plausible credits can overlap. Keep the unsupported cost or date
+        # visible in the remainder when the broker already supplies the matched facts.
+        not bool(ev.detail.get(COST_KNOWN_KEY)),
+        not bool(ev.detail.get(ACQUIRED_ON_KEY)),
+        source_event_order_key(ev),
+        ev.id < 0,
+        abs(ev.id),
+    )
+
+
 def match_live_events(
     events: Sequence[LedgerEvent],
     accounts: Mapping[int, Account],
@@ -280,21 +299,7 @@ def match_live_events(
             continue
         ordered = sorted(
             dep_events,
-            key=lambda ev: (
-                ev.trade_date,
-                0 if ev.event_type == "TRANSFER_IN" else 1,
-                account_order_key(accounts[ev.account_id]),
-                str(ev.detail.get("settlement_id") or ""),
-                narration_of(ev.detail).casefold(),
-                ev.quantity,
-                # Equally plausible credits can overlap. Keep the unsupported cost or date
-                # visible in the remainder when the broker already supplies the matched facts.
-                not bool(ev.detail.get(COST_KNOWN_KEY)),
-                not bool(ev.detail.get(ACQUIRED_ON_KEY)),
-                source_event_order_key(ev),
-                ev.id < 0,
-                abs(ev.id),
-            ),
+            key=lambda ev: depository_order_key(ev, accounts[ev.account_id]),
         )
         rows = [depository_row_of(ev, idx) for idx, ev in enumerate(ordered)]
         for m in match_settlements(rows, broker_trades_of(trade_events)):

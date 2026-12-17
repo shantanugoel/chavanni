@@ -369,8 +369,19 @@ def preview_import(
     password: str | None = None,
     source_kind: str | None = None,
     force_reparse: bool = False,
+    pan_confirmations: Mapping[str, str] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_FORMAT_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{pan_val}' for {acc_k}. Expected e.g. ABCDE1234F."
+            )
     file_sha = hashlib.sha256(raw_bytes).hexdigest()
     parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
     warnings = list(parsed.warnings)
@@ -413,7 +424,20 @@ def preview_import(
         if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
             needs_conf = True
 
-        effective_pan_by_key[acc.account_key] = acc.detected_pan or existing_pan
+        confirmed_pan = confirmations.get(acc.account_key)
+        if (
+            existing_pan is not None
+            and not (
+                acc.external_id == "ZERODHA-PRIMARY"
+                and confirmed_pan is not None
+                and confirmed_pan != existing_pan
+            )
+        ):
+            effective_pan_by_key[acc.account_key] = existing_pan
+        else:
+            effective_pan_by_key[acc.account_key] = (
+                confirmed_pan or acc.detected_pan or existing_pan
+            )
         unconfirmed.append(
             UnconfirmedAccount(
                 account_key=acc.account_key,
@@ -768,7 +792,7 @@ def _apply_settlement_preview(
             d,
             status="settles" if decision.question is None else "question",
             reason=decision.reason,
-            settled_quantity=decision.settled,
+            settled_quantity=max(Decimal("0"), abs(d.quantity) - decision.remainder),
             question_kind=decision.question,
         )
     for st in plan.stored:
@@ -796,6 +820,7 @@ def preview_import_with_auto_unlock(
     password: str | None = None,
     source_kind: str | None = None,
     force_reparse: bool = False,
+    pan_confirmations: Mapping[str, str] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     try:
@@ -806,6 +831,7 @@ def preview_import_with_auto_unlock(
             password=password,
             source_kind=source_kind,
             force_reparse=force_reparse,
+            pan_confirmations=pan_confirmations,
         )
     except PasswordRequiredError as first_exc:
         if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
@@ -826,6 +852,7 @@ def preview_import_with_auto_unlock(
                     password=cand_pw,
                     source_kind=source_kind,
                     force_reparse=force_reparse,
+                    pan_confirmations=pan_confirmations,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
                 return prev_unlocked
@@ -1277,12 +1304,22 @@ def commit_import(
             ev = diff.event
             if diff.status == "duplicate":
                 continue
-            action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
-            if action == "skip":
-                continue
-            if ev.event_type not in BROKER_EVENT_TYPES and not (
-                ev.event_type in DEPOSITORY_EVENT_TYPES and ev.detail.get(DEPOSITORY_TXN_KEY)
-            ):
+            is_dep_candidate = (
+                ev.event_type in DEPOSITORY_EVENT_TYPES
+                and bool(ev.detail.get(DEPOSITORY_TXN_KEY))
+            )
+            if diff.status == "conflict":
+                action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
+                if action == "skip":
+                    continue
+            else:
+                action = resolutions.get(diff.row_index)
+                # An add/skip answer only applies to a depository question row. A `new` or
+                # `settles` row is stored exactly as previewed even if a caller passed an answer.
+                if action == "skip" and diff.status == "question" and is_dep_candidate:
+                    continue
+                action = None
+            if ev.event_type not in BROKER_EVENT_TYPES and not is_dep_candidate:
                 continue
             acc_id = account_ids[ev.account_key]
             if action != "keep_both":
@@ -1368,11 +1405,14 @@ def commit_import(
             decision = plan.incoming.get(diff.row_index)
             answer = resolutions.get(diff.row_index)
             is_depository = ev.event_type in DEPOSITORY_EVENT_TYPES and ev.detail.get(DEPOSITORY_TXN_KEY)
-            if is_depository and answer == "skip":
+            is_question = diff.status == "question" or (
+                decision is not None and decision.question is not None
+            )
+            if is_depository and is_question and answer == "skip":
                 skipped_dups += 1
                 continue
             detail = _link_replacement(ev.detail, replaced_event_id)
-            if is_depository and (answer == "add" or (decision is not None and decision.question is not None)):
+            if is_depository and is_question and (answer == "add" or decision is not None):
                 detail[USER_ADDED_KEY] = True
 
             if not is_opening_only:

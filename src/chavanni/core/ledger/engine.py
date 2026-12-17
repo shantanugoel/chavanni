@@ -49,7 +49,6 @@ from chavanni.core.ledger.settlement import (
     apply_settlement,
     is_depository_row,
     is_market_sale,
-    source_event_order_key,
 )
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
@@ -537,7 +536,9 @@ def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, 
     return (0 if broker else 1, acc.institution, acc.external_id, account_id)
 
 
-def _pool_event_sort_key(ev: LedgerEvent) -> tuple[object, ...]:
+def _pool_cross_account_sort_key(
+    ev: LedgerEvent, order_by_account: dict[int, int]
+) -> tuple[object, ...]:
     trade_date, prio, exec_time, _, _ = _event_sort_key(ev)
     return (
         trade_date,
@@ -545,7 +546,89 @@ def _pool_event_sort_key(ev: LedgerEvent) -> tuple[object, ...]:
         # CDSL gives dates only. Apply same-day off-market debits before market-sale debits.
         is_market_sale(ev.event_type, ev.detail),
         exec_time,
-        source_event_order_key(ev),
+        order_by_account[ev.account_id],
+    )
+
+
+def _pool_file_fingerprint(ev: LedgerEvent) -> tuple[object, ...]:
+    """A stable identity for one event inside its import file, independent of import order."""
+    detail = ev.detail
+    if ev.source_kind == "manual_edit":
+        return (
+            ev.event_type,
+            ev.trade_date.isoformat(),
+            str(detail.get("trade_id") or ""),
+            str(detail.get("settlement_id") or ""),
+            str(detail.get("narration") or detail.get("description") or ""),
+            str(detail.get("original_acq_date") or ""),
+            str(detail.get("cost_known")),
+            str(detail.get("acquired_known")),
+            ev.occurrence_index,
+        )
+    return (
+        ev.source_kind,
+        ev.event_type,
+        ev.trade_date.isoformat(),
+        ev.dedup_key,
+        ev.occurrence_index,
+    )
+
+
+def _merge_pool_events(
+    ledger: Ledger,
+    keys: list[tuple[int, int]],
+    grouped_events: dict[tuple[int, int], list[LedgerEvent]],
+    account_ids: list[int],
+) -> list[LedgerEvent]:
+    """Merge each account's events in a pool, preserving that account's FIFO order.
+
+    Within one import file the order is exactly `_event_sort_key()` (including restored_root).
+    Events from different files on the same account and timestamp are ordered by a stable file
+    fingerprint so import order does not change FIFO cost; never by quantity or string trade id.
+    """
+    import heapq
+
+    order_by_account = {aid: i for i, aid in enumerate(account_ids)}
+    all_events: list[LedgerEvent] = []
+    for key in keys:
+        all_events.extend(grouped_events[key])
+    file_groups: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
+    file_ids: dict[int, tuple[int, int]] = {}
+    for ev in all_events:
+        fid = ev.import_file_id if ev.import_file_id is not None else -ev.id
+        file_key = (ev.account_id, fid)
+        file_ids[ev.id] = file_key
+        file_groups[file_key].append(ev)
+    intra_order: dict[int, int] = {}
+    file_order: dict[tuple[int, int], tuple[object, ...]] = {}
+    for file_key, evs in file_groups.items():
+        evs.sort(key=_event_sort_key)
+        for idx, ev in enumerate(evs):
+            intra_order[ev.id] = idx
+        fingerprints = [_pool_file_fingerprint(ev) for ev in evs]
+        file_order[file_key] = (min(fingerprints), max(fingerprints), len(fingerprints))
+
+    def _account_sort_key(ev: LedgerEvent) -> tuple[object, ...]:
+        trade_date, prio, exec_time, _, _ = _event_sort_key(ev)
+        return (
+            trade_date,
+            prio,
+            exec_time,
+            file_order[file_ids[ev.id]],
+            intra_order[ev.id],
+            ev.id,
+        )
+
+    lists: list[list[LedgerEvent]] = []
+    for key in keys:
+        evs = list(grouped_events[key])
+        evs.sort(key=_account_sort_key)
+        lists.append(evs)
+    return list(
+        heapq.merge(
+            *lists,
+            key=lambda ev: _pool_cross_account_sort_key(ev, order_by_account),
+        )
     )
 
 
@@ -571,11 +654,14 @@ def _replay(
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[tuple[int, int, date, Decimal]] = []
 
-    # A PAN's demat and broker accounts hold the same shares (issue #14). Equity, ETF and SGB
-    # accounts of one PAN are replayed together so a disposal that lacks units in its own account
-    # can take the shortfall from another live account of that PAN.
+    # A PAN's demat and broker accounts hold the same shares (issue #14). When a PAN has more
+    # than one live account for an instrument, equity, ETF and SGB accounts are replayed together
+    # so a disposal that lacks units in its own account can take the shortfall from another live
+    # account of that PAN. A single account keeps the ordinary per-account replay and its exact
+    # `_event_sort_key()` FIFO order.
     cash_keys: list[tuple[int, int]] = []
     pools: dict[tuple[str, object, int], list[tuple[int, int]]] = defaultdict(list)
+    pan_candidates: dict[tuple[str, int], list[tuple[int, int]]] = defaultdict(list)
     for key in grouped_events:
         account_id, instrument_id = key
         inst = ledger.instruments[instrument_id]
@@ -589,10 +675,15 @@ def _replay(
             and acc.owner_pan
             and inst.kind in POOLED_INSTRUMENT_KINDS
         ):
-            pkey: tuple[str, object, int] = ("pan", acc.owner_pan, instrument_id)
+            pan_candidates[(acc.owner_pan, instrument_id)].append(key)
         else:
-            pkey = ("account", account_id, instrument_id)
-        pools[pkey].append(key)
+            pools[("account", account_id, instrument_id)].append(key)
+    for (pan, instrument_id), keys in pan_candidates.items():
+        if len(keys) > 1:
+            pools[("pan", pan, instrument_id)] = keys
+        else:
+            account_id = keys[0][0]
+            pools[("account", account_id, instrument_id)] = keys
 
     for key in cash_keys:
         account_id, instrument_id = key
@@ -693,15 +784,12 @@ def _replay(
         )
         owner_pan = ledger.accounts[account_ids[0]].owner_pan
         pooled = pkey[0] == "pan"
-        events_all: list[LedgerEvent] = []
-        for key in keys:
-            events_all.extend(grouped_events[key])
         if pooled:
-            order_by_account = {aid: i for i, aid in enumerate(account_ids)}
-            events_all.sort(
-                key=lambda ev: (_pool_event_sort_key(ev), order_by_account[ev.account_id], ev.id)
-            )
+            events_all = _merge_pool_events(ledger, keys, grouped_events, account_ids)
         else:
+            events_all = []
+            for key in keys:
+                events_all.extend(grouped_events[key])
             events_all.sort(key=_event_sort_key)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -767,20 +855,16 @@ def _replay(
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
-                        fifo_key=_pool_event_sort_key(ev) if pooled else (),
                     )
-                    if lots and (
-                        new_lot.acq_date < lots[-1].acq_date
-                        or (
-                            pooled
-                            and new_lot.acq_date == lots[-1].acq_date
-                            and new_lot.fifo_key < lots[-1].fifo_key
-                        )
-                    ):
-                        ordered_lots = sorted(
-                            [*lots, new_lot],
-                            key=lambda lot: (lot.acq_date, lot.fifo_key if pooled else (), lot.lot_id),
-                        )
+                    if lots and new_lot.acq_date < lots[-1].acq_date:
+                        if pooled:
+                            # Events already arrive in this account's FIFO order; a stable sort by
+                            # acquisition date keeps that order for equal dates.
+                            ordered_lots = sorted([*lots, new_lot], key=lambda lot: lot.acq_date)
+                        else:
+                            ordered_lots = sorted(
+                                [*lots, new_lot], key=lambda lot: (lot.acq_date, lot.lot_id)
+                            )
                         lots_by_acc[aid] = deque(ordered_lots)
                     else:
                         lots.append(new_lot)

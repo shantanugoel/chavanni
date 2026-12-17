@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.cli.main import main as cli_main
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
@@ -28,7 +29,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.mutations import delete_events, edit_event
-from chavanni.core.ledger.settlement import find_possible_double_counts
+from chavanni.core.ledger.settlement import find_possible_double_counts, is_depository_row
 from chavanni.core.tax.gains import realized_gains
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -1613,8 +1614,8 @@ def test_preview_and_replay_break_same_day_ties_by_demat_identity(env) -> None:
         [("24-11-2026", REL, "CR", "10", "Market Purchase")], bo="1208160022222222",
     )
     do_import(env, later_account, "later.csv")
-    preview, import_id = do_import(env, earlier_account, "earlier.csv")
-    assert [d.status for d in preview.diff_events] == ["settles"]
+    preview, import_id = do_import(env, earlier_account, "earlier.csv", answers="add")
+    assert [d.status for d in preview.diff_events] == ["question"]
     assert units(conn, REL) == 20
     excess = find_possible_double_counts(load_ledger(conn))
     assert excess[0].depository_accounts == ("CDSL · 1208160022222222",)
@@ -1660,6 +1661,301 @@ def test_api_cost_edit_uses_full_source_row_for_partial_match(env) -> None:
         assert response.status_code == 200, response.text
     h = holding(conn, REL)
     assert h.units == 15 and h.cost_basis == Decimal("34506.00")
+
+
+
+
+def test_same_day_buys_keep_main_fifo_without_depository_files(env) -> None:
+    _, conn = env
+    raw = (
+        b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+        b"Z1,ABCDE1234F,equity,INE002A01018,RELIANCE,Reliance Industries,BUY,2025-04-10,6,1100,6600,0\n"
+        b"Z1,ABCDE1234F,equity,INE002A01018,RELIANCE,Reliance Industries,BUY,2025-04-10,4,1000,4000,0\n"
+        b"Z1,ABCDE1234F,equity,INE002A01018,RELIANCE,Reliance Industries,SELL,2025-05-10,5,1200,6000,0\n"
+    )
+    do_import(env, raw, "single.csv", pan=PAN)
+    h = holding(conn, REL)
+    assert h is not None and h.cost_basis == Decimal("5100.00")
+    rep = realized(conn, fy="2025-26")
+    assert rep.stcg_111a_gain == Decimal("500.00")
+    assert rep.estimated_stcg_111a_tax == Decimal("100.00")
+
+
+def test_same_day_buys_keep_main_fifo_for_same_second_trade_ids(env) -> None:
+    _, conn = env
+    raw = zerodha(
+        ("RELIANCE", REL, "2025-04-10", "buy", "6", "1100.00", "999"),
+        ("RELIANCE", REL, "2025-04-10", "buy", "4", "1000.00", "1000"),
+        ("RELIANCE", REL, "2025-05-10", "sell", "5", "1200.00", "1001"),
+    )
+    do_import(env, raw, "same_second.csv", pan=PAN)
+    h = holding(conn, REL)
+    assert h is not None and h.cost_basis == Decimal("5100.00")
+    rep = realized(conn, fy="2025-26")
+    assert rep.stcg_111a_gain == Decimal("500.00")
+    assert rep.estimated_stcg_111a_tax == Decimal("100.00")
+
+
+def _run_cli_import(monkeypatch, cfg, raw: bytes, name: str, *extra: str) -> None:
+    path = Path(cfg.config_dir).parent / name
+    path.write_bytes(raw)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
+    cli_main(["import", str(path), "--pan", PAN, *extra])
+
+
+def test_cli_unmatched_depository_skip_keeps_new_and_settles_rows(env, monkeypatch) -> None:
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1000.00", "T1")), "tb.csv")
+    mixed = cdsl(
+        [
+            ("11-04-2026", REL, "CR", "10", "Market Purchase"),
+            ("12-04-2026", REL, "CR", "5", "Off-Market Transfer"),
+            ("13-04-2026", INFY, "CR", "20", "Market Purchase"),
+        ],
+        [(REL, "RELIANCE", "15"), (INFY, "INFOSYS", "20")],
+        pan=PAN,
+        settle_ids=["S-REL-BUY", "S-REL-OM", "S-INFY-BUY"],
+    )
+    _run_cli_import(monkeypatch, cfg, mixed, "mixed.csv", "--unmatched-depository", "skip", "--commit")
+    assert units(conn, REL) == Decimal("10")
+    assert units(conn, INFY) == Decimal("20")
+    h = holding(conn, INFY)
+    assert h is not None and h.cost_known is False
+    stored = conn.execute(
+        "SELECT count(*) FROM ledger_events WHERE event_type IN ('TRANSFER_IN','TRANSFER_OUT') "
+        "AND json_extract(detail, '$.cdsl_depository_txn') = 1"
+    ).fetchone()[0]
+    assert stored == 2
+    rows = {r.isin: r for r in reconcile(conn)}
+    assert rows[INFY].status == "match"
+    tb_id = conn.execute("SELECT id FROM import_files WHERE filename = 'tb.csv'").fetchone()[0]
+    reverse_import(conn, int(tb_id))
+    assert units(conn, REL) == Decimal("10")
+    assert units(conn, INFY) == Decimal("20")
+
+
+def test_cli_unmatched_depository_skip_keeps_cdsl_only_rows(env, monkeypatch) -> None:
+    cfg, conn = env
+    raw = cdsl(
+        [("02-05-2025", REL, "CR", "10", "Market Purchase")],
+        [(REL, "RELIANCE", "10")],
+        pan=PAN,
+        settle_id="S1",
+    )
+    _run_cli_import(monkeypatch, cfg, raw, "cdsl_only.csv", "--unmatched-depository", "skip", "--commit")
+    assert units(conn, REL) == Decimal("10")
+    rows = reconcile(conn)
+    assert len(rows) == 1 and rows[0].status == "match"
+
+
+def test_cli_unmatched_depository_skip_keeps_settles_row_after_broker_undo(env, monkeypatch) -> None:
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")), "tb.csv")
+    raw = cdsl(
+        [
+            ("02-05-2025", REL, "CR", "10", "Market Purchase"),
+            ("05-05-2025", REL, "CR", "5", "Off-Market Transfer"),
+        ],
+        [(REL, "RELIANCE", "10")],
+        pan=PAN,
+        settle_ids=["S1", "S2"],
+    )
+    _run_cli_import(monkeypatch, cfg, raw, "c1.csv", "--unmatched-depository", "skip", "--commit")
+    assert units(conn, REL) == Decimal("10")
+    stored = conn.execute(
+        "SELECT count(*) FROM ledger_events WHERE event_type = 'TRANSFER_IN' "
+        "AND json_extract(detail, '$.cdsl_depository_txn') = 1"
+    ).fetchone()[0]
+    assert stored == 1
+    tb_id = conn.execute("SELECT id FROM import_files WHERE filename = 'tb.csv'").fetchone()[0]
+    reverse_import(conn, int(tb_id))
+    assert units(conn, REL) == Decimal("10")
+    assert all(r.status == "match" for r in reconcile(conn))
+
+
+@pytest.mark.parametrize("answer", ["skip", "add"])
+def test_incoming_cdsl_row_displacing_stored_settled_row_is_question(env, answer: str) -> None:
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")), "tb.csv")
+    c1 = cdsl(
+        [("03-05-2025", REL, "CR", "10", "Market Purchase")],
+        [(REL, "RELIANCE", "10")],
+        pan=PAN,
+        settle_id="S2",
+    )
+    do_import(env, c1, "c1.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+    c2 = cdsl(
+        [("02-05-2025", REL, "CR", "10", "Market Purchase")],
+        [(REL, "RELIANCE", "10")],
+        pan=PAN,
+        settle_id="S1",
+    )
+    prev = preview_import(conn, c2, "c2.csv")
+    (d,) = prev.diff_events
+    assert d.status == "question"
+    assert "No units are added" not in d.reason
+    assert d.settled_quantity == Decimal("0")
+    with pytest.raises(IngestionError):
+        commit_import(
+            conn,
+            cfg,
+            prev,
+            c2,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        )
+    assert units(conn, REL) == Decimal("10")
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        c2,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={d.row_index: answer},
+    )
+    if answer == "skip":
+        assert units(conn, REL) == Decimal("10")
+        assert holding(conn, REL).cost_known is True
+        assert all(r.status == "match" for r in reconcile(conn))
+    else:
+        assert units(conn, REL) == Decimal("20")
+        h = holding(conn, REL)
+        assert h.cost_known is False and h.cost_unknown_units == Decimal("10")
+
+
+
+
+def test_multi_pan_preview_accepts_pan_confirmation_for_cdsl_without_header(env) -> None:
+    cfg, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")),
+        "tb1.csv",
+        pan=PAN,
+    )
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "5", "1100.00", "T2")),
+        "tb2.csv",
+        pan=OTHER_PAN,
+    )
+    raw = cdsl(
+        [("02-05-2025", REL, "CR", "10", "Market Purchase")],
+        [(REL, "RELIANCE", "10")],
+        bo="1208160033333333",
+        settle_id="S-NEW",
+    ).replace(f'"PAN","{PAN}"\n'.encode(), b"")
+    first = preview_import(conn, raw, "cdsl_no_pan.csv")
+    account_key = first.unconfirmed_accounts[0].account_key
+    assert [d.status for d in first.diff_events] == ["new"]
+    second = preview_import(
+        conn, raw, "cdsl_no_pan.csv", pan_confirmations={account_key: PAN},
+    )
+    assert [d.status for d in second.diff_events] == ["settles"]
+    commit_import(
+        conn,
+        cfg,
+        second,
+        raw,
+        pan_confirmations={account_key: PAN},
+    )
+    assert units(conn, REL, pan=PAN) == Decimal("10")
+    assert units(conn, REL, pan=OTHER_PAN) == Decimal("5")
+
+
+def test_multi_pan_web_preview_accepts_pan_confirmations(env) -> None:
+    cfg, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")),
+        "tb1.csv",
+        pan=PAN,
+    )
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "5", "1100.00", "T2")),
+        "tb2.csv",
+        pan=OTHER_PAN,
+    )
+    raw = cdsl(
+        [("02-05-2025", REL, "CR", "10", "Market Purchase")],
+        [(REL, "RELIANCE", "10")],
+        bo="1208160033333333",
+        settle_id="S-NEW",
+    ).replace(f'"PAN","{PAN}"\n'.encode(), b"")
+    hdrs = {"Origin": "https://localhost"}
+    with _api_client(cfg, conn) as client:
+        r1 = client.post(
+            "/api/imports/preview",
+            files={"file": ("cdsl_no_pan.csv", raw, "text/csv")},
+            headers=hdrs,
+        )
+        assert r1.status_code == 200, r1.text
+        body1 = r1.json()
+        account_key = body1["unconfirmed_accounts"][0]["account_key"]
+        assert body1["diff_events"][0]["status"] == "new"
+        r2 = client.post(
+            "/api/imports/preview",
+            files={"file": ("cdsl_no_pan.csv", raw, "text/csv")},
+            data={"pan_confirmations": json.dumps({account_key: PAN})},
+            headers=hdrs,
+        )
+        assert r2.status_code == 200, r2.text
+        body2 = r2.json()
+        assert body2["diff_events"][0]["status"] == "settles"
+        r3 = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": body2["preview_token"],
+                "pan_confirmations": {account_key: PAN},
+                "conflict_resolutions": {},
+            },
+            headers=hdrs,
+        )
+        assert r3.status_code == 200, r3.text
+        assert units(conn, REL, pan=PAN) == Decimal("10")
+
+
+
+
+def _effective_depository_units(conn) -> tuple[Decimal, dict[int, Decimal]]:
+    ledger = load_ledger(conn)
+    remainders = {
+        ev.id: abs(ev.quantity)
+        for ev in ledger.events
+        if is_depository_row(ev)
+    }
+    return sum(remainders.values(), Decimal("0")), remainders
+
+
+def _preview_depository_change(
+    conn, prev: ImportPreview, answer: str | None
+) -> Decimal:
+    """Units the preview labels as adding to effective depository units for these answers."""
+    total = Decimal("0")
+    for d in prev.diff_events:
+        ev = d.event
+        if not (
+            ev.event_type in ("TRANSFER_IN", "TRANSFER_OUT")
+            and ev.detail.get("cdsl_depository_txn")
+        ):
+            continue
+        if d.status == "new":
+            total += abs(d.quantity)
+        elif d.status == "question" and answer == "add":
+            total += max(Decimal("0"), abs(d.quantity) - d.settled_quantity)
+    _, before_remainders = _effective_depository_units(conn)
+    for st in prev.settled_depository:
+        row = conn.execute(
+            "SELECT quantity FROM ledger_events WHERE id = ?", (st.event_id,)
+        ).fetchone()
+        if row is None:
+            continue
+        before_rem = before_remainders.get(st.event_id, Decimal("0"))
+        total += st.remainder - before_rem
+    return total
 
 
 def _ledger_rows(conn):
@@ -1756,7 +2052,11 @@ def test_randomized_source_order_and_undo_preserve_portfolio(env, seed: int) -> 
                 prev = preview_import(conn, raw, f"{key}.csv")
                 assert prev == preview_import(conn, raw, f"{key}.csv")
                 assert _ledger_rows(conn) == before
+                dep_before, _ = _effective_depository_units(conn)
+                labelled = _preview_depository_change(conn, prev, answers)
                 _, import_id = do_import(case_env, raw, f"{key}.csv", answers=answers)
+                dep_after, _ = _effective_depository_units(conn)
+                assert labelled == dep_after - dep_before
                 check_append_only()
                 return import_id
 
@@ -1792,3 +2092,59 @@ def test_randomized_source_order_and_undo_preserve_portfolio(env, seed: int) -> 
             return initial, undone, restored
 
     assert run() == run()
+
+
+@pytest.mark.parametrize(
+    "seed", sorted(set(range(100)) | {72, 220, 241, 768, 902})
+)
+def test_randomized_displacing_cdsl_preview_matches_commit(env, seed: int) -> None:
+    cfg, conn = env
+    rng = random.Random(seed)
+    qty = rng.randint(2, 20)
+    first_fill = rng.randint(1, qty - 1)
+    second_fill = qty - first_fill
+    do_import(
+        env,
+        zerodha(
+            ("RELIANCE", REL, "2025-05-01", "buy", str(first_fill), "1000.00", f"F1-{seed}"),
+            ("RELIANCE", REL, "2025-05-01", "buy", str(second_fill), "1010.00", f"F2-{seed}"),
+        ),
+        "tb.csv",
+        pan=PAN,
+    )
+    stored_qty = rng.randint(1, qty)
+    c1 = cdsl(
+        [("03-05-2025", REL, "CR", str(stored_qty), "Market Purchase")],
+        [(REL, "RELIANCE", str(stored_qty))],
+        pan=PAN,
+        settle_id=f"C1-{seed}",
+    )
+    do_import(env, c1, "c1.csv")
+    first_steal = rng.randint(max(1, qty - stored_qty + 1), qty)
+    rows = [
+        ("02-05-2025", REL, "CR", str(first_steal), "Market Purchase"),
+    ]
+    settle_ids = [f"C2A-{seed}"]
+    if rng.random() < 0.5:
+        rows.append(("01-05-2025", REL, "CR", str(rng.randint(1, qty)), "Market Purchase"))
+        settle_ids.append(f"C2B-{seed}")
+    c2 = cdsl(rows, pan=PAN, settle_ids=settle_ids)
+    prev = preview_import(conn, c2, "c2.csv")
+    dep_before, _ = _effective_depository_units(conn)
+    labelled = _preview_depository_change(conn, prev, "add")
+    assert any(d.status == "question" for d in prev.diff_events)
+    for d in prev.diff_events:
+        if d.status == "question":
+            assert "No units are added" not in d.reason
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        c2,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={
+            d.row_index: "add" for d in prev.diff_events if d.status == "question"
+        },
+    )
+    dep_after, _ = _effective_depository_units(conn)
+    assert labelled == dep_after - dep_before

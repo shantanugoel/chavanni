@@ -1758,8 +1758,22 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         password: Annotated[str | None, Form()] = None,
         source_kind: Annotated[str | None, Form()] = None,
         force_reparse: Annotated[bool, Form()] = False,
+        pan_confirmations: Annotated[str | None, Form()] = None,
     ) -> ImportPreviewResponse:
         require_full_session(request, conn, cfg)
+        parsed_confirmations: dict[str, str] = {}
+        if pan_confirmations:
+            try:
+                raw_confs = json.loads(pan_confirmations)
+            except json.JSONDecodeError as exc:
+                raise HTTPException(
+                    status_code=400, detail="pan_confirmations must be a JSON object."
+                ) from exc
+            if not isinstance(raw_confs, dict):
+                raise HTTPException(
+                    status_code=400, detail="pan_confirmations must be a JSON object."
+                )
+            parsed_confirmations = {str(k): str(v) for k, v in raw_confs.items()}
         raw = file.file.read(_MAX_IMPORT_BYTES + 1)
         if len(raw) > _MAX_IMPORT_BYTES:
             raise HTTPException(
@@ -1776,6 +1790,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 password=password,
                 source_kind=source_kind or None,
                 force_reparse=force_reparse,
+                pan_confirmations=parsed_confirmations,
             )
         except (IngestionError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
