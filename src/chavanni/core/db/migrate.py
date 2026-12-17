@@ -196,7 +196,7 @@ _USER_VERSION_OFFSET = 60
 
 def _not_a_database(db_path: Path) -> MigrationError:
     return MigrationError(
-        f"Database {db_path} is not a Chavanni database (not a SQLite format 3 file). "
+        f"Database {db_path} is not a valid Chavanni database (not a SQLite format 3 file). "
         "Nothing was changed."
     )
 
@@ -205,8 +205,8 @@ def _stat_key(st: os.stat_result) -> tuple[int, int, int]:
     return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
-def _inspect_header(db_path: Path) -> DatabaseInspection | None:
-    """Read the schema version from the SQLite header, or None if the file may be changing.
+def _read_stable_header(db_path: Path) -> tuple[os.stat_result, bytes] | None:
+    """Read the first 100 bytes twice with stable stats, or None if the file may be changing.
 
     Only safe when no `-wal`, `-shm` or `-journal` exists: the header on disk is then
     authoritative. Reading the first 100 bytes creates no files and does not invoke SQLite.
@@ -215,13 +215,6 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     """
     try:
         before = db_path.stat()
-    except OSError as exc:
-        raise MigrationError(
-            f"Could not read database {db_path}: {exc}. Nothing was changed."
-        ) from exc
-    if before.st_size == 0:
-        return DatabaseInspection(exists=True, version=0, is_new=True)
-    try:
         with db_path.open("rb") as fh:
             header = fh.read(_SQLITE_HEADER_BYTES)
             middle = db_path.stat()
@@ -239,19 +232,33 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
         or has_sidecars(db_path)
     ):
         return None
+    return after, header
+
+
+def _decode_user_version(header: bytes) -> int:
+    # SQLite's PRAGMA user_version is a signed 32-bit integer.
+    return int.from_bytes(header[_USER_VERSION_OFFSET : _USER_VERSION_OFFSET + 4], "big", signed=True)
+
+
+def _inspect_header(db_path: Path) -> DatabaseInspection | None:
+    """Read the schema version from the SQLite header, or None if the file may be changing."""
+    snapshot = _read_stable_header(db_path)
+    if snapshot is None:
+        return None
+    before, header = snapshot
+    if before.st_size == 0:
+        return DatabaseInspection(exists=True, version=0, is_new=True)
     if (
-        len(header) < len(_SQLITE_MAGIC)
+        len(header) < _SQLITE_HEADER_BYTES
         or not header.startswith(_SQLITE_MAGIC)
-        or len(header) < _USER_VERSION_OFFSET + 4
+        or before.st_size < 512
     ):
         raise _not_a_database(db_path)
-    version = int.from_bytes(header[_USER_VERSION_OFFSET : _USER_VERSION_OFFSET + 4], "big")
+    version = _decode_user_version(header)
     if version != 0:
         return DatabaseInspection(exists=True, version=version, is_new=False)
-    if before.st_size < 512:
-        return DatabaseInspection(exists=True, version=0, is_new=True)
-    # Version 0 can be a brand-new database or one with stray tables; count the schema without
-    # creating sidecars (the helper verifies the immutable read and retries under SQLite locking).
+    # Version 0 can be a brand-new database or one with stray tables; count the schema with a
+    # one-shot read-only connection (plain ?mode=ro first, immutable only in a read-only folder).
     try:
         tables = run_read_only(
             db_path,
@@ -264,6 +271,22 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
         raise MigrationError(
             f"Could not open database {db_path}: {exc}. Nothing was changed."
         ) from exc
+    # Re-check the header after counting tables: if a concurrent v0 -> vN migration committed in
+    # between (or a sidecar appeared), fall back to the SQLite read path so the caller sees its
+    # new version instead of a stale version 0 inspection.
+    again = _read_stable_header(db_path)
+    if again is None:
+        return None
+    after, header_again = again
+    if (
+        after.st_size < 512
+        or len(header_again) < _SQLITE_HEADER_BYTES
+        or not header_again.startswith(_SQLITE_MAGIC)
+        or header_again != header
+        or _stat_key(after) != _stat_key(before)
+        or _decode_user_version(header_again) != 0
+    ):
+        return None
     return DatabaseInspection(exists=True, version=0, is_new=tables == 0)
 
 
@@ -557,8 +580,8 @@ def _create_private_file(path: Path) -> None:
 def recover_hot_journal(db_path: Path) -> None:
     """Open read-write once so SQLite rolls back a hot `-journal` left by a crashed writer.
 
-    Only `chavanni migrate` calls this (for an explicit `--yes` recovery); inspect and listing
-    reads never recover a journal themselves.
+    Only `chavanni migrate` calls this (after interactive confirmation or with `--yes`); inspect
+    and listing reads never recover a journal themselves.
     """
     try:
         conn = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)

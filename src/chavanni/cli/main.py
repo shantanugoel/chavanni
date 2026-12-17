@@ -274,16 +274,48 @@ def _prepare_nonservice_database(cfg: Config) -> None:
         migrate(cfg.db_path)
 
 
+def _recover_hot_journal_for_migrate(
+    args: argparse.Namespace, cfg: Config, cause: MigrationError
+) -> None:
+    """Recover a hot rollback journal only after `--yes` or an explicit interactive confirmation.
+
+    Nothing is written and the shared lock is not taken before the user confirms.
+    """
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise MigrationError(
+                f"Database {cfg.db_path} needs recovery: an incomplete transaction must be rolled "
+                "back before it can be read. Run `chavanni migrate --yes` to recover it. "
+                "Nothing was changed."
+            ) from cause
+        print(
+            f"Database {cfg.db_path} needs recovery: an incomplete transaction must be rolled back "
+            "before it can be read."
+        )
+        try:
+            answer = input(
+                f"Recover {cfg.db_path} by rolling back the incomplete transaction? [y/N]: "
+            )
+        except EOFError:
+            answer = ""
+        except KeyboardInterrupt as exc:
+            print(file=sys.stderr)
+            raise MigrationError("Migration cancelled. Nothing was changed.") from exc
+        if answer.strip().lower() not in ("y", "yes"):
+            raise MigrationError("Migration cancelled. Nothing was changed.")
+    # SQLite rolls the journal back on the first read-write open, under the shared lock so a
+    # restore cannot swap the database while recovery runs.
+    with database_access_lock(cfg):
+        recover_hot_journal(cfg.db_path)
+
+
 def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
     try:
         state = inspect_database(cfg.db_path)
     except MigrationError as exc:
-        if not (args.yes and isinstance(exc.__cause__, DatabaseNeedsRecoveryError)):
+        if not isinstance(exc.__cause__, DatabaseNeedsRecoveryError):
             raise
-        # An explicit non-interactive migration may recover a hot rollback journal left by a
-        # crashed writer; SQLite does the rollback on the first read-write open.
-        with database_access_lock(cfg):
-            recover_hot_journal(cfg.db_path)
+        _recover_hot_journal_for_migrate(args, cfg, exc)
         state = inspect_database(cfg.db_path)
     started_current = state.exists and not state.is_new and state.version == SCHEMA_VERSION
     if state.exists and not state.is_new and state.version > SCHEMA_VERSION:

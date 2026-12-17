@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import sqlite3
 import stat
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,8 +18,8 @@ import pytest
 from chavanni.cli import main as cli_main
 from chavanni.core.config import Config
 from chavanni.core.db import migrate as migrate_mod
-from chavanni.core.db.connect import connect_ro, read_only_uri, run_read_only
-from chavanni.core.db.migrate import MIGRATIONS_DIR, inspect_database, migrate
+from chavanni.core.db.connect import connect_ro, run_read_only
+from chavanni.core.db.migrate import MIGRATIONS_DIR, MigrationError, inspect_database, migrate
 from chavanni.core.secrets import list_secret_names
 from chavanni.core.settings import list_mcp_tokens
 
@@ -372,18 +374,23 @@ def test_services_still_upgrade_on_start_without_a_prompt(
     assert _version(backups[0]) == 4
 
 
-def test_pans_on_a_current_database_leaves_a_clean_folder_untouched(
+def test_pans_on_a_current_database_leaves_no_lock_or_folders(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     migrate(db)
     assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
-    before = _folder_state(data, cfg)
+    before_db = db.read_bytes()
+    before_cfg = _tree_state(cfg)
 
     cli_main.main(["pans"])
     assert "No PANs yet" in capsys.readouterr().out
-    assert _folder_state(data, cfg) == before
+    names = {p.name for p in data.iterdir()}
+    assert names - {"chavanni.db", "chavanni.db-wal", "chavanni.db-shm"} == set()
+    assert not (data / "locks").exists()
+    assert db.read_bytes() == before_db
+    assert _tree_state(cfg) == before_cfg
 
 
 @pytest.mark.parametrize(
@@ -697,34 +704,60 @@ def test_header_only_inspection_reads_a_current_database_without_sqlite_or_files
     assert _tree_state(db.parent) == before
 
 
-def test_read_only_uri_does_not_use_immutable_when_sidecars_or_lock_exist(
+def _record_read_uris(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record SQLite file: URIs opened by the connection helpers (without touching real files)."""
+    import chavanni.core.db.connect as connect_mod
+
+    real_connect = connect_mod.sqlite3.connect
+    uris: list[str] = []
+
+    def spy(database: object, *args: object, **kwargs: object) -> sqlite3.Connection:
+        if isinstance(database, str) and database.startswith("file:"):
+            uris.append(database)
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(connect_mod.sqlite3, "connect", spy)
+    return uris
+
+
+def test_run_read_only_always_tries_plain_mode_on_a_writable_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data, _cfg_dir = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _seed_current_database(db)
-    assert "immutable=1" in read_only_uri(db, immutable_if_clean=True)
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
     cfg = Config.load()
+    from chavanni.core.db.restore import database_access_lock
 
-    # A 0-byte -wal with an existing -shm (e.g. after wal_checkpoint(TRUNCATE)) is still live.
+    uris = _record_read_uris(monkeypatch)
+    assert run_read_only(db, list_secret_names)
+    assert uris and "immutable=1" not in uris[-1] and "mode=ro" in uris[-1]
+
+    # A held CLI shared lock no longer makes a listing probe it exclusively or skip plain mode.
+    with database_access_lock(cfg):
+        assert run_read_only(db, list_secret_names)
+        assert "immutable=1" not in uris[-1]
+
+
+def test_run_read_only_never_uses_immutable_on_a_writable_folder_with_live_wal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, _cfg_dir = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    uris = _record_read_uris(monkeypatch)
     writer = sqlite3.connect(str(db), isolation_level=None)
     try:
         writer.execute("PRAGMA wal_autocheckpoint = 0")
         _insert_secret(writer, "wal-live")
         writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         assert (data / "chavanni.db-wal").is_file()
-        assert (data / "chavanni.db-shm").is_file()
-        assert "immutable=1" not in read_only_uri(db, immutable_if_clean=True)
+        assert run_read_only(db, list_secret_names)
+        assert "wal-live" in run_read_only(db, list_secret_names)
+        assert uris and all("immutable=1" not in uri for uri in uris)
     finally:
         writer.close()
-
-    # An existing, held CLI lock also forbids immutable reads.
-    cfg.ensure_dirs()
-    from chavanni.core.db.restore import database_access_lock
-
-    with database_access_lock(cfg):
-        assert (cfg.locks_dir / "database.lock").is_file()
-        assert "immutable=1" not in read_only_uri(db, immutable_if_clean=True)
 
 
 def test_deterministic_wal_checkpoint_truncate_stale_read_repro_is_gone(tmp_path: Path) -> None:
@@ -974,7 +1007,7 @@ os.kill(os.getpid(), 9)
 
 
 @pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
-def test_current_database_listings_create_no_lock_or_sidecars(
+def test_current_database_listings_create_no_lock_or_folders(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -983,14 +1016,22 @@ def test_current_database_listings_create_no_lock_or_sidecars(
     data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _seed_current_database(db)
-    # Reconnect with a clean close so no -wal/-shm sidecars remain.
-    before = _folder_state(data, cfg)
     assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+    before_db = db.read_bytes()
+    before_cfg = _tree_state(cfg)
 
     cli_main.main(command)
-    capsys.readouterr()
-    assert _folder_state(data, cfg) == before
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    # Plain ?mode=ro may create SQLite sidecars beside a current WAL database on a writable
+    # folder (as any Chavanni service does), but never locks/, backups/, imports/ or config files.
+    names = {p.name for p in data.iterdir()}
+    assert names - {"chavanni.db", "chavanni.db-wal", "chavanni.db-shm"} == set()
     assert not (data / "locks").exists()
+    assert not (data / "backups").exists()
+    assert not (data / "imports").exists()
+    assert db.read_bytes() == before_db
+    assert _tree_state(cfg) == before_cfg
 
 
 @pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
@@ -1037,3 +1078,444 @@ def test_zero_byte_database_listings_report_no_database_yet_without_creating_a_l
     assert "Traceback" not in captured.out + captured.err
     assert _folder_state(data, cfg) == before
     assert not (data / "locks").exists()
+
+
+# --- Round-3 fixes ---------------------------------------------------------------------------
+
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
+def _hot_journal_database(data: Path) -> Path:
+    """Create a current v5 DELETE-mode database with a spilled, uncommitted hot journal."""
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+    finally:
+        conn.close()
+    child_script = f"""
+import os, sqlite3
+conn = sqlite3.connect({str(db)!r}, isolation_level=None)
+conn.execute("PRAGMA cache_size = 1")
+conn.execute("BEGIN IMMEDIATE")
+for i in range(400):
+    conn.execute(
+        "INSERT INTO secrets (name, nonce, ciphertext, updated_at) VALUES (?, ?, ?, ?)",
+        (f"torn-{{i}}", b"n", b"c" * 400, "2026-01-01T00:00:00+00:00"),
+    )
+os.kill(os.getpid(), 9)
+"""
+    child = subprocess.run([sys.executable, "-c", child_script], check=False, timeout=30)
+    assert child.returncode != 0
+    assert (data / "chavanni.db-journal").is_file()
+    return db
+
+
+def test_concurrent_shared_locks_never_cause_spurious_database_in_use_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, _cfg_dir = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    # DELETE mode keeps plain reads from creating sidecars, so every old-style read loop would
+    # have probed locks/database.lock on each iteration (the source of the spurious LOCK_EX).
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+    finally:
+        conn.close()
+    cfg = Config.load()
+    from chavanni.core.db.restore import database_access_lock
+
+    with database_access_lock(cfg):
+        pass
+    deadline = time.monotonic() + 1.5
+    errors: list[BaseException] = []
+    counts = {"locks": 0, "reads": 0}
+    counts_lock = threading.Lock()
+
+    def lock_worker() -> None:
+        local = 0
+        try:
+            while time.monotonic() < deadline:
+                with database_access_lock(cfg):
+                    local += 1
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion below
+            errors.append(exc)
+        finally:
+            with counts_lock:
+                counts["locks"] += local
+
+    def read_worker() -> None:
+        local = 0
+        try:
+            while time.monotonic() < deadline:
+                assert run_read_only(db, list_secret_names)
+                assert run_read_only(db, list_mcp_tokens)
+                run_read_only(db, lambda c: c.execute("SELECT count(*) FROM pans").fetchone()[0])
+                local += 1
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+        finally:
+            with counts_lock:
+                counts["reads"] += local
+
+    threads = [
+        threading.Thread(target=lock_worker),
+        threading.Thread(target=lock_worker),
+        threading.Thread(target=read_worker),
+        threading.Thread(target=read_worker),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+    assert counts["locks"] > 100, counts
+    assert counts["reads"] > 100, counts
+
+
+def test_same_mtime_same_size_overwrite_during_listing_does_not_tear_or_go_stale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, _cfg_dir = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        for i in range(400):
+            conn.execute(
+                "INSERT INTO secrets (name, nonce, ciphertext, updated_at) VALUES (?, ?, ?, ?)",
+                (f"genA-{i:04d}", b"n", b"c" * 200, "2026-01-01T00:00:00+00:00"),
+            )
+    finally:
+        conn.close()
+    if (data / "chavanni.db-wal").exists() or (data / "chavanni.db-shm").exists():
+        # A clean reconnect checkpoints and removes sidecars, like a closed Chavanni service.
+        check = sqlite3.connect(str(db), isolation_level=None)
+        try:
+            check.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            check.close()
+    before = db.stat()
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+
+    uris = _record_read_uris(monkeypatch)
+    real_connect = sqlite3.connect
+
+    def listing_while_overwritten(reader: sqlite3.Connection) -> list[str]:
+        cursor = reader.execute("SELECT name FROM secrets ORDER BY name")
+        first = cursor.fetchone()
+        writer = real_connect(str(db), isolation_level=None, timeout=5)
+        try:
+            writer.execute("BEGIN IMMEDIATE")
+            writer.execute(
+                "UPDATE secrets SET name = 'genB-' || substr(name, 6) "
+                "WHERE name LIKE 'genA-%'"
+            )
+            writer.execute("COMMIT")
+        finally:
+            writer.close()
+        rest = cursor.fetchall()
+        names = ([first[0]] if first is not None else []) + [r[0] for r in rest]
+        # Simulate coarse mtime: same size, inode and mtime as before the overwrite.
+        os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return names
+
+    names = run_read_only(db, listing_while_overwritten)
+    after = db.stat()
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+    generations = {name.split("-", 1)[0] for name in names if name != "initial"}
+    assert generations == {"genA"}, generations
+    assert len(names) == 401
+    # Plain ?mode=ro was the only connection mode used: never immutable=1 on a writable folder.
+    assert uris and all("immutable=1" not in uri for uri in uris)
+
+    fresh = real_connect(str(db))
+    try:
+        committed = [r[0] for r in fresh.execute("SELECT name FROM secrets ORDER BY name")]
+        assert fresh.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        fresh.close()
+    assert {n.split("-", 1)[0] for n in committed if n != "initial"} == {"genB"}
+
+
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_readonly_folder_listing_falls_back_to_immutable_only_after_plain_mode_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+    uris = _record_read_uris(monkeypatch)
+    data.chmod(0o500)
+    try:
+        before = _folder_state(data, cfg)
+        cli_main.main(command)
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.out + captured.err
+        assert _folder_state(data, cfg) == before
+        assert not (data / "locks").exists()
+    finally:
+        data.chmod(0o700)
+    assert len(uris) >= 2, uris
+    assert "mode=ro" in uris[0] and "immutable=1" not in uris[0]
+    assert "mode=ro&immutable=1" in uris[1]
+
+
+@pytest.mark.parametrize(
+    "sidecars",
+    [
+        ("chavanni.db-wal",),
+        ("chavanni.db-wal", "chavanni.db-shm"),
+        ("chavanni.db-journal",),
+    ],
+)
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_readonly_folder_with_sidecars_refuses_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    sidecars: tuple[str, ...],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    files = [db]
+    for name in sidecars:
+        sidecar = data / name
+        sidecar.write_bytes(b"")
+        files.append(sidecar)
+    for path in files:
+        path.chmod(0o600)
+    data.chmod(0o500)
+    try:
+        before = _folder_state(data, cfg)
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(command)
+        assert exc.value.code != 0
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.out + captured.err
+        assert "read-only" in captured.err.lower()
+        assert "sidecar" in captured.err.lower()
+        assert _folder_state(data, cfg) == before
+        assert not (data / "locks").exists()
+    finally:
+        data.chmod(0o700)
+
+
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_readonly_folder_with_unreadable_locks_dir_still_lists(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    locks = data / "locks"
+    locks.mkdir()
+    lock_file = locks / "database.lock"
+    lock_file.write_bytes(b"")
+    lock_file.chmod(0o600)
+    locks.chmod(0o000)
+    data.chmod(0o500)
+    try:
+        before_db = db.read_bytes()
+        cli_main.main(command)
+        captured = capsys.readouterr()
+        assert "Traceback" not in captured.out + captured.err
+        assert db.read_bytes() == before_db
+        assert sorted(p.name for p in data.iterdir()) == ["chavanni.db", "locks"]
+    finally:
+        data.chmod(0o700)
+        locks.chmod(0o700)
+    assert lock_file.exists()
+    assert _tree_state(cfg) == ("missing",)
+
+
+def test_hot_journal_interactive_migrate_recovers_only_after_confirmation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = _hot_journal_database(data)
+    journal = data / "chavanni.db-journal"
+    before = _folder_state(data, cfg)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=True))
+    prompts: list[str] = []
+
+    def cancel(prompt: str = "") -> str:
+        prompts.append(prompt)
+        # Before confirmation nothing was written and no lock folder was created.
+        assert journal.is_file()
+        assert _folder_state(data, cfg) == before
+        return "n"
+
+    monkeypatch.setattr("builtins.input", cancel)
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["migrate"])
+    assert exc.value.code != 0
+    assert prompts and "Recover" in prompts[0]
+    assert "cancel" in capsys.readouterr().err.lower()
+    assert journal.is_file()
+    assert _folder_state(data, cfg) == before
+
+    confirmed: list[str] = []
+
+    def confirm(prompt: str = "") -> str:
+        confirmed.append(prompt)
+        assert journal.is_file()
+        assert not (data / "locks").exists()
+        assert _folder_state(data, cfg) == before
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    cli_main.main(["migrate"])
+    assert confirmed and "Recover" in confirmed[0]
+    assert not journal.exists()
+    check = sqlite3.connect(str(db))
+    try:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        # Killed transaction rolled back; initial seed row remains.
+        assert check.execute("SELECT count(*) FROM secrets").fetchone()[0] == 1
+    finally:
+        check.close()
+
+
+def test_hot_journal_non_tty_migrate_without_yes_names_yes_and_changes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    _hot_journal_database(data)
+    journal = data / "chavanni.db-journal"
+    before = _folder_state(data, cfg)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=False))
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["migrate"])
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "needs recovery" in err.lower()
+    assert "chavanni migrate --yes" in err
+    assert journal.is_file()
+    assert _folder_state(data, cfg) == before
+
+
+def _header_bytes(size: int, *, magic: bool = True, version: int = 0) -> bytes:
+    data = bytearray(size)
+    if magic and size >= len(_SQLITE_MAGIC):
+        data[: len(_SQLITE_MAGIC)] = _SQLITE_MAGIC
+    if size >= 64:
+        data[60:64] = version.to_bytes(4, "big", signed=True)
+    return bytes(data)
+
+
+@pytest.mark.parametrize("size", [1, 64, 100, 256, 511])
+@pytest.mark.parametrize("command", [["seed-demo"], ["migrate"], ["migrate", "--yes"]])
+def test_truncated_or_bad_header_is_refused_without_creating_folders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    size: int,
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    data.mkdir(parents=True)
+    db = data / "chavanni.db"
+    db.write_bytes(_header_bytes(size, magic=size >= len(_SQLITE_MAGIC)))
+    before = _folder_state(data, cfg)
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(command)
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "not a valid Chavanni database" in err
+    assert "Traceback" not in err
+    assert _folder_state(data, cfg) == before
+    assert not (data / "locks").exists()
+    assert not (data / "backups").exists()
+    assert not (data / "imports").exists()
+
+
+def test_bad_magic_file_is_refused_without_creating_folders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    data.mkdir(parents=True)
+    db = data / "chavanni.db"
+    db.write_bytes(_header_bytes(1024, magic=False, version=5))
+    before = _folder_state(data, cfg)
+    with pytest.raises(MigrationError, match="not a valid Chavanni database"):
+        inspect_database(db)
+    for command in (["seed-demo"], ["migrate"]):
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(command)
+        assert exc.value.code != 0
+        assert "not a valid Chavanni database" in capsys.readouterr().err
+        assert _folder_state(data, cfg) == before
+        assert not (data / "locks").exists()
+        assert not (data / "backups").exists()
+        assert not (data / "imports").exists()
+
+
+def test_inspect_header_decodes_user_version_as_signed_32_bit(tmp_path: Path) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    _seed_current_database(db)
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        conn.execute("PRAGMA user_version = -1")
+    finally:
+        conn.close()
+    assert sorted(p.name for p in db.parent.iterdir()) == ["chavanni.db"]
+    state = inspect_database(db)
+    assert state.exists and not state.is_new and state.version == -1
+
+
+def test_inspect_header_rechecks_after_v0_schema_count_race(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("CREATE TABLE stray (x TEXT) STRICT")
+        conn.execute("INSERT INTO stray VALUES ('y')")
+    finally:
+        conn.close()
+    real_run_read_only = migrate_mod.run_read_only
+    raced = []
+
+    def racing_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        result = real_run_read_only(path, operation, **kwargs)
+        if not raced:
+            raced.append(True)
+            other = sqlite3.connect(str(db), isolation_level=None)
+            try:
+                other.execute("PRAGMA user_version = 5")
+            finally:
+                other.close()
+        return result
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", racing_run_read_only)
+    state = inspect_database(db)
+    assert state.exists and not state.is_new and state.version == 5

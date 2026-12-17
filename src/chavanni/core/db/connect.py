@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import os
 import sqlite3
 from collections.abc import Callable, Iterator
@@ -12,7 +11,6 @@ from urllib.parse import quote
 
 SCHEMA_VERSION = 5
 _SIDECARS = ("-wal", "-shm", "-journal")
-_LOCK_FILENAME = "database.lock"
 
 
 class SchemaVersionError(RuntimeError):
@@ -70,41 +68,6 @@ def has_sidecars(db_path: Path) -> bool:
     return any(_sidecar_exists(db_path, suffix) for suffix in _SIDECARS)
 
 
-def _database_lock_held(db_path: Path) -> bool:
-    """Probe an existing `locks/database.lock` without creating or modifying it.
-
-    A held lock means a Chavanni service or command may be live (and `restore` may be swapping
-    the database), so immutable reads must not be used. If the file does not exist it cannot be
-    held; if it cannot be opened or probed, assume it may be held.
-    """
-    lock_path = db_path.parent / "locks" / _LOCK_FILENAME
-    try:
-        fd = os.open(lock_path, os.O_RDONLY)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
-        except OSError:
-            return True
-        try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-        except OSError:
-            pass
-        return False
-    finally:
-        os.close(fd)
-
-
-def _can_use_immutable(db_path: Path) -> bool:
-    """`immutable=1` is safe only when no sidecar exists and no CLI lock is held."""
-    return not has_sidecars(db_path) and not _database_lock_held(db_path)
-
-
 def _uri_for(db_path: Path, *, immutable: bool) -> str:
     encoded = quote(str(db_path.resolve()), safe="/")
     if immutable:
@@ -112,26 +75,13 @@ def _uri_for(db_path: Path, *, immutable: bool) -> str:
     return f"file:{encoded}?mode=ro"
 
 
-def read_only_uri(db_path: Path, *, immutable_if_clean: bool = False) -> str:
-    """SQLite URI for a read-only connection.
-
-    SQLite's `immutable=1` disables file locking and ignores WAL/rollback sidecars, so it is only
-    safe when no `-wal`, `-shm` or `-journal` exists and an existing `locks/database.lock` is not
-    held by another process. Otherwise plain `?mode=ro` is required so SQLite sees live writers,
-    pending WAL frames, hot journals and restore locking. Callers that make one-shot reads should
-    use `run_read_only`, which also verifies the file afterwards and retries in plain mode.
-    """
-    return _uri_for(db_path, immutable=immutable_if_clean and _can_use_immutable(db_path))
-
-
 def connect_ro(
     db_path: Path, *, check_version: bool = True, immutable_if_clean: bool = False
 ) -> sqlite3.Connection:
     """Open a DB-enforced read-only SQLite connection (?mode=ro + PRAGMA query_only=ON).
 
-    Always uses SQLite locking (`?mode=ro`): a long-lived connection cannot verify the file after
-    each read, so `immutable=1` is only used by the verified one-shot `run_read_only` helper.
-    `immutable_if_clean` is kept for callers of the older API and does not weaken this connection.
+    Always uses SQLite locking (`?mode=ro`), so live WAL frames, hot journals and restore locking
+    are seen. `immutable_if_clean` is accepted for callers of the older API and ignored.
     """
     del immutable_if_clean
     conn = sqlite3.connect(
@@ -142,15 +92,6 @@ def connect_ro(
     if check_version:
         verify_schema_version(conn)
     return conn
-
-
-def _file_key(db_path: Path) -> tuple[int, int, int] | None:
-    """Identity of the database file, to notice any write (or replacement) during a read."""
-    try:
-        st = db_path.stat()
-    except OSError:
-        return None
-    return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _execute_read[T](
@@ -176,6 +117,24 @@ def _execute_read[T](
         conn.close()
 
 
+def _primary_error_code(exc: sqlite3.Error) -> int:
+    code = getattr(exc, "sqlite_errorcode", None)
+    return int(code) & 0xFF if code is not None else 0
+
+
+def _is_readonly_folder_error(exc: sqlite3.Error) -> bool:
+    """Whether plain read-only SQLite failed because its data folder cannot be written."""
+    return _primary_error_code(exc) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
+
+
+def _readonly_folder_sidecars_error(db_path: Path) -> sqlite3.OperationalError:
+    return sqlite3.OperationalError(
+        f"Could not read {db_path}: the data folder is read-only and SQLite sidecar files exist "
+        "beside the database. Make the folder writable or remove the stale sidecar files. "
+        "Nothing was changed."
+    )
+
+
 def run_read_only[T](
     db_path: Path,
     operation: Callable[[sqlite3.Connection], T],
@@ -183,40 +142,37 @@ def run_read_only[T](
     check_version: bool = True,
     allow_immutable: bool = True,
 ) -> T:
-    """Run a one-shot read, using `immutable=1` only when safe and verifying it afterwards.
+    """Run a one-shot read with plain `?mode=ro` (SQLite's own locking) first.
 
-    If the database file changes or a sidecar appears during an immutable read, or SQLite raises
-    any `DatabaseError`, the result is discarded and the operation is redone once with plain
-    `?mode=ro` (which uses SQLite's own locking). With a `-journal` present, plain read-only cannot
-    roll a hot journal back, so that failure is reported as `DatabaseNeedsRecoveryError` instead
-    of returning torn or partially recovered data.
+    SQLite's locking makes plain `?mode=ro` see live writers, pending WAL frames, hot journals and
+    restore locking, so it is always tried first on a writable folder. Only when it fails because
+    the data folder itself is read-only (`SQLITE_READONLY`/`SQLITE_CANTOPEN`, for example a `0500`
+    folder) and no `-wal`/`-shm`/`-journal` exists is `immutable=1` used as a fallback: no SQLite
+    writer can be creating WAL files in a read-only folder. If a sidecar exists beside a read-only
+    folder, the read is refused with a clear message instead of reading stale or torn pages. With a
+    `-journal` present, plain read-only cannot roll a hot journal back, so that failure is reported
+    as `DatabaseNeedsRecoveryError` instead of returning partially recovered data.
     """
-    if allow_immutable and _can_use_immutable(db_path):
-        before = _file_key(db_path)
-        try:
-            result = _execute_read(
-                db_path, operation, immutable=True, check_version=check_version
-            )
-        except sqlite3.DatabaseError:
-            pass  # Discard any partial result and retry with SQLite locking.
-        else:
-            if (
-                before is not None
-                and _file_key(db_path) == before
-                and not has_sidecars(db_path)
-            ):
-                return result
-            # The file changed or a sidecar appeared mid-read: discard and retry plain.
-
+    if has_sidecars(db_path) and not os.access(db_path.parent, os.W_OK):
+        raise _readonly_folder_sidecars_error(db_path)
     try:
         return _execute_read(db_path, operation, immutable=False, check_version=check_version)
     except sqlite3.DatabaseError as exc:
         if _sidecar_exists(db_path, "-journal"):
             raise DatabaseNeedsRecoveryError(
                 f"Could not read {db_path}: the database needs recovery; start the app or run "
-                "`chavanni migrate`. Nothing was changed."
+                "`chavanni migrate` (add `--yes` in non-interactive scripts). Nothing was changed."
             ) from exc
-        raise
+        if not _is_readonly_folder_error(exc):
+            raise
+        if has_sidecars(db_path):
+            raise _readonly_folder_sidecars_error(db_path) from exc
+        if not allow_immutable:
+            raise sqlite3.OperationalError(
+                f"Could not read {db_path}: the data folder is read-only and the immutable fallback "
+                "is disabled for this read. Nothing was changed."
+            ) from exc
+        return _execute_read(db_path, operation, immutable=True, check_version=check_version)
 
 
 @contextmanager
