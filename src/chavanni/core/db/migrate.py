@@ -49,7 +49,9 @@ import re
 import shlex
 import sqlite3
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 from chavanni.core.clock import now_ist
 from chavanni.core.db.backup import BackupError, integrity_problems, write_checked_backup
@@ -118,6 +120,16 @@ class MigrationBusyError(MigrationError):
     """Another connection held the write lock too long; nothing was backed up or applied."""
 
 
+@dataclass(frozen=True, slots=True)
+class DatabaseInspection:
+    """What a read-only look at a database file can tell without creating or changing anything."""
+
+    exists: bool
+    version: int
+    # Missing, or an empty SQLite file with user_version 0 and no tables (as migrate() treats it).
+    is_new: bool
+
+
 # (child table, parent table, foreign-key columns, their values) -> how a violation is matched
 # before and after a migration; the shown text names the row by table and rowid only.
 _FkKey = tuple[str, str, tuple[str, ...], tuple[object, ...]]
@@ -170,6 +182,40 @@ def _is_new_database(conn: sqlite3.Connection, current: int) -> bool:
     if current != 0:
         return False
     return conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
+
+
+def inspect_database(db_path: Path) -> DatabaseInspection:
+    """Inspect a database file read-only, without creating it, a lock, or any sidecar changes."""
+    if not db_path.exists():
+        return DatabaseInspection(exists=False, version=0, is_new=True)
+    if not db_path.is_file():
+        raise MigrationError(f"Database path {db_path} is not a regular file. Nothing was changed.")
+    if db_path.stat().st_size == 0:
+        return DatabaseInspection(exists=True, version=0, is_new=True)
+    encoded = quote(str(db_path.resolve()), safe="/")
+    try:
+        conn = sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=LOCK_TIMEOUT_SECONDS)
+        try:
+            version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise MigrationError(f"Could not open database {db_path}: {exc}. Nothing was changed.") from exc
+    return DatabaseInspection(
+        exists=True, version=version, is_new=version == 0 and tables == 0
+    )
+
+
+def planned_backup_path(backups_dir: Path, old: int, new: int) -> Path:
+    """The timestamped path a pre-migration copy will use when one has to be written."""
+    stamp = now_ist().strftime("%Y%m%dT%H%M%S")
+    dest = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
+    n = 1
+    while dest.exists():
+        n += 1
+        dest = dest.with_name(f"chavanni-v{old}-to-v{new}-{stamp}-{n}.db")
+    return dest
 
 
 _WAL_HEADER_BYTES = 32
@@ -290,7 +336,12 @@ def _is_locked(exc: sqlite3.OperationalError) -> bool:
 
 
 def _pre_migration_backup(
-    conn: sqlite3.Connection, db_path: Path, backups_dir: Path, old: int, new: int
+    conn: sqlite3.Connection,
+    db_path: Path,
+    backups_dir: Path,
+    old: int,
+    new: int,
+    backup_path: Path | None = None,
 ) -> Path | None:
     """Take (or reuse) the pre-migration copy. On return `conn` holds the write lock (an open
     `BEGIN IMMEDIATE`), so the first migration starts from exactly the state that was copied.
@@ -324,7 +375,7 @@ def _pre_migration_backup(
             reused = _reusable_backup(backups_dir, old, new, fingerprint)
             if reused is not None:
                 return reused
-        return _write_pre_migration_copy(side, backups_dir, old, new, fingerprint)
+        return _write_pre_migration_copy(side, backups_dir, old, new, fingerprint, backup_path)
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
@@ -335,14 +386,22 @@ def _pre_migration_backup(
 
 
 def _write_pre_migration_copy(
-    src: sqlite3.Connection, backups_dir: Path, old: int, new: int, fingerprint: str | None
+    src: sqlite3.Connection,
+    backups_dir: Path,
+    old: int,
+    new: int,
+    fingerprint: str | None,
+    backup_path: Path | None = None,
 ) -> Path:
-    stamp = now_ist().strftime("%Y%m%dT%H%M%S")
-    dest = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
-    n = 1
-    while dest.exists():
-        n += 1
-        dest = dest.with_name(f"chavanni-v{old}-to-v{new}-{stamp}-{n}.db")
+    if backup_path is None:
+        dest = planned_backup_path(backups_dir, old, new)
+    else:
+        dest = backup_path
+        base = dest
+        n = 1
+        while dest.exists():
+            n += 1
+            dest = base.with_name(f"{base.stem}-{n}{base.suffix}")
     copied_version = write_checked_backup(src, dest)
     if copied_version != old:  # cannot happen while the write lock is held; never name a wrong copy
         dest.unlink(missing_ok=True)
@@ -411,7 +470,12 @@ def _create_private_file(path: Path) -> None:
 
 
 def migrate(
-    db_path: Path, *, backups_dir: Path | None = None, backup: bool = True, report_path: Path | None = None
+    db_path: Path,
+    *,
+    backups_dir: Path | None = None,
+    backup: bool = True,
+    report_path: Path | None = None,
+    backup_path: Path | None = None,
 ) -> int:
     """Ensure WAL mode and apply pending numbered SQL migrations, each in its own transaction.
 
@@ -419,6 +483,8 @@ def migrate(
     `backup=False` skips the pre-migration copy; only for throwaway copies (restore staging).
     `report_path` is the database named in warnings (default `db_path`); restore passes the live
     path, because the staging copy it migrates is deleted afterwards.
+    `backup_path` lets an interactive caller show the exact destination before confirming; an
+    unchanged copy already fingerprinted for reuse is still reused instead of writing another.
     """
     ensure_private_dir(db_path.parent)
     backups_root = backups_dir if backups_dir is not None else db_path.parent / "backups"
@@ -427,7 +493,7 @@ def migrate(
     # explicit BEGIN/COMMIT below are the only transaction boundaries.
     conn = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
     try:
-        return _migrate(conn, db_path, backups_root, backup, report_path)
+        return _migrate(conn, db_path, backups_root, backup, report_path, backup_path)
     finally:
         conn.close()
         # The database, its WAL files and the backups were created under the caller's umask.
@@ -435,7 +501,12 @@ def migrate(
 
 
 def _migrate(
-    conn: sqlite3.Connection, db_path: Path, backups_root: Path, backup: bool, report_path: Path | None
+    conn: sqlite3.Connection,
+    db_path: Path,
+    backups_root: Path,
+    backup: bool,
+    report_path: Path | None,
+    preferred_backup: Path | None = None,
 ) -> int:
     # Off for the whole run (it cannot change inside a transaction); each migration is checked
     # with PRAGMA foreign_key_check before it commits, and it is switched back on at the end.
@@ -474,7 +545,9 @@ def _migrate(
     backup_path: Path | None = None
     if backup and not _is_new_database(conn, current):
         try:
-            backup_path = _pre_migration_backup(conn, db_path, backups_root, current, pending[-1][0])
+            backup_path = _pre_migration_backup(
+                conn, db_path, backups_root, current, pending[-1][0], preferred_backup
+            )
         except MigrationBusyError:
             raise
         except (OSError, sqlite3.Error, BackupError) as exc:

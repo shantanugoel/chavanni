@@ -15,9 +15,14 @@ from pathlib import Path
 import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
-from chavanni.core.config import Config
+from chavanni.core.config import Config, ConfigError
 from chavanni.core.db.connect import SCHEMA_VERSION, SchemaVersionError, connect_ro, connect_rw
-from chavanni.core.db.migrate import MigrationError, migrate
+from chavanni.core.db.migrate import (
+    MigrationError,
+    inspect_database,
+    migrate,
+    planned_backup_path,
+)
 from chavanni.core.db.restore import (
     DatabaseInUseError,
     RestoreError,
@@ -50,7 +55,12 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="chavanni", description="Chavanni portfolio & tax workbench")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("migrate", help="Apply SQLite schema migrations and enable WAL mode")
+    p_migrate = sub.add_parser("migrate", help="Apply SQLite schema migrations and enable WAL mode")
+    p_migrate.add_argument(
+        "--yes",
+        action="store_true",
+        help="Upgrade an existing database without asking for confirmation (for scripts)",
+    )
 
     p_web = sub.add_parser("web", help="Run FastAPI web workbench server")
     p_web.add_argument("--host", default="127.0.0.1")
@@ -135,7 +145,11 @@ def main(argv: list[str] | None = None) -> None:
     p_restore.add_argument("file", type=Path, help="Backup .db file, e.g. from backups/daily/")
 
     args = parser.parse_args(argv)
-    cfg = Config.load()
+    try:
+        cfg = Config.load()
+    except ConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
 
     if args.command == "restore":
         _restore(cfg, args.file)
@@ -153,6 +167,16 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(1) from exc
         return
 
+    # Commands that are not `migrate` or a long-running service never upgrade an existing
+    # database. Check the schema read-only before taking the lock, so a refusal creates no lock
+    # file, migration backup or other change.
+    if args.command != "migrate" and args.command not in _UPGRADE_COMMANDS:
+        try:
+            _refuse_an_existing_older_schema(cfg)
+        except (MigrationError, SchemaVersionError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+
     # Every other command may open the database: hold the shared lock so `restore` cannot swap the
     # file underneath it, and so this command does not start while a restore is running.
     with ExitStack() as stack:
@@ -166,6 +190,80 @@ def main(argv: list[str] | None = None) -> None:
         except (MigrationError, SchemaVersionError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
+
+
+# Long-running services are the only commands besides `migrate` that may upgrade the schema.
+_UPGRADE_COMMANDS = frozenset({"web", "scheduler", "mcp"})
+
+
+def _existing_schema_error(cfg: Config, version: int) -> SchemaVersionError:
+    if version < SCHEMA_VERSION:
+        return SchemaVersionError(
+            f"Database at {cfg.db_path} is at schema version {version}, but this version of Chavanni "
+            f"needs schema version {SCHEMA_VERSION}. Run `chavanni migrate` to upgrade it. "
+            "Nothing was changed."
+        )
+    return SchemaVersionError(
+        f"Database at {cfg.db_path} is at schema version {version}, which is newer than this "
+        f"version of Chavanni supports ({SCHEMA_VERSION}). Upgrade Chavanni. Nothing was changed."
+    )
+
+
+def _refuse_an_existing_older_schema(cfg: Config) -> None:
+    """Refuse a non-service command on an existing database that is not at this schema version."""
+    state = inspect_database(cfg.db_path)
+    if state.exists and not state.is_new and state.version != SCHEMA_VERSION:
+        raise _existing_schema_error(cfg, state.version)
+
+
+def _prepare_nonservice_database(cfg: Config) -> None:
+    """Initialize a brand-new database if needed; never upgrade an existing one."""
+    state = inspect_database(cfg.db_path)
+    if state.exists and not state.is_new and state.version != SCHEMA_VERSION:
+        raise _existing_schema_error(cfg, state.version)
+    cfg.ensure_dirs()
+    if state.is_new:
+        migrate(cfg.db_path)
+
+
+def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
+    state = inspect_database(cfg.db_path)
+    if not state.exists or state.is_new:
+        # A brand-new, empty data folder needs no prompt.
+        cfg.ensure_dirs()
+        ver = migrate(cfg.db_path)
+        print(f"Database migrated to schema version {ver} at {cfg.db_path}")
+        return
+    if state.version > SCHEMA_VERSION:
+        raise MigrationError(
+            f"Database schema version {state.version} is newer than this version of Chavanni "
+            f"supports ({SCHEMA_VERSION}). Upgrade Chavanni, or restore a backup made by this version."
+        )
+    if state.version == SCHEMA_VERSION:
+        cfg.ensure_dirs()
+        ver = migrate(cfg.db_path)
+        print(f"Database migrated to schema version {ver} at {cfg.db_path}")
+        return
+
+    old, new = state.version, SCHEMA_VERSION
+    backup = planned_backup_path(cfg.backups_dir, old, new)
+    print(f"Database {cfg.db_path} is at schema version {old}; upgrading to schema version {new}.")
+    print(f"Pre-migration backup will be written to {backup}")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise MigrationError(
+                "Refusing to upgrade a database without a terminal to confirm. Run "
+                "`chavanni migrate --yes` to upgrade it non-interactively. Nothing was changed."
+            )
+        try:
+            answer = input(f"Upgrade {cfg.db_path} from schema version {old} to {new}? [y/N]: ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            raise MigrationError("Migration cancelled. Nothing was changed.")
+    cfg.ensure_dirs()
+    ver = migrate(cfg.db_path, backup_path=backup)
+    print(f"Database migrated to schema version {ver} at {cfg.db_path}")
 
 
 def _restore(cfg: Config, file: Path) -> None:
@@ -193,9 +291,7 @@ def _restore(cfg: Config, file: Path) -> None:
 
 def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "migrate":
-        cfg.ensure_dirs()
-        ver = migrate(cfg.db_path)
-        print(f"Database migrated to schema version {ver} at {cfg.db_path}")
+        _run_migrate(args, cfg)
         return
 
     if args.command == "web":
@@ -212,18 +308,16 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "mcp":
+        cfg.ensure_dirs()
+        migrate(cfg.db_path)
         if args.http:
-            cfg.ensure_dirs()
-            migrate(cfg.db_path)
             run_mcp_http(cfg, host=args.host, port=args.port)
         else:
-            cfg.ensure_dirs()
             run_mcp_stdio(cfg)
         return
 
     if args.command == "mcp-token":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         conn = connect_rw(cfg.db_path)
         try:
             if args.tok_cmd == "create":
@@ -295,8 +389,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "run":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         res = run_job(cfg, args.job)
         print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
         return
@@ -308,8 +401,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "import":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         try:
             raw = args.file.read_bytes()
         except OSError as exc:
@@ -361,8 +453,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "secret":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         conn = connect_rw(cfg.db_path)
         try:
             if args.secret_cmd == "set":
@@ -377,8 +468,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "auth":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         conn = connect_rw(cfg.db_path)
         try:
             if args.auth_cmd == "bootstrap":
@@ -402,8 +492,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "seed-demo":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
+        _prepare_nonservice_database(cfg)
         conn = connect_rw(cfg.db_path)
         try:
             res = seed_demo_data(conn)

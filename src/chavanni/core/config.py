@@ -12,6 +12,23 @@ from chavanni.core.permissions import database_files, ensure_private_dir, harden
 
 log = logging.getLogger(__name__)
 
+
+class ConfigError(ValueError):
+    """Raised when a configuration environment variable is invalid."""
+
+
+def _env_dir(name: str, default: Path) -> Path:
+    """Read a directory variable; an explicitly set but empty value is an error, not a fallback."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    if not raw.strip():
+        raise ConfigError(
+            f"{name} is set but empty or only whitespace. Set it to a folder path or unset it."
+        )
+    return Path(raw).expanduser()
+
+
 DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "cas_cams": 35,
     "cas_kfintech": 35,
@@ -46,16 +63,16 @@ class Config:
         data_dir: Path | None = None,
         config_dir: Path | None = None,
     ) -> Config:
-        resolved_data = Path(
-            data_dir
-            or os.environ.get("CHAVANNI_DATA_DIR")
-            or Path.home() / ".local" / "share" / "chavanni"
-        ).expanduser()
-        resolved_config = Path(
-            config_dir
-            or os.environ.get("CHAVANNI_CONFIG_DIR")
-            or Path.home() / ".config" / "chavanni"
-        ).expanduser()
+        resolved_data = (
+            Path(data_dir).expanduser()
+            if data_dir is not None
+            else _env_dir("CHAVANNI_DATA_DIR", Path.home() / ".local" / "share" / "chavanni")
+        )
+        resolved_config = (
+            Path(config_dir).expanduser()
+            if config_dir is not None
+            else _env_dir("CHAVANNI_CONFIG_DIR", Path.home() / ".config" / "chavanni")
+        )
 
         raw_cfg: dict = {}
         cfg_file = resolved_config / "config.toml"

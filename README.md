@@ -94,7 +94,7 @@ docker compose exec web chavanni auth bootstrap
 
 | Command | Purpose |
 | --- | --- |
-| `chavanni migrate` | Apply SQLite migrations and enable WAL mode (backs up an existing database to `backups/pre-migration/` first) |
+| `chavanni migrate [--yes]` | Apply SQLite migrations and enable WAL mode. On an existing older database it prints the from/to schema versions and backup path and asks for confirmation (`--yes` skips the prompt for scripts; non-interactive runs without it refuse). A fresh empty data folder needs no prompt. Backs up an existing database to `backups/pre-migration/` first |
 | `chavanni web [--host 127.0.0.1] [--port 8765] [--forwarded-allow-ips ...]` | Serve the SPA, `/api/*`, and `/mcp` Streamable HTTP endpoint |
 | `chavanni scheduler [--poll-seconds 20]` | Run the DB-backed IST cron scheduler for sync & backup jobs (the only scheduler; catches up missed runs once at startup) |
 | `chavanni mcp [--http] [--host 127.0.0.1] [--port 8766]` | Start the read-only MCP server (stdio by default, or standalone Streamable HTTP with `--http`). The HTTP server binds to loopback and speaks plain HTTP: see [Securing access](#securing-access) before binding it to another address |
@@ -107,6 +107,18 @@ docker compose exec web chavanni auth bootstrap
 | `chavanni export-openapi --output <path>` | Write the FastAPI OpenAPI JSON schema (the server itself serves no `/docs`, `/redoc` or `/openapi.json`) |
 | `chavanni seed-demo` | Seed a realistic 2-PAN Indian family demo dataset |
 | `chavanni restore <file>` | Replace the database with a backup file (checked first; the current database is saved). See [Backups & Restore](#backups--restore) |
+
+## Upgrading
+
+**Only `chavanni migrate` and the long-running services (`web`, `scheduler`, `mcp`, including `mcp --http`) may upgrade the schema.** Every other command that opens an existing out-of-date database refuses: it exits non-zero, tells you to run `chavanni migrate`, and leaves the database file untouched with no backup or `locks/database.lock` created. This covers read-only commands such as `pans`, `mcp-token list` and `secret list`, as well as `seed-demo`, `import`, `run` (including `run backup`), `auth`, `mcp-token` and `secret`. Commands that sensibly need a database on a fresh install (`seed-demo`, `import`, `run`, `secret`, `auth`, `mcp-token`) can still create a brand-new one, but they never upgrade an existing older database. `pans` only reads and never creates a database. `export-openapi` does not open the database. `restore` is the explicit recovery path: it replaces the live database with a checked backup and upgrades only an older backup on a staging copy (see [Backups & Restore](#backups--restore)); it does not migrate the live database.
+
+To upgrade:
+
+- **Docker Compose:** `docker compose up -d --build` (or pull the new image and `docker compose up -d`). The `web` and `scheduler` services upgrade on start, backing up first.
+- **Systemd:** `systemctl --user restart chavanni-web chavanni-scheduler`. Each service upgrades on start, backing up first.
+- **Manual/CLI:** `uv run chavanni migrate` on an existing older database prints the current and target schema versions and the pre-migration backup path, then asks for confirmation. It refuses when stdin is not a terminal rather than hanging; pass `--yes` in scripts, cron or other non-interactive runs (`uv run chavanni migrate --yes`). A fresh, empty data folder needs no prompt. In Docker Compose: `docker compose run --rm web chavanni migrate --yes`.
+
+If `CHAVANNI_DATA_DIR` or `CHAVANNI_CONFIG_DIR` is set but empty or only whitespace, Chavanni reports a clear error and exits instead of falling back to the default `~/.local/share/chavanni` or `~/.config/chavanni` folder. Unset the variable or set it to a folder path.
 
 ## Securing access
 
@@ -131,7 +143,7 @@ Backups live under the data directory (`~/.local/share/chavanni/backups/`, or `$
 | Folder | Written by | Kept |
 | --- | --- | --- |
 | `daily/`, `monthly/` | the `backup` job (`chavanni run backup` or the scheduler) | 14 daily, 12 monthly |
-| `pre-migration/` | any command that upgrades an existing database to a new schema, named `chavanni-v<old>-to-v<new>-<time>.db` | all |
+| `pre-migration/` | `chavanni migrate` (after confirmation) or a service starting on an older schema (`web`, `scheduler`, `mcp`), named `chavanni-v<old>-to-v<new>-<time>.db` | all |
 | `pre-restore/` | `chavanni restore`, holding the database as it was just before the restore | all |
 
 Every copy is made with SQLite's online backup and passes `PRAGMA integrity_check` before it is kept. The one exception: if the database being replaced by a restore is itself damaged (SQLite reports it corrupt or not a database), its files are copied as found, unchecked, into `pre-restore/chavanni-pre-restore-<time>-unverified/`. A failing schema upgrade that is retried (for example by a service restart loop, or by two services retrying at once) reuses its first pre-migration backup as long as the database has not changed and the copy still passes `PRAGMA integrity_check`, so retries do not fill the disk; a damaged copy is kept but replaced by a fresh one. A command that finds another process in the middle of the upgrade for more than 5 seconds stops with an error without taking a backup. Rows that already broke a foreign key before an upgrade (for example after editing the database in the `sqlite3` shell) do not block it; they are listed in a warning and left as they are. If a schema upgrade fails, that upgrade is rolled back completely and the database stays at its previous version; the error message names the pre-migration backup.
