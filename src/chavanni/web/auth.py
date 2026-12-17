@@ -461,7 +461,10 @@ def begin_registration(
         # Allowed if already full session or passkey_recovery_only session
         if sess is None:
             raise HTTPException(status_code=401, detail="Sign in with recovery key or passkey to add another passkey.")
-    else:
+    elif sess is None or sess.scope != "full":
+        # Initial registration without a passkey needs a bootstrap token. A valid full session
+        # (for example one created with `chavanni auth create-session`) is sufficient on its
+        # own; a recovery-only session behaves as before and needs the token while none exist.
         if not bootstrap_token:
             raise HTTPException(status_code=400, detail="Bootstrap token required for initial passkey registration.")
         # Validate token without consuming until verify succeeds. Count the attempt before the
@@ -515,10 +518,11 @@ def complete_registration(
 ) -> dict[str, Any]:
     sess = current_session(request, conn, config)
     registered = has_passkeys(conn)
+    full_session = sess is not None and sess.scope == "full"
 
     if registered and sess is None:
         raise HTTPException(status_code=401, detail="Session required.")
-    if not registered:
+    if not registered and not full_session:
         reserve_attempt(request, AuthRateLimits.BOOTSTRAP)
 
     challenge = _pop_challenge(challenge_id, "reg")
@@ -537,12 +541,25 @@ def complete_registration(
     recovery_key_display: str | None = None
     with write_tx(conn):
         still_registered = has_passkeys(conn)
-        if not still_registered:
+        if sess is not None:
+            # Re-validate inside the write transaction: the session may have been revoked or
+            # expired since the options step (or since this request started).
+            active = conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? AND token_hash = ? AND expires_at >= ?",
+                (sess.row_id, hash_session_id(sess.session_id), now),
+            ).fetchone()
+            if active is None:
+                raise HTTPException(status_code=401, detail="Session required.")
+        session_path = sess is not None and (still_registered or sess.scope == "full")
+        if session_path:
+            if not still_registered:
+                recovery_key_display = _generate_recovery_key(conn)
+        else:
+            if still_registered:
+                raise HTTPException(status_code=401, detail="Session required.")
             if not bootstrap_token or not _consume_bootstrap_token(conn, bootstrap_token):
                 raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
             recovery_key_display = _generate_recovery_key(conn)
-        elif sess is None:
-            raise HTTPException(status_code=401, detail="Session required.")
 
         transports = credential.get("response", {}).get("transports") or []
         conn.execute(
@@ -563,7 +580,7 @@ def complete_registration(
         if sess is not None and sess.scope == "passkey_recovery_only":
             conn.execute("DELETE FROM sessions WHERE id = ?", (sess.row_id,))
 
-    if not registered:
+    if not registered and not full_session:
         auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
     full_sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
     set_session_cookie(response, config, full_sess)
