@@ -794,6 +794,26 @@ def run_mcp_stdio(config: Config | None = None) -> None:
     server.run(transport="stdio")
 
 
+def build_standalone_http_app(config: Config, mcp: MCPServer) -> Any:
+    """Build the ASGI app for `chavanni mcp --http`: Bearer-protected Streamable HTTP at /mcp."""
+    mcp_asgi = create_http_mcp_asgi(config, mcp)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette):
+        async with mcp.session_manager.run():
+            yield
+
+    starlette_app = Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan)
+
+    async def app(scope: dict, receive: Any, send: Any) -> None:
+        # Serve "/mcp" without Starlette's redirect to "/mcp/" (clients do not follow it on POST).
+        if scope["type"] == "http" and scope.get("path") == "/mcp":
+            scope = dict(scope, path="/mcp/")
+        await starlette_app(scope, receive, send)
+
+    return app
+
+
 def run_mcp_http(
     config: Config | None = None,
     *,
@@ -802,23 +822,4 @@ def run_mcp_http(
 ) -> None:
     """Run standalone Streamable HTTP MCP server on the network (Bearer-token protected)."""
     cfg = config or Config.load()
-    mcp = create_mcp_server(cfg)
-    mcp_asgi = create_http_mcp_asgi(cfg, mcp)
-
-    @contextlib.asynccontextmanager
-    async def lifespan(_app: Starlette):
-        async with mcp.session_manager.run():
-            yield
-
-    app = Starlette(
-        routes=[Mount("/mcp", app=mcp_asgi)],
-        lifespan=lifespan,
-    )
-
-    @app.middleware("http")
-    async def _mcp_exact_path(request: Any, call_next: Any) -> Any:
-        if request.scope.get("path") == "/mcp":
-            request.scope["path"] = "/mcp/"
-        return await call_next(request)
-
-    uvicorn.run(app, host=host, port=port)
+    uvicorn.run(build_standalone_http_app(cfg, create_mcp_server(cfg)), host=host, port=port)
