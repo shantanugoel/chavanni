@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+import chavanni.web.auth as web_auth
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
@@ -16,6 +19,8 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import (
     _generate_recovery_key,
     create_session,
+    list_sessions,
+    recovery_key_status,
     session_cookie_name,
     verify_recovery_key,
 )
@@ -274,3 +279,39 @@ def test_recovery_key_is_stored_hashed(env) -> None:
     key = c.post("/api/settings/recovery-key", headers=HDRS).json()["recovery_key"]
     compact = key.replace("-", "")
     assert all(compact not in cell and key not in cell for cell in _all_cells(conn, "recovery_keys"))
+
+
+def test_recovery_key_status_never_contradicts_itself(env) -> None:
+    cfg, conn, _app = env
+    with write_tx(conn):
+        older_key = _generate_recovery_key(conn)
+        newer_key = _generate_recovery_key(conn)
+    assert verify_recovery_key(conn, newer_key) is True
+    status = recovery_key_status(conn)
+    assert status["active"] is True
+    assert status["used_at"] is None
+    assert status["created_at"] is not None
+    assert verify_recovery_key(conn, older_key) is True
+    status = recovery_key_status(conn)
+    assert status["active"] is False
+    assert status["used_at"] is not None
+
+
+def test_session_expiry_boundary_is_consistent(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg, conn, app = env
+    fixed = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return fixed
+
+    monkeypatch.setattr(web_auth, "datetime", FrozenDateTime)
+    session = create_session(conn, scope="full")
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE sessions SET expires_at = ? WHERE id = ?",
+            (fixed.isoformat(), session.row_id),
+        )
+    assert list_sessions(conn, session.row_id) == []
+    assert _client(app, cfg, session.session_id).get("/api/overview").status_code == 401

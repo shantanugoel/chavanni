@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import (
     create_session,
     issue_bootstrap_token,
+    recovery_key_status,
     regenerate_recovery_key,
     revoke_session,
     session_cookie_name,
@@ -75,10 +77,11 @@ def _verify(
     token: str | None = None,
     *,
     headers: dict[str, str] | None = ORIGIN,
+    credential_id: str = "workstation-passkey",
 ) -> Response:
     body: dict[str, Any] = {
         "challenge_id": challenge_id,
-        "credential": {"id": "workstation-passkey"},
+        "credential": {"id": credential_id},
         "label": "Workstation Passkey",
     }
     if token is not None:
@@ -247,3 +250,237 @@ def test_first_passkey_registration_enforces_origin_checks(env, headers: dict[st
     assert _verify(client, challenge_id, headers=headers).status_code == 403
     assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
     assert _verify(client, challenge_id).status_code == 200
+
+
+def test_bootstrap_first_passkey_keeps_an_active_recovery_key(env) -> None:
+    cfg, conn, app = env
+    existing_key, _ = regenerate_recovery_key(conn)
+    token = issue_bootstrap_token(conn)
+    client = _client(app, cfg)
+
+    options = _options(client, token)
+    assert options.status_code == 200, options.text
+    result = _verify(client, options.json()["challenge_id"], token)
+    assert result.status_code == 200, result.text
+    assert result.json()["recovery_key"] is None
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0] == 1
+    status = recovery_key_status(conn)
+    assert status["active"] is True
+    assert status["used_at"] is None
+    assert verify_recovery_key(conn, existing_key) is True
+
+
+@pytest.mark.parametrize("bootstrap", [False, True], ids=["full-session", "bootstrap"])
+def test_first_registration_without_a_recovery_key_creates_one_and_returns_it_once(
+    env, bootstrap: bool
+) -> None:
+    cfg, conn, app = env
+    token = issue_bootstrap_token(conn) if bootstrap else None
+    client = _client(app, cfg, None if bootstrap else create_session(conn).session_id)
+
+    options = _options(client, token)
+    assert options.status_code == 200, options.text
+    result = _verify(client, options.json()["challenge_id"], token)
+    assert result.status_code == 200, result.text
+    key = result.json()["recovery_key"]
+    assert key
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0] == 1
+    status = recovery_key_status(conn)
+    assert status["active"] is True
+    assert status["used_at"] is None
+    assert status["created_at"] == conn.execute("SELECT created_at FROM recovery_keys").fetchone()[0]
+
+    # Adding another passkey does not issue the recovery key again.
+    second_options = _options(client, token)
+    assert second_options.status_code == 200, second_options.text
+    second = _verify(
+        client,
+        second_options.json()["challenge_id"],
+        token,
+        credential_id="second-passkey",
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["recovery_key"] is None
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 1
+    assert conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0] == 1
+
+    assert verify_recovery_key(conn, key) is True
+    assert conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0] == 0
+    status = recovery_key_status(conn)
+    assert status["active"] is False
+    assert status["used_at"] is not None
+
+
+def test_registration_challenge_belongs_to_the_session_that_requested_it(env) -> None:
+    cfg, conn, app = env
+    first = create_session(conn)
+    second = create_session(conn)
+    first_client = _client(app, cfg, first.session_id)
+    second_client = _client(app, cfg, second.session_id)
+
+    options = _options(first_client)
+    assert options.status_code == 200, options.text
+    challenge_id = options.json()["challenge_id"]
+
+    refused = _verify(second_client, challenge_id)
+    assert refused.status_code == 403
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 0
+    assert _verify(first_client, challenge_id).status_code == 200
+
+
+def test_revoked_session_challenge_is_refused_by_any_caller(env) -> None:
+    cfg, conn, app = env
+    first = create_session(conn)
+    second = create_session(conn)
+    first_client = _client(app, cfg, first.session_id)
+    second_client = _client(app, cfg, second.session_id)
+    options = _options(first_client)
+    assert options.status_code == 200, options.text
+    challenge_id = options.json()["challenge_id"]
+    assert revoke_session(conn, first.row_id)
+
+    assert _verify(first_client, challenge_id).status_code == 403
+    assert _verify(second_client, challenge_id).status_code == 403
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 0
+
+
+def test_bootstrap_challenge_is_refused_for_a_full_session(env) -> None:
+    cfg, conn, app = env
+    token = issue_bootstrap_token(conn)
+    anonymous = _client(app, cfg)
+    full = _client(app, cfg, create_session(conn).session_id)
+    options = _options(anonymous, token)
+    assert options.status_code == 200, options.text
+    challenge_id = options.json()["challenge_id"]
+
+    assert _verify(full, challenge_id).status_code == 403
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 0
+    assert conn.execute("SELECT consumed_at FROM bootstrap_tokens").fetchone()[0] is None
+    assert _verify(anonymous, challenge_id, token).status_code == 200
+
+
+def test_full_session_challenge_is_refused_for_a_bootstrap_caller(env) -> None:
+    cfg, conn, app = env
+    token = issue_bootstrap_token(conn)
+    anonymous = _client(app, cfg)
+    full = _client(app, cfg, create_session(conn).session_id)
+    options = _options(full)
+    assert options.status_code == 200, options.text
+    challenge_id = options.json()["challenge_id"]
+
+    assert _verify(anonymous, challenge_id, token).status_code == 403
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM recovery_keys").fetchone()[0] == 0
+    assert conn.execute("SELECT consumed_at FROM bootstrap_tokens").fetchone()[0] is None
+    assert _verify(full, challenge_id).status_code == 200
+
+
+@pytest.mark.parametrize("caller", ["anonymous", "recovery"], ids=["anonymous", "recovery-session"])
+def test_unauthorised_caller_cannot_consume_another_sessions_challenge(env, caller: str) -> None:
+    cfg, conn, app = env
+    owner = create_session(conn)
+    owner_client = _client(app, cfg, owner.session_id)
+    options = _options(owner_client)
+    assert options.status_code == 200, options.text
+    challenge_id = options.json()["challenge_id"]
+
+    if caller == "anonymous":
+        other = _client(app, cfg)
+    else:
+        other = _client(app, cfg, create_session(conn, scope="passkey_recovery_only").session_id)
+    assert _verify(other, challenge_id).status_code == 403
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    assert _verify(owner_client, challenge_id).status_code == 200
+
+
+@pytest.mark.parametrize("existing_passkey", [False, True], ids=["first-passkey", "additional-passkey"])
+def test_registration_from_a_full_session_keeps_using_that_session(
+    env, existing_passkey: bool
+) -> None:
+    cfg, conn, app = env
+    if existing_passkey:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO webauthn_credentials (credential_id, public_key, label, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (b"existing-credential", b"test-public-key", "Existing", "2026-01-01T00:00:00+00:00"),
+            )
+    session = create_session(conn, device="Command line")
+    client = _client(app, cfg, session.session_id)
+
+    options = _options(client)
+    assert options.status_code == 200, options.text
+    result = _verify(client, options.json()["challenge_id"])
+    assert result.status_code == 200, result.text
+    assert "set-cookie" not in result.headers
+    rows = conn.execute("SELECT id FROM sessions").fetchall()
+    assert [int(r["id"]) for r in rows] == [session.row_id]
+    status = client.get("/api/auth/status")
+    assert status.status_code == 200
+    assert status.json()["authenticated"] is True
+    assert status.json()["scope"] == "full"
+
+
+def test_session_scope_change_during_verification_prevents_registration(env, monkeypatch) -> None:
+    cfg, conn, app = env
+    session = create_session(conn, scope="full")
+    client = _client(app, cfg, session.session_id)
+    options = _options(client)
+    assert options.status_code == 200, options.text
+
+    verify = web_auth.verify_registration_response
+
+    def change_scope_then_verify(**kwargs: Any) -> Any:
+        other_conn = connect_rw(cfg.db_path)
+        try:
+            with write_tx(other_conn):
+                other_conn.execute(
+                    "UPDATE sessions SET scope = 'passkey_recovery_only' WHERE id = ?",
+                    (session.row_id,),
+                )
+        finally:
+            other_conn.close()
+        return verify(**kwargs)
+
+    monkeypatch.setattr(web_auth, "verify_registration_response", change_scope_then_verify)
+    assert _verify(client, options.json()["challenge_id"]).status_code == 401
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+
+
+def test_session_expiring_at_revalidation_is_refused(env, monkeypatch) -> None:
+    cfg, conn, app = env
+    fixed = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return fixed
+
+    monkeypatch.setattr(web_auth, "datetime", FrozenDateTime)
+    session = create_session(conn)
+    client = _client(app, cfg, session.session_id)
+    options = _options(client)
+    assert options.status_code == 200, options.text
+
+    verify = web_auth.verify_registration_response
+
+    def expire_then_verify(**kwargs: Any) -> Any:
+        other_conn = connect_rw(cfg.db_path)
+        try:
+            with write_tx(other_conn):
+                other_conn.execute(
+                    "UPDATE sessions SET expires_at = ? WHERE id = ?",
+                    (fixed.isoformat(), session.row_id),
+                )
+        finally:
+            other_conn.close()
+        return verify(**kwargs)
+
+    monkeypatch.setattr(web_auth, "verify_registration_response", expire_then_verify)
+    assert _verify(client, options.json()["challenge_id"]).status_code == 401
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0

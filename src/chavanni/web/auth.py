@@ -41,7 +41,7 @@ SESSION_TTL = timedelta(days=7)
 BOOTSTRAP_TTL = timedelta(minutes=15)
 CHALLENGE_TTL = timedelta(minutes=5)
 
-_CHALLENGES: dict[str, tuple[bytes, datetime, str]] = {}
+_CHALLENGES: dict[str, tuple[bytes, datetime, str, int | None]] = {}
 _CHALLENGE_LOCK = Lock()
 _MAX_CHALLENGES = 1000
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
@@ -266,12 +266,16 @@ def revoke_other_sessions(conn: sqlite3.Connection, keep_row_id: int) -> int:
 
 def recovery_key_status(conn: sqlite3.Connection) -> dict[str, Any]:
     """Whether an unused recovery key exists, and when the newest one was made or used."""
+    active = conn.execute(
+        "SELECT created_at FROM recovery_keys WHERE used_at IS NULL ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if active is not None:
+        return {"active": True, "created_at": active["created_at"], "used_at": None}
     row = conn.execute(
         "SELECT created_at, used_at FROM recovery_keys ORDER BY id DESC LIMIT 1"
     ).fetchone()
-    unused = conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0]
     return {
-        "active": int(unused) > 0,
+        "active": False,
         "created_at": row["created_at"] if row else None,
         "used_at": row["used_at"] if row else None,
     }
@@ -326,7 +330,7 @@ def current_session(request: Request, conn: sqlite3.Connection, config: Config) 
         "SELECT id, scope, expires_at, last_seen_at FROM sessions WHERE token_hash = ?",
         (hash_session_id(sid),),
     ).fetchone()
-    if row is None or row["expires_at"] < now:
+    if row is None or row["expires_at"] <= now:
         return None
     try:
         stale = now_dt - datetime.fromisoformat(row["last_seen_at"]) >= LAST_SEEN_INTERVAL
@@ -403,29 +407,35 @@ def require_full_session(request: Request, conn: sqlite3.Connection, config: Con
     return sess
 
 
-def _store_challenge(challenge: bytes, kind: str) -> str:
+def _store_challenge(challenge: bytes, kind: str, *, owner: int | None = None) -> str:
     cid = secrets.token_urlsafe(16)
     exp = datetime.now(UTC) + CHALLENGE_TTL
     with _CHALLENGE_LOCK:
         now = datetime.now(UTC)
-        expired = [k for k, (_, t, _) in _CHALLENGES.items() if t < now]
+        expired = [k for k, (_, t, _, _) in _CHALLENGES.items() if t < now]
         for k in expired:
             _CHALLENGES.pop(k, None)
         while len(_CHALLENGES) >= _MAX_CHALLENGES:
             oldest_key = min(_CHALLENGES, key=lambda k: _CHALLENGES[k][1])
             _CHALLENGES.pop(oldest_key, None)
-        _CHALLENGES[cid] = (challenge, exp, kind)
+        _CHALLENGES[cid] = (challenge, exp, kind, owner)
     return cid
 
 
-def _pop_challenge(cid: str, expected_kind: str) -> bytes:
+def _pop_challenge(cid: str, expected_kind: str, *, owner: int | None = None) -> bytes:
     with _CHALLENGE_LOCK:
-        entry = _CHALLENGES.pop(cid, None)
-    if entry is None:
-        raise HTTPException(status_code=400, detail="WebAuthn challenge expired or missing.")
-    challenge, exp, kind = entry
-    if kind != expected_kind or exp < datetime.now(UTC):
-        raise HTTPException(status_code=400, detail="WebAuthn challenge expired.")
+        entry = _CHALLENGES.get(cid)
+        if entry is None:
+            raise HTTPException(status_code=400, detail="WebAuthn challenge expired or missing.")
+        challenge, exp, kind, entry_owner = entry
+        if kind != expected_kind or exp < datetime.now(UTC):
+            _CHALLENGES.pop(cid, None)
+            raise HTTPException(status_code=400, detail="WebAuthn challenge expired.")
+        if entry_owner != owner:
+            raise HTTPException(
+                status_code=403, detail="WebAuthn challenge does not belong to this session."
+            )
+        _CHALLENGES.pop(cid, None)
     return challenge
 
 
@@ -492,7 +502,9 @@ def begin_registration(
             user_verification=UserVerificationRequirement.PREFERRED,
         ),
     )
-    cid = _store_challenge(opts.challenge, "reg")
+    cid = _store_challenge(
+        opts.challenge, "reg", owner=sess.row_id if sess is not None else None
+    )
     return {
         "challenge_id": cid,
         "options": json.loads(options_to_json(opts)),
@@ -520,7 +532,9 @@ def complete_registration(
     if not registered and not full_session:
         reserve_attempt(request, AuthRateLimits.BOOTSTRAP)
 
-    challenge = _pop_challenge(challenge_id, "reg")
+    challenge = _pop_challenge(
+        challenge_id, "reg", owner=sess.row_id if sess is not None else None
+    )
     rp_id = _effective_rp_id(request, config)
     try:
         verified = verify_registration_response(
@@ -537,10 +551,10 @@ def complete_registration(
         now = datetime.now(UTC).isoformat()
         still_registered = has_passkeys(conn)
         if sess is not None:
-            # The session may have expired or been revoked during credential verification.
+            # The session may have expired, changed scope or been revoked during credential verification.
             active = conn.execute(
-                "SELECT 1 FROM sessions WHERE id = ? AND token_hash = ? AND expires_at >= ?",
-                (sess.row_id, hash_session_id(sess.session_id), now),
+                "SELECT 1 FROM sessions WHERE id = ? AND token_hash = ? AND scope = ? AND expires_at > ?",
+                (sess.row_id, hash_session_id(sess.session_id), sess.scope, now),
             ).fetchone()
             if active is None:
                 raise HTTPException(status_code=401, detail="Session required.")
@@ -554,7 +568,7 @@ def complete_registration(
                 reserve_attempt(request, AuthRateLimits.BOOTSTRAP)
             if not bootstrap_token or not _consume_bootstrap_token(conn, bootstrap_token):
                 raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
-        if not still_registered and (use_bootstrap or not recovery_key_status(conn)["active"]):
+        if not still_registered and not recovery_key_status(conn)["active"]:
             recovery_key_display = _generate_recovery_key(conn)
 
         transports = credential.get("response", {}).get("transports") or []
@@ -578,8 +592,11 @@ def complete_registration(
 
     if use_bootstrap:
         auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
-    full_sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
-    set_session_cookie(response, config, full_sess)
+    if not full_session:
+        # A recovery-only session was ended above and a bootstrap caller had none; both get a new
+        # full session. A valid full session stays in use: no new session row or cookie is made.
+        full_sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
+        set_session_cookie(response, config, full_sess)
     return {
         "authenticated": True,
         "credential_id": bytes_to_base64url(verified.credential_id),
