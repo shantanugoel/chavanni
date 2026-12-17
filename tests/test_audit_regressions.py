@@ -343,8 +343,9 @@ def test_tax_merger_rule9d_rates_etf_and_csv_escaping(tmp_path: Path) -> None:
     assert inc25.taxable_interest == Decimal("20000.00")
     inc26 = compute_income(ledger, "2025-26", pan="ABCDE1234F")
     # FY25-26 taxable corpus = 250k + 20k = 270k; exempt corpus = 250k + 20k + 100k = 370k; total = 640k
-    assert inc26.taxable_interest + inc26.exempt_interest == Decimal("54000.00")
-    assert inc26.taxable_interest > Decimal("22000.00")
+    # 54,000 x 270k / 640k = 22,781.25 taxable; the rest is exempt.
+    assert inc26.taxable_interest == Decimal("22781.25")
+    assert inc26.exempt_interest == Decimal("31218.75")
     inc_csv = export_income_csv(inc26)
     assert "FY,Date,PAN" in inc_csv
     conn.close()

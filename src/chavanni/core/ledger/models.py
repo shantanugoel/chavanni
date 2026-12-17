@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -345,6 +345,20 @@ class ClosedLotMatch:
     is_sgb_primary: bool
 
 
+class FyInterestSplit(NamedTuple):
+    """One FY's EPF/PPF interest, split into its taxable and exempt parts.
+
+    Named fields stop readers from unpacking the two amounts in the wrong order.
+    """
+
+    taxable: Decimal
+    exempt: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.taxable + self.exempt
+
+
 @dataclass(slots=True)
 class CashBalanceState:
     """Tracks EPF/PPF/manual valuation balance buckets."""
@@ -359,7 +373,7 @@ class CashBalanceState:
     manual_valuation: Decimal | None = None
     manual_valuation_date: date | None = None
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
-    fy_interest: dict[str, tuple[Decimal, Decimal]] = field(default_factory=dict)
+    fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
 
     @property
     def balance(self) -> Decimal:

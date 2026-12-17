@@ -150,9 +150,8 @@ def compute_income(
         elif inst.kind == "epf":
             epf_state = rep.cash_balances.get((ev.account_id, ev.instrument_id))
             fy_split = epf_state.fy_interest.get(fy) if epf_state is not None else None
-            if fy_split is not None and (fy_split[0] + fy_split[1]) > ZERO:
-                ex_total, tax_total = fy_split
-                ratio = tax_total / (ex_total + tax_total)
+            if fy_split is not None and fy_split.total > ZERO:
+                ratio = fy_split.taxable / fy_split.total
             else:
                 ratio = epf_taxable_ratio.get((ev.account_id, ev.instrument_id), ZERO)
             tax_amt = _q2(amt * ratio)

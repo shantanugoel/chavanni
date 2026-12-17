@@ -19,6 +19,7 @@ from chavanni.core.ledger.models import (
     CashBalanceState,
     ClosedLotMatch,
     CorporateAction,
+    FyInterestSplit,
     HoldingSummary,
     Instrument,
     Ledger,
@@ -519,13 +520,17 @@ def _replay(
                         state.exempt_interest += ex_int
                         taxable_corpus += tax_int
                         exempt_corpus += ex_int
-                        prev_tx, prev_ex = state.fy_interest.get(fy, (ZERO, ZERO))
-                        state.fy_interest[fy] = (prev_tx + tax_int, prev_ex + ex_int)
+                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                        state.fy_interest[fy] = FyInterestSplit(
+                            taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
+                        )
                     else:
                         state.exempt_interest += ev.amount
                         fy = indian_fy(ev.trade_date)
-                        prev_tx, prev_ex = state.fy_interest.get(fy, (ZERO, ZERO))
-                        state.fy_interest[fy] = (prev_tx, prev_ex + ev.amount)
+                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                        state.fy_interest[fy] = FyInterestSplit(
+                            taxable=prev.taxable, exempt=prev.exempt + ev.amount
+                        )
                 elif ev.event_type == "VALUATION":
                     state.manual_valuation = ev.amount
                     state.manual_valuation_date = ev.trade_date
