@@ -218,16 +218,17 @@ def client_with_example(tmp_path: Path) -> TestClient:
 @pytest.mark.parametrize("bucket", FILTERS)
 def test_gains_and_harvest_endpoints_report_pan_wide_figures(client_with_example: TestClient, bucket: str) -> None:
     client = client_with_example
-    everything = client.get(f"/api/gains?fy={FY}&pan={PAN}").json()
-    filtered = client.get(f"/api/gains?fy={FY}&pan={PAN}&bucket={bucket}").json()
+    pid = client.get("/api/meta").json()["pans"][0]["pan_id"]
+    everything = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+    filtered = client.get(f"/api/gains?fy={FY}&pan_id={pid}&bucket={bucket}").json()
     assert everything["ltcg_112a_headroom"] == "75000.00"
     for field in SUMMARY_FIELDS:
         assert filtered[field] == everything[field], field
     assert everything["rows_filter"] == "all"
     assert filtered["rows_filter"] == bucket
 
-    h_all = client.get(f"/api/gains/harvest?fy={FY}&pan={PAN}").json()
-    h_filtered = client.get(f"/api/gains/harvest?fy={FY}&pan={PAN}&bucket={bucket}").json()
+    h_all = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
+    h_filtered = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}&bucket={bucket}").json()
     assert h_all["ltcg_112a_headroom"] == "75000.00"
     for field in ("ltcg_112a_realized", "ltcg_112a_limit", "ltcg_112a_headroom", "stcg_realized"):
         assert h_filtered[field] == h_all[field], field
@@ -235,7 +236,8 @@ def test_gains_and_harvest_endpoints_report_pan_wide_figures(client_with_example
 
 
 def test_gains_endpoint_lists_only_filtered_rows(client_with_example: TestClient) -> None:
-    rows = client_with_example.get(f"/api/gains?fy={FY}&pan={PAN}&bucket=stocks").json()["rows"]
+    pid = client_with_example.get("/api/meta").json()["pans"][0]["pan_id"]
+    rows = client_with_example.get(f"/api/gains?fy={FY}&pan_id={pid}&bucket=stocks").json()["rows"]
     assert [r["instrument_name"] for r in rows] == ["Test Steel Ltd"]
 
 

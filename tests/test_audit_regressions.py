@@ -550,7 +550,8 @@ def test_security_recovery_single_use_csrf_validation_and_mcp(tmp_path: Path) ->
         headers={"Origin": "https://localhost"},
     )
     assert good_ev.status_code == 200
-    csv_dl = client.get("/api/export/ledger.csv?pan=ABCDE1234F")
+    pid = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == "ABCDE1234F")
+    csv_dl = client.get(f"/api/export/ledger.csv?pan_id={pid}")
     assert csv_dl.status_code == 200
     assert "'+EVIL()" in csv_dl.text
 

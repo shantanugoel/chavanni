@@ -1,7 +1,7 @@
 """PANs stay out of URLs, note keys, links, file names and logs (issue #30).
 
-Every PAN here is made up. The web API names a PAN by an opaque `pan_id`; old `?pan=<PAN>` links
-still work but are redirected to the opaque form, and the log filter masks anything PAN-shaped.
+Every PAN here is made up. The web API names a PAN by an opaque `pan_id`, and the log filter
+masks anything PAN-shaped.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import logging
 import re
 import sqlite3
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +22,8 @@ from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
 from chavanni.core.ledger.engine import indian_fy
 from chavanni.core.seed_demo import seed_demo_data
+from chavanni.core.settings import create_mcp_token
+from chavanni.mcp import server as mcp_server
 from chavanni.web import app as app_mod
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -90,14 +92,11 @@ def test_new_pans_get_an_id_whoever_inserts_them(tmp_path: Path) -> None:
         "/api/income",
     ],
 )
-def test_scope_by_pan_id_matches_legacy_pan(tmp_path: Path, path: str) -> None:
+def test_scope_by_pan_id(tmp_path: Path, path: str) -> None:
     client, _cfg = _client(tmp_path)
     pid = _ids(client)[SPOUSE]
     by_id = client.get(f"{path}?pan_id={pid}")
-    by_pan = client.get(f"{path}?pan={SPOUSE}")
     assert by_id.status_code == 200, by_id.text
-    assert by_pan.status_code == 200, by_pan.text
-    assert by_id.json() == by_pan.json()
     family = client.get(path).json()
     if path in ("/api/holdings", "/api/lots", "/api/events"):
         assert len(by_id.json()) < len(family)
@@ -106,38 +105,6 @@ def test_scope_by_pan_id_matches_legacy_pan(tmp_path: Path, path: str) -> None:
 def test_unknown_pan_id_is_404(tmp_path: Path) -> None:
     client, _cfg = _client(tmp_path)
     assert client.get("/api/holdings?pan_id=nosuchid").status_code == 404
-
-
-def test_legacy_pan_links_redirect_to_the_opaque_id(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    pid = _ids(client)[PRIMARY]
-    fy = indian_fy(today_ist())
-    for url in (
-        f"/api/gains?fy={fy}&pan={PRIMARY}&bucket=stocks",
-        f"/api/gains/schedule-112a.csv?fy={fy}&pan={PRIMARY}",
-        f"/api/income.csv?fy={fy}&pan={PRIMARY}",
-        f"/api/export/ledger.csv?pan={PRIMARY}",
-        f"/api/holdings?pan={PRIMARY.lower()}",
-    ):
-        r = client.get(url, follow_redirects=False)
-        assert r.status_code == 307, (url, r.status_code)
-        assert "no-store" in r.headers.get("cache-control", ""), (url, r.headers)
-        loc = r.headers["location"]
-        assert not PAN_SHAPE.search(loc), loc
-        q = parse_qs(urlsplit(loc).query)
-        assert q["pan_id"] == [pid]
-        assert "pan" not in q
-        if "bucket=stocks" in url:
-            assert q["bucket"] == ["stocks"]
-        # Following the redirect gives the data.
-        assert client.get(url).status_code == 200
-
-
-def test_legacy_pan_redirect_happens_only_after_auth(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    client.cookies.clear()
-    r = client.get(f"/api/holdings?pan={PRIMARY}", follow_redirects=False)
-    assert r.status_code == 401
 
 
 # --- Notes, links and file names ---------------------------------------------------------------
@@ -394,33 +361,19 @@ def test_log_filter_leaves_ordinary_text_alone(text: str) -> None:
     assert redact_pans(text) == text
 
 
-def test_dismissing_an_old_pan_bearing_note_key_stores_the_opaque_key(tmp_path: Path) -> None:
+def test_dismissing_an_old_pan_bearing_note_key_is_refused(tmp_path: Path) -> None:
     client, cfg = _client(tmp_path)
-    pid = _ids(client)[SPOUSE]
     fy = indian_fy(today_ist())
-    r = client.post(f"/api/notes/tax%3Aheadroom%3A{SPOUSE}%3A{fy}/dismiss", json={"action": "dismiss"})
-    assert r.status_code == 200, r.text
-    assert r.json()["note_key"] == f"tax:headroom:{pid}:{fy}"
-    r2 = client.post(f"/api/notes/other:{PRIMARY.lower()}/dismiss", json={"action": "dismiss"})
-    assert r2.status_code == 400
-    assert PRIMARY not in r2.text.upper()
+    response = client.post(
+        f"/api/notes/tax%3Aheadroom%3A{SPOUSE}%3A{fy}/dismiss", json={"action": "dismiss"}
+    )
+    assert response.status_code == 400
+    assert SPOUSE not in response.text
     conn = connect_rw(cfg.db_path)
-    keys = [row[0] for row in conn.execute("SELECT note_key FROM dismissed_notes")]
-    conn.close()
-    assert keys == [f"tax:headroom:{pid}:{fy}"]
-    notes = client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]
-    assert not [n for n in notes if n["note_key"].startswith("tax:headroom:")]
-
-
-def test_pan_next_to_pan_id_is_still_redirected_away(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    pid = _ids(client)[SPOUSE]
-    r = client.get(f"/api/holdings?pan_id={pid}&pan={PRIMARY}&bucket=stocks", follow_redirects=False)
-    assert r.status_code == 307
-    loc = r.headers["location"]
-    assert not PAN_SHAPE.search(loc)
-    q = parse_qs(urlsplit(loc).query)
-    assert q == {"pan_id": [pid], "bucket": ["stocks"]}
+    try:
+        assert conn.execute("SELECT count(*) FROM dismissed_notes").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 def test_pan_shaped_labels_are_masked_in_api_mcp_and_file_names(tmp_path: Path) -> None:
@@ -509,281 +462,7 @@ def test_dismiss_refuses_keys_with_a_household_pan_in_any_case(tmp_path: Path, v
     conn.close()
 
 
-# --- SPA ?pan= links (issue #85) ---------------------------------------------------------------
-
-
-def _assert_redirect_headers(resp) -> None:  # noqa: ANN001
-    assert "no-store" in resp.headers.get("cache-control", "")
-    assert resp.headers["x-content-type-options"] == "nosniff"
-    assert resp.headers["x-frame-options"] == "DENY"
-    assert "default-src 'self'" in resp.headers["content-security-policy"]
-
-
-@pytest.mark.parametrize(
-    "path, expected_path, expected_hash",
-    [("/", "/", ""), ("/tax", "/", "tax"), ("/tax/", "/", "tax")],
-)
-def test_signed_in_spa_pan_redirects_to_the_opaque_id(
-    tmp_path: Path, path: str, expected_path: str, expected_hash: str
-) -> None:
-    client, _cfg = _client(tmp_path)
-    pid = _ids(client)[PRIMARY]
-    r = client.get(f"{path}?pan={PRIMARY}&bucket=stocks&fy=2026-27", follow_redirects=False)
-    assert r.status_code in (303, 307)
-    loc = r.headers["location"]
-    assert not PAN_SHAPE.search(loc)
-    parsed = urlsplit(loc)
-    assert parsed.path == expected_path
-    assert parsed.fragment == expected_hash
-    q = parse_qs(parsed.query)
-    assert q == {"pan_id": [pid], "bucket": ["stocks"], "fy": ["2026-27"]}
-    _assert_redirect_headers(r)
-
-
-@pytest.mark.parametrize(
-    "path, expected_path, expected_hash",
-    [("/", "/", ""), ("/tax", "/", "tax"), ("/tax/", "/", "tax")],
-)
-def test_unauthenticated_spa_pan_is_dropped_identically_for_known_and_unknown(
-    tmp_path: Path, path: str, expected_path: str, expected_hash: str
-) -> None:
-    client, _cfg = _client(tmp_path)
-    client.cookies.clear()
-    known = client.get(f"{path}?pan={PRIMARY}&bucket=stocks", follow_redirects=False)
-    unknown = client.get(f"{path}?pan=ZZZZZ9999Z&bucket=stocks", follow_redirects=False)
-    assert known.status_code == unknown.status_code in (303, 307)
-    assert known.headers["location"] == unknown.headers["location"]
-    assert known.content == unknown.content
-    loc = known.headers["location"]
-    assert not PAN_SHAPE.search(loc)
-    parsed = urlsplit(loc)
-    assert parsed.path == expected_path
-    assert parsed.fragment == expected_hash
-    assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
-    _assert_redirect_headers(known)
-    _assert_redirect_headers(unknown)
-
-
-def test_signed_in_unknown_spa_pan_is_dropped_without_a_pan_id(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    r = client.get("/tax?pan=ZZZZZ9999Z&bucket=stocks", follow_redirects=False)
-    assert r.status_code in (303, 307)
-    loc = r.headers["location"]
-    assert not PAN_SHAPE.search(loc)
-    parsed = urlsplit(loc)
-    assert parsed.path == "/"
-    assert parsed.fragment == "tax"
-    assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
-    _assert_redirect_headers(r)
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        "pan={p}",
-        "PAN={p}",
-        "Pan={p}",
-        "%50%41%4e={p}",
-        "p%61n={p}",
-    ],
-)
-def test_spa_pan_query_keys_are_case_and_encoding_insensitive(
-    tmp_path: Path, query: str
-) -> None:
-    client, _cfg = _client(tmp_path)
-    ids = _ids(client)
-    q = query.format(p=PRIMARY, pid=ids[PRIMARY])
-    r = client.get(f"/?{q}&bucket=stocks", follow_redirects=False)
-    assert r.status_code in (303, 307), r.status_code
-    loc = r.headers["location"]
-    assert not PAN_SHAPE.search(loc), loc
-    parsed = urlsplit(loc)
-    assert parsed.path == "/"
-    got = parse_qs(parsed.query)
-    assert got == {"pan_id": [ids[PRIMARY]], "bucket": ["stocks"]}, (q, loc)
-    _assert_redirect_headers(r)
-
-
-def test_spa_plain_pan_id_query_is_served_for_the_spa_to_apply(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    ids = _ids(client)
-    for query in (f"pan_id={ids[PRIMARY]}", f"PAN_ID={ids[PRIMARY]}"):
-        r = client.get(f"/?{query}", follow_redirects=False)
-        assert r.status_code == 200, (query, r.status_code)
-        assert "location" not in r.headers
-
-
-def test_spa_pan_query_removes_all_case_variants(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    ids = _ids(client)
-    r = client.get(
-        f"/?pan={PRIMARY}&PAN={SPOUSE}&Pan={PRIMARY}&foo=1", follow_redirects=False
-    )
-    assert r.status_code in (303, 307)
-    loc = r.headers["location"]
-    assert not PAN_SHAPE.search(loc), loc
-    parsed = urlsplit(loc)
-    assert parsed.path == "/"
-    q = parse_qs(parsed.query)
-    assert q == {"pan_id": [ids[PRIMARY]], "foo": ["1"]}, loc
-    assert all(not k.lower().startswith("pan") or k == "pan_id" for k in q)
-    _assert_redirect_headers(r)
-
-
-def test_spa_pan_duplicates_use_first_valid_one(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    ids = _ids(client)
-    for qs in (
-        f"pan=ZZZZZ9999Z&PAN={SPOUSE}",
-        f"pan={SPOUSE}&PAN={PRIMARY}",
-        f"pan={SPOUSE}&pan_id=nosuchid",
-        f"pan_id=nosuchid&pan={SPOUSE}",
-    ):
-        r = client.get(f"/?{qs}", follow_redirects=False)
-        assert r.status_code in (303, 307), (qs, r.status_code)
-        loc = r.headers["location"]
-        assert not PAN_SHAPE.search(loc), (qs, loc)
-        got = parse_qs(urlsplit(loc).query)
-        assert got == {"pan_id": [ids[SPOUSE]]}, (qs, loc)
-
-
-@pytest.mark.parametrize(
-    "raw_path",
-    [
-        "//evil.com",
-        "///evil.com",
-        "/%2Fevil.com",
-        "/%2F%5Cevil.com",
-        "/%09//evil.com",
-        "/\\evil.com",
-    ],
-)
-@pytest.mark.parametrize("signed_in", [True, False])
-def test_spa_pan_redirect_cannot_be_open_redirect(
-    tmp_path: Path, raw_path: str, signed_in: bool
-) -> None:
-    client, cfg = _client(tmp_path)
-    app = client.app
-    ids = _ids(client)
-    cookie = None
-    if signed_in:
-        name = session_cookie_name(cfg)
-        cookie = f"{name}={client.cookies.get(name)}"
-
-    async def call():
-        path = unquote(raw_path)
-        headers = [(b"host", b"localhost")]
-        if cookie is not None:
-            headers.append((b"cookie", cookie.encode()))
-        scope = {
-            "type": "http",
-            "asgi": {"version": "3.0", "spec_version": "2.3"},
-            "http_version": "1.1",
-            "method": "GET",
-            "scheme": "https",
-            "path": path,
-            "raw_path": raw_path.encode(),
-            "query_string": f"pan={PRIMARY}".encode(),
-            "root_path": "",
-            "headers": headers,
-            "client": ("127.0.0.1", 50000),
-            "server": ("localhost", 443),
-        }
-        messages = []
-
-        async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
-
-        async def send(message):
-            messages.append(message)
-
-        await app(scope, receive, send)
-        start = next(m for m in messages if m["type"] == "http.response.start")
-        hdrs = {k.decode().lower(): v.decode() for k, v in start["headers"]}
-        body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
-        return start["status"], hdrs, body
-
-    status, headers, body = asyncio.run(call())
-    assert status in (303, 307), (raw_path, status, body)
-    loc = headers["location"]
-    assert not PAN_SHAPE.search(loc), (raw_path, loc)
-    assert loc.startswith("/") and not loc.startswith("//"), (raw_path, loc)
-    assert not loc.startswith("/\\"), (raw_path, loc)
-    assert "\\" not in loc, (raw_path, loc)
-    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in loc), (raw_path, loc)
-    parsed = urlsplit(loc)
-    assert parsed.scheme == "" and parsed.netloc == "", (raw_path, loc)
-    assert parsed.path == "/evil.com", (raw_path, loc)
-    q = parse_qs(parsed.query)
-    if signed_in:
-        assert q == {"pan_id": [ids[PRIMARY]]}, (raw_path, loc)
-    else:
-        assert q == {}, (raw_path, loc)
-
-
-def test_spa_bare_api_is_404_even_with_pan(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    for signed_in in (True, False):
-        if not signed_in:
-            client.cookies.clear()
-        for url in ("/api", "/api?pan=ABCDE1234F", "/api?PAN=ABCDE1234F"):
-            r = client.get(url, follow_redirects=False)
-            assert r.status_code == 404, (signed_in, url, r.status_code)
-            assert "location" not in r.headers
-
-
-def test_spa_fallback_does_not_open_the_database_for_other_cookies(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client, _cfg = _client(tmp_path)
-
-    def _boom(*args, **kwargs):
-        raise AssertionError("connect_rw should not be called for an unrelated cookie")
-
-    monkeypatch.setattr(app_mod, "connect_rw", _boom)
-    client.cookies.clear()
-    client.cookies.set("some_other_app", "1")
-    r = client.get("/?pan=ABCDE1234F", follow_redirects=False)
-    assert r.status_code in (303, 307)
-    assert not PAN_SHAPE.search(r.headers["location"])
-
-    client.cookies.clear()
-    r = client.get("/?pan=ABCDE1234F", follow_redirects=False)
-    assert r.status_code in (303, 307)
-    assert not PAN_SHAPE.search(r.headers["location"])
-
-
-def test_spa_fallback_supports_head_without_leaking_a_pan(tmp_path: Path) -> None:
-    client, _cfg = _client(tmp_path)
-    for url in (f"/?pan={PRIMARY}", f"/tax?pan={PRIMARY}"):
-        r = client.head(url, follow_redirects=False)
-        assert r.status_code in (303, 307), (url, r.status_code)
-        loc = r.headers["location"]
-        assert not PAN_SHAPE.search(loc), (url, loc)
-        assert not loc.startswith("//"), (url, loc)
-        assert r.content == b"", (url, r.content)
-    head = client.head("/")
-    assert head.status_code == 200
-    assert head.content == b""
-
-
-def test_recovery_session_does_not_learn_whether_a_spa_pan_exists(tmp_path: Path) -> None:
-    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    cfg.ensure_dirs()
-    migrate(cfg.db_path)
-    conn = connect_rw(cfg.db_path)
-    seed_demo_data(conn)
-    sess = create_session(conn, scope="passkey_recovery_only")
-    conn.close()
-    client = TestClient(create_app(cfg), base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    known = client.get(f"/?pan={PRIMARY}", follow_redirects=False)
-    unknown = client.get("/?pan=ZZZZZ9999Z", follow_redirects=False)
-    assert known.status_code == unknown.status_code in (303, 307)
-    assert known.headers["location"] == unknown.headers["location"] == "/"
-    assert "pan_id" not in known.headers["location"]
-    _assert_redirect_headers(known)
-
+# --- HTTP query privacy and route matching -----------------------------------------------------
 
 
 def _raw_asgi_get(
@@ -792,6 +471,7 @@ def _raw_asgi_get(
     raw_path: str,
     query: str,
     cookie: str | None = None,
+    authorization: str | None = None,
     method: str = "GET",
 ) -> tuple[int, dict[str, str], bytes]:
     async def call():
@@ -799,6 +479,8 @@ def _raw_asgi_get(
         headers = [(b"host", b"localhost")]
         if cookie is not None:
             headers.append((b"cookie", cookie.encode()))
+        if authorization is not None:
+            headers.append((b"authorization", authorization.encode()))
         scope = {
             "type": "http",
             "asgi": {"version": "3.0", "spec_version": "2.3"},
@@ -814,12 +496,21 @@ def _raw_asgi_get(
             "server": ("localhost", 443),
         }
         messages = []
+        request_sent = False
+        response_complete = asyncio.Event()
 
         async def receive():
-            return {"type": "http.request", "body": b"", "more_body": False}
+            nonlocal request_sent
+            if not request_sent:
+                request_sent = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await response_complete.wait()
+            return {"type": "http.disconnect"}
 
         async def send(message):
             messages.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_complete.set()
 
         await app(scope, receive, send)
         start = next(m for m in messages if m["type"] == "http.response.start")
@@ -830,90 +521,102 @@ def _raw_asgi_get(
     return asyncio.run(call())
 
 
-@pytest.mark.parametrize("raw_path", ["/%0A/", "/%0A//", "/foo%0A/", "/%0A%2F"])
-@pytest.mark.parametrize("signed_in", [True, False])
-def test_spa_starlette_slash_redirect_paths_never_echo_a_pan(
-    tmp_path: Path, raw_path: str, signed_in: bool
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+@pytest.mark.parametrize("authenticated", [False, True], ids=["signed-out", "signed-in"])
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST", "OPTIONS"])
+def test_http_refuses_pan_query_keys_before_routing(
+    tmp_path: Path, standalone: bool, authenticated: bool, method: str
 ) -> None:
     client, cfg = _client(tmp_path)
-    ids = _ids(client)
-    cookie = None
-    if signed_in:
-        name = session_cookie_name(cfg)
-        cookie = f"{name}={client.cookies.get(name)}"
-    status, headers, body = _raw_asgi_get(
-        client.app, raw_path=raw_path, query=f"pan={PRIMARY}", cookie=cookie
+    app = client.app
+    credentials = {}
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    if authenticated:
+        conn = connect_rw(cfg.db_path)
+        try:
+            _, _, token = create_mcp_token(conn, "test")
+        finally:
+            conn.close()
+        credentials["authorization"] = f"Bearer {token}"
+        if not standalone:
+            name = session_cookie_name(cfg)
+            credentials["cookie"] = f"{name}={client.cookies.get(name)}"
+
+    query_variants = (
+        f"pan={PRIMARY}",
+        "pan=ZZZZZ9999Z",
+        f"PAN={SPOUSE}",
+        f"Pan={PRIMARY.lower()}",
+        f"%50%41%4e={PRIMARY}",
+        f"p%61n={SPOUSE}",
+        f"%2550%2541%254e={SPOUSE}",
+        f"pan_id=p123456789012&pan={PRIMARY}&PAN={SPOUSE}",
+        "pan=",
+        "pan",
     )
-    assert status in (303, 307), (raw_path, status, body)
-    assert "no-store" in headers.get("cache-control", ""), (raw_path, headers)
-    loc = headers["location"]
-    assert not PAN_SHAPE.search(loc), (raw_path, loc)
-    assert loc.startswith("/") and not loc.startswith("//"), (raw_path, loc)
-    assert not loc.startswith("/\\") and "\\" not in loc, (raw_path, loc)
-    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in loc), (raw_path, loc)
-    parsed = urlsplit(loc)
-    assert parsed.scheme == "" and parsed.netloc == "", (raw_path, loc)
-    q = parse_qs(parsed.query)
-    if signed_in:
-        assert q == {"pan_id": [ids[PRIMARY]]}, (raw_path, loc)
-    else:
-        assert q == {}, (raw_path, loc)
+    expected_body = b"PAN query parameters are not accepted. Use pan_id."
+    for path in (
+        "/", "/tax", "/api", "/api/overview", "/api/missing", "/assets/a.js", "/mcp",
+        "/mcp/", "/mcp/%0A/", "/mcp/foo%0A/", "/%2%250AFexample.test",
+    ):
+        for query in query_variants:
+            status, headers, body = _raw_asgi_get(
+                app, raw_path=path, query=query, method=method, **credentials
+            )
+            assert status == 400, (path, query)
+            assert headers["content-type"].startswith("text/plain")
+            assert headers["cache-control"] == "no-store"
+            assert "location" not in headers
+            assert not any(PAN_SHAPE.search(header) for header in headers.values())
+            assert body == expected_body
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+def test_mcp_does_not_redirect_malformed_paths(tmp_path: Path, standalone: bool) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    for path in ("/mcp/%0A/", "/mcp/foo%0A/"):
+        status, headers, _ = _raw_asgi_get(app, raw_path=path, query="")
+        assert status == 404
+        assert "location" not in headers
 
 
 @pytest.mark.parametrize("raw_path", ["/%0A/", "/%0A//", "/foo%0A/", "/%0A%2F"])
 def test_spa_catch_all_matches_newline_and_control_paths(
-    tmp_path: Path, raw_path: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_path: str
 ) -> None:
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    index = b"<!doctype html><title>Chavanni</title>"
+    (static_dir / "index.html").write_bytes(index)
+    monkeypatch.setattr(app_mod, "STATIC_DIR", static_dir)
     client, _cfg = _client(tmp_path)
-    status, headers, _body = _raw_asgi_get(client.app, raw_path=raw_path, query="")
+    status, headers, body = _raw_asgi_get(client.app, raw_path=raw_path, query="")
     assert status == 200, (raw_path, status, headers)
     assert "location" not in headers, (raw_path, headers)
+    assert body == index
 
 
-@pytest.mark.parametrize(
-    "raw_path, expected_path, expected_hash",
-    [
-        ("/..//tax", "/", "tax"),
-        ("/a/../..//tax", "/", "tax"),
-        ("/.//tax", "/", "tax"),
-        ("/..//evil.com", "/evil.com", ""),
-        ("/.//evil.com", "/evil.com", ""),
-        ("/%2e%2e//tax", "/", "tax"),
-    ],
-)
+@pytest.mark.parametrize("method", ["GET", "HEAD", "POST", "OPTIONS"])
+def test_unknown_api_paths_return_404_for_any_method(tmp_path: Path, method: str) -> None:
+    client, _ = _client(tmp_path)
+    response = client.request(method, "/api/missing", follow_redirects=False)
+    assert response.status_code == 404
+    assert "location" not in response.headers
+
+
 @pytest.mark.parametrize("signed_in", [True, False])
-def test_spa_redirect_path_collapses_dot_segments_and_slashes(
-    tmp_path: Path,
-    raw_path: str,
-    expected_path: str,
-    expected_hash: str,
-    signed_in: bool,
-) -> None:
-    client, cfg = _client(tmp_path)
-    ids = _ids(client)
-    cookie = None
-    if signed_in:
-        name = session_cookie_name(cfg)
-        cookie = f"{name}={client.cookies.get(name)}"
-    status, headers, body = _raw_asgi_get(
-        client.app, raw_path=raw_path, query=f"pan={PRIMARY}", cookie=cookie
-    )
-    assert status in (303, 307), (raw_path, status, body)
-    assert "no-store" in headers.get("cache-control", ""), (raw_path, headers)
-    loc = headers["location"]
-    assert not PAN_SHAPE.search(loc), (raw_path, loc)
-    parsed = urlsplit(loc)
-    assert parsed.path == expected_path, (raw_path, loc)
-    assert parsed.fragment == expected_hash, (raw_path, loc)
-    q = parse_qs(parsed.query)
-    if signed_in:
-        assert q == {"pan_id": [ids[PRIMARY]]}, (raw_path, loc)
-    else:
-        assert q == {}, (raw_path, loc)
-
-
-def test_safe_spa_redirect_path_strips_control_chars_before_percent_decoding() -> None:
-    assert app_mod._safe_spa_redirect_path("/%2\nFevil.com") == ("/evil.com", "")
+def test_head_on_get_only_api_path_returns_405(tmp_path: Path, signed_in: bool) -> None:
+    client, _ = _client(tmp_path)
+    if not signed_in:
+        client.cookies.clear()
+    response = client.head("/api/overview", follow_redirects=False)
+    assert response.status_code == 405
+    assert response.headers["allow"] == "GET"
+    assert "location" not in response.headers
 
 
 def test_trailing_slash_routes_do_not_slash_redirect(tmp_path: Path) -> None:
@@ -922,7 +625,7 @@ def test_trailing_slash_routes_do_not_slash_redirect(tmp_path: Path) -> None:
     for url in (
         "/api/health/",
         "/api/meta/",
-        f"/api/overview/?pan={PRIMARY}",
+        "/api/overview/",
     ):
         r = client.get(url, follow_redirects=False)
         assert r.status_code == 404, (url, r.status_code)
@@ -933,82 +636,17 @@ def test_trailing_slash_routes_do_not_slash_redirect(tmp_path: Path) -> None:
         assert "location" not in r.headers
 
 
-@pytest.mark.parametrize("signed_in", [True, False])
-def test_api_pan_keys_are_case_insensitive_and_remove_every_occurrence(
-    tmp_path: Path, signed_in: bool
-) -> None:
-    client, _cfg = _client(tmp_path)
-    ids = _ids(client)
-    if not signed_in:
-        client.cookies.clear()
-    for query in (f"PAN={PRIMARY}", f"Pan={PRIMARY}", f"%50%41%4e={PRIMARY}"):
-        r = client.get(f"/api/overview?{query}", follow_redirects=False)
-        if not signed_in:
-            assert r.status_code == 401, (query, r.status_code)
-            assert "location" not in r.headers
-            assert PRIMARY not in r.text
-        else:
-            assert r.status_code == 307, (query, r.status_code)
-            assert "no-store" in r.headers.get("cache-control", "")
-            loc = r.headers["location"]
-            assert not PAN_SHAPE.search(loc), (query, loc)
-            assert parse_qs(urlsplit(loc).query) == {"pan_id": [ids[PRIMARY]]}, (query, loc)
-            assert client.get(loc).status_code == 200
-
-    mixed = f"pan={PRIMARY}&PAN={SPOUSE}&foo=1"
-    r = client.get(f"/api/overview?{mixed}", follow_redirects=False)
-    if not signed_in:
-        assert r.status_code == 401
-        assert "location" not in r.headers
-        assert PRIMARY not in r.text and SPOUSE not in r.text
-    else:
-        assert r.status_code == 307
-        assert "no-store" in r.headers.get("cache-control", "")
-        loc = r.headers["location"]
-        assert not PAN_SHAPE.search(loc), loc
-        assert SPOUSE not in loc, loc
-        assert parse_qs(urlsplit(loc).query) == {
-            "pan_id": [ids[PRIMARY]],
-            "foo": ["1"],
-        }, loc
-        assert client.get(loc).status_code == 200
-
-
-@pytest.mark.parametrize("signed_in", [True, False])
-def test_api_pan_id_key_case_is_canonicalized(tmp_path: Path, signed_in: bool) -> None:
-    client, _cfg = _client(tmp_path)
+def test_spa_and_api_accept_opaque_pan_id(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
     pid = _ids(client)[PRIMARY]
-    if not signed_in:
-        client.cookies.clear()
-    r = client.get(f"/api/overview?PAN_ID={pid}", follow_redirects=False)
-    if not signed_in:
-        assert r.status_code == 401
-        assert "location" not in r.headers
-    else:
-        assert r.status_code == 307
-        loc = r.headers["location"]
-        assert parse_qs(urlsplit(loc).query) == {"pan_id": [pid]}, loc
-        assert "no-store" in r.headers.get("cache-control", "")
-        assert client.get(loc).status_code == 200
+    for path in ("/tax", "/api/overview"):
+        response = client.get(f"{path}?pan_id={pid}", follow_redirects=False)
+        assert response.status_code == 200
+        assert "location" not in response.headers
 
 
-def test_redirect_safety_middleware_strips_pan_keys_and_sets_no_store() -> None:
-    from starlette.applications import Starlette
-    from starlette.responses import RedirectResponse
-    from starlette.routing import Route
-
-    from chavanni.web.security_headers import RedirectSafetyMiddleware
-
-    async def redirect(_request):  # noqa: ANN001
-        return RedirectResponse(
-            f"/next?Pan={PRIMARY}&PAN={SPOUSE}&pan_id=p123456789012&foo=1",
-            status_code=307,
-        )
-
-    app = RedirectSafetyMiddleware(Starlette(routes=[Route("/", redirect)]))
-    r = TestClient(app, base_url="https://localhost").get("/", follow_redirects=False)
-    assert r.status_code == 307
-    assert "no-store" in r.headers.get("cache-control", "")
-    loc = r.headers["location"]
-    assert PRIMARY not in loc and SPOUSE not in loc
-    assert parse_qs(urlsplit(loc).query) == {"pan_id": ["p123456789012"], "foo": ["1"]}
+def test_rename_does_not_accept_a_raw_pan_in_the_path(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
+    response = client.patch(f"/api/settings/pans/{PRIMARY}", json={"label": "Renamed"})
+    assert response.status_code == 404
+    assert PRIMARY not in response.text

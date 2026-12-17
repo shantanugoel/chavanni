@@ -17,7 +17,6 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
-from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import (
     Depends,
@@ -30,9 +29,11 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
+from starlette.routing import Match, get_route_path
+from starlette.types import Scope
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import compute_look_through
@@ -83,7 +84,7 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
 from chavanni.core.log_redaction import redact_pans
-from chavanni.core.pans import find_pan, pan_for_id, pan_ids
+from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.permissions import (
     ensure_private_dir,
     harden_permissions,
@@ -121,7 +122,6 @@ from chavanni.web.auth import (
     require_full_session,
     revoke_other_sessions,
     revoke_session,
-    session_cookie_name,
     set_session_cookie,
     verify_recovery_key,
 )
@@ -201,7 +201,7 @@ from chavanni.web.schemas import (
     UnderlyingStockDto,
 )
 from chavanni.web.security_headers import (
-    RedirectSafetyMiddleware,
+    RejectPanQueryMiddleware,
     SecurityHeadersMiddleware,
     internal_error_response,
 )
@@ -255,145 +255,28 @@ def _safe_filename_part(val: str) -> str:
     return clean or "export"
 
 
-_SPA_TAB_PATHS = frozenset(
-    {"overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"}
-)
-
-
-def _strip_control_chars(value: str) -> str:
-    return "".join(ch for ch in value if ord(ch) >= 0x20 and ord(ch) != 0x7F)
-
-
-def _decode_unsafe_path_escapes(value: str) -> str:
-    """Decode percent-escaped separators, dots and control characters that change path shape."""
-
-    def repl(match: re.Match[str]) -> str:
-        code = int(match.group(1), 16)
-        ch = chr(code)
-        if ch in "./\\" or code < 0x20 or code == 0x7F:
-            return ch
-        return match.group(0)
-
-    return re.sub(r"%([0-9A-Fa-f]{2})", repl, value)
-
-
-def _normalize_dot_segments(path: str) -> str:
-    """Collapse repeated slashes and `.`/`..` segments into one canonical absolute path."""
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(part)
-    return "/" + "/".join(parts)
-
-
-def _safe_spa_redirect_path(raw_path: str) -> tuple[str, str]:
-    """Return a same-origin path-only SPA redirect target and an optional hash tab.
-
-    Never echo the raw request path into Location: strip control characters before percent-decoding
-    (and again after), collapse leading/repeated slashes and backslashes, collapse dot segments, and
-    map known tab pathnames (``/tax``) to their hash route (``/#tax``).
-    """
-    decoded = _decode_unsafe_path_escapes(_strip_control_chars(raw_path))
-    cleaned = _strip_control_chars(decoded).replace("\\", "/")
-    cleaned = "/" + cleaned.lstrip("/")
-    normalized = _normalize_dot_segments(cleaned)
-    tab = normalized[1:]
-    if tab in _SPA_TAB_PATHS:
-        return "/", f"#{tab}"
-    return quote(normalized, safe="/%:@-._~!$&'()*+,;="), ""
-
-
-def _first_pan_value(pairs: list[tuple[str, str]], name: str) -> str | None:
-    """First nonblank value for `name`, preferring the exact lowercase key when both are present."""
-    exact = [v.strip() for k, v in pairs if k == name and v.strip()]
-    if exact:
-        return exact[0]
-    variants = [v.strip() for k, v in pairs if k.lower() == name and v.strip()]
-    return variants[0] if variants else None
-
-
 def _scope_pan(
-    request: Request,
-    conn: sqlite3.Connection,
-    _pan_id: str | None = None,
-    _legacy_pan: str | None = None,
-    *,
-    required: bool = False,
+    conn: sqlite3.Connection, pan_id: str | None, *, required: bool = False
 ) -> str | None:
-    """Resolve the PAN a request is scoped to, without the PAN ever having to be in the URL.
-
-    Call after the session check, so an unauthenticated caller cannot learn which PANs exist.
-    `pan_id` is the opaque id from `/api/meta`. The old `pan=<PAN>` parameter still works: a GET
-    is redirected (307) to the same URL with `pan_id` instead, so browser history, download links
-    and later log lines only see the opaque id; other methods are answered directly. Both query
-    keys are matched case-insensitively after URL decoding, and every occurrence (of either key,
-    in any case) is removed from the redirect so a second raw PAN can never be echoed.
-    """
-    pairs = list(request.query_params.multi_items())
-    pan_entries = [(k, v) for k, v in pairs if k.lower() == "pan"]
-    id_entries = [(k, v) for k, v in pairs if k.lower() == "pan_id"]
-    id_value = _first_pan_value(pairs, "pan_id")
-    legacy_value = _first_pan_value(pairs, "pan")
-    has_id = id_value is not None
-    has_legacy = legacy_value is not None
-    if has_id:
-        assert id_value is not None
-        pan = pan_for_id(conn, id_value)
+    """Resolve the opaque `pan_id` from `/api/meta` after checking the session."""
+    if pan_id:
+        pan = pan_for_id(conn, pan_id)
         if pan is None:
             raise HTTPException(status_code=404, detail="Unknown PAN id.")
-        pid = id_value
-    elif has_legacy:
-        assert legacy_value is not None
-        found = find_pan(conn, legacy_value)
-        if found is None:
-            raise HTTPException(status_code=404, detail="Unknown PAN.")
-        pan, pid = found
-    else:
-        pan = None
-    canonical_id_only = len(id_entries) == 1 and id_entries[0][0] == "pan_id" and not pan_entries
-    if (has_legacy or (has_id and not canonical_id_only)) and request.method in ("GET", "HEAD"):
-        # Also when `pan_id` is given: the PAN must not stay in the address bar or history.
-        params = [
-            (k, v) for k, v in pairs if k.lower() not in ("pan", "pan_id")
-        ]
-        params.insert(0, ("pan_id", pid))
-        raise HTTPException(
-            status_code=307,
-            detail="Use pan_id instead of pan.",
-            headers={"Location": f"{request.url.path}?{urlencode(params)}"},
-        )
-    if pan is not None:
         return pan
     if required:
         raise HTTPException(status_code=422, detail="pan_id is required.")
     return None
 
 
-_OLD_HEADROOM_KEY = re.compile(r"^tax:headroom:([A-Za-z]{5}[0-9]{4}[A-Za-z]):(.+)$")
+_PAN_HEADROOM_KEY = re.compile(r"^tax:headroom:[A-Za-z]{5}[0-9]{4}[A-Za-z]:")
 
 
-def _opaque_note_key(conn: sqlite3.Connection, note_key: str) -> str:
-    """Never store a note key that contains one of the household's PANs.
-
-    Tabs opened before schema v3 still hold `tax:headroom:<PAN>:<FY>`; translate those to the
-    opaque `tax:headroom:<pan_id>:<FY>`. Any other key containing a known PAN (any case) is
-    refused. Other PAN-shaped text, such as an instrument code in an "approaching LTCG" key, is
-    not a PAN and is accepted.
-    """
-    m = _OLD_HEADROOM_KEY.match(note_key)
-    if m:
-        found = find_pan(conn, m.group(1))
-        if found is not None:
-            return f"tax:headroom:{found[1]}:{m.group(2)}"
+def _validate_note_key(conn: sqlite3.Connection, note_key: str) -> None:
+    """Refuse a raw PAN in a headroom key or any known PAN in another key."""
     upper = note_key.upper()
-    if any(pan in upper for pan in pan_ids(conn)):
+    if _PAN_HEADROOM_KEY.match(note_key) or any(pan in upper for pan in pan_ids(conn)):
         raise HTTPException(status_code=400, detail="Note keys must not contain a PAN.")
-    return note_key
 
 
 def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
@@ -551,16 +434,17 @@ WEB_LOCK_FILENAME = "web.lock"
 
 
 class _SPACatchAllRoute(APIRoute):
-    """SPA catch-all that also matches paths containing newlines or control characters.
-
-    Starlette's `{path}` converter compiles `.*` without `re.DOTALL`, so a newline path falls
-    through the router; with `redirect_slashes` enabled Starlette then builds its own 307 echoing
-    the raw query string and skips the no-store/Cache-Control rules.
-    """
+    """Match SPA paths with embedded newlines and leave API errors to the router."""
 
     def __init__(self, *args, **kwargs):  # noqa: ANN002, ANN003
         super().__init__(*args, **kwargs)
         self.path_regex = re.compile(self.path_regex.pattern, re.DOTALL)
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        path = get_route_path(scope)
+        if path == "/api" or path.startswith("/api/"):
+            return Match.NONE, {}
+        return super().matches(scope)
 
 
 @contextlib.contextmanager
@@ -643,9 +527,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
-    # Safety net for every redirect the app (or a dependency) emits: strip any case variant of the
-    # `pan` query key from Location, and mark every redirect no-store.
-    app.add_middleware(RedirectSafetyMiddleware)
+    app.add_middleware(RejectPanQueryMiddleware)
     # Added last so it is outermost: every response gets the headers, including the static files
     # and the mounted /mcp app.
     app.add_middleware(SecurityHeadersMiddleware, config=cfg)
@@ -788,12 +670,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
         period: str = Query(default="ALL"),
     ) -> OverviewResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         today = today_ist()
         ledger = ledger_cache.get(today)
         rep = replay_lots(ledger)
@@ -1188,11 +1069,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> list[HoldingDto]:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         rows = compute_holdings(ledger, pan=pan or None, bucket=bucket)
         return [
@@ -1237,10 +1117,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
     ) -> HoldingDetailResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         if instrument_id not in ledger.instruments:
             raise HTTPException(status_code=404, detail="Instrument not found.")
@@ -1361,11 +1240,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> list[LotDto]:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         rep = replay_lots(ledger)
         holdings_map = {h.instrument_id: h for h in compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)}
@@ -1404,12 +1282,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
         limit: int = Query(default=1000, ge=1, le=5000),
     ) -> list[RecentEventDto]:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         out: list[RecentEventDto] = []
         for ev in reversed(ledger.events):
@@ -1514,11 +1391,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> list[ReconcileRowDto]:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
         return [
@@ -1546,11 +1422,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         fy: str = Query(default_factory=current_fy_label),
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> GainsResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan, required=True)
+        pan = _scope_pan(conn, pan_id, required=True)
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
@@ -1644,10 +1519,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         fy: str = Query(default_factory=current_fy_label),
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan, required=True)
+        pan = _scope_pan(conn, pan_id, required=True)
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan)
@@ -1670,11 +1544,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         fy: str = Query(default_factory=current_fy_label),
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> TaxHarvestResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan, required=True)
+        pan = _scope_pan(conn, pan_id, required=True)
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         res = tax_harvesting(ledger, clean_fy, pan, bucket=bucket)
@@ -1716,11 +1589,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> LookThroughResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         lt = compute_look_through(ledger, pan=pan or None, bucket=bucket)
         return LookThroughResponse(
@@ -2150,7 +2022,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     @app.post("/api/notes/{note_key:path}/dismiss", tags=["portfolio"])
     def dismiss_note(note_key: str, body: NoteActionRequest, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
-        note_key = _opaque_note_key(conn, note_key)
+        _validate_note_key(conn, note_key)
         if body.action not in ("dismiss", "snooze"):
             raise HTTPException(status_code=400, detail="action must be 'dismiss' or 'snooze'.")
         if body.action == "snooze" and (body.snooze_days < 1 or body.snooze_days > 3650):
@@ -2181,11 +2053,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         fy: str = Query(default_factory=current_fy_label),
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
         bucket: str = Query(default="all"),
     ) -> IncomeResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = compute_income(ledger, clean_fy, pan=pan or None, bucket=bucket)
@@ -2246,10 +2117,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         fy: str = Query(default_factory=current_fy_label),
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = compute_income(ledger, clean_fy, pan=pan or None)
@@ -2423,12 +2293,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def rename_pan(
         pan_ref: str, body: PanRenameRequest, request: Request, conn: DbDep
     ) -> PanDto:
-        """Rename a PAN. `pan_ref` is its opaque `pan_id`; the PAN itself is accepted for old clients."""
+        """Rename a PAN using its opaque `pan_id` as `pan_ref`."""
         require_full_session(request, conn, cfg)
-        found = find_pan(conn, pan_ref)
-        if found is None:
+        clean_pan = pan_for_id(conn, pan_ref)
+        if clean_pan is None:
             raise HTTPException(status_code=404, detail="PAN not found.")
-        clean_pan, pid = found
         row = conn.execute("SELECT * FROM pans WHERE pan = ?", (clean_pan,)).fetchone()
         is_prim = bool(body.is_primary) if body.is_primary is not None else bool(row["is_primary"])
         label = body.label.strip() or f"Member {clean_pan[-4:]}"
@@ -2439,7 +2308,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
                 (label, 1 if is_prim else 0, clean_pan),
             )
-        return PanDto(pan=clean_pan, pan_id=pid, label=redact_pans(label), is_primary=is_prim)
+        return PanDto(pan=clean_pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=is_prim)
 
     @app.post("/api/settings/accounts/{account_id}/reassign-pan", tags=["settings"])
     def reassign_account_pan(
@@ -2641,10 +2510,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -2702,60 +2570,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
 
     def spa_fallback(full_path: str, request: Request) -> Response:
-        if (
-            full_path == "api"
-            or full_path.startswith("api/")
-            or full_path == "mcp"
-            or full_path.startswith("mcp/")
-        ):
+        if full_path == "mcp" or full_path.startswith("mcp/"):
             raise HTTPException(status_code=404, detail="Not found")
-        pairs = request.query_params.multi_items()
-        pan_keys = ("pan", "pan_id")
-        if any(k.lower() == "pan" for k, _ in pairs):
-            # Old SPA links can carry a full PAN in the query string. Take it out before the page
-            # renders. Only a signed-in full session may have the PAN translated to its opaque id;
-            # otherwise known and unknown PANs get the same redirect, so nothing leaks. Match
-            # parameter names case-insensitively and remove every occurrence.
-            resolved_pid: str | None = None
-            if session_cookie_name(cfg) in request.cookies:
-                conn = connect_rw(cfg.db_path)
-                try:
-                    sess = current_session(request, conn, cfg)
-                    if sess is not None and sess.scope == "full":
-                        entries = [(k.lower(), v) for k, v in pairs if k.lower() in pan_keys]
-                        for kind, value in entries:
-                            if kind == "pan_id" and value.strip():
-                                candidate = value.strip()
-                                if pan_for_id(conn, candidate) is not None:
-                                    resolved_pid = candidate
-                                    break
-                        if resolved_pid is None:
-                            for kind, value in entries:
-                                if kind == "pan" and value.strip():
-                                    found = find_pan(conn, value)
-                                    if found is not None:
-                                        resolved_pid = found[1]
-                                        break
-                finally:
-                    conn.close()
-            kept = [(k, v) for k, v in pairs if k.lower() not in pan_keys]
-            if resolved_pid is not None:
-                kept.insert(0, ("pan_id", resolved_pid))
-            query = urlencode(kept)
-            safe_path, fragment = _safe_spa_redirect_path(request.url.path)
-            location = f"{safe_path}?{query}" if query else safe_path
-            location += fragment
-            parsed = urlsplit(location)
-            if (
-                parsed.scheme
-                or parsed.netloc
-                or not location.startswith("/")
-                or location.startswith("//")
-            ):
-                location = "/"
-            return RedirectResponse(
-                location, status_code=307, headers={"Cache-Control": "no-store"}
-            )
         index = STATIC_DIR / "index.html"
         if request.method == "HEAD":
             if index.is_file():

@@ -52,7 +52,7 @@ from chavanni.core.tax.gains import (
     tax_harvesting,
 )
 from chavanni.core.tax.rules import open_lot_term
-from chavanni.web.security_headers import SecurityHeadersMiddleware
+from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
 
@@ -1006,15 +1006,15 @@ def build_standalone_http_app(config: Config, mcp: MCPServer) -> Any:
         async with mcp.session_manager.run():
             yield
 
-    starlette_app = SecurityHeadersMiddleware(
-        Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan), config
-    )
+    starlette_app = Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan)
+    starlette_app.router.redirect_slashes = False
+    secured_app = SecurityHeadersMiddleware(RejectPanQueryMiddleware(starlette_app), config)
 
     async def app(scope: dict, receive: Any, send: Any) -> None:
         # Serve "/mcp" without Starlette's redirect to "/mcp/" (clients do not follow it on POST).
         if scope["type"] == "http" and scope.get("path") == "/mcp":
             scope = dict(scope, path="/mcp/")
-        await starlette_app(scope, receive, send)
+        await secured_app(scope, receive, send)
 
     return app
 

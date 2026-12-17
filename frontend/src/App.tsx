@@ -88,9 +88,8 @@ const LoadingCard: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
-// Read and clean old `pan=`/`pan_id=` links once when the module loads, outside React render, so
-// StrictMode's double render cannot lose the scope after the first pass strips the URL. Also
-// normalize unsafe pathnames (`//tax`, `/\evil`) so history.replaceState never throws.
+// Clean the URL once before rendering and save any opaque PAN scope for sign-in. Normalize
+// paths such as `//tax` before calling history.replaceState.
 const INITIAL_URL_STATE = (() => {
   if (typeof window === "undefined") {
     return { panRef: null as string | null, hash: "" };
@@ -121,9 +120,7 @@ export const App: React.FC = () => {
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
-  // Old links could carry `pan=<PAN>` (or `pan_id=`) in the query string or hash. Remember it,
-  // apply it once the PAN list has loaded, and strip it from the address bar on load without
-  // losing the path, other query parameters or the hash.
+  // Apply the URL's opaque scope after loading the PAN list.
   const pendingPanRefFromUrl = useRef<string | null>(INITIAL_URL_STATE.panRef);
   const [selectedBucket, setSelectedBucket] = useState("all");
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
@@ -196,8 +193,7 @@ export const App: React.FC = () => {
     }
   }, [tab, selectedInstrumentId]);
 
-  // An old link pasted into an open tab only changes the hash: pick its PAN up the same way and
-  // take it out of the address bar.
+  // Clean pasted fragments and apply any opaque scope they carry.
   const [hashPanTick, setHashPanTick] = useState(0);
   useEffect(() => {
     const onHashChange = () => {
@@ -228,16 +224,13 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  // Apply a PAN scope from an old link once PANs are known, and drop a scope whose PAN is gone
-  // (for example after a restore).
+  // Resolve the opaque scope after sign-in and clear it if the PAN was removed.
   useEffect(() => {
     if (!meta) return;
     const pending = pendingPanRefFromUrl.current;
     if (pending) {
       pendingPanRefFromUrl.current = null;
-      const hit = meta.pans.find(
-        (p) => p.pan_id === pending || p.pan === pending.trim().toUpperCase()
-      );
+      const hit = panById(meta.pans, pending);
       if (hit) {
         setSelectedPan(hit.pan_id);
         return;

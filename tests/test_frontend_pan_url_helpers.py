@@ -23,15 +23,15 @@ const PAN2 = "FGHIJ5678K";
 // splitPanFromSearch: case- and encoding-insensitive keys, all occurrences removed.
 for (const q of ["?PAN=" + PAN, "?Pan=" + PAN, "?%50%41%4e=" + PAN, "?p%61n=" + PAN]) {
   const r = splitPanFromSearch(q);
-  assert.equal(r.panRef, PAN, q);
+  assert.equal(r.panRef, null, q);
   assert.equal(r.search, "", q);
 }
 assert.deepEqual(splitPanFromSearch("?Pan=" + PAN + "&foo=1"), {
-  panRef: PAN,
+  panRef: null,
   search: "?foo=1",
 });
 assert.deepEqual(splitPanFromSearch("?pan=" + PAN + "&PAN=" + PAN2), {
-  panRef: PAN,
+  panRef: null,
   search: "",
 });
 assert.deepEqual(splitPanFromSearch("?pan_id=p123456789012&PAN=" + PAN + "&Foo=Bar"), {
@@ -44,18 +44,31 @@ assert.deepEqual(splitPanFromSearch("?PAN_ID=p123456789012"), {
 });
 assert.deepEqual(splitPanFromSearch("?foo=1&bar=2"), { panRef: null, search: "?foo=1&bar=2" });
 
+assert.deepEqual(splitPanFromSearch("?foo=safe&foo=" + PAN + "&bar=1"), {
+  panRef: null,
+  search: "?foo=safe&bar=1",
+});
+assert.deepEqual(splitPanFromSearch("?pan_id=" + PAN + "&pan_id=p123456789012"), {
+  panRef: "p123456789012",
+  search: "",
+});
+assert.deepEqual(splitPanFromSearch("?%2550%2541%254e=secret&foo=%2541BCDE1234F"), {
+  panRef: null,
+  search: "",
+});
+
 // splitPanFromHash: key case, encoding, and PAN-shaped values in hash queries.
-assert.deepEqual(splitPanFromHash("#tax?PAN=" + PAN), { panRef: PAN, hash: "#tax" });
+assert.deepEqual(splitPanFromHash("#tax?PAN=" + PAN), { panRef: null, hash: "#tax" });
 assert.deepEqual(splitPanFromHash("#tax?Pan=" + PAN + "&instrument=1"), {
-  panRef: PAN,
+  panRef: null,
   hash: "#tax?instrument=1",
 });
 assert.deepEqual(splitPanFromHash("#tax?%50%41%4e=" + PAN + "&instrument=1"), {
-  panRef: PAN,
+  panRef: null,
   hash: "#tax?instrument=1",
 });
 assert.deepEqual(splitPanFromHash("#tax?pan=" + PAN + "&PAN=" + PAN2), {
-  panRef: PAN,
+  panRef: null,
   hash: "#tax",
 });
 assert.deepEqual(splitPanFromHash("#tax?foo=" + PAN + "&bar=1"), {
@@ -78,6 +91,12 @@ assert.deepEqual(splitPanFromHash("#tax?foo=safe&foo=" + PAN + "&bar=1"), {
   panRef: null,
   hash: "#tax?foo=safe&bar=1",
 });
+
+assert.deepEqual(splitPanFromHash("#tax?pan_id=p123456789012&pan=" + PAN), {
+  panRef: "p123456789012",
+  hash: "#tax",
+});
+assert.deepEqual(splitPanFromHash("#" + PAN), { panRef: null, hash: "" });
 
 // buildSameOriginUrl / normalizeSpaPathname: always same-origin path-only, never throws.
 const origin = "https://app.example";

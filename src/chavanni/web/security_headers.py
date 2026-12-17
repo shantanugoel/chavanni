@@ -12,10 +12,11 @@ a 500 would carry no headers. `internal_error_response` is installed as the app'
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import unquote_to_bytes
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from chavanni.core.config import Config
 
@@ -81,55 +82,33 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
     return response
 
 
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+def _is_pan_query_key(key: bytes) -> bool:
+    while b"%" in key:
+        decoded = unquote_to_bytes(key)
+        if decoded == key:
+            break
+        key = decoded
+    return key.lower() == b"pan"
 
 
-def _strip_pan_keys_from_location(location: str) -> str:
-    """Remove any case variant (including percent-encoded) of the `pan` query key from a Location."""
-    parsed = urlsplit(location)
-    if not parsed.query:
-        return location
-    pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    kept = [(k, v) for k, v in pairs if k.lower() != "pan"]
-    if len(kept) == len(pairs):
-        return location
-    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(kept), parsed.fragment))
+class RejectPanQueryMiddleware:
+    """Refuse PAN query keys before routing, authentication or any PAN lookup."""
 
-
-class RedirectSafetyMiddleware:
-    """Safety net for every redirect response emitted by the app.
-
-    Strips any case variant of a `pan` query key from `Location`, and ensures every redirect has
-    `Cache-Control: no-store` (handlers may already set it; this also covers framework responses).
-    """
-
-    def __init__(self, app: Any, config: Config | None = None) -> None:
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
-        self.config = config
 
-    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-
-        async def send_with_redirect_safety(message: dict) -> None:
-            if message["type"] == "http.response.start":
-                status = int(message.get("status", 200))
-                if status in _REDIRECT_STATUSES:
-                    headers: list[tuple[bytes, bytes]] = []
-                    for key, value in message.get("headers", []):
-                        lower = key.lower()
-                        if lower == b"cache-control":
-                            continue
-                        if lower == b"location":
-                            location = value.decode("latin-1")
-                            value = _strip_pan_keys_from_location(location).encode("latin-1")
-                        headers.append((key, value))
-                    headers.append((b"cache-control", b"no-store"))
-                    message = {**message, "headers": headers}
-            await send(message)
-
-        await self.app(scope, receive, send_with_redirect_safety)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            query = scope.get("query_string", b"")
+            if query and any(_is_pan_query_key(field.partition(b"=")[0]) for field in query.split(b"&")):
+                response = PlainTextResponse(
+                    "PAN query parameters are not accepted. Use pan_id.",
+                    status_code=400,
+                    headers={"Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class SecurityHeadersMiddleware:

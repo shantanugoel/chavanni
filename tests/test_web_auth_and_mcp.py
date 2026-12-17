@@ -51,7 +51,7 @@ def test_web_auth_boundaries_and_portfolio_endpoints(tmp_path: Path) -> None:
     # Protected routes reject unauthenticated access
     assert client.get("/api/overview").status_code == 401
     assert client.get("/api/holdings").status_code == 401
-    assert client.get("/api/gains?fy=2026-27&pan=ABCDE1234F").status_code == 401
+    assert client.get("/api/gains?fy=2026-27&pan_id=p123456789012").status_code == 401
 
     # Recovery key creates passkey_recovery_only session that cannot read portfolio data
     r_rec = client.post("/api/auth/recovery/login", json={"recovery_key": rec_key})
@@ -82,7 +82,8 @@ def test_web_auth_boundaries_and_portfolio_endpoints(tmp_path: Path) -> None:
     assert det.status_code == 200
     assert len(det.json()["lots"]) >= 1
 
-    csv_resp = client.get("/api/gains/schedule-112a.csv?fy=2026-27&pan=ABCDE1234F")
+    pid = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == "ABCDE1234F")
+    csv_resp = client.get(f"/api/gains/schedule-112a.csv?fy=2026-27&pan_id={pid}")
     assert csv_resp.status_code == 200
     assert "ISIN Code" in csv_resp.text
 
