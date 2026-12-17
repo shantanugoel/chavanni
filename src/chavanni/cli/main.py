@@ -21,7 +21,6 @@ from chavanni.core.db.migrate import (
     MigrationError,
     inspect_database,
     migrate,
-    planned_backup_path,
 )
 from chavanni.core.db.restore import (
     DatabaseInUseError,
@@ -157,22 +156,34 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "export-openapi":
         _run_command(args, cfg)
         return
+    if args.command == "migrate":
+        # `_run_migrate` takes the shared lock only after its refusals and confirmation prompt.
+        try:
+            _run_migrate(args, cfg)
+        except (MigrationError, SchemaVersionError, DatabaseInUseError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
     if args.command == "pans":
         # A read-only listing must not create lock folders or files, even when the data folder is
         # missing; unlike the other database commands it does not take the shared database lock.
         try:
+            _refuse_an_existing_older_schema(cfg)
             _run_command(args, cfg)
         except (MigrationError, SchemaVersionError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         return
 
-    # Commands that are not `migrate` or a long-running service never upgrade an existing
-    # database. Check the schema read-only before taking the lock, so a refusal creates no lock
-    # file, migration backup or other change.
-    if args.command != "migrate" and args.command not in _UPGRADE_COMMANDS:
+    is_listing = _is_readonly_listing(args)
+    # Commands that are not a long-running service never upgrade an existing database. Check the
+    # schema read-only before taking the lock, so a refusal creates no lock file, migration backup
+    # or other change. Read-only listings also refuse a missing database before taking the lock.
+    if args.command not in _UPGRADE_COMMANDS:
         try:
             _refuse_an_existing_older_schema(cfg)
+            if is_listing:
+                _require_existing_database(cfg)
         except (MigrationError, SchemaVersionError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -216,6 +227,19 @@ def _refuse_an_existing_older_schema(cfg: Config) -> None:
         raise _existing_schema_error(cfg, state.version)
 
 
+def _is_readonly_listing(args: argparse.Namespace) -> bool:
+    return (args.command == "secret" and getattr(args, "secret_cmd", None) == "list") or (
+        args.command == "mcp-token" and getattr(args, "tok_cmd", None) == "list"
+    )
+
+
+def _require_existing_database(cfg: Config) -> None:
+    if not cfg.db_path.is_file():
+        raise SchemaVersionError(
+            f"No database yet at {cfg.db_path}; run `chavanni migrate` first."
+        )
+
+
 def _prepare_nonservice_database(cfg: Config) -> None:
     """Initialize a brand-new database if needed; never upgrade an existing one."""
     state = inspect_database(cfg.db_path)
@@ -228,42 +252,69 @@ def _prepare_nonservice_database(cfg: Config) -> None:
 
 def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
     state = inspect_database(cfg.db_path)
-    if not state.exists or state.is_new:
-        # A brand-new, empty data folder needs no prompt.
-        cfg.ensure_dirs()
-        ver = migrate(cfg.db_path)
-        print(f"Database migrated to schema version {ver} at {cfg.db_path}")
-        return
-    if state.version > SCHEMA_VERSION:
+    started_current = state.exists and not state.is_new and state.version == SCHEMA_VERSION
+    if state.exists and not state.is_new and state.version > SCHEMA_VERSION:
         raise MigrationError(
             f"Database schema version {state.version} is newer than this version of Chavanni "
             f"supports ({SCHEMA_VERSION}). Upgrade Chavanni, or restore a backup made by this version."
         )
-    if state.version == SCHEMA_VERSION:
-        cfg.ensure_dirs()
-        ver = migrate(cfg.db_path)
-        print(f"Database migrated to schema version {ver} at {cfg.db_path}")
-        return
+    old: int | None = None
+    if state.exists and not state.is_new and state.version < SCHEMA_VERSION:
+        old = state.version
+        new = SCHEMA_VERSION
+        if not args.yes:
+            if not sys.stdin.isatty():
+                raise MigrationError(
+                    f"Refusing to upgrade the database from schema version {old} to schema version "
+                    f"{new} without a terminal to confirm. Run `chavanni migrate --yes` to upgrade it "
+                    "non-interactively. Nothing was changed."
+                )
+            print(f"Database {cfg.db_path} is at schema version {old}; upgrading to schema version {new}.")
+            print(f"A checked pre-migration backup will be written under {cfg.backups_dir}.")
+            try:
+                answer = input(f"Upgrade {cfg.db_path} from schema version {old} to {new}? [y/N]: ")
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer.strip().lower() not in ("y", "yes"):
+                raise MigrationError("Migration cancelled. Nothing was changed.")
 
-    old, new = state.version, SCHEMA_VERSION
-    backup = planned_backup_path(cfg.backups_dir, old, new)
-    print(f"Database {cfg.db_path} is at schema version {old}; upgrading to schema version {new}.")
-    print(f"Pre-migration backup will be written to {backup}")
-    if not args.yes:
-        if not sys.stdin.isatty():
+    # Take the shared lock only after every refusal and the prompt, so a refused or cancelled run
+    # creates no locks folder/file and a waiting prompt does not block `chavanni restore`.
+    with database_access_lock(cfg):
+        current = inspect_database(cfg.db_path)
+        if current.exists and not current.is_new and current.version > SCHEMA_VERSION:
             raise MigrationError(
-                "Refusing to upgrade a database without a terminal to confirm. Run "
-                "`chavanni migrate --yes` to upgrade it non-interactively. Nothing was changed."
+                f"Database schema version {current.version} is newer than this version of Chavanni "
+                f"supports ({SCHEMA_VERSION}). Upgrade Chavanni, or restore a backup made by this version."
             )
-        try:
-            answer = input(f"Upgrade {cfg.db_path} from schema version {old} to {new}? [y/N]: ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            raise MigrationError("Migration cancelled. Nothing was changed.")
-    cfg.ensure_dirs()
-    ver = migrate(cfg.db_path, backup_path=backup)
-    print(f"Database migrated to schema version {ver} at {cfg.db_path}")
+        if (
+            current.exists
+            and not current.is_new
+            and current.version == SCHEMA_VERSION
+            and not started_current
+        ):
+            # An upgrade we were about to run (or a fresh database) became current while this
+            # process waited, e.g. a service upgraded it before we took the lock.
+            print(f"Database {cfg.db_path} is already at schema version {SCHEMA_VERSION}.")
+            return
+        if (
+            old is None
+            and current.exists
+            and not current.is_new
+            and current.version < SCHEMA_VERSION
+        ):
+            raise _existing_schema_error(cfg, current.version)
+        cfg.ensure_dirs()
+        used_backups: list[Path] = []
+        ver = migrate(cfg.db_path, used_backup=used_backups)
+        if old is not None:
+            print(
+                f"Database upgraded from schema version {old} to schema version {ver} at {cfg.db_path}."
+            )
+        else:
+            print(f"Database migrated to schema version {ver} at {cfg.db_path}")
+        if used_backups:
+            print(f"Pre-migration backup: {used_backups[0]}")
 
 
 def _restore(cfg: Config, file: Path) -> None:
@@ -317,8 +368,12 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "mcp-token":
-        _prepare_nonservice_database(cfg)
-        conn = connect_rw(cfg.db_path)
+        if args.tok_cmd == "list":
+            _require_existing_database(cfg)
+            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
+        else:
+            _prepare_nonservice_database(cfg)
+            conn = connect_rw(cfg.db_path)
         try:
             if args.tok_cmd == "create":
                 expires_at = None
@@ -366,12 +421,9 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
 
     if args.command == "pans":
         # A listing command must never upgrade the schema (or create a missing database).
-        if not cfg.db_path.is_file():
-            raise SchemaVersionError(
-                f"Database not found at {cfg.db_path}. Run `chavanni migrate` first."
-            )
+        _require_existing_database(cfg)
         try:
-            conn = connect_ro(cfg.db_path)
+            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
         except sqlite3.Error as exc:
             raise SchemaVersionError(
                 f"Could not open {cfg.db_path} (expected schema version {SCHEMA_VERSION}): {exc}. "
@@ -453,8 +505,12 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "secret":
-        _prepare_nonservice_database(cfg)
-        conn = connect_rw(cfg.db_path)
+        if args.secret_cmd == "list":
+            _require_existing_database(cfg)
+            conn = connect_ro(cfg.db_path, immutable_if_clean=True)
+        else:
+            _prepare_nonservice_database(cfg)
+            conn = connect_rw(cfg.db_path)
         try:
             if args.secret_cmd == "set":
                 val = getpass.getpass(f"Enter value for secret '{args.name}': ")

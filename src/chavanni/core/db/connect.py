@@ -46,10 +46,33 @@ def connect_rw(db_path: Path, *, check_version: bool = True) -> sqlite3.Connecti
     return conn
 
 
-def connect_ro(db_path: Path, *, check_version: bool = True) -> sqlite3.Connection:
-    """Open a DB-enforced read-only SQLite connection (?mode=ro + PRAGMA query_only=ON)."""
+def _has_pending_wal(db_path: Path) -> bool:
+    wal = db_path.with_name(db_path.name + "-wal")
+    try:
+        return wal.is_file() and wal.stat().st_size > 0
+    except OSError:
+        return True
+
+
+def read_only_uri(db_path: Path, *, immutable_if_clean: bool = False) -> str:
+    """SQLite URI for a read-only connection.
+
+    With a non-empty `-wal` beside the database, a live process may hold uncheckpointed data, so
+    plain `?mode=ro` is needed to read it. Otherwise SQLite can open a WAL database read-only
+    without creating `-shm`/`-wal` sidecars (which also fails in a read-only folder) by using
+    `immutable=1`. Only one-shot readers that do not need to see later writes should opt in.
+    """
     encoded = quote(str(db_path.resolve()), safe="/")
-    uri = f"file:{encoded}?mode=ro"
+    if immutable_if_clean and not _has_pending_wal(db_path):
+        return f"file:{encoded}?mode=ro&immutable=1"
+    return f"file:{encoded}?mode=ro"
+
+
+def connect_ro(
+    db_path: Path, *, check_version: bool = True, immutable_if_clean: bool = False
+) -> sqlite3.Connection:
+    """Open a DB-enforced read-only SQLite connection (?mode=ro + PRAGMA query_only=ON)."""
+    uri = read_only_uri(db_path, immutable_if_clean=immutable_if_clean)
     conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=5.0)
     _configure_common(conn)
     conn.execute("PRAGMA query_only = ON")

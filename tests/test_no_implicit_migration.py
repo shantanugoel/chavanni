@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+import stat
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from chavanni.cli import main as cli_main
 from chavanni.core.config import Config
-from chavanni.core.db.migrate import MIGRATIONS_DIR
+from chavanni.core.db import migrate as migrate_mod
+from chavanni.core.db.migrate import MIGRATIONS_DIR, inspect_database, migrate
 
 
 def _make_v4_db(db_path: Path) -> None:
@@ -67,15 +71,47 @@ def _pre_migration_files(data: Path) -> list[Path]:
     return sorted(d.glob("*.db")) if d.exists() else []
 
 
+def _tree_state(root: Path) -> tuple[object, ...]:
+    """Full recursive listing plus mode and SHA-256 of every file; detects missing vs empty."""
+    if not root.exists() and not root.is_symlink():
+        return ("missing",)
+    if root.is_symlink() or not root.is_dir():
+        return ("not-dir", root.name)
+    entries: list[tuple[object, ...]] = []
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        st = path.lstat()
+        mode = stat.S_IMODE(st.st_mode)
+        if path.is_symlink():
+            entries.append((rel, "link", mode, path.readlink().as_posix()))
+        elif path.is_dir():
+            entries.append((rel, "dir", mode))
+        elif path.is_file():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            entries.append((rel, "file", mode, st.st_size, digest))
+        else:
+            entries.append((rel, "other", mode))
+    return ("dir", stat.S_IMODE(root.stat().st_mode), tuple(entries))
+
+
+def _folder_state(data: Path, cfg: Path) -> tuple[tuple[object, ...], tuple[object, ...]]:
+    return _tree_state(data), _tree_state(cfg)
+
+
 @pytest.mark.parametrize(
     ("command", "args"),
     [
         (["pans"], "pans"),
         (["seed-demo"], "seed-demo"),
         (["secret", "list"], "secret list"),
+        (["secret", "set", "cas_password_test"], "secret set"),
         (["auth", "bootstrap"], "auth bootstrap"),
+        (["auth", "create-session"], "auth create-session"),
         (["mcp-token", "list"], "mcp-token list"),
+        (["mcp-token", "create"], "mcp-token create"),
+        (["mcp-token", "revoke", "1"], "mcp-token revoke"),
         (["run", "backup"], "run backup"),
+        (["run", "sync-nav"], "run sync-nav"),
     ],
 )
 def test_non_service_commands_refuse_an_older_database_without_touching_it(
@@ -85,29 +121,36 @@ def test_non_service_commands_refuse_an_older_database_without_touching_it(
     command: list[str],
     args: str,
 ) -> None:
-    data, _cfg = _env(tmp_path, monkeypatch)
+    data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _make_v4_db(db)
-    before = db.read_bytes()
+    before_bytes = db.read_bytes()
+    before = _folder_state(data, cfg)
 
     with pytest.raises(SystemExit) as exc:
         cli_main.main(command)
     assert exc.value.code != 0, args
     err = capsys.readouterr().err
     assert "chavanni migrate" in err, (args, err)
-    assert db.read_bytes() == before, args
+    assert _folder_state(data, cfg) == before, args
+    assert db.read_bytes() == before_bytes, args
     assert _version(db) == 4, args
     assert _pre_migration_files(data) == [], args
     assert not (data / "locks" / "database.lock").exists(), args
 
 
+@pytest.mark.parametrize("extra", [[], ["--commit"]])
 def test_import_refuses_an_older_database_without_touching_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra: list[str],
 ) -> None:
-    data, _cfg = _env(tmp_path, monkeypatch)
+    data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _make_v4_db(db)
-    before = db.read_bytes()
+    before_bytes = db.read_bytes()
+    before = _folder_state(data, cfg)
     statement = tmp_path / "statement.csv"
     statement.write_bytes(
         b"symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
@@ -115,10 +158,11 @@ def test_import_refuses_an_older_database_without_touching_it(
     )
 
     with pytest.raises(SystemExit) as exc:
-        cli_main.main(["import", str(statement)])
+        cli_main.main(["import", str(statement), *extra])
     assert exc.value.code != 0
     assert "chavanni migrate" in capsys.readouterr().err
-    assert db.read_bytes() == before
+    assert _folder_state(data, cfg) == before
+    assert db.read_bytes() == before_bytes
     assert _version(db) == 4
     assert _pre_migration_files(data) == []
     assert not (data / "locks" / "database.lock").exists()
@@ -157,18 +201,25 @@ def test_empty_dir_environment_variable_is_an_error_not_a_fallback(
 def test_migrate_non_tty_without_yes_refuses_and_leaves_database_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data, _cfg = _env(tmp_path, monkeypatch)
+    data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _make_v4_db(db)
-    before = db.read_bytes()
+    before_bytes = db.read_bytes()
+    before = _folder_state(data, cfg)
     monkeypatch.setattr(sys, "stdin", _Stdin(tty=False))
 
     with pytest.raises(SystemExit) as exc:
         cli_main.main(["migrate"])
     assert exc.value.code != 0
-    err = capsys.readouterr().err
-    assert "--yes" in err
-    assert db.read_bytes() == before
+    captured = capsys.readouterr()
+    assert "--yes" in captured.err
+    assert "Refusing to upgrade" in captured.err
+    assert "Nothing was changed" in captured.err
+    # Do not announce an upgrade or backup path when the command is going to refuse.
+    assert "upgrading" not in captured.out.lower()
+    assert "backup" not in captured.out.lower()
+    assert _folder_state(data, cfg) == before
+    assert db.read_bytes() == before_bytes
     assert _version(db) == 4
     assert _pre_migration_files(data) == []
 
@@ -176,10 +227,11 @@ def test_migrate_non_tty_without_yes_refuses_and_leaves_database_unchanged(
 def test_migrate_interactive_prompts_shows_versions_and_backup_and_can_cancel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data, _cfg = _env(tmp_path, monkeypatch)
+    data, cfg = _env(tmp_path, monkeypatch)
     db = data / "chavanni.db"
     _make_v4_db(db)
-    before = db.read_bytes()
+    before_bytes = db.read_bytes()
+    before = _folder_state(data, cfg)
     monkeypatch.setattr(sys, "stdin", _Stdin(tty=True))
     answers = iter(["n"])
     prompts: list[str] = []
@@ -197,8 +249,10 @@ def test_migrate_interactive_prompts_shows_versions_and_backup_and_can_cancel(
     combined = capsys.readouterr()
     text = combined.out + combined.err
     assert "4" in text and "5" in text
-    assert re.search(r"chavanni-v4-to-v5-[^\s]+\.db", text)
-    assert db.read_bytes() == before
+    assert "pre-migration backup" in text.lower()
+    assert not re.search(r"chavanni-v4-to-v5-[^\s]+\.db", text)
+    assert _folder_state(data, cfg) == before
+    assert db.read_bytes() == before_bytes
     assert _version(db) == 4
     assert _pre_migration_files(data) == []
 
@@ -312,3 +366,277 @@ def test_services_still_upgrade_on_start_without_a_prompt(
     backups = _pre_migration_files(data)
     assert len(backups) == 1
     assert _version(backups[0]) == 4
+
+
+def test_pans_on_a_current_database_leaves_a_clean_folder_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    migrate(db)
+    assert sorted(p.name for p in data.iterdir()) == ["chavanni.db"]
+    before = _folder_state(data, cfg)
+
+    cli_main.main(["pans"])
+    assert "No PANs yet" in capsys.readouterr().out
+    assert _folder_state(data, cfg) == before
+
+
+@pytest.mark.parametrize(
+    ("command", "tty"),
+    [
+        (["pans"], False),
+        (["secret", "list"], False),
+        (["mcp-token", "list"], False),
+        (["migrate"], False),
+    ],
+)
+def test_refused_commands_work_cleanly_in_a_read_only_data_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    tty: bool,
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=tty))
+    data.chmod(0o500)
+    try:
+        before = _folder_state(data, cfg)
+        with pytest.raises(SystemExit) as exc:
+            cli_main.main(command)
+        assert exc.value.code != 0
+        captured = capsys.readouterr()
+        text = captured.out + captured.err
+        assert "Traceback" not in text
+        assert "chavanni migrate" in text
+        assert "readonly" not in text.lower()
+        assert _folder_state(data, cfg) == before
+    finally:
+        data.chmod(0o700)
+
+
+@pytest.mark.parametrize("kind", ["newer", "corrupt"])
+def test_migrate_refuses_newer_or_corrupt_database_without_creating_a_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    if kind == "newer":
+        migrate(db)
+        conn = sqlite3.connect(str(db))
+        try:
+            conn.execute("PRAGMA user_version = 6")
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        data.mkdir(parents=True)
+        db.write_bytes(b"this is not a sqlite database\n")
+    before = _folder_state(data, cfg)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=False))
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["migrate"])
+    assert exc.value.code != 0
+    captured = capsys.readouterr()
+    assert "Error:" in captured.err
+    assert "Traceback" not in captured.out + captured.err
+    assert _folder_state(data, cfg) == before
+    assert not (data / "locks" / "database.lock").exists()
+
+
+def test_migrate_ctrl_c_at_prompt_cancels_cleanly_without_changing_anything(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    before_bytes = db.read_bytes()
+    before = _folder_state(data, cfg)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=True))
+
+    def interrupt(_prompt: str = "") -> str:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("builtins.input", interrupt)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["migrate"])
+    assert exc.value.code != 0
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "Traceback" not in text
+    assert "cancel" in captured.err.lower()
+    assert "Nothing was changed" in captured.err
+    assert _folder_state(data, cfg) == before
+    assert db.read_bytes() == before_bytes
+    assert _version(db) == 4
+
+
+def test_migrate_prints_the_pre_migration_backup_path_actually_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    mig_dir = tmp_path / "migrations"
+    mig_dir.mkdir()
+    broken = mig_dir / "005_session_ids_never_reused.sql"
+    broken.write_text(
+        "CREATE TABLE half_applied (id INTEGER PRIMARY KEY);\n"
+        "INSERT INTO no_such_table (x) VALUES (1);\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", mig_dir)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=False))
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["migrate", "--yes"])
+    assert exc.value.code != 0
+    failed = capsys.readouterr()
+    match = re.search(r"(/\S*chavanni-v4-to-v5-[^\s]+\.db)", failed.out + failed.err)
+    assert match, failed.out + failed.err
+    first_backup = Path(match.group(1))
+    assert first_backup.is_file()
+    assert _version(db) == 4
+
+    broken.write_text(
+        (MIGRATIONS_DIR / "005_session_ids_never_reused.sql").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    cli_main.main(["migrate", "--yes"])
+    out = capsys.readouterr().out
+    assert _version(db) == 5
+    assert len(_pre_migration_files(data)) == 1
+    assert str(first_backup) in out
+    shown = [Path(m.group(1)) for m in re.finditer(r"(/\S*chavanni-v4-to-v5-[^\s]+\.db)", out)]
+    assert shown and all(path.is_file() for path in shown)
+
+
+def test_restore_is_not_blocked_while_migrate_waits_at_the_prompt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    backup = tmp_path / "backup.db"
+    backup.write_bytes(db.read_bytes())
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=True))
+    prompt_entered = threading.Event()
+    release = threading.Event()
+
+    def fake_input(_prompt: str = "") -> str:
+        prompt_entered.set()
+        assert release.wait(timeout=10), "test never released the migrate prompt"
+        return "n"
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    migrate_exc: list[BaseException] = []
+
+    def run_migrate() -> None:
+        try:
+            cli_main.main(["migrate"])
+        except BaseException as exc:
+            migrate_exc.append(exc)
+
+    thread = threading.Thread(target=run_migrate)
+    thread.start()
+    try:
+        assert prompt_entered.wait(timeout=10), "migrate never reached its prompt"
+        # Must not raise DatabaseInUseError/SystemExit while the prompt is still open.
+        cli_main.main(["restore", str(backup)])
+    finally:
+        release.set()
+        thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert _version(db) == 5
+    assert len(migrate_exc) == 1
+    assert isinstance(migrate_exc[0], SystemExit)
+    assert migrate_exc[0].code != 0
+
+
+def test_migrate_after_concurrent_upgrade_while_prompt_waits_reports_already_current(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    monkeypatch.setattr(sys, "stdin", _Stdin(tty=True))
+    prompt_entered = threading.Event()
+    release = threading.Event()
+
+    def fake_input(_prompt: str = "") -> str:
+        prompt_entered.set()
+        assert release.wait(timeout=10), "test never released the migrate prompt"
+        return "y"
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    migrate_exc: list[BaseException] = []
+
+    def run_migrate() -> None:
+        try:
+            cli_main.main(["migrate"])
+        except BaseException as exc:
+            migrate_exc.append(exc)
+
+    thread = threading.Thread(target=run_migrate)
+    thread.start()
+    try:
+        assert prompt_entered.wait(timeout=10), "migrate never reached its prompt"
+        cli_main.main(["migrate", "--yes"])
+    finally:
+        release.set()
+        thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert migrate_exc == []
+    out = capsys.readouterr().out
+    assert _version(db) == 5
+    assert len(_pre_migration_files(data)) == 1
+    assert "already at schema version 5" in out
+
+
+@pytest.mark.parametrize("command", [["secret", "list"], ["mcp-token", "list"]])
+@pytest.mark.parametrize("folder", ["missing", "empty"])
+def test_read_only_listing_commands_do_not_create_a_missing_database(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+    folder: str,
+) -> None:
+    data = tmp_path / "data"
+    cfg = tmp_path / "cfg"
+    if folder == "empty":
+        data.mkdir()
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(data))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg))
+    before = _folder_state(data, cfg)
+
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(command)
+    assert exc.value.code != 0
+    captured = capsys.readouterr()
+    assert "No database yet" in captured.err
+    assert "chavanni migrate" in captured.err
+    assert _folder_state(data, cfg) == before
+
+
+def test_inspect_database_reads_a_nonempty_wal_without_immutable(tmp_path: Path) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v4_db(db)
+    holder = sqlite3.connect(str(db), isolation_level=None)
+    try:
+        holder.execute("PRAGMA wal_autocheckpoint = 0")
+        holder.execute("PRAGMA user_version = 5")
+        wal = db.with_name(db.name + "-wal")
+        assert wal.is_file() and wal.stat().st_size > 0
+        state = inspect_database(db)
+        assert state.exists and not state.is_new and state.version == 5
+    finally:
+        holder.close()

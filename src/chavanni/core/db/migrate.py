@@ -51,11 +51,10 @@ import sqlite3
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
 
 from chavanni.core.clock import now_ist
 from chavanni.core.db.backup import BackupError, integrity_problems, write_checked_backup
-from chavanni.core.db.connect import SCHEMA_VERSION
+from chavanni.core.db.connect import SCHEMA_VERSION, read_only_uri
 from chavanni.core.permissions import ensure_private_dir, private_database_files, private_file
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -192,9 +191,12 @@ def inspect_database(db_path: Path) -> DatabaseInspection:
         raise MigrationError(f"Database path {db_path} is not a regular file. Nothing was changed.")
     if db_path.stat().st_size == 0:
         return DatabaseInspection(exists=True, version=0, is_new=True)
-    encoded = quote(str(db_path.resolve()), safe="/")
     try:
-        conn = sqlite3.connect(f"file:{encoded}?mode=ro", uri=True, timeout=LOCK_TIMEOUT_SECONDS)
+        conn = sqlite3.connect(
+            read_only_uri(db_path, immutable_if_clean=True),
+            uri=True,
+            timeout=LOCK_TIMEOUT_SECONDS,
+        )
         try:
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
@@ -476,6 +478,7 @@ def migrate(
     backup: bool = True,
     report_path: Path | None = None,
     backup_path: Path | None = None,
+    used_backup: list[Path] | None = None,
 ) -> int:
     """Ensure WAL mode and apply pending numbered SQL migrations, each in its own transaction.
 
@@ -485,6 +488,8 @@ def migrate(
     path, because the staging copy it migrates is deleted afterwards.
     `backup_path` lets an interactive caller show the exact destination before confirming; an
     unchanged copy already fingerprinted for reuse is still reused instead of writing another.
+    If `used_backup` is given, the path of the pre-migration backup actually used (new or reused)
+    is appended to it.
     """
     ensure_private_dir(db_path.parent)
     backups_root = backups_dir if backups_dir is not None else db_path.parent / "backups"
@@ -493,7 +498,7 @@ def migrate(
     # explicit BEGIN/COMMIT below are the only transaction boundaries.
     conn = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
     try:
-        return _migrate(conn, db_path, backups_root, backup, report_path, backup_path)
+        return _migrate(conn, db_path, backups_root, backup, report_path, backup_path, used_backup)
     finally:
         conn.close()
         # The database, its WAL files and the backups were created under the caller's umask.
@@ -507,6 +512,7 @@ def _migrate(
     backup: bool,
     report_path: Path | None,
     preferred_backup: Path | None = None,
+    used_backup: list[Path] | None = None,
 ) -> int:
     # Off for the whole run (it cannot change inside a transaction); each migration is checked
     # with PRAGMA foreign_key_check before it commits, and it is switched back on at the end.
@@ -548,6 +554,8 @@ def _migrate(
             backup_path = _pre_migration_backup(
                 conn, db_path, backups_root, current, pending[-1][0], preferred_backup
             )
+            if used_backup is not None and backup_path is not None:
+                used_backup.append(backup_path)
         except MigrationBusyError:
             raise
         except (OSError, sqlite3.Error, BackupError) as exc:
