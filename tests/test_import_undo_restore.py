@@ -5,6 +5,7 @@ All PANs, names, account numbers and statements here are made up.
 
 from __future__ import annotations
 
+import itertools
 import sqlite3
 from decimal import Decimal
 from pathlib import Path
@@ -508,6 +509,191 @@ def test_undo_keeps_opening_balance_superseded_by_another_import(tmp_path: Path)
     # Once C is undone too, the opening balance returns.
     undo_c = reverse_import(conn, res_c.import_file_id)
     assert undo_c.restored_events == 1
+    assert _units(conn, HDFC) == Decimal("10")
+    assert _cost(conn, HDFC) == Decimal("17800")
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Replace chains: undoing any import must equal never having imported it
+# --------------------------------------------------------------------------------------
+
+TCS = "INE467B01029"
+# A, C and D carry no trade id, B does: every later file conflicts with the live TCS row
+# and replaces it, whichever subset of the files is imported.
+CHAIN = {
+    "A": HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n",
+    "B": HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,TX-77\n",
+    "C": HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,\n",
+    "D": HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3530.00,\n",
+}
+
+
+def _holdings(conn: sqlite3.Connection) -> list[tuple[object, ...]]:
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    return sorted(
+        (
+            ledger.instruments[lot.instrument_id].isin,
+            lot.acq_date,
+            lot.event_type,
+            lot.remaining_units,
+            lot.unit_cost,
+            lot.remaining_cost,
+            lot.remaining_fees,
+        )
+        for lot in rep.open_lots
+    )
+
+
+def _import_chain(conn: sqlite3.Connection, cfg: Config, names: list[str]) -> dict[str, int]:
+    ids: dict[str, int] = {}
+    for name in names:
+        _, res = _import(conn, cfg, CHAIN[name], f"{name}.csv", resolution="replace_existing")
+        ids[name] = res.import_file_id
+    return ids
+
+
+def _oracle(tmp_path: Path, names: tuple[str, ...], cache: dict) -> list[tuple[object, ...]]:
+    """Holdings of a fresh database with only `names` imported, in their original order."""
+    if names not in cache:
+        cfg, conn = _setup(tmp_path / ("oracle-" + ("".join(names) or "none")))
+        _import_chain(conn, cfg, list(names))
+        cache[names] = _holdings(conn)
+        conn.close()
+    return cache[names]
+
+
+def _check_all_undo_orders(tmp_path: Path, names: list[str]) -> None:
+    cache: dict = {}
+    for order in itertools.permutations(names):
+        cfg, conn = _setup(tmp_path / ("run-" + "".join(order)))
+        ids = _import_chain(conn, cfg, names)
+        remaining = list(names)
+        for undone in order:
+            reverse_import(conn, ids[undone])
+            remaining.remove(undone)
+            expected = _oracle(tmp_path, tuple(remaining), cache)
+            assert _holdings(conn) == expected, (order, undone, remaining)
+            # Undoing the same import again changes nothing.
+            rows = _row_count(conn)
+            again = reverse_import(conn, ids[undone])
+            assert (again.reversed_events, again.restored_events) == (0, 0)
+            assert _row_count(conn) == rows
+        conn.close()
+
+
+def test_undoing_middle_of_replace_chain_does_not_double_count(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    ids = _import_chain(conn, cfg, ["A", "B", "C"])
+    assert _units(conn, TCS) == Decimal("8")
+
+    undo_b = reverse_import(conn, ids["B"])
+    # A's row is still replaced by C's, so nothing becomes active again.
+    assert (undo_b.reversed_events, undo_b.restored_events) == (0, 0)
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28204.00")
+
+    # Undoing C now brings A's row back.
+    undo_c = reverse_import(conn, ids["C"])
+    assert (undo_c.reversed_events, undo_c.restored_events) == (1, 1)
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28000.00")
+    conn.close()
+
+
+def test_replace_chain_of_three_all_undo_orders_match_fresh_import(tmp_path: Path) -> None:
+    _check_all_undo_orders(tmp_path, ["A", "B", "C"])
+
+
+def test_replace_chain_of_four_all_undo_orders_match_fresh_import(tmp_path: Path) -> None:
+    _check_all_undo_orders(tmp_path, ["A", "B", "C", "D"])
+
+
+def test_undo_after_reimport_ignores_reversals_from_earlier_commit(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    ids = _import_chain(conn, cfg, ["A", "B"])
+    reverse_import(conn, ids["A"])
+    reverse_import(conn, ids["B"])
+    assert _units(conn, TCS) == Decimal("0")
+
+    _, res_a2 = _import(conn, cfg, CHAIN["A"], "A.csv")
+    assert res_a2.import_file_id == ids["A"] and res_a2.inserted_events == 1
+    assert delete_events(conn, [_active_event_id(conn, TCS)]) == 1
+
+    _, res_b2 = _import(conn, cfg, CHAIN["B"], "B.csv", resolution="replace_existing")
+    assert res_b2.import_file_id == ids["B"] and res_b2.inserted_events == 1
+    undo = reverse_import(conn, ids["B"])
+    # B's second commit replaced nothing, and the user deleted A's row: it stays deleted.
+    assert (undo.reversed_events, undo.restored_events) == (1, 0)
+    assert _units(conn, TCS) == Decimal("0")
+    conn.close()
+
+
+def test_user_deleted_later_copy_blocks_restore(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    ids = _import_chain(conn, cfg, ["A", "B"])
+    # A is undone and re-imported while B is live (its row kept next to B's), then the
+    # user deletes A's new row. Undoing B must not bring A's old row back.
+    reverse_import(conn, ids["A"])
+    _import(conn, cfg, CHAIN["A"], "A.csv", resolution="keep_both")
+    assert _units(conn, TCS) == Decimal("16")
+    assert delete_events(conn, [_active_event_id(conn, TCS, ids["A"])]) == 1
+
+    undo = reverse_import(conn, ids["B"])
+    assert (undo.reversed_events, undo.restored_events) == (1, 0)
+    assert _units(conn, TCS) == Decimal("0")
+    conn.close()
+
+
+def test_deleting_b_row_then_undoing_b_restores_a_version(tmp_path: Path) -> None:
+    """Chosen behaviour: undo means "as if B was never imported", even if B's row was deleted."""
+    cfg, conn = _setup(tmp_path)
+    ids = _import_chain(conn, cfg, ["A", "B"])
+    assert delete_events(conn, [_active_event_id(conn, TCS)]) == 1
+    undo = reverse_import(conn, ids["B"])
+    assert (undo.reversed_events, undo.restored_events) == (0, 1)
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28000.00")
+    conn.close()
+
+
+def test_restored_trade_supersedes_opening_balance_on_same_account(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _, res_a = _import(conn, cfg, CSV_A, "a.csv")
+    _, res_b = _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+    zerodha_acc = int(
+        conn.execute(
+            "SELECT account_id FROM ledger_events WHERE import_file_id = ? LIMIT 1",
+            (res_a.import_file_id,),
+        ).fetchone()["account_id"]
+    )
+    # The user deletes B's HDFCBANK row, so the account has no live HDFCBANK history, and
+    # then links a demat CAS with an HDFCBANK opening balance into the same account.
+    assert delete_events(conn, [_active_event_id(conn, HDFC)]) == 1
+    cas = _demat_cas([(HDFC, "HDFCBANK Ltd", "10", "1780")])
+    raw = b"%PDF-1.4 made-up demat cas for zerodha account"
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas):
+        prev = preview_import(conn, raw, "cas.pdf")
+        res_cas = commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            account_overrides={prev.unconfirmed_accounts[0].account_key: zerodha_acc},
+        )
+    assert res_cas.inserted_events == 1
+    assert _units(conn, HDFC) == Decimal("10")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    assert undo.restored_events == 1
+    # A's real trade is back and supersedes the opening balance, as a fresh import would.
+    assert _units(conn, HDFC) == Decimal("10")
+    assert _cost(conn, HDFC) == Decimal("16000.00")
+
+    # Undoing A brings the opening balance back.
+    undo_a = reverse_import(conn, res_a.import_file_id)
+    assert undo_a.restored_events == 1
     assert _units(conn, HDFC) == Decimal("10")
     assert _cost(conn, HDFC) == Decimal("17800")
     conn.close()

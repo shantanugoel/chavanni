@@ -849,13 +849,15 @@ def _append_reversal_for_event(
     target_event_id: int,
     import_file_id: int,
     now: str,
-) -> None:
+    extra_detail: Mapping[str, object] | None = None,
+) -> bool:
+    """Reverse an older event on behalf of `import_file_id`; False if it was already reversed."""
     already_rev = conn.execute(
         "SELECT 1 FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id = ? LIMIT 1",
         (target_event_id,),
     ).fetchone()
     if already_rev is not None:
-        return
+        return False
     r = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (target_event_id,)).fetchone()
     if r is None:
         raise IngestionError(f"Conflicting event #{target_event_id} does not exist.")
@@ -880,10 +882,17 @@ def _append_reversal_for_event(
             r["id"],
             import_file_id,
             dkey,
-            json.dumps({"reversed_event_id": r["id"], "replaced_by_import_file_id": import_file_id}),
+            json.dumps(
+                {
+                    "reversed_event_id": r["id"],
+                    "replaced_by_import_file_id": import_file_id,
+                    **(extra_detail or {}),
+                }
+            ),
             now,
         ),
     )
+    return True
 
 
 def commit_import(
@@ -1054,6 +1063,7 @@ def commit_import(
             if diff.status == "duplicate":
                 continue
             action = "insert"
+            replaced_event_id: int | None = None
             if diff.status == "conflict":
                 action = resolutions.get(
                     diff.row_index,
@@ -1067,7 +1077,11 @@ def commit_import(
                         raise IngestionError(
                             f"Conflict row #{diff.row_index} has no conflicting_event_id to replace."
                         )
-                    _append_reversal_for_event(conn, diff.conflicting_event_id, import_file_id, now)
+                    if _append_reversal_for_event(
+                        conn, diff.conflicting_event_id, import_file_id, now
+                    ):
+                        # Link the replacement to what it replaced, so undo can follow the chain.
+                        replaced_event_id = int(diff.conflicting_event_id)
 
             ev = diff.event
             acc_id = account_ids[ev.account_key]
@@ -1144,7 +1158,11 @@ def commit_import(
                     import_file_id,
                     ev.dedup_key,
                     occ,
-                    json.dumps(ev.detail),
+                    json.dumps(
+                        {**ev.detail, "replaces_event_id": replaced_event_id}
+                        if replaced_event_id is not None
+                        else ev.detail
+                    ),
                     now,
                 ),
             )
@@ -1234,8 +1252,120 @@ def _is_opening_only(detail: Mapping[str, object]) -> bool:
     return bool(detail.get("opening_balance_only") or detail.get("demat_opening_balance"))
 
 
+def _detail_of(row: sqlite3.Row) -> dict[str, object]:
+    try:
+        detail = json.loads(row["detail"] or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
+def _import_is_committed(conn: sqlite3.Connection, import_file_id: object) -> bool:
+    row = conn.execute("SELECT status FROM import_files WHERE id = ?", (import_file_id,)).fetchone()
+    return row is not None and row["status"] == "committed"
+
+
+def _replacing_rows(
+    conn: sqlite3.Connection, target: sqlite3.Row, replacing_reversal: sqlite3.Row
+) -> list[sqlite3.Row]:
+    """Rows of the replacing import that took `target`'s place when it was reversed."""
+    rev_detail = _detail_of(replacing_reversal)
+    repl_id = rev_detail.get("replacement_event_id")
+    if repl_id is not None:
+        return conn.execute("SELECT * FROM ledger_events WHERE id = ?", (repl_id,)).fetchall()
+    by_import = replacing_reversal["import_file_id"]
+    linked = conn.execute(
+        """
+        SELECT * FROM ledger_events
+        WHERE import_file_id = ? AND event_type != 'REVERSAL'
+          AND json_extract(detail, '$.replaces_event_id') = ?
+        ORDER BY id ASC
+        """,
+        (by_import, int(target["id"])),
+    ).fetchall()
+    if linked or _is_opening_only(_detail_of(target)):
+        return linked
+    # Replacements committed before `replaces_event_id` was recorded: match the way preview
+    # finds conflicts (same instrument and quantity, trade date within two days).
+    trade_d = datetime.fromisoformat(target["trade_date"]).date()
+    qty = abs(Decimal(target["quantity"]))
+    candidates = conn.execute(
+        """
+        SELECT * FROM ledger_events
+        WHERE import_file_id = ? AND event_type != 'REVERSAL' AND instrument_id = ?
+          AND trade_date BETWEEN ? AND ?
+        ORDER BY id ASC
+        """,
+        (
+            by_import,
+            target["instrument_id"],
+            (trade_d - timedelta(days=2)).isoformat(),
+            (trade_d + timedelta(days=2)).isoformat(),
+        ),
+    ).fetchall()
+    return [c for c in candidates if abs(Decimal(c["quantity"])) == qty]
+
+
+def _still_replaced_by(
+    conn: sqlite3.Connection, row: sqlite3.Row, undone_import_id: int
+) -> tuple[int, int] | None:
+    """Follow `row` (a replacement made by the import being undone) to its current form.
+
+    The walk follows user edits and copies restored by earlier undos. If the current form
+    was replaced by a later, still-committed import Y, return (Y, the row of Y that replaced
+    it). Otherwise the trade is no longer represented by any live import: return None.
+    """
+    seen: set[int] = set()
+    current: sqlite3.Row | None = row
+    while current is not None and int(current["id"]) not in seen:
+        seen.add(int(current["id"]))
+        rev = conn.execute(
+            """
+            SELECT * FROM ledger_events
+            WHERE event_type = 'REVERSAL' AND related_event_id = ?
+            ORDER BY id ASC LIMIT 1
+            """,
+            (int(current["id"]),),
+        ).fetchone()
+        if rev is None:
+            return None
+        # A copy restored by an earlier undo is the event's current form.
+        restored_copy = conn.execute(
+            """
+            SELECT * FROM ledger_events
+            WHERE source_kind = ? AND account_id = ? AND dedup_key = ?
+              AND json_extract(detail, '$.restored_from') = ?
+            ORDER BY id ASC LIMIT 1
+            """,
+            (current["source_kind"], current["account_id"], current["dedup_key"], int(current["id"])),
+        ).fetchone()
+        if restored_copy is not None:
+            current = restored_copy
+            continue
+        rev_detail = _detail_of(rev)
+        if rev_detail.get("user_edited"):
+            current = conn.execute(
+                """
+                SELECT * FROM ledger_events
+                WHERE related_event_id = ? AND event_type != 'REVERSAL'
+                  AND source_kind = 'manual_edit'
+                ORDER BY id ASC LIMIT 1
+                """,
+                (int(current["id"]),),
+            ).fetchone()
+            continue
+        by_import = rev_detail.get("replaced_by_import_file_id")
+        if by_import is None or int(by_import) == undone_import_id:
+            return None
+        if not _import_is_committed(conn, by_import):
+            return None
+        repl = _replacing_rows(conn, current, rev)
+        return int(by_import), (int(repl[0]["id"]) if repl else 0)
+    return None
+
+
 def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now: str) -> int:
-    """Re-append the events that `import_file_id` reversed when it was committed.
+    """Re-append the events that `import_file_id` reversed when it was last committed.
 
     `commit_import` reverses older events in two cases: a conflict resolved with
     `replace_existing`, and demat opening balances superseded by real transactions. Those
@@ -1245,26 +1375,34 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
     free `occurrence_index`, and `restored_from` in `detail`. Must run inside a write
     transaction, after this import's own events have been reversed.
 
-    An event is not restored when:
+    Only reversals made by the import's latest commit count (a re-imported file keeps its
+    id, and its earlier commit was already undone). An event is not restored when:
     - it was already restored once (so undoing twice is a no-op, and a restored copy the
       user later deleted stays deleted);
     - its own import has since been undone (undo A, then undo B, must not bring A back);
-    - an active event with the same dedup identity was added after the replacement, e.g.
-      because its file was imported again meanwhile (restoring would duplicate it).
+    - an event with the same dedup identity was added after the replacement and is still
+      active or was deleted/edited by the user (e.g. its file was imported again meanwhile).
 
-    A restored opening balance whose account and instrument still have real transactions
-    from another committed import stays superseded: it is restored and immediately reversed
-    on behalf of that import, so undoing that import later brings it back.
+    The result must equal never having imported this batch, so a restored event that
+    another committed import still replaces stays replaced: it is appended and immediately
+    reversed on behalf of that import, so undoing that import later brings it back. This
+    covers (a) a later import that replaced this import's replacement row, and (b) an
+    opening balance whose account and instrument still have real transactions from another
+    committed import. Conversely, a restored real trade supersedes opening balances active
+    on its account and instrument, as `commit_import` does.
 
-    Returns the number of events that are active again.
+    Returns the number of events that are active again (restore-then-reverse rows are not
+    counted).
     """
     replaced = conn.execute(
         """
         SELECT rev.id AS replacing_reversal_id, le.*
         FROM ledger_events rev
         JOIN ledger_events le ON le.id = rev.related_event_id
+        JOIN import_files f ON f.id = rev.import_file_id
         WHERE rev.event_type = 'REVERSAL' AND rev.import_file_id = ?
           AND json_extract(rev.detail, '$.replaced_by_import_file_id') = ?
+          AND rev.created_at >= f.imported_at
           AND le.event_type != 'REVERSAL'
         ORDER BY rev.id ASC
         """,
@@ -1274,6 +1412,7 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
     restored = 0
     for t in replaced:
         target_id = int(t["id"])
+        replacing_rev_id = int(t["replacing_reversal_id"])
         if conn.execute(
             """
             SELECT 1 FROM ledger_events
@@ -1289,10 +1428,7 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
         if origin_import_id is not None:
             if int(origin_import_id) == import_file_id:
                 continue
-            origin = conn.execute(
-                "SELECT status FROM import_files WHERE id = ?", (origin_import_id,)
-            ).fetchone()
-            if origin is None or origin["status"] != "committed":
+            if not _import_is_committed(conn, origin_import_id):
                 continue
 
         if conn.execute(
@@ -1300,27 +1436,42 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
             SELECT 1 FROM ledger_events le
             WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
               AND le.id > ? AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              AND (
+                  NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                  OR EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                        AND (
+                            json_extract(rev.detail, '$.user_deleted') = 1
+                            OR json_extract(rev.detail, '$.user_edited') = 1
+                        )
+                  )
               )
             LIMIT 1
             """,
-            (t["source_kind"], t["account_id"], t["dedup_key"], int(t["replacing_reversal_id"])),
+            (t["source_kind"], t["account_id"], t["dedup_key"], replacing_rev_id),
         ).fetchone() is not None:
             continue
 
-        try:
-            detail = json.loads(t["detail"] or "{}")
-            if not isinstance(detail, dict):
-                detail = {}
-        except json.JSONDecodeError:
-            detail = {}
+        replacing_rev = conn.execute(
+            "SELECT * FROM ledger_events WHERE id = ?", (replacing_rev_id,)
+        ).fetchone()
+        still_replaced: tuple[int, int] | None = None
+        for repl in _replacing_rows(conn, t, replacing_rev):
+            still_replaced = _still_replaced_by(conn, repl, import_file_id)
+            if still_replaced is not None:
+                break
+
+        detail = _detail_of(t)
         new_detail = {
             **detail,
             "restored_from": target_id,
             "restored_by_undo_of_import_file_id": import_file_id,
         }
+        new_detail.pop("replaces_event_id", None)
         next_occ = conn.execute(
             """
             SELECT COALESCE(MAX(occurrence_index), -1) + 1 FROM ledger_events
@@ -1358,7 +1509,16 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
         )
         new_id = int(cur.lastrowid)
 
-        if t["event_type"] == "OPENING_LOT" and _is_opening_only(detail):
+        if still_replaced is not None:
+            by_import, by_event = still_replaced
+            extra: dict[str, object] = {"reason": "still_replaced_after_undo"}
+            if by_event:
+                extra["replacement_event_id"] = by_event
+            _append_reversal_for_event(conn, new_id, by_import, now, extra)
+            continue
+
+        opening_only = t["event_type"] == "OPENING_LOT" and _is_opening_only(detail)
+        if opening_only:
             excluded = [import_file_id] + ([int(origin_import_id)] if origin_import_id is not None else [])
             placeholders = ",".join("?" for _ in excluded)
             still_superseded_by = conn.execute(
@@ -1379,8 +1539,40 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
                 (t["account_id"], t["instrument_id"], *excluded),
             ).fetchone()[0]
             if still_superseded_by is not None:
-                _append_reversal_for_event(conn, new_id, int(still_superseded_by), now)
+                _append_reversal_for_event(
+                    conn,
+                    new_id,
+                    int(still_superseded_by),
+                    now,
+                    {"reason": "still_superseded_after_undo"},
+                )
                 continue
+        elif origin_import_id is not None:
+            # A real trade supersedes opening balances on its account and instrument, as on commit.
+            superseded = conn.execute(
+                """
+                SELECT le.id FROM ledger_events le
+                WHERE le.account_id = ? AND le.instrument_id = ?
+                  AND le.event_type = 'OPENING_LOT'
+                  AND (
+                      json_extract(le.detail, '$.demat_opening_balance') = 1
+                      OR json_extract(le.detail, '$.opening_balance_only') = 1
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM ledger_events rev
+                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+                  )
+                """,
+                (t["account_id"], t["instrument_id"]),
+            ).fetchall()
+            for lot in superseded:
+                _append_reversal_for_event(
+                    conn,
+                    int(lot["id"]),
+                    int(origin_import_id),
+                    now,
+                    {"reason": "superseded_by_restored_event", "replacement_event_id": new_id},
+                )
 
         restored += 1
     return restored
