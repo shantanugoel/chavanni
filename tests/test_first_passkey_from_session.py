@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import sqlite3
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -484,3 +485,44 @@ def test_session_expiring_at_revalidation_is_refused(env, monkeypatch) -> None:
     monkeypatch.setattr(web_auth, "verify_registration_response", expire_then_verify)
     assert _verify(client, options.json()["challenge_id"]).status_code == 401
     assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+
+
+def test_challenge_sent_to_the_wrong_endpoint_is_not_consumed(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, conn, app = env
+    client = _client(app, cfg, create_session(conn).session_id)
+
+    # A registration challenge refused by login/verify must still work on register/verify.
+    reg_options = _options(client)
+    assert reg_options.status_code == 200, reg_options.text
+    reg_challenge = reg_options.json()["challenge_id"]
+    refused = client.post(
+        "/api/auth/login/verify",
+        json={"challenge_id": reg_challenge, "credential": {"id": "workstation-passkey"}},
+        headers=ORIGIN,
+    )
+    assert refused.status_code == 400
+    assert conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0] == 0
+    registered = _verify(client, reg_challenge)
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["authenticated"] is True
+
+    # An authentication challenge refused by register/verify must still work on login/verify.
+    def verify_authentication(**_kwargs: Any) -> SimpleNamespace:
+        return SimpleNamespace(new_sign_count=1)
+
+    monkeypatch.setattr(web_auth, "verify_authentication_response", verify_authentication)
+    auth_options = client.post("/api/auth/login/options", headers=ORIGIN)
+    assert auth_options.status_code == 200, auth_options.text
+    auth_challenge = auth_options.json()["challenge_id"]
+    refused = _verify(client, auth_challenge)
+    assert refused.status_code == 400
+    raw_id = base64.urlsafe_b64encode(b"workstation-passkey").rstrip(b"=").decode("ascii")
+    logged_in = client.post(
+        "/api/auth/login/verify",
+        json={"challenge_id": auth_challenge, "credential": {"id": raw_id, "rawId": raw_id}},
+        headers=ORIGIN,
+    )
+    assert logged_in.status_code == 200, logged_in.text
+    assert logged_in.json()["authenticated"] is True
