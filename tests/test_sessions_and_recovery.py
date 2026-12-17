@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 import chavanni.web.auth as web_auth
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.db.migrate import migrate
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.web.app import create_app
 from chavanni.web.auth import (
@@ -100,57 +100,6 @@ def test_expired_session_is_refused(env) -> None:
     with write_tx(conn):
         conn.execute("UPDATE sessions SET expires_at = '2000-01-01T00:00:00+00:00'")
     assert _client(app, cfg, sess.session_id).get("/api/overview").status_code == 401
-
-
-def _make_v3_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), isolation_level=None)
-    conn.execute("PRAGMA journal_mode = WAL")
-    for name in ("001_initial.sql", "002_settings_and_mcp_tokens.sql", "003_pan_ids.sql"):
-        conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 3")
-    conn.close()
-
-
-def test_upgrade_from_v3_signs_everyone_out_and_keeps_other_data(tmp_path: Path) -> None:
-    db = tmp_path / "data" / "chavanni.db"
-    _make_v3_db(db)
-    old_sid = "plain-old-session-id-0123456789"
-    raw = sqlite3.connect(str(db), isolation_level=None)
-    raw.execute(
-        "INSERT INTO sessions (id, scope, created_at, expires_at, last_seen_at) "
-        "VALUES (?, 'full', '2026-12-01T00:00:00+00:00', '2099-01-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')",
-        (old_sid,),
-    )
-    raw.execute(
-        "INSERT INTO mcp_tokens (label, token_prefix, token_hash, created_at) "
-        "VALUES ('Old agent', 'chv_abcdefgh', 'deadbeef', '2026-01-01T00:00:00+00:00')"
-    )
-    raw.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'A', 1, '2026-01-01')")
-    raw.close()
-
-    assert migrate(db) == 5
-
-    conn = sqlite3.connect(str(db))
-    conn.row_factory = sqlite3.Row
-    try:
-        # The session table now holds no row from before the upgrade, and no plaintext id.
-        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
-        cols = {r["name"] for r in conn.execute("PRAGMA table_info(sessions)")}
-        assert "id" not in cols or old_sid not in _all_cells(conn, "sessions")
-        # Other data is untouched; existing tokens stay valid: no expiry, no PAN limit.
-        assert conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 1
-        tok = conn.execute("SELECT * FROM mcp_tokens").fetchone()
-        assert tok["token_hash"] == "deadbeef"
-        assert tok["expires_at"] is None
-        assert tok["allowed_pan_ids"] is None
-    finally:
-        conn.close()
-
-    cfg = Config.load(data_dir=db.parent, config_dir=tmp_path / "cfg")
-    app = create_app(cfg)
-    r = _client(app, cfg, old_sid).get("/api/overview")
-    assert r.status_code == 401
 
 
 def test_session_list_marks_the_current_one_and_summarises_the_browser(env) -> None:

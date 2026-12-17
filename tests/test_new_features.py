@@ -12,28 +12,13 @@ from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
-from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import indian_fy, load_ledger
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
-
-
-def test_schema_v1_to_v2_upgrade(tmp_path: Path) -> None:
-    db_path = tmp_path / "upgrade.db"
-    conn = connect_rw(db_path, check_version=False)
-    conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 1")
-    conn.close()
-
-    ver = migrate(db_path)
-    assert ver == SCHEMA_VERSION
-    conn2 = connect_rw(db_path)
-    assert conn2.execute("SELECT value FROM app_settings WHERE key = 'mcp_http_enabled'").fetchone()[0] == "true"
-    conn2.close()
 
 
 def test_network_streamable_http_mcp_auth_and_tools(tmp_path: Path) -> None:

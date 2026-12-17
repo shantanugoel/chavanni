@@ -17,8 +17,8 @@ from starlette.routing import Route
 from chavanni.cli import main as cli_main
 from chavanni.core import permissions
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
 from chavanni.core.log_redaction import redact_secrets, redact_text
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
@@ -890,11 +890,14 @@ def test_cli_pans_leaves_a_missing_or_existing_data_folder_unchanged(
 
 
 def test_cli_pans_does_not_migrate_an_older_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    next_migration,
 ) -> None:
     data = tmp_path / "data"
     db = data / "chavanni.db"
-    _make_v4_db(db)
+    next_migration.make_older_db(db)
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(data))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
     with pytest.raises(SystemExit) as exc:
@@ -903,7 +906,7 @@ def test_cli_pans_does_not_migrate_an_older_database(
     assert "chavanni migrate" in capsys.readouterr().err
     conn = sqlite3.connect(str(db))
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     finally:
         conn.close()
     assert not (data / "backups" / "pre-migration").exists()
@@ -977,22 +980,7 @@ def test_standalone_mcp_network_warning_is_printed_once(tmp_path: Path) -> None:
     assert done.stderr.count("plain HTTP") == 1, done.stderr
 
 
-# --- 4 (comment). Session ids are never reused (migration 005) ---------------------------------
-
-
-def _make_v4_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), isolation_level=None)
-    conn.execute("PRAGMA journal_mode = WAL")
-    for name in (
-        "001_initial.sql",
-        "002_settings_and_mcp_tokens.sql",
-        "003_pan_ids.sql",
-        "004_sessions_and_token_scopes.sql",
-    ):
-        conn.executescript((MIGRATIONS_DIR / name).read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 4")
-    conn.close()
+# --- 4 (comment). Session ids are never reused -------------------------------------------------
 
 
 def test_a_deleted_session_id_is_never_handed_out_again(env) -> None:
@@ -1020,77 +1008,6 @@ def test_a_stale_sign_out_cannot_end_a_newer_session(env) -> None:
     assert _client(app, cfg, newer.session_id).get("/api/overview").status_code == 200
     assert old  # the signed-out one stays signed out
     assert _client(app, cfg, old.session_id).get("/api/overview").status_code == 401
-
-
-def test_upgrade_from_v4_keeps_sessions_and_never_reuses_their_ids(tmp_path: Path) -> None:
-    db = tmp_path / "data" / "chavanni.db"
-    _make_v4_db(db)
-    raw = sqlite3.connect(str(db), isolation_level=None)
-    rows = [
-        (7, "hash-a", "full", "Firefox on Linux"),
-        (9, "hash-b", "passkey_recovery_only", "Chrome on Android"),
-    ]
-    for rid, h, scope, ua in rows:
-        raw.execute(
-            "INSERT INTO sessions (id, token_hash, scope, created_at, expires_at, last_seen_at, user_agent) "
-            "VALUES (?, ?, ?, '2026-12-01T00:00:00+00:00', '2099-01-01T00:00:00+00:00', "
-            "'2026-12-02T00:00:00+00:00', ?)",
-            (rid, h, scope, ua),
-        )
-    # A session with id 10 was issued and signed out before the upgrade. A v4 table remembers no
-    # counter, so without seeding sqlite_sequence the next id would be 10 again.
-    raw.execute(
-        "INSERT INTO sessions (id, token_hash, scope, created_at, expires_at, last_seen_at, user_agent) "
-        "VALUES (10, 'hash-gone', 'full', '2026-12-01T00:00:00+00:00', "
-        "'2099-01-01T00:00:00+00:00', '2026-12-02T00:00:00+00:00', 'Gone')"
-    )
-    raw.execute("DELETE FROM sessions WHERE id = 10")
-    raw.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'A', 1, '2026-01-01')")
-    raw.close()
-
-    assert migrate(db) == 5
-
-    conn = sqlite3.connect(str(db))
-    conn.row_factory = sqlite3.Row
-    try:
-        got = {
-            r["id"]: (r["token_hash"], r["scope"], r["user_agent"], r["created_at"], r["last_seen_at"])
-            for r in conn.execute("SELECT * FROM sessions")
-        }
-        assert got == {
-            7: ("hash-a", "full", "Firefox on Linux", "2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00"),
-            9: ("hash-b", "passkey_recovery_only", "Chrome on Android", "2026-12-01T00:00:00+00:00", "2026-12-02T00:00:00+00:00"),
-        }
-        assert conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 1
-        # token_hash is still unique, and the table now numbers sessions without ever reusing a number.
-        ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'sessions'").fetchone()[0]
-        assert "AUTOINCREMENT" in ddl.upper()
-        with pytest.raises(sqlite3.IntegrityError):
-            conn.execute(
-                "INSERT INTO sessions (token_hash, scope, created_at, expires_at, last_seen_at) "
-                "VALUES ('hash-a', 'full', 'x', 'y', 'z')"
-            )
-        conn.execute(
-            "INSERT INTO sessions (token_hash, scope, created_at, expires_at, last_seen_at) "
-            "VALUES ('hash-c', 'full', 'x', 'y', 'z')"
-        )
-        newest = conn.execute("SELECT id FROM sessions WHERE token_hash = 'hash-c'").fetchone()[0]
-        assert newest > 10
-        conn.execute("DELETE FROM sessions WHERE id = ?", (newest,))
-        conn.execute(
-            "INSERT INTO sessions (token_hash, scope, created_at, expires_at, last_seen_at) "
-            "VALUES ('hash-d', 'full', 'x', 'y', 'z')"
-        )
-        assert conn.execute("SELECT id FROM sessions WHERE token_hash = 'hash-d'").fetchone()[0] > newest
-    finally:
-        conn.close()
-
-
-def test_migration_005_follows_the_migration_rules() -> None:
-    text = (MIGRATIONS_DIR / "005_session_ids_never_reused.sql").read_text(encoding="utf-8").upper()
-    for banned in ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "PRAGMA FOREIGN_KEYS"):
-        assert banned not in text
-
 
 
 # --- 8. One folder that cannot be tightened does not stop the rest -----------------------------

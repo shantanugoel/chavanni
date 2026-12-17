@@ -64,7 +64,7 @@ def _make_v1_db(db_path: Path) -> None:
     conn = connect_rw(db_path, check_version=False)
     conn.execute("PRAGMA journal_mode = WAL")
     conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
-    conn.execute("PRAGMA user_version = 1")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.execute(
         "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Old', 1, '2026-01-01')"
     )
@@ -172,16 +172,18 @@ def test_successful_multi_step_upgrade_applies_each_migration(
     assert backups[0].name.startswith(f"chavanni-v1-to-v{v3}-")
 
 
-def test_pre_migration_backup_is_checked_and_holds_old_state(tmp_path: Path) -> None:
+def test_pre_migration_backup_is_checked_and_holds_old_state(
+    tmp_path: Path, next_migration
+) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
     _make_v1_db(db_path)
     before = _snapshot(db_path)
 
-    assert migrate(db_path) == SCHEMA_VERSION
+    assert migrate(db_path) == next_migration.target_version
 
     backups = list((db_path.parent / "backups" / "pre-migration").glob("*.db"))
     assert len(backups) == 1
-    assert backups[0].name.startswith(f"chavanni-v1-to-v{SCHEMA_VERSION}-")
+    assert backups[0].name.startswith(f"chavanni-v1-to-v{next_migration.target_version}-")
     bconn = sqlite3.connect(str(backups[0]))
     try:
         assert bconn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -190,7 +192,7 @@ def test_pre_migration_backup_is_checked_and_holds_old_state(tmp_path: Path) -> 
     assert _snapshot(backups[0]) == before
 
 
-def test_custom_backups_dir_is_used(tmp_path: Path) -> None:
+def test_custom_backups_dir_is_used(tmp_path: Path, next_migration) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
     _make_v1_db(db_path)
     migrate(db_path, backups_dir=tmp_path / "elsewhere")
@@ -377,7 +379,7 @@ def test_pragma_foreign_keys_in_migration_is_rejected(tmp_path: Path, monkeypatc
     migrate_mod.check_statement_allowed("PRAGMA foreign_key_check;", "x.sql")
 
 
-def test_unwritable_pre_migration_backup_is_reported(tmp_path: Path) -> None:
+def test_unwritable_pre_migration_backup_is_reported(tmp_path: Path, next_migration) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
     _make_v1_db(db_path)
     before = _snapshot(db_path)

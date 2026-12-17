@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 1
 _SIDECARS = ("-wal", "-shm", "-journal")
 
 
@@ -75,15 +75,12 @@ def _uri_for(db_path: Path, *, immutable: bool) -> str:
     return f"file:{encoded}?mode=ro"
 
 
-def connect_ro(
-    db_path: Path, *, check_version: bool = True, immutable_if_clean: bool = False
-) -> sqlite3.Connection:
+def connect_ro(db_path: Path, *, check_version: bool = True) -> sqlite3.Connection:
     """Open a DB-enforced read-only SQLite connection (?mode=ro + PRAGMA query_only=ON).
 
     Always uses SQLite locking (`?mode=ro`), so live WAL frames, hot journals and restore locking
-    are seen. `immutable_if_clean` is accepted for callers of the older API and ignored.
+    are seen.
     """
-    del immutable_if_clean
     conn = sqlite3.connect(
         _uri_for(db_path, immutable=False), uri=True, isolation_level=None, timeout=5.0
     )

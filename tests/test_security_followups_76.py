@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from chavanni.cli import main as cli_main
 from chavanni.core.config import Config
+from chavanni.core.db.connect import SCHEMA_VERSION
 from chavanni.core.db.migrate import migrate
 from chavanni.core.log_redaction import redact_pans, redact_text
 from chavanni.web.app import create_app
@@ -94,7 +95,7 @@ def test_cli_pans_reports_a_query_error_without_a_traceback(
     data.mkdir()
     db = data / "chavanni.db"
     conn = sqlite3.connect(str(db))
-    conn.execute("PRAGMA user_version = 5")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.close()
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(data))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
