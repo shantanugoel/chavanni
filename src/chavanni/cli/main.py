@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from contextlib import ExitStack
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import uvicorn
@@ -25,6 +26,7 @@ from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
 from chavanni.core.log_redaction import uvicorn_log_config
+from chavanni.core.permissions import harden_permissions, restrict_process_umask
 from chavanni.core.scheduler import run_scheduler_loop
 from chavanni.core.secrets import list_secret_names, set_secret
 from chavanni.core.seed_demo import seed_demo_data
@@ -35,6 +37,9 @@ from chavanni.web.auth import create_session, issue_bootstrap_token
 
 
 def main(argv: list[str] | None = None) -> None:
+    # Everything this process creates (the raw statement `import` saves, WAL files, lock files) is
+    # readable only by this user, whatever the shell's umask is.
+    restrict_process_umask()
     parser = argparse.ArgumentParser(prog="chavanni", description="Chavanni portfolio & tax workbench")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -51,13 +56,31 @@ def main(argv: list[str] | None = None) -> None:
 
     p_mcp = sub.add_parser("mcp", help="Run read-only MCP server (stdio by default, or --http)")
     p_mcp.add_argument("--http", action="store_true", help="Serve Streamable HTTP MCP over network")
-    p_mcp.add_argument("--host", default="0.0.0.0")
+    p_mcp.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Address to bind (default 127.0.0.1). Plain HTTP: use a TLS reverse proxy for anything else",
+    )
     p_mcp.add_argument("--port", type=int, default=8766)
 
     p_tok = sub.add_parser("mcp-token", help="Manage Bearer tokens for network MCP")
     tok_sub = p_tok.add_subparsers(dest="tok_cmd", required=True)
     p_tok_c = tok_sub.add_parser("create", help="Create a new MCP Bearer token")
     p_tok_c.add_argument("--label", default="Remote AI Agent")
+    p_tok_exp = p_tok_c.add_mutually_exclusive_group()
+    p_tok_exp.add_argument(
+        "--expires-in-days", type=int, default=90, help="Days until the token stops working (default 90)"
+    )
+    p_tok_exp.add_argument(
+        "--no-expiry", action="store_true", help="Create a token that never expires"
+    )
+    p_tok_c.add_argument(
+        "--pan-id",
+        action="append",
+        default=None,
+        metavar="PAN_ID",
+        help="Limit the token to this PAN (opaque pan_id from Settings or /api/meta); repeat for several",
+    )
     tok_sub.add_parser("list", help="List MCP Bearer tokens")
     p_tok_r = tok_sub.add_parser("revoke", help="Revoke an MCP Bearer token by ID")
     p_tok_r.add_argument("token_id", type=int)
@@ -173,6 +196,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
             migrate(cfg.db_path)
             run_mcp_http(cfg, host=args.host, port=args.port)
         else:
+            cfg.ensure_dirs()
             run_mcp_stdio(cfg)
         return
 
@@ -182,13 +206,36 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         conn = connect_rw(cfg.db_path)
         try:
             if args.tok_cmd == "create":
-                tid, prefix, raw = create_mcp_token(conn, args.label)
+                expires_at = None
+                if not args.no_expiry:
+                    if args.expires_in_days < 1:
+                        print("Error: --expires-in-days must be at least 1.", file=sys.stderr)
+                        raise SystemExit(1)
+                    expires_at = datetime.now(UTC) + timedelta(days=args.expires_in_days)
+                try:
+                    tid, prefix, raw = create_mcp_token(
+                        conn, args.label, expires_at=expires_at, allowed_pan_ids=args.pan_id
+                    )
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    raise SystemExit(1) from exc
                 print(f"Created MCP token #{tid} ({prefix}...):")
                 print(raw)
+                print(
+                    f"Expires: {expires_at.date().isoformat() if expires_at else 'never'}. "
+                    f"PANs: {'only ' + ', '.join(args.pan_id) if args.pan_id else 'all'}."
+                )
             elif args.tok_cmd == "list":
                 for r in list_mcp_tokens(conn):
                     status = "REVOKED" if r["revoked_at"] else "ACTIVE"
-                    print(f"#{r['id']} [{status}] {r['label']} ({r['token_prefix']}...) created={r['created_at']}")
+                    expires = r["expires_at"] or "no expiry"
+                    if status == "ACTIVE" and r["expires_at"] and r["expires_at"] <= datetime.now(UTC).isoformat():
+                        status = "EXPIRED"
+                    pans = ", ".join(r["allowed_pan_ids"]) if r["allowed_pan_ids"] is not None else "all PANs"
+                    print(
+                        f"#{r['id']} [{status}] {r['label']} ({r['token_prefix']}...) "
+                        f"created={r['created_at']} expires={expires} pans={pans}"
+                    )
             elif args.tok_cmd == "revoke":
                 ok = revoke_mcp_token(conn, args.token_id)
                 print("Revoked." if ok else "Active token not found.")
@@ -250,6 +297,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                     include_conflicts=args.include_conflicts,
                     force_reparse=args.force_reparse,
                 )
+                harden_permissions(cfg.imports_dir)
                 print(
                     f"Committed import #{res.import_file_id}: "
                     f"inserted={res.inserted_events}, snapshots={res.inserted_snapshots}"
@@ -287,7 +335,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 print("One-time passkey bootstrap token (expires in 15 minutes):")
                 print(token)
             elif args.auth_cmd == "create-session":
-                sess = create_session(conn, scope="full")
+                sess = create_session(conn, scope="full", device="Command line")
                 print(sess.session_id)
         finally:
             conn.close()

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY
@@ -97,9 +99,53 @@ def set_app_settings(conn: sqlite3.Connection, updates: Mapping[str, str]) -> di
     return get_app_settings(conn)
 
 
-def create_mcp_token(conn: sqlite3.Connection, label: str) -> tuple[int, str, str]:
-    """Generate a Bearer token (`chv_...`), store only its SHA-256 hash, and return (id, prefix, raw_token)."""
+class McpTokenCheck(NamedTuple):
+    """A Bearer token that passed the checks (known, not revoked, not expired)."""
+
+    token_id: int
+    needs_touch: bool
+    # Opaque `pans.pan_id` values the token may read; None means every PAN.
+    allowed_pan_ids: tuple[str, ...] | None
+
+
+def parse_allowed_pan_ids(raw: str | None) -> list[str] | None:
+    """The stored JSON list of PAN ids. A damaged value fails closed: it allows no PAN at all."""
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(x) for x in parsed]
+
+
+def create_mcp_token(
+    conn: sqlite3.Connection,
+    label: str,
+    *,
+    expires_at: datetime | None = None,
+    allowed_pan_ids: Sequence[str] | None = None,
+) -> tuple[int, str, str]:
+    """Generate a Bearer token (`chv_...`), store only its SHA-256 hash, and return (id, prefix, raw_token).
+
+    `expires_at` (timezone-aware) makes the token stop working then. `allowed_pan_ids` limits it to
+    those PANs (opaque `pan_id` values, which must exist); None means every PAN.
+    """
     clean_label = label.strip() or "Remote AI Agent"
+    allowed_json: str | None = None
+    if allowed_pan_ids is not None:
+        wanted = list(dict.fromkeys(str(p) for p in allowed_pan_ids))
+        if not wanted:
+            raise ValueError("A PAN limit must name at least one PAN; leave it out to allow all PANs.")
+        known = {str(r["pan_id"]) for r in conn.execute("SELECT pan_id FROM pans")}
+        unknown = [p for p in wanted if p not in known]
+        if unknown:
+            raise ValueError("Unknown PAN id in the token's PAN limit.")
+        allowed_json = json.dumps(wanted)
+    if expires_at is not None and expires_at.tzinfo is None:
+        raise ValueError("expires_at must be timezone-aware.")
     raw = "chv_" + secrets.token_urlsafe(32)
     prefix = raw[:12]
     digest = _hash_mcp_token(raw)
@@ -107,26 +153,47 @@ def create_mcp_token(conn: sqlite3.Connection, label: str) -> tuple[int, str, st
     with write_tx(conn):
         cur = conn.execute(
             """
-            INSERT INTO mcp_tokens (label, token_prefix, token_hash, created_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO mcp_tokens (label, token_prefix, token_hash, created_at, expires_at, allowed_pan_ids)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (clean_label, prefix, digest, now),
+            (
+                clean_label,
+                prefix,
+                digest,
+                now,
+                expires_at.astimezone(UTC).isoformat() if expires_at is not None else None,
+                allowed_json,
+            ),
         )
         tid = int(cur.lastrowid)
     return tid, prefix, raw
 
 
-def check_mcp_token_ro(conn: sqlite3.Connection, raw_token: str) -> tuple[int, bool] | None:
-    """Verify a Bearer token read-only and report whether last_used_at should be refreshed."""
+def check_mcp_token_ro(conn: sqlite3.Connection, raw_token: str) -> McpTokenCheck | None:
+    """Verify a Bearer token read-only and report whether last_used_at should be refreshed.
+
+    Returns None for an unknown, revoked or expired token. Candidates are found by the token's
+    visible prefix and their stored hashes are compared with `hmac.compare_digest`, so the
+    comparison takes the same time whichever byte differs.
+    """
     cleaned = raw_token.strip()
     if not cleaned:
         return None
     digest = _hash_mcp_token(cleaned)
-    row = conn.execute(
-        "SELECT id, revoked_at, last_used_at FROM mcp_tokens WHERE token_hash = ?",
-        (digest,),
-    ).fetchone()
+    rows = conn.execute(
+        """
+        SELECT id, token_hash, revoked_at, last_used_at, expires_at, allowed_pan_ids
+        FROM mcp_tokens WHERE token_prefix = ?
+        """,
+        (cleaned[:12],),
+    ).fetchall()
+    row = None
+    for candidate in rows:
+        if hmac.compare_digest(digest, str(candidate["token_hash"])):
+            row = candidate
     if row is None or row["revoked_at"] is not None:
+        return None
+    if row["expires_at"] is not None and str(row["expires_at"]) <= datetime.now(UTC).isoformat():
         return None
     needs_touch = True
     if row["last_used_at"]:
@@ -136,7 +203,10 @@ def check_mcp_token_ro(conn: sqlite3.Connection, raw_token: str) -> tuple[int, b
                 needs_touch = False
         except ValueError:
             needs_touch = True
-    return int(row["id"]), needs_touch
+    allowed = parse_allowed_pan_ids(row["allowed_pan_ids"])
+    return McpTokenCheck(
+        int(row["id"]), needs_touch, tuple(allowed) if allowed is not None else None
+    )
 
 
 def touch_mcp_token(conn: sqlite3.Connection, token_id: int) -> None:
@@ -151,22 +221,30 @@ def verify_mcp_token(conn: sqlite3.Connection, raw_token: str) -> int | None:
     res = check_mcp_token_ro(conn, raw_token)
     if res is None:
         return None
-    tid, needs_touch = res
-    if needs_touch:
-        touch_mcp_token(conn, tid)
-    return tid
+    if res.needs_touch:
+        touch_mcp_token(conn, res.token_id)
+    return res.token_id
 
 
 def list_mcp_tokens(conn: sqlite3.Connection) -> list[dict]:
-    """List stored MCP tokens (metadata only; never hashes or secrets)."""
+    """List stored MCP tokens (metadata only; never hashes or secrets).
+
+    `expires_at` None means "no expiry" and `allowed_pan_ids` None means "all PANs"; both are what
+    tokens created before schema v4 have.
+    """
     rows = conn.execute(
         """
-        SELECT id, label, token_prefix, created_at, last_used_at, revoked_at
+        SELECT id, label, token_prefix, created_at, last_used_at, revoked_at, expires_at, allowed_pan_ids
         FROM mcp_tokens
         ORDER BY id DESC
         """
     ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["allowed_pan_ids"] = parse_allowed_pan_ids(d["allowed_pan_ids"])
+        out.append(d)
+    return out
 
 
 def revoke_mcp_token(conn: sqlite3.Connection, token_id: int) -> bool:

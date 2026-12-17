@@ -740,6 +740,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sessions */
+        get: operations["get_sessions_api_settings_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/sessions/sign-out-others": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign Out Other Sessions */
+        post: operations["sign_out_other_sessions_api_settings_sessions_sign_out_others_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Sign Out Session */
+        delete: operations["sign_out_session_api_settings_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/recovery-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Recovery Key Status */
+        get: operations["get_recovery_key_status_api_settings_recovery_key_get"];
+        put?: never;
+        /**
+         * Post Recovery Key
+         * @description Make a new recovery key; any unused earlier one stops working. Shown once.
+         */
+        post: operations["post_recovery_key_api_settings_recovery_key_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/passkeys": {
         parameters: {
             query?: never;
@@ -1547,6 +1619,10 @@ export interface components {
         McpTokenCreateRequest: {
             /** Label */
             label: string;
+            /** Expires In Days */
+            expires_in_days?: number | null;
+            /** Pan Ids */
+            pan_ids?: string[] | null;
         };
         /** McpTokenCreatedResponse */
         McpTokenCreatedResponse: {
@@ -1558,6 +1634,10 @@ export interface components {
             token_prefix: string;
             /** Token */
             token: string;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Allowed Pans */
+            allowed_pans?: components["schemas"]["McpTokenPanDto"][] | null;
         };
         /** McpTokenDto */
         McpTokenDto: {
@@ -1573,6 +1653,25 @@ export interface components {
             last_used_at: string | null;
             /** Revoked At */
             revoked_at: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /**
+             * Expired
+             * @default false
+             */
+            expired: boolean;
+            /** Allowed Pans */
+            allowed_pans?: components["schemas"]["McpTokenPanDto"][] | null;
+        };
+        /**
+         * McpTokenPanDto
+         * @description A PAN an MCP token is limited to, named by its opaque id and label (never the PAN).
+         */
+        McpTokenPanDto: {
+            /** Pan Id */
+            pan_id: string;
+            /** Label */
+            label: string;
         };
         /** MetaResponse */
         MetaResponse: {
@@ -1914,6 +2013,22 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** RecoveryKeyCreatedResponse */
+        RecoveryKeyCreatedResponse: {
+            /** Recovery Key */
+            recovery_key: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** RecoveryKeyStatusDto */
+        RecoveryKeyStatusDto: {
+            /** Active */
+            active: boolean;
+            /** Created At */
+            created_at: string | null;
+            /** Used At */
+            used_at: string | null;
+        };
         /** RecoveryLoginRequest */
         RecoveryLoginRequest: {
             /** Recovery Key */
@@ -2029,6 +2144,23 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** SessionDto */
+        SessionDto: {
+            /** Id */
+            id: number;
+            /** Scope */
+            scope: string;
+            /** Created At */
+            created_at: string;
+            /** Last Seen At */
+            last_seen_at: string;
+            /** Expires At */
+            expires_at: string;
+            /** User Agent */
+            user_agent: string;
+            /** Current */
+            current: boolean;
+        };
         /** SettingsSummaryResponse */
         SettingsSummaryResponse: {
             /** Db Path */
@@ -2057,6 +2189,11 @@ export interface components {
             scheduled_jobs?: components["schemas"]["ScheduledJobDto"][];
             /** Ignored Instruments */
             ignored_instruments?: components["schemas"]["IgnoredInstrumentDto"][];
+        };
+        /** SignOutOthersResponse */
+        SignOutOthersResponse: {
+            /** Signed Out */
+            signed_out: number;
         };
         /** TaxHarvestResponse */
         TaxHarvestResponse: {
@@ -3552,6 +3689,119 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_sessions_api_settings_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDto"][];
+                };
+            };
+        };
+    };
+    sign_out_other_sessions_api_settings_sessions_sign_out_others_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignOutOthersResponse"];
+                };
+            };
+        };
+    };
+    sign_out_session_api_settings_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_recovery_key_status_api_settings_recovery_key_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryKeyStatusDto"];
+                };
+            };
+        };
+    };
+    post_recovery_key_api_settings_recovery_key_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryKeyCreatedResponse"];
                 };
             };
         };

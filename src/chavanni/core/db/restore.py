@@ -59,6 +59,7 @@ from chavanni.core.db.backup import (
 )
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw
 from chavanni.core.db.migrate import MigrationError, migrate
+from chavanni.core.permissions import ensure_private_dir, harden_permissions, open_private_lock_file
 
 LOCK_FILENAME = "database.lock"
 PRE_RESTORE_DIRNAME = "pre-restore"
@@ -90,8 +91,8 @@ class RestoreResult:
 @contextmanager
 def database_access_lock(config: Config, *, exclusive: bool = False) -> Iterator[None]:
     """Hold the data directory's database lock: shared for app processes, exclusive for restore."""
-    config.locks_dir.mkdir(parents=True, exist_ok=True)
-    fh = (config.locks_dir / LOCK_FILENAME).open("a")
+    ensure_private_dir(config.locks_dir)
+    fh = open_private_lock_file(config.locks_dir / LOCK_FILENAME, "a")
     try:
         try:
             fcntl.flock(fh.fileno(), (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
@@ -341,6 +342,8 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
                 live_damaged=saved is not None and not verified,
             )
 
+        # The file, its WAL files and the saved copies were written under the caller's umask.
+        harden_permissions(config.data_dir)
         conn = connect_rw(live)
         try:
             problems = integrity_problems(conn)

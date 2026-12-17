@@ -76,6 +76,7 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import find_pan, pan_for_id, pan_ids
+from chavanni.core.permissions import harden_permissions
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
 from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
 from chavanni.core.settings import (
@@ -102,7 +103,12 @@ from chavanni.web.auth import (
     complete_registration,
     create_session,
     current_session,
+    list_sessions,
+    recovery_key_status,
+    regenerate_recovery_key,
     require_full_session,
+    revoke_other_sessions,
+    revoke_session,
     set_session_cookie,
     verify_recovery_key,
 )
@@ -141,6 +147,7 @@ from chavanni.web.schemas import (
     McpTokenCreatedResponse,
     McpTokenCreateRequest,
     McpTokenDto,
+    McpTokenPanDto,
     MetaResponse,
     MonthlyCashflowDto,
     MonthlyIncomePointDto,
@@ -159,6 +166,8 @@ from chavanni.web.schemas import (
     ReassignPanRequest,
     RecentEventDto,
     ReconcileRowDto,
+    RecoveryKeyCreatedResponse,
+    RecoveryKeyStatusDto,
     RecoveryLoginRequest,
     RegisterOptionsRequest,
     RegisterVerifyRequest,
@@ -168,12 +177,15 @@ from chavanni.web.schemas import (
     ScheduledJobDto,
     ScheduleUpdateRequest,
     SecretSetRequest,
+    SessionDto,
     SettingsSummaryResponse,
+    SignOutOthersResponse,
     TaxHarvestResponse,
     TwrPointDto,
     UnconfirmedAccountDto,
     UnderlyingStockDto,
 )
+from chavanni.web.security_headers import SecurityHeadersMiddleware
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -385,6 +397,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
+    # Added last so it is outermost: every response gets the headers, including the static files
+    # and the mounted /mcp app.
+    app.add_middleware(SecurityHeadersMiddleware, config=cfg)
+
     # --- Liveness (unauthenticated, minimal disclosure) ---
     @app.get("/api/health", response_model=HealthResponse, tags=["health"])
     def health() -> HealthResponse:
@@ -458,7 +474,9 @@ def create_app(config: Config | None = None) -> FastAPI:
         check_origin(request, cfg)
         if not verify_recovery_key(conn, body.recovery_key):
             raise HTTPException(status_code=401, detail="Invalid recovery key.")
-        sess = create_session(conn, scope="passkey_recovery_only")
+        sess = create_session(
+            conn, scope="passkey_recovery_only", user_agent=request.headers.get("user-agent")
+        )
         set_session_cookie(response, cfg, sess)
         return {
             "authenticated": True,
@@ -472,7 +490,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         sess = current_session(request, conn, cfg)
         if sess is not None:
             with write_tx(conn):
-                conn.execute("DELETE FROM sessions WHERE id = ?", (sess.session_id,))
+                conn.execute("DELETE FROM sessions WHERE id = ?", (sess.row_id,))
         clear_session_cookie(response, cfg)
         return {"authenticated": False}
 
@@ -1593,6 +1611,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
         except IngestionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # The raw statement was saved under the server's umask; make it private to this user.
+        harden_permissions(cfg.imports_dir)
         with _PREVIEW_LOCK:
             _PREVIEW_CACHE.pop(body.preview_token, None)
         return ImportCommitResponse(
@@ -2155,22 +2175,54 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
         return {"account_id": account_id, "owner_pan": new_pan}
 
+    def _token_pans(conn: sqlite3.Connection, pan_id_list: list[str] | None) -> list[McpTokenPanDto] | None:
+        if pan_id_list is None:
+            return None
+        labels = {str(r["pan_id"]): str(r["label"]) for r in conn.execute("SELECT pan_id, label FROM pans")}
+        return [
+            McpTokenPanDto(pan_id=pid, label=redact_pans(labels.get(pid, "Removed PAN")))
+            for pid in pan_id_list
+        ]
+
     @app.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])
     def get_mcp_tokens(request: Request, conn: DbDep) -> list[McpTokenDto]:
         require_full_session(request, conn, cfg)
-        return [McpTokenDto(**r) for r in list_mcp_tokens(conn)]
+        now = datetime.now(UTC).isoformat()
+        out = []
+        for r in list_mcp_tokens(conn):
+            allowed = r.pop("allowed_pan_ids")
+            out.append(
+                McpTokenDto(
+                    **r,
+                    expired=r["expires_at"] is not None and r["expires_at"] <= now,
+                    allowed_pans=_token_pans(conn, allowed),
+                )
+            )
+        return out
 
     @app.post("/api/settings/mcp-tokens", response_model=McpTokenCreatedResponse, tags=["settings"])
     def post_mcp_token(
         body: McpTokenCreateRequest, request: Request, conn: DbDep
     ) -> McpTokenCreatedResponse:
         require_full_session(request, conn, cfg)
-        tid, prefix, raw = create_mcp_token(conn, body.label)
+        expires_at = (
+            datetime.now(UTC) + timedelta(days=body.expires_in_days)
+            if body.expires_in_days is not None
+            else None
+        )
+        try:
+            tid, prefix, raw = create_mcp_token(
+                conn, body.label, expires_at=expires_at, allowed_pan_ids=body.pan_ids
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return McpTokenCreatedResponse(
             id=tid,
             label=body.label.strip() or "Remote AI Agent",
             token_prefix=prefix,
             token=raw,
+            expires_at=expires_at.isoformat() if expires_at is not None else None,
+            allowed_pans=_token_pans(conn, body.pan_ids),
         )
 
     @app.delete("/api/settings/mcp-tokens/{token_id}", tags=["settings"])
@@ -2180,6 +2232,44 @@ def create_app(config: Config | None = None) -> FastAPI:
         if not revoked:
             raise HTTPException(status_code=404, detail="Active token not found.")
         return {"revoked": True, "id": token_id}
+
+    @app.get("/api/settings/sessions", response_model=list[SessionDto], tags=["settings"])
+    def get_sessions(request: Request, conn: DbDep) -> list[SessionDto]:
+        sess = require_full_session(request, conn, cfg)
+        return [SessionDto(**r) for r in list_sessions(conn, sess.row_id)]
+
+    @app.post(
+        "/api/settings/sessions/sign-out-others",
+        response_model=SignOutOthersResponse,
+        tags=["settings"],
+    )
+    def sign_out_other_sessions(request: Request, conn: DbDep) -> SignOutOthersResponse:
+        sess = require_full_session(request, conn, cfg)
+        return SignOutOthersResponse(signed_out=revoke_other_sessions(conn, sess.row_id))
+
+    @app.delete("/api/settings/sessions/{session_id}", tags=["settings"])
+    def sign_out_session(session_id: int, request: Request, conn: DbDep) -> dict:
+        sess = require_full_session(request, conn, cfg)
+        if session_id == sess.row_id:
+            raise HTTPException(
+                status_code=400,
+                detail="This is the session you are using. Use Sign out to end it.",
+            )
+        if not revoke_session(conn, session_id):
+            raise HTTPException(status_code=404, detail="Session not found.")
+        return {"signed_out": True, "id": session_id}
+
+    @app.get("/api/settings/recovery-key", response_model=RecoveryKeyStatusDto, tags=["settings"])
+    def get_recovery_key_status(request: Request, conn: DbDep) -> RecoveryKeyStatusDto:
+        require_full_session(request, conn, cfg)
+        return RecoveryKeyStatusDto(**recovery_key_status(conn))
+
+    @app.post("/api/settings/recovery-key", response_model=RecoveryKeyCreatedResponse, tags=["settings"])
+    def post_recovery_key(request: Request, conn: DbDep) -> RecoveryKeyCreatedResponse:
+        """Make a new recovery key; any unused earlier one stops working. Shown once."""
+        require_full_session(request, conn, cfg)
+        key, created = regenerate_recovery_key(conn)
+        return RecoveryKeyCreatedResponse(recovery_key=key, created_at=created)
 
     @app.get("/api/settings/passkeys", response_model=list[PasskeyDto], tags=["settings"])
     def get_passkeys(request: Request, conn: DbDep) -> list[PasskeyDto]:

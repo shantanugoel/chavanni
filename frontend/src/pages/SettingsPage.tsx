@@ -25,6 +25,9 @@ type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
 type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
 type PasskeyDto = components["schemas"]["PasskeyDto"];
+type SessionDto = components["schemas"]["SessionDto"];
+type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
+type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
 
@@ -32,17 +35,28 @@ export interface SettingsPageProps {
   summary: SettingsSummaryResponse | null;
   mcpTokens: McpTokenDto[];
   passkeys: PasskeyDto[];
+  sessions: SessionDto[];
+  recoveryKeyStatus: RecoveryKeyStatusDto | null;
   secretNames: string[];
   pans: PanDto[];
   accounts: AccountDto[];
   /** Privacy mode: PANs stay masked and cannot be revealed. */
   privacy: boolean;
   onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
-  onCreateMcpToken: (label: string) => Promise<McpTokenCreatedResponse>;
+  /** `expiresInDays` null = never expires; `panIds` null = every PAN. */
+  onCreateMcpToken: (
+    label: string,
+    expiresInDays: number | null,
+    panIds: string[] | null
+  ) => Promise<McpTokenCreatedResponse>;
   onRevokeMcpToken: (id: number) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onDeletePasskey: (id: number) => Promise<void>;
+  onSignOutSession: (id: number) => Promise<void>;
+  /** Resolves to how many sessions were signed out. */
+  onSignOutOtherSessions: () => Promise<number>;
+  onCreateRecoveryKey: () => Promise<RecoveryKeyCreatedResponse>;
   onSaveSecret: (name: string, value: string) => Promise<void>;
   onDeleteSecret: (name: string) => Promise<void>;
   onUpdateSchedule: (jobName: string, enabled: boolean, cron: string) => Promise<void>;
@@ -88,6 +102,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   summary,
   mcpTokens,
   passkeys,
+  sessions,
+  recoveryKeyStatus,
   secretNames,
   pans,
   accounts,
@@ -97,6 +113,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onUpsertPan,
   onReassignAccountPan,
   onDeletePasskey,
+  onSignOutSession,
+  onSignOutOtherSessions,
+  onCreateRecoveryKey,
   onSaveSecret,
   onDeleteSecret,
   onUpdateSchedule,
@@ -109,6 +128,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">("family");
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
   const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
+  // "" = never expires; otherwise a number of days. New tokens expire after 90 days unless changed.
+  const [tokenExpiry, setTokenExpiry] = useState("90");
+  // Empty = every PAN; otherwise the opaque ids of the PANs the token may read.
+  const [tokenPanIds, setTokenPanIds] = useState<string[]>([]);
+  const [newRecoveryKey, setNewRecoveryKey] = useState<RecoveryKeyCreatedResponse | null>(null);
+  const [confirmRecoveryKey, setConfirmRecoveryKey] = useState(false);
+  const [confirmSignOutOthers, setConfirmSignOutOthers] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -1130,6 +1156,217 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </table>
             </div>
           </div>
+
+          <div className="cv-card p-5 space-y-3 lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
+                <Lock className="w-4 h-4 text-[var(--cv-accent)]" />
+                <span>Signed-in sessions</span>
+              </h2>
+              {confirmSignOutOthers ? (
+                <span className="inline-flex items-center gap-1.5 text-[12px]">
+                  <span className="text-[var(--cv-ink-muted)]">Sign out every other device?</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setErrMsg(null);
+                      try {
+                        const n = await onSignOutOtherSessions();
+                        setConfirmSignOutOthers(false);
+                        setStatusMsg(
+                          n === 0
+                            ? "There were no other sessions."
+                            : `Signed out ${n} other session${n === 1 ? "" : "s"}.`
+                        );
+                      } catch (err) {
+                        setErrMsg(err instanceof Error ? err.message : "Failed to sign out");
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
+                  >
+                    Sign out others
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSignOutOthers(false)}
+                    className="px-2 py-1 rounded-[4px] border border-[var(--cv-rule)]"
+                  >
+                    Cancel
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={sessions.filter((x) => !x.current).length === 0}
+                  onClick={() => setConfirmSignOutOthers(true)}
+                  className="px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50 disabled:hover:border-[var(--cv-rule-strong)]"
+                >
+                  Sign out all other sessions
+                </button>
+              )}
+            </div>
+            <p className="text-[12px] text-[var(--cv-ink-muted)]">
+              Every browser that is signed in to this workbench. Sessions last 7 days. If you do
+              not recognise one, sign it out, then create a new recovery key below.
+            </p>
+            <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+              <table className="cv-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Device</th>
+                    <th>Signed in</th>
+                    <th>Last seen</th>
+                    <th>Expires</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sessions.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                        No active sessions.
+                      </td>
+                    </tr>
+                  ) : (
+                    sessions.map((x) => (
+                      <tr key={x.id}>
+                        <td className="font-semibold">
+                          <span>{x.user_agent}</span>
+                          {x.current && (
+                            <span className="ml-2 px-1.5 py-0.5 text-[11px] rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
+                              This device
+                            </span>
+                          )}
+                          {x.scope !== "full" && (
+                            <span className="ml-2 text-[11px] font-normal text-[var(--cv-ink-muted)]">
+                              recovery sign-in
+                            </span>
+                          )}
+                        </td>
+                        <td className="font-mono-code text-[12px]">{formatIst(x.created_at)}</td>
+                        <td className="font-mono-code text-[12px]">{formatIst(x.last_seen_at)}</td>
+                        <td className="font-mono-code text-[12px]">{formatIstDate(x.expires_at)}</td>
+                        <td>
+                          {x.current ? (
+                            <span className="text-[12px] text-[var(--cv-ink-muted)]">—</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setErrMsg(null);
+                                try {
+                                  await onSignOutSession(x.id);
+                                  setStatusMsg(`Signed out ${x.user_agent}.`);
+                                } catch (err) {
+                                  setErrMsg(
+                                    err instanceof Error ? err.message : "Failed to sign out"
+                                  );
+                                }
+                              }}
+                              className="text-[12px] text-[var(--cv-loss)] hover:underline"
+                            >
+                              Sign out
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="cv-card p-5 space-y-3 lg:col-span-2">
+            <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4 text-[var(--cv-accent)]" />
+              <span>Recovery key</span>
+            </h2>
+            <p className="text-[12px] text-[var(--cv-ink-muted)]">
+              {recoveryKeyStatus?.active
+                ? `You have an unused recovery key (made ${recoveryKeyStatus.created_at ? formatIstDate(recoveryKeyStatus.created_at) : "earlier"}). It lets you sign in once if you lose every passkey.`
+                : recoveryKeyStatus?.used_at
+                  ? `Your recovery key was used on ${formatIstDate(recoveryKeyStatus.used_at)} and no longer works. Create a new one so you are not locked out if you lose your passkeys.`
+                  : "You have no recovery key. Create one so you are not locked out if you lose your passkeys."}{" "}
+              A new key replaces the old one, which then stops working. Keep it somewhere safe,
+              away from this computer.
+            </p>
+            {confirmRecoveryKey ? (
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                <span className="text-[var(--cv-ink-muted)]">
+                  {recoveryKeyStatus?.active
+                    ? "Replace the current recovery key?"
+                    : "Create a recovery key?"}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setErrMsg(null);
+                    try {
+                      setNewRecoveryKey(await onCreateRecoveryKey());
+                      setConfirmRecoveryKey(false);
+                    } catch (err) {
+                      setErrMsg(
+                        err instanceof Error ? err.message : "Failed to create recovery key"
+                      );
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] font-semibold"
+                >
+                  {recoveryKeyStatus?.active ? "Replace key" : "Create key"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmRecoveryKey(false)}
+                  className="px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)]"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmRecoveryKey(true)}
+                className="px-3.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px] font-semibold hover:border-[var(--cv-accent)]"
+              >
+                {recoveryKeyStatus?.active ? "Create a new recovery key" : "Create a recovery key"}
+              </button>
+            )}
+            {newRecoveryKey && (
+              <div className="p-3.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--cv-gain)]">
+                  <span className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" />
+                    Save this recovery key now (shown once). The old key no longer works.
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => copyText("rec", newRecoveryKey.recovery_key)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
+                    >
+                      {copiedKey === "rec" ? (
+                        <Check className="w-3 h-3 text-[var(--cv-gain)]" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedKey === "rec" ? "Copied" : "Copy"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewRecoveryKey(null)}
+                      className="px-2.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
+                    >
+                      I have saved it
+                    </button>
+                  </span>
+                </div>
+                <div className="font-mono-code text-[14px] p-2.5 rounded-[5px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] select-all break-all">
+                  {newRecoveryKey.recovery_key}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1151,7 +1388,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     {summary?.mcp_http_url || "/mcp"}
                   </span>{" "}
                   using a Bearer token. Also available standalone via{" "}
-                  <span className="font-mono-code">chavanni mcp --http --port 8766</span>.
+                  <span className="font-mono-code">chavanni mcp --http --port 8766</span>, which
+                  listens on this machine only and serves plain HTTP; put a TLS proxy in front
+                  before using it from another machine.
                 </p>
               </div>
 
@@ -1184,7 +1423,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 e.preventDefault();
                 setErrMsg(null);
                 try {
-                  const res = await onCreateMcpToken(tokenLabel);
+                  const res = await onCreateMcpToken(
+                    tokenLabel,
+                    tokenExpiry === "" ? null : Number(tokenExpiry),
+                    tokenPanIds.length > 0 ? tokenPanIds : null
+                  );
                   setCreatedToken(res);
                   setTokenLabel("");
                 } catch (err) {
@@ -1201,6 +1444,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 placeholder="Client name (e.g. Laptop Claude Code)"
                 className="flex-1 min-w-[220px] px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px]"
               />
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--cv-ink-muted)]">
+                <span>Expires</span>
+                <select
+                  value={tokenExpiry}
+                  onChange={(e) => setTokenExpiry(e.target.value)}
+                  aria-label="Token expiry"
+                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[13px] text-[var(--cv-ink)]"
+                >
+                  <option value="30">in 30 days</option>
+                  <option value="90">in 90 days</option>
+                  <option value="365">in 1 year</option>
+                  <option value="">never</option>
+                </select>
+              </label>
               <button
                 type="submit"
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
@@ -1209,6 +1466,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <span>Create token</span>
               </button>
             </form>
+            <fieldset className="text-[12px]">
+              <legend className="text-[var(--cv-ink-muted)] mb-1">
+                Which PANs can this token read?{" "}
+                {tokenPanIds.length === 0 ? (
+                  <span className="text-[var(--cv-ink)]">All PANs</span>
+                ) : (
+                  <span className="text-[var(--cv-ink)]">
+                    Only the {tokenPanIds.length} ticked below
+                  </span>
+                )}
+              </legend>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {pans.map((p) => (
+                  <label key={p.pan_id} className="inline-flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={tokenPanIds.includes(p.pan_id)}
+                      onChange={(e) =>
+                        setTokenPanIds((prev) =>
+                          e.target.checked
+                            ? [...prev, p.pan_id]
+                            : prev.filter((id) => id !== p.pan_id)
+                        )
+                      }
+                    />
+                    <span>
+                      {maskPanText(p.label)} · {maskPan(p.pan)}
+                    </span>
+                  </label>
+                ))}
+              </div>
+              <p className="mt-1 text-[var(--cv-ink-muted)]">
+                Leave all unticked to allow every PAN. A limited token cannot see, or ask for, any
+                other PAN in any tool.
+              </p>
+            </fieldset>
 
             {createdToken && (
               <div className="p-3.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] space-y-2">
@@ -1233,6 +1526,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="font-mono-code text-[13px] p-2.5 rounded-[5px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] select-all break-all">
                   {createdToken.token}
                 </div>
+                <div className="text-[12px] text-[var(--cv-ink-muted)]">
+                  {createdToken.expires_at
+                    ? `Expires ${formatIstDate(createdToken.expires_at)}.`
+                    : "Never expires."}{" "}
+                  {createdToken.allowed_pans
+                    ? `Limited to ${createdToken.allowed_pans.map((p) => maskPanText(p.label)).join(", ")}.`
+                    : "Can read all PANs."}
+                </div>
               </div>
             )}
 
@@ -1244,6 +1545,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <th>Prefix</th>
                     <th>Created</th>
                     <th>Last used</th>
+                    <th>Expires</th>
+                    <th>PANs</th>
                     <th>Status</th>
                     <th>Action</th>
                   </tr>
@@ -1251,7 +1554,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <tbody>
                   {mcpTokens.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                      <td colSpan={8} className="text-center py-4 text-[var(--cv-ink-muted)]">
                         No MCP tokens issued yet. Create one above for remote agents.
                       </td>
                     </tr>
@@ -1264,9 +1567,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         <td className="font-mono-code text-[12px]">
                           {t.last_used_at ? formatIst(t.last_used_at) : "—"}
                         </td>
+                        <td className="font-mono-code text-[12px]">
+                          {t.expires_at ? formatIstDate(t.expires_at) : "No expiry"}
+                        </td>
+                        <td className="text-[12px]">
+                          {t.allowed_pans
+                            ? t.allowed_pans.map((p) => maskPanText(p.label)).join(", ")
+                            : "All PANs"}
+                        </td>
                         <td>
                           {t.revoked_at ? (
                             <span className="text-[var(--cv-ink-muted)]">Revoked</span>
+                          ) : t.expired ? (
+                            <span className="text-[var(--cv-loss)] font-semibold">Expired</span>
                           ) : (
                             <span className="text-[var(--cv-gain)] font-semibold">Active</span>
                           )}

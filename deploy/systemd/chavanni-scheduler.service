@@ -9,6 +9,8 @@ EnvironmentFile=-%h/.config/chavanni/chavanni.env
 # ~/.local/bin/chavanni links to the chavanni in your clone's .venv, wherever the clone is (see README).
 # Job times live in the database (Settings > Scheduled jobs); there are no systemd timers to edit.
 ExecStart=%h/.local/bin/chavanni scheduler
+# Everything the service creates is readable only by this user (the app also sets this itself).
+UMask=0077
 Restart=on-failure
 RestartSec=10
 

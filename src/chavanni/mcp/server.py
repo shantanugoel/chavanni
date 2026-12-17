@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
+import dataclasses
 import json
+import logging
+import sys
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -33,9 +37,55 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
 from chavanni.core.secrets import mask_pan
-from chavanni.core.settings import check_mcp_token_ro, get_app_settings, touch_mcp_token
+from chavanni.core.settings import (
+    McpTokenCheck,
+    check_mcp_token_ro,
+    get_app_settings,
+    touch_mcp_token,
+)
 from chavanni.core.tax.gains import GainsReport, HarvestCandidate, realized_gains, tax_harvesting
 from chavanni.core.tax.rules import open_lot_term
+from chavanni.web.security_headers import SecurityHeadersMiddleware
+
+log = logging.getLogger(__name__)
+
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class TokenScope:
+    """What the Bearer token behind the current HTTP request may read."""
+
+    # Opaque `pans.pan_id` values; None means every PAN.
+    allowed_pan_ids: tuple[str, ...] | None
+
+
+# Set by `BearerTokenMcpMiddleware` for the length of one request. Tools read it through
+# `_open_ro()`, so every tool is covered and none can forget to check.
+_TOKEN_SCOPE: contextvars.ContextVar[TokenScope | None] = contextvars.ContextVar(
+    "chavanni_mcp_token_scope", default=None
+)
+_RESTRICTED_KEY = "mcp_restricted"
+
+
+def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
+    """A copy of `ledger` that holds only the given PANs' accounts, events and statement snapshots.
+
+    Every tool computes from this copy, so family-wide results (no `pan` argument) add up only the
+    allowed PANs. Accounts with no confirmed owner are left out, since their owner is unknown.
+    Market-wide data (instruments, prices, fund portfolios) stays, but is only reachable through
+    the remaining events.
+    """
+    accounts = {i: a for i, a in ledger.accounts.items() if a.owner_pan in allowed_pans}
+    return dataclasses.replace(
+        ledger,
+        pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
+        accounts=accounts,
+        events=[e for e in ledger.events if e.account_id in accounts],
+        snapshots=[sn for sn in ledger.snapshots if sn.account_id in accounts],
+        memo={_RESTRICTED_KEY: True},
+    )
+
 
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed_gold"]
 
@@ -78,7 +128,18 @@ def _ordered_pans(ledger: Ledger) -> list[str]:
 
 
 def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
-    """Resolve an exact, masked (******844H), or label-matched PAN to its canonical key."""
+    """Resolve an exact, masked (******844H), or label-matched PAN to its canonical key.
+
+    For a token limited to some PANs only those are in `ledger`, so asking for any other PAN, by
+    any spelling, is refused the same way as asking for one that does not exist.
+    """
+    resolved = _resolve_pan_in(ledger, pan)
+    if resolved is not None and ledger.memo.get(_RESTRICTED_KEY) and resolved not in ledger.pans:
+        raise ValueError("That PAN is not available to this token.")
+    return resolved
+
+
+def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
     if pan is None or not pan.strip():
         return None
     q = pan.strip()
@@ -172,16 +233,33 @@ def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dic
 def create_mcp_server(config: Config | None = None) -> MCPServer:
     cfg = config or Config.load()
     mcp = MCPServer("Chavanni")
+    # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
+    # turns this on; a request that reaches a tool without one is refused rather than served in full.
+    mcp.chavanni_require_token_scope = False  # type: ignore[attr-defined]
 
     def _open_ro():
+        if mcp.chavanni_require_token_scope and _TOKEN_SCOPE.get() is None:  # type: ignore[attr-defined]
+            raise PermissionError("This request is not authorised for any PAN.")
         return connect_ro(cfg.db_path)
+
+    def _ledger(conn, as_of: date | None = None) -> Ledger:
+        """Load the ledger, limited to the PANs the request's token may read (stdio: all)."""
+        ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
+        scope = _TOKEN_SCOPE.get()
+        if scope is None or scope.allowed_pan_ids is None:
+            return ledger
+        wanted = set(scope.allowed_pan_ids)
+        allowed = {
+            str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted
+        }
+        return restrict_ledger(ledger, allowed)
 
     @mcp.tool()
     def list_pans() -> list[dict[str, Any]]:
         """List household PANs (masked) with labels and active accounts."""
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         out = []
@@ -225,7 +303,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         eff_date = _parse_as_of(as_of)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn, as_of=eff_date)
+            ledger = _ledger(conn, eff_date)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -271,7 +349,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         eff_date = _parse_as_of(as_of)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn, as_of=eff_date)
+            ledger = _ledger(conn, eff_date)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -320,7 +398,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         eff_date = _parse_as_of(as_of)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn, as_of=eff_date)
+            ledger = _ledger(conn, eff_date)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -397,7 +475,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
 
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -444,7 +522,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         """Compare statement closing balances against computed FIFO holdings."""
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -489,7 +567,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         safe_limit = _clamp_limit(limit)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -543,7 +621,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         safe_limit = _clamp_limit(limit, maximum=100)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -605,7 +683,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         min_ov = Decimal(str(min_overlap_pct))
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -679,7 +757,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         target_fy = _resolve_fy(fy)
         conn = _open_ro()
         try:
-            ledger = load_ledger(conn)
+            ledger = _ledger(conn)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -707,15 +785,25 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
 
 
 class BearerTokenMcpMiddleware:
-    """ASGI middleware enforcing mcp_http_enabled and Bearer token auth on Streamable HTTP MCP."""
+    """ASGI middleware enforcing mcp_http_enabled and Bearer token auth on Streamable HTTP MCP.
+
+    It also puts the token's PAN limit where the tools can read it (`_TOKEN_SCOPE`) for the length of
+    the request. Anything that is not a plain HTTP request is refused: this endpoint has no
+    WebSocket or other route, and nothing but an authenticated HTTP request may reach the tools.
+    """
 
     def __init__(self, app: Any, config: Config) -> None:
         self.app = app
         self.config = config
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope["type"] != "http":
+        if scope["type"] == "lifespan":
             await self.app(scope, receive, send)
+            return
+        if scope["type"] != "http":
+            if scope["type"] == "websocket":
+                await receive()  # the connect message; closing before accepting answers 403
+                await send({"type": "websocket.close", "code": 1008})
             return
 
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
@@ -724,7 +812,7 @@ class BearerTokenMcpMiddleware:
         if auth_hdr.lower().startswith("bearer "):
             token = auth_hdr[7:].strip()
 
-        token_check: tuple[int, bool] | None = None
+        token_check: McpTokenCheck | None = None
         conn_ro = connect_ro(self.config.db_path)
         try:
             settings = get_app_settings(conn_ro)
@@ -743,23 +831,29 @@ class BearerTokenMcpMiddleware:
             await self._send_json(
                 send,
                 401,
-                {"error": "Valid MCP Bearer token required (Authorization: Bearer chv_...)."},
+                {
+                    "error": "Valid MCP Bearer token required (Authorization: Bearer chv_...). "
+                    "The token may be unknown, revoked or expired."
+                },
                 extra_headers=[(b"www-authenticate", b"Bearer")],
             )
             return
 
-        token_id, needs_touch = token_check
-        if needs_touch:
+        if token_check.needs_touch:
             conn_rw = connect_rw(self.config.db_path)
             try:
-                touch_mcp_token(conn_rw, token_id)
+                touch_mcp_token(conn_rw, token_check.token_id)
             finally:
                 conn_rw.close()
 
         # Normalize mounted sub-path "" -> "/" for Starlette Streamable HTTP route
         if not scope.get("path"):
             scope = dict(scope, path="/")
-        await self.app(scope, receive, send)
+        reset = _TOKEN_SCOPE.set(TokenScope(allowed_pan_ids=token_check.allowed_pan_ids))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _TOKEN_SCOPE.reset(reset)
 
     @staticmethod
     async def _send_json(
@@ -781,7 +875,11 @@ class BearerTokenMcpMiddleware:
 
 
 def create_http_mcp_asgi(config: Config, mcp_server: MCPServer) -> BearerTokenMcpMiddleware:
-    """Create a Bearer-authenticated Streamable HTTP ASGI app for /mcp."""
+    """Create a Bearer-authenticated Streamable HTTP ASGI app for /mcp.
+
+    Serving `mcp_server` over HTTP makes its tools refuse any request that has no token scope.
+    """
+    mcp_server.chavanni_require_token_scope = True  # type: ignore[attr-defined]
     inner = mcp_server.streamable_http_app(
         streamable_http_path="/",
         stateless_http=True,
@@ -805,7 +903,9 @@ def build_standalone_http_app(config: Config, mcp: MCPServer) -> Any:
         async with mcp.session_manager.run():
             yield
 
-    starlette_app = Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan)
+    starlette_app = SecurityHeadersMiddleware(
+        Starlette(routes=[Mount("/mcp", app=mcp_asgi)], lifespan=lifespan), config
+    )
 
     async def app(scope: dict, receive: Any, send: Any) -> None:
         # Serve "/mcp" without Starlette's redirect to "/mcp/" (clients do not follow it on POST).
@@ -816,15 +916,33 @@ def build_standalone_http_app(config: Config, mcp: MCPServer) -> Any:
     return app
 
 
+def _warn_if_exposed(host: str, port: int) -> None:
+    """Say loudly that a non-loopback bind sends Bearer tokens over plain HTTP."""
+    if host in LOOPBACK_HOSTS:
+        return
+    msg = (
+        f"WARNING: Chavanni MCP is listening on {host}:{port} over plain HTTP. Bearer tokens and "
+        "portfolio data cross the network unencrypted. Put a reverse proxy that terminates TLS in "
+        "front of it (see deploy/Caddyfile) or bind to 127.0.0.1."
+    )
+    print(msg, file=sys.stderr)
+    log.warning(msg)
+
+
 def run_mcp_http(
     config: Config | None = None,
     *,
-    host: str = "0.0.0.0",
+    host: str = "127.0.0.1",
     port: int = 8766,
 ) -> None:
-    """Run standalone Streamable HTTP MCP server on the network (Bearer-token protected)."""
+    """Run standalone Streamable HTTP MCP server (Bearer-token protected).
+
+    It binds to loopback by default and serves plain HTTP: for access from another machine, put a
+    TLS-terminating reverse proxy in front, or use the `/mcp` route of `chavanni web`.
+    """
     cfg = config or Config.load()
-    # Mask PAN-shaped text in access and error logs, like `chavanni web` (issue #30).
+    _warn_if_exposed(host, port)
+    # Mask PAN-shaped text and tokens in access and error logs, like `chavanni web` (issue #30, #31).
     uvicorn.run(
         build_standalone_http_app(cfg, create_mcp_server(cfg)),
         host=host,

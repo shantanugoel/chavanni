@@ -46,11 +46,19 @@ _MAX_CHALLENGES = 1000
 _HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 
 
+# How often a request may write a session's `last_seen_at`; keeps reads from becoming writes.
+LAST_SEEN_INTERVAL = timedelta(seconds=60)
+
+
 @dataclass(frozen=True, slots=True)
 class SessionInfo:
+    # The value of the browser's cookie. Only the browser (and this object, for the request that
+    # carries it) knows it: the database holds its SHA-256 hash (`token_hash`), so a copy of the
+    # `sessions` table or a backup cannot be used to sign in.
     session_id: str
     scope: str  # 'full' | 'passkey_recovery_only'
     expires_at: str
+    row_id: int = 0  # `sessions.id`: the handle the session list uses to sign a session out
 
 
 def session_cookie_name(config: Config) -> str:
@@ -141,20 +149,143 @@ def verify_recovery_key(conn: sqlite3.Connection, candidate: str) -> bool:
     return False
 
 
-def create_session(conn: sqlite3.Connection, *, scope: str = "full") -> SessionInfo:
+def summarize_user_agent(user_agent: str | None) -> str:
+    """A short "Firefox on Linux" for the session list; the raw header is never stored."""
+    ua = (user_agent or "").strip()
+    if not ua:
+        return "Unknown device"
+    # Order matters: Edge and Opera also say Chrome, and Chrome also says Safari.
+    for needle, name in (
+        ("Edg/", "Edge"),
+        ("EdgA/", "Edge"),
+        ("OPR/", "Opera"),
+        ("Firefox/", "Firefox"),
+        ("FxiOS/", "Firefox"),
+        ("CriOS/", "Chrome"),
+        ("Chrome/", "Chrome"),
+        ("Chromium/", "Chromium"),
+        ("Safari/", "Safari"),
+    ):
+        if needle in ua:
+            browser = name
+            break
+    else:
+        browser = "Unknown browser"
+    for needle, name in (
+        ("iPhone", "iPhone"),
+        ("iPad", "iPad"),
+        ("Android", "Android"),
+        ("Windows", "Windows"),
+        ("Macintosh", "macOS"),
+        ("CrOS", "ChromeOS"),
+        ("Linux", "Linux"),
+    ):
+        if needle in ua:
+            return f"{browser} on {name}"
+    return browser
+
+
+def hash_session_id(session_id: str) -> str:
+    """SHA-256 of a session cookie value. The value is 256 random bits, so no salt or slow hash is needed."""
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+
+
+def create_session(
+    conn: sqlite3.Connection,
+    *,
+    scope: str = "full",
+    user_agent: str | None = None,
+    device: str | None = None,
+) -> SessionInfo:
+    """Create a session and return the cookie value (shown once; only its hash is stored).
+
+    `user_agent` is the browser's header, reduced to a short summary; `device` gives the summary
+    directly (for example "Command line").
+    """
     sid = secrets.token_urlsafe(32)
     now = datetime.now(UTC)
     exp = now + SESSION_TTL
     with write_tx(conn):
         conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now.isoformat(),))
-        conn.execute(
+        cur = conn.execute(
             """
-            INSERT INTO sessions (id, scope, created_at, expires_at, last_seen_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO sessions (token_hash, scope, created_at, expires_at, last_seen_at, user_agent)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (sid, scope, now.isoformat(), exp.isoformat(), now.isoformat()),
+            (
+                hash_session_id(sid),
+                scope,
+                now.isoformat(),
+                exp.isoformat(),
+                now.isoformat(),
+                device or summarize_user_agent(user_agent),
+            ),
         )
-    return SessionInfo(session_id=sid, scope=scope, expires_at=exp.isoformat())
+        row_id = int(cur.lastrowid)
+    return SessionInfo(session_id=sid, scope=scope, expires_at=exp.isoformat(), row_id=row_id)
+
+
+def list_sessions(conn: sqlite3.Connection, current_row_id: int | None) -> list[dict[str, Any]]:
+    """Unexpired sessions, newest activity first, with the caller's own marked `current`."""
+    now = datetime.now(UTC).isoformat()
+    rows = conn.execute(
+        """
+        SELECT id, scope, created_at, expires_at, last_seen_at, user_agent
+        FROM sessions WHERE expires_at > ?
+        ORDER BY last_seen_at DESC, id DESC
+        """,
+        (now,),
+    ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "scope": r["scope"],
+            "created_at": r["created_at"],
+            "last_seen_at": r["last_seen_at"],
+            "expires_at": r["expires_at"],
+            "user_agent": r["user_agent"] or "Unknown device",
+            "current": int(r["id"]) == current_row_id,
+        }
+        for r in rows
+    ]
+
+
+def revoke_session(conn: sqlite3.Connection, row_id: int) -> bool:
+    with write_tx(conn):
+        cur = conn.execute("DELETE FROM sessions WHERE id = ?", (row_id,))
+    return cur.rowcount > 0
+
+
+def revoke_other_sessions(conn: sqlite3.Connection, keep_row_id: int) -> int:
+    """Sign out every session except `keep_row_id`; returns how many were signed out."""
+    with write_tx(conn):
+        cur = conn.execute("DELETE FROM sessions WHERE id != ?", (keep_row_id,))
+    return cur.rowcount
+
+
+def recovery_key_status(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Whether an unused recovery key exists, and when the newest one was made or used."""
+    row = conn.execute(
+        "SELECT created_at, used_at FROM recovery_keys ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    unused = conn.execute("SELECT count(*) FROM recovery_keys WHERE used_at IS NULL").fetchone()[0]
+    return {
+        "active": int(unused) > 0,
+        "created_at": row["created_at"] if row else None,
+        "used_at": row["used_at"] if row else None,
+    }
+
+
+def regenerate_recovery_key(conn: sqlite3.Connection) -> tuple[str, str]:
+    """Replace any unused recovery key with a new one; returns (key to show once, created_at).
+
+    Used keys stay as an audit trail; only unused ones are removed, so the old key stops working.
+    """
+    with write_tx(conn):
+        conn.execute("DELETE FROM recovery_keys WHERE used_at IS NULL")
+        key = _generate_recovery_key(conn)
+        created = conn.execute("SELECT created_at FROM recovery_keys ORDER BY id DESC LIMIT 1").fetchone()[0]
+    return key, str(created)
 
 
 def set_session_cookie(response: Response, config: Config, session: SessionInfo) -> None:
@@ -188,14 +319,27 @@ def current_session(request: Request, conn: sqlite3.Connection, config: Config) 
     sid = request.cookies.get(session_cookie_name(config))
     if not sid:
         return None
-    now = datetime.now(UTC).isoformat()
+    now_dt = datetime.now(UTC)
+    now = now_dt.isoformat()
     row = conn.execute(
-        "SELECT id, scope, expires_at FROM sessions WHERE id = ?",
-        (sid,),
+        "SELECT id, scope, expires_at, last_seen_at FROM sessions WHERE token_hash = ?",
+        (hash_session_id(sid),),
     ).fetchone()
     if row is None or row["expires_at"] < now:
         return None
-    return SessionInfo(session_id=row["id"], scope=row["scope"], expires_at=row["expires_at"])
+    try:
+        stale = now_dt - datetime.fromisoformat(row["last_seen_at"]) >= LAST_SEEN_INTERVAL
+    except ValueError:
+        stale = True
+    if stale:
+        try:
+            with write_tx(conn):
+                conn.execute("UPDATE sessions SET last_seen_at = ? WHERE id = ?", (now, row["id"]))
+        except sqlite3.OperationalError:
+            pass  # a busy database must not sign anyone out; try again on the next request
+    return SessionInfo(
+        session_id=sid, scope=row["scope"], expires_at=row["expires_at"], row_id=int(row["id"])
+    )
 
 
 def check_origin(request: Request, config: Config) -> None:
@@ -411,9 +555,9 @@ def complete_registration(
             ),
         )
         if sess is not None and sess.scope == "passkey_recovery_only":
-            conn.execute("DELETE FROM sessions WHERE id = ?", (sess.session_id,))
+            conn.execute("DELETE FROM sessions WHERE id = ?", (sess.row_id,))
 
-    full_sess = create_session(conn, scope="full")
+    full_sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
     set_session_cookie(response, config, full_sess)
     return {
         "authenticated": True,
@@ -479,6 +623,6 @@ def complete_authentication(
             "UPDATE webauthn_credentials SET sign_count = ?, last_used_at = ? WHERE id = ?",
             (verified.new_sign_count, now, row["id"]),
         )
-    sess = create_session(conn, scope="full")
+    sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
     set_session_cookie(response, config, sess)
     return {"authenticated": True}

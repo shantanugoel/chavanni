@@ -581,6 +581,13 @@ class InstrumentSearchDto(BaseModel):
     latest_price: str | None = None
 
 
+class McpTokenPanDto(BaseModel):
+    """A PAN an MCP token is limited to, named by its opaque id and label (never the PAN)."""
+
+    pan_id: str
+    label: str
+
+
 class McpTokenDto(BaseModel):
     id: int
     label: str
@@ -588,6 +595,11 @@ class McpTokenDto(BaseModel):
     created_at: str
     last_used_at: str | None
     revoked_at: str | None
+    # None = the token never expires (every token made before schema v4).
+    expires_at: str | None = None
+    expired: bool = False
+    # None = the token can read every PAN.
+    allowed_pans: list[McpTokenPanDto] | None = None
 
 
 class McpTokenCreatedResponse(BaseModel):
@@ -595,10 +607,42 @@ class McpTokenCreatedResponse(BaseModel):
     label: str
     token_prefix: str
     token: str
+    expires_at: str | None = None
+    allowed_pans: list[McpTokenPanDto] | None = None
 
 
 class McpTokenCreateRequest(BaseModel):
     label: str
+    # Days until the token stops working; omit for a token that never expires.
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    # Opaque PAN ids (from /api/meta) the token may read; omit to allow every PAN.
+    pan_ids: list[str] | None = None
+
+
+class SessionDto(BaseModel):
+    id: int
+    scope: str
+    created_at: str
+    last_seen_at: str
+    expires_at: str
+    # A short summary such as "Firefox on Linux"; the raw browser string is not stored.
+    user_agent: str
+    current: bool
+
+
+class SignOutOthersResponse(BaseModel):
+    signed_out: int
+
+
+class RecoveryKeyStatusDto(BaseModel):
+    active: bool
+    created_at: str | None
+    used_at: str | None
+
+
+class RecoveryKeyCreatedResponse(BaseModel):
+    recovery_key: str
+    created_at: str
 
 
 class PasskeyDto(BaseModel):
