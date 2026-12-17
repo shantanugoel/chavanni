@@ -35,24 +35,54 @@ export function panOptionLabel(p: PanLike): string {
   return `${maskPanText(p.label)} · ${maskPan(p.pan)}`;
 }
 
+const PAN_KEY_NAMES = new Set(["pan", "pan_id"]);
+const PAN_SHAPED_EXACT = /^[A-Za-z]{5}[0-9]{4}[A-Za-z]$/;
+
+function isPanKey(key: string): boolean {
+  return PAN_KEY_NAMES.has(key.toLowerCase());
+}
+
+function panRefFromParams(params: URLSearchParams): string | null {
+  let legacy: string | null = null;
+  for (const [key, rawValue] of params.entries()) {
+    const value = rawValue.trim();
+    if (!value) continue;
+    const name = key.toLowerCase();
+    if (name === "pan_id") return value;
+    if (name === "pan" && legacy === null) legacy = value;
+  }
+  return legacy;
+}
+
+/** Remove every case variant of `pan`/`pan_id`; returns whether anything changed. */
+function stripPanKeys(params: URLSearchParams): boolean {
+  let changed = false;
+  for (const key of [...params.keys()]) {
+    if (isPanKey(key)) {
+      params.delete(key);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 /**
- * Take a PAN scope (`pan=` or `pan_id=`) out of a location search string such as `?pan=…`.
- * Returns the PAN reference (if any) and the search without it; other parameters are kept.
+ * Take a PAN scope (`pan=` or `pan_id=`, in any case or percent-encoding) out of a location search
+ * string such as `?pan=…`. All occurrences are removed; other parameters are kept.
  */
 export function splitPanFromSearch(search: string): { panRef: string | null; search: string } {
   const raw = search.startsWith("?") ? search.slice(1) : search;
   if (!raw) return { panRef: null, search };
   const params = new URLSearchParams(raw);
-  if (!params.has("pan") && !params.has("pan_id")) return { panRef: null, search };
-  const panRef = params.get("pan_id") || params.get("pan");
-  params.delete("pan");
-  params.delete("pan_id");
+  const panRef = panRefFromParams(params);
+  if (!stripPanKeys(params)) return { panRef: null, search };
   const rest = params.toString();
-  return { panRef: panRef || null, search: rest ? `?${rest}` : "" };
+  return { panRef, search: rest ? `?${rest}` : "" };
 }
 
 /**
- * Take a PAN scope (`pan=` or `pan_id=`) out of a location hash such as `#tax?pan=…&instrument=1`.
+ * Take a PAN scope (`pan=` or `pan_id=`, in any case) out of a location hash such as
+ * `#tax?pan=…&instrument=1`, and drop any other PAN-shaped value from the hash query.
  * Returns the PAN reference (if any) and the hash without it; other parameters are kept.
  */
 export function splitPanFromHash(hash: string): { panRef: string | null; hash: string } {
@@ -61,10 +91,16 @@ export function splitPanFromHash(hash: string): { panRef: string | null; hash: s
   if (q < 0) return { panRef: null, hash };
   const base = raw.slice(0, q);
   const params = new URLSearchParams(raw.slice(q + 1));
-  const panRef = params.get("pan_id") || params.get("pan");
-  if (!params.has("pan") && !params.has("pan_id")) return { panRef: null, hash };
-  params.delete("pan");
-  params.delete("pan_id");
+  const panRef = panRefFromParams(params);
+  let changed = stripPanKeys(params);
+  for (const key of [...params.keys()]) {
+    const value = params.get(key);
+    if (value !== null && PAN_SHAPED_EXACT.test(value.trim())) {
+      params.delete(key);
+      changed = true;
+    }
+  }
+  if (!changed) return { panRef: null, hash };
   const rest = params.toString();
-  return { panRef: panRef || null, hash: `#${base}${rest ? `?${rest}` : ""}` };
+  return { panRef, hash: `#${base}${rest ? `?${rest}` : ""}` };
 }

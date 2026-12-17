@@ -17,6 +17,7 @@ import { ReconcilePage } from "./pages/ReconcilePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
+import { buildSameOriginUrl } from "./lib/url";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -87,10 +88,32 @@ const LoadingCard: React.FC<{ message: string }> = ({ message }) => (
   </div>
 );
 
+// Read and clean old `pan=`/`pan_id=` links once when the module loads, outside React render, so
+// StrictMode's double render cannot lose the scope after the first pass strips the URL. Also
+// normalize unsafe pathnames (`//tax`, `/\evil`) so history.replaceState never throws.
+const INITIAL_URL_STATE = (() => {
+  if (typeof window === "undefined") {
+    return { panRef: null as string | null, hash: "" };
+  }
+  const fromSearch = splitPanFromSearch(window.location.search);
+  const fromHash = splitPanFromHash(window.location.hash);
+  const panRef = fromSearch.panRef || fromHash.panRef;
+  const cleaned = buildSameOriginUrl(window.location.pathname, fromSearch.search, fromHash.hash);
+  const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (cleaned !== current) {
+    try {
+      window.history.replaceState(null, "", cleaned);
+    } catch {
+      // Never crash on a hostile pathname; the safe URL builder already normalized it.
+    }
+  }
+  return { panRef, hash: fromHash.hash };
+})();
+
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
   const [tab, setTab] = useState<NavTab>(() => {
-    const h = window.location.hash.replace("#", "").split("?")[0] as NavTab;
+    const h = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
     return ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(h)
       ? h
       : "overview";
@@ -99,24 +122,14 @@ export const App: React.FC = () => {
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
   // Old links could carry `pan=<PAN>` (or `pan_id=`) in the query string or hash. Remember it,
-  // apply it once the PAN list has loaded, and strip it from the address bar straight away without
+  // apply it once the PAN list has loaded, and strip it from the address bar on load without
   // losing the path, other query parameters or the hash.
-  const pendingPanRefFromUrl = useRef<string | null>(
-    (() => {
-      const fromSearch = splitPanFromSearch(window.location.search);
-      const fromHash = splitPanFromHash(window.location.hash);
-      const panRef = fromSearch.panRef || fromHash.panRef;
-      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-      const cleaned = `${window.location.pathname}${fromSearch.search}${fromHash.hash}`;
-      if (cleaned !== current) window.history.replaceState(null, "", cleaned);
-      return panRef;
-    })()
-  );
+  const pendingPanRefFromUrl = useRef<string | null>(INITIAL_URL_STATE.panRef);
   const [selectedBucket, setSelectedBucket] = useState("all");
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
   const [selectedFy, setSelectedFy] = useState("");
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(() => {
-    const m = window.location.hash.match(/instrument=(\d+)/);
+    const m = INITIAL_URL_STATE.hash.match(/instrument=(\d+)/);
     return m ? Number(m[1]) : null;
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
@@ -172,10 +185,14 @@ export const App: React.FC = () => {
     const nextHash = selectedInstrumentId ? `${base}?instrument=${selectedInstrumentId}` : base;
     // Never carry a stale `pan=`/`pan_id=` query forward on a tab change; keep other parameters.
     const { search } = splitPanFromSearch(window.location.search);
-    const nextUrl = `${window.location.pathname}${search}${nextHash}`;
+    const nextUrl = buildSameOriginUrl(window.location.pathname, search, nextHash);
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (current !== nextUrl) {
-      window.history.replaceState(null, "", nextUrl);
+      try {
+        window.history.replaceState(null, "", nextUrl);
+      } catch {
+        // Keep the current URL rather than crashing the app.
+      }
     }
   }, [tab, selectedInstrumentId]);
 
@@ -185,10 +202,18 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onHashChange = () => {
       const { panRef, hash } = splitPanFromHash(window.location.hash);
+      const { search } = splitPanFromSearch(window.location.search);
+      const nextUrl = buildSameOriginUrl(window.location.pathname, search, hash);
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextUrl !== current) {
+        try {
+          window.history.replaceState(null, "", nextUrl);
+        } catch {
+          // Keep the current URL rather than crashing the app.
+        }
+      }
       if (!panRef) return;
       pendingPanRefFromUrl.current = panRef;
-      const { search } = splitPanFromSearch(window.location.search);
-      window.history.replaceState(null, "", `${window.location.pathname}${search}${hash}`);
       const inst = hash.match(/[?&]instrument=(\d+)/);
       if (inst) setSelectedInstrumentId(Number(inst[1]));
       const nextTab = hash.replace("#", "").split("?")[0] as NavTab;

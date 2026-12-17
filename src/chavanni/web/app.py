@@ -17,7 +17,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode, urlsplit
 
 from fastapi import (
     Depends,
@@ -120,6 +120,7 @@ from chavanni.web.auth import (
     require_full_session,
     revoke_other_sessions,
     revoke_session,
+    session_cookie_name,
     set_session_cookie,
     verify_recovery_key,
 )
@@ -247,6 +248,41 @@ def _validate_fy_param(fy: str) -> str:
 def _safe_filename_part(val: str) -> str:
     clean = re.sub(r"[^A-Za-z0-9_-]", "", val)
     return clean or "export"
+
+
+_SPA_TAB_PATHS = frozenset(
+    {"overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"}
+)
+
+
+def _decode_unsafe_path_escapes(value: str) -> str:
+    """Decode percent-escaped separators and control characters that could change the path shape."""
+
+    def repl(match: re.Match[str]) -> str:
+        code = int(match.group(1), 16)
+        ch = chr(code)
+        if ch in "/\\" or code < 0x20 or code == 0x7F:
+            return ch
+        return match.group(0)
+
+    return re.sub(r"%([0-9A-Fa-f]{2})", repl, value)
+
+
+def _safe_spa_redirect_path(raw_path: str) -> tuple[str, str]:
+    """Return a same-origin path-only SPA redirect target and an optional hash tab.
+
+    Never echo the raw request path into Location: collapse leading slashes/backslashes, strip
+    control characters, and map known tab pathnames (``/tax``) to their hash route (``/#tax``).
+    """
+    decoded = _decode_unsafe_path_escapes(raw_path)
+    cleaned = "".join(ch for ch in decoded if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+    cleaned = cleaned.replace("\\", "/")
+    cleaned = "/" + cleaned.lstrip("/")
+    stripped = cleaned.rstrip("/") or "/"
+    tab = stripped[1:]
+    if tab in _SPA_TAB_PATHS:
+        return "/", f"#{tab}"
+    return quote(cleaned, safe="/%:@-._~!$&'()*+,;="), ""
 
 
 def _scope_pan(
@@ -2608,45 +2644,67 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
 
-    @app.get("/{full_path:path}", include_in_schema=False)
+    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def spa_fallback(full_path: str, request: Request) -> Response:
-        if full_path.startswith("api/") or full_path == "mcp" or full_path.startswith("mcp/"):
+        if (
+            full_path == "api"
+            or full_path.startswith("api/")
+            or full_path == "mcp"
+            or full_path.startswith("mcp/")
+        ):
             raise HTTPException(status_code=404, detail="Not found")
         pairs = request.query_params.multi_items()
-        if any(k == "pan" for k, _ in pairs):
+        pan_keys = ("pan", "pan_id")
+        if any(k.lower() == "pan" for k, _ in pairs):
             # Old SPA links can carry a full PAN in the query string. Take it out before the page
             # renders. Only a signed-in full session may have the PAN translated to its opaque id;
-            # otherwise known and unknown PANs get the same redirect, so nothing leaks.
+            # otherwise known and unknown PANs get the same redirect, so nothing leaks. Match
+            # parameter names case-insensitively and remove every occurrence.
             resolved_pid: str | None = None
-            sess = None
-            if request.cookies:
+            if session_cookie_name(cfg) in request.cookies:
                 conn = connect_rw(cfg.db_path)
                 try:
                     sess = current_session(request, conn, cfg)
                     if sess is not None and sess.scope == "full":
-                        existing_id = next(
-                            (v.strip() for k, v in pairs if k == "pan_id" and v.strip()), None
-                        )
-                        if existing_id and pan_for_id(conn, existing_id) is not None:
-                            resolved_pid = existing_id
-                        else:
-                            legacy = next(
-                                (v for k, v in pairs if k == "pan" and v.strip()), ""
-                            )
-                            found = find_pan(conn, legacy) if legacy else None
-                            if found is not None:
-                                resolved_pid = found[1]
+                        entries = [(k.lower(), v) for k, v in pairs if k.lower() in pan_keys]
+                        for kind, value in entries:
+                            if kind == "pan_id" and value.strip():
+                                candidate = value.strip()
+                                if pan_for_id(conn, candidate) is not None:
+                                    resolved_pid = candidate
+                                    break
+                        if resolved_pid is None:
+                            for kind, value in entries:
+                                if kind == "pan" and value.strip():
+                                    found = find_pan(conn, value)
+                                    if found is not None:
+                                        resolved_pid = found[1]
+                                        break
                 finally:
                     conn.close()
-            kept = [(k, v) for k, v in pairs if k not in ("pan", "pan_id")]
+            kept = [(k, v) for k, v in pairs if k.lower() not in pan_keys]
             if resolved_pid is not None:
                 kept.insert(0, ("pan_id", resolved_pid))
             query = urlencode(kept)
-            location = f"{request.url.path}?{query}" if query else request.url.path
+            safe_path, fragment = _safe_spa_redirect_path(request.url.path)
+            location = f"{safe_path}?{query}" if query else safe_path
+            location += fragment
+            parsed = urlsplit(location)
+            if (
+                parsed.scheme
+                or parsed.netloc
+                or not location.startswith("/")
+                or location.startswith("//")
+            ):
+                location = "/"
             return RedirectResponse(
                 location, status_code=307, headers={"Cache-Control": "no-store"}
             )
         index = STATIC_DIR / "index.html"
+        if request.method == "HEAD":
+            if index.is_file():
+                return Response(status_code=200, media_type="text/html")
+            return Response(status_code=200)
         if index.is_file():
             return FileResponse(index)
         return PlainTextResponse("Chavanni frontend not built yet. Run pnpm --dir frontend build.", status_code=200)

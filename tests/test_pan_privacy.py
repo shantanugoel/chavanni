@@ -6,11 +6,12 @@ still work but are redirected to the opaque form, and the log filter masks anyth
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import sqlite3
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
@@ -21,6 +22,7 @@ from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
 from chavanni.core.ledger.engine import indian_fy
 from chavanni.core.seed_demo import seed_demo_data
+from chavanni.web import app as app_mod
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -516,8 +518,13 @@ def _assert_redirect_headers(resp) -> None:  # noqa: ANN001
     assert "default-src 'self'" in resp.headers["content-security-policy"]
 
 
-@pytest.mark.parametrize("path", ["/", "/tax"])
-def test_signed_in_spa_pan_redirects_to_the_opaque_id(tmp_path: Path, path: str) -> None:
+@pytest.mark.parametrize(
+    "path, expected_path, expected_hash",
+    [("/", "/", ""), ("/tax", "/", "tax")],
+)
+def test_signed_in_spa_pan_redirects_to_the_opaque_id(
+    tmp_path: Path, path: str, expected_path: str, expected_hash: str
+) -> None:
     client, _cfg = _client(tmp_path)
     pid = _ids(client)[PRIMARY]
     r = client.get(f"{path}?pan={PRIMARY}&bucket=stocks&fy=2026-27", follow_redirects=False)
@@ -525,16 +532,19 @@ def test_signed_in_spa_pan_redirects_to_the_opaque_id(tmp_path: Path, path: str)
     loc = r.headers["location"]
     assert not PAN_SHAPE.search(loc)
     parsed = urlsplit(loc)
-    assert parsed.path == path
-    assert parsed.fragment == ""
+    assert parsed.path == expected_path
+    assert parsed.fragment == expected_hash
     q = parse_qs(parsed.query)
     assert q == {"pan_id": [pid], "bucket": ["stocks"], "fy": ["2026-27"]}
     _assert_redirect_headers(r)
 
 
-@pytest.mark.parametrize("path", ["/", "/tax"])
+@pytest.mark.parametrize(
+    "path, expected_path, expected_hash",
+    [("/", "/", ""), ("/tax", "/", "tax")],
+)
 def test_unauthenticated_spa_pan_is_dropped_identically_for_known_and_unknown(
-    tmp_path: Path, path: str
+    tmp_path: Path, path: str, expected_path: str, expected_hash: str
 ) -> None:
     client, _cfg = _client(tmp_path)
     client.cookies.clear()
@@ -546,7 +556,8 @@ def test_unauthenticated_spa_pan_is_dropped_identically_for_known_and_unknown(
     loc = known.headers["location"]
     assert not PAN_SHAPE.search(loc)
     parsed = urlsplit(loc)
-    assert parsed.path == path
+    assert parsed.path == expected_path
+    assert parsed.fragment == expected_hash
     assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
     _assert_redirect_headers(known)
     _assert_redirect_headers(unknown)
@@ -559,9 +570,200 @@ def test_signed_in_unknown_spa_pan_is_dropped_without_a_pan_id(tmp_path: Path) -
     loc = r.headers["location"]
     assert not PAN_SHAPE.search(loc)
     parsed = urlsplit(loc)
-    assert parsed.path == "/tax"
+    assert parsed.path == "/"
+    assert parsed.fragment == "tax"
     assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
     _assert_redirect_headers(r)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "pan={p}",
+        "PAN={p}",
+        "Pan={p}",
+        "%50%41%4e={p}",
+        "p%61n={p}",
+    ],
+)
+def test_spa_pan_query_keys_are_case_and_encoding_insensitive(
+    tmp_path: Path, query: str
+) -> None:
+    client, _cfg = _client(tmp_path)
+    ids = _ids(client)
+    q = query.format(p=PRIMARY, pid=ids[PRIMARY])
+    r = client.get(f"/?{q}&bucket=stocks", follow_redirects=False)
+    assert r.status_code in (303, 307), r.status_code
+    loc = r.headers["location"]
+    assert not PAN_SHAPE.search(loc), loc
+    parsed = urlsplit(loc)
+    assert parsed.path == "/"
+    got = parse_qs(parsed.query)
+    assert got == {"pan_id": [ids[PRIMARY]], "bucket": ["stocks"]}, (q, loc)
+    _assert_redirect_headers(r)
+
+
+def test_spa_plain_pan_id_query_is_served_for_the_spa_to_apply(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    ids = _ids(client)
+    for query in (f"pan_id={ids[PRIMARY]}", f"PAN_ID={ids[PRIMARY]}"):
+        r = client.get(f"/?{query}", follow_redirects=False)
+        assert r.status_code == 200, (query, r.status_code)
+        assert "location" not in r.headers
+
+
+def test_spa_pan_query_removes_all_case_variants(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    ids = _ids(client)
+    r = client.get(
+        f"/?pan={PRIMARY}&PAN={SPOUSE}&Pan={PRIMARY}&foo=1", follow_redirects=False
+    )
+    assert r.status_code in (303, 307)
+    loc = r.headers["location"]
+    assert not PAN_SHAPE.search(loc), loc
+    parsed = urlsplit(loc)
+    assert parsed.path == "/"
+    q = parse_qs(parsed.query)
+    assert q == {"pan_id": [ids[PRIMARY]], "foo": ["1"]}, loc
+    assert all(not k.lower().startswith("pan") or k == "pan_id" for k in q)
+    _assert_redirect_headers(r)
+
+
+def test_spa_pan_duplicates_use_first_valid_one(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    ids = _ids(client)
+    for qs in (
+        f"pan=ZZZZZ9999Z&PAN={SPOUSE}",
+        f"pan={SPOUSE}&PAN={PRIMARY}",
+        f"pan={SPOUSE}&pan_id=nosuchid",
+        f"pan_id=nosuchid&pan={SPOUSE}",
+    ):
+        r = client.get(f"/?{qs}", follow_redirects=False)
+        assert r.status_code in (303, 307), (qs, r.status_code)
+        loc = r.headers["location"]
+        assert not PAN_SHAPE.search(loc), (qs, loc)
+        got = parse_qs(urlsplit(loc).query)
+        assert got == {"pan_id": [ids[SPOUSE]]}, (qs, loc)
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "//evil.com",
+        "///evil.com",
+        "/%2Fevil.com",
+        "/%2F%5Cevil.com",
+        "/%09//evil.com",
+        "/\\evil.com",
+    ],
+)
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_spa_pan_redirect_cannot_be_open_redirect(
+    tmp_path: Path, raw_path: str, signed_in: bool
+) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    ids = _ids(client)
+    cookie = None
+    if signed_in:
+        name = session_cookie_name(cfg)
+        cookie = f"{name}={client.cookies.get(name)}"
+
+    async def call():
+        path = unquote(raw_path)
+        headers = [(b"host", b"localhost")]
+        if cookie is not None:
+            headers.append((b"cookie", cookie.encode()))
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "https",
+            "path": path,
+            "raw_path": raw_path.encode(),
+            "query_string": f"pan={PRIMARY}".encode(),
+            "root_path": "",
+            "headers": headers,
+            "client": ("127.0.0.1", 50000),
+            "server": ("localhost", 443),
+        }
+        messages = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            messages.append(message)
+
+        await app(scope, receive, send)
+        start = next(m for m in messages if m["type"] == "http.response.start")
+        hdrs = {k.decode().lower(): v.decode() for k, v in start["headers"]}
+        body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+        return start["status"], hdrs, body
+
+    status, headers, body = asyncio.run(call())
+    assert status in (303, 307), (raw_path, status, body)
+    loc = headers["location"]
+    assert not PAN_SHAPE.search(loc), (raw_path, loc)
+    assert loc.startswith("/") and not loc.startswith("//"), (raw_path, loc)
+    assert not loc.startswith("/\\"), (raw_path, loc)
+    assert "\\" not in loc, (raw_path, loc)
+    assert all(ord(ch) >= 0x20 and ord(ch) != 0x7F for ch in loc), (raw_path, loc)
+    parsed = urlsplit(loc)
+    assert parsed.scheme == "" and parsed.netloc == "", (raw_path, loc)
+    assert parsed.path == "/evil.com", (raw_path, loc)
+    q = parse_qs(parsed.query)
+    if signed_in:
+        assert q == {"pan_id": [ids[PRIMARY]]}, (raw_path, loc)
+    else:
+        assert q == {}, (raw_path, loc)
+
+
+def test_spa_bare_api_is_404_even_with_pan(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    for signed_in in (True, False):
+        if not signed_in:
+            client.cookies.clear()
+        for url in ("/api", "/api?pan=ABCDE1234F", "/api?PAN=ABCDE1234F"):
+            r = client.get(url, follow_redirects=False)
+            assert r.status_code == 404, (signed_in, url, r.status_code)
+            assert "location" not in r.headers
+
+
+def test_spa_fallback_does_not_open_the_database_for_other_cookies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _cfg = _client(tmp_path)
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("connect_rw should not be called for an unrelated cookie")
+
+    monkeypatch.setattr(app_mod, "connect_rw", _boom)
+    client.cookies.clear()
+    client.cookies.set("some_other_app", "1")
+    r = client.get("/?pan=ABCDE1234F", follow_redirects=False)
+    assert r.status_code in (303, 307)
+    assert not PAN_SHAPE.search(r.headers["location"])
+
+    client.cookies.clear()
+    r = client.get("/?pan=ABCDE1234F", follow_redirects=False)
+    assert r.status_code in (303, 307)
+    assert not PAN_SHAPE.search(r.headers["location"])
+
+
+def test_spa_fallback_supports_head_without_leaking_a_pan(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    for url in (f"/?pan={PRIMARY}", f"/tax?pan={PRIMARY}"):
+        r = client.head(url, follow_redirects=False)
+        assert r.status_code in (303, 307), (url, r.status_code)
+        loc = r.headers["location"]
+        assert not PAN_SHAPE.search(loc), (url, loc)
+        assert not loc.startswith("//"), (url, loc)
+        assert r.content == b"", (url, r.content)
+    head = client.head("/")
+    assert head.status_code == 200
+    assert head.content == b""
 
 
 def test_recovery_session_does_not_learn_whether_a_spa_pan_exists(tmp_path: Path) -> None:
