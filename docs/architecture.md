@@ -64,16 +64,20 @@ All tables are `STRICT`, and monetary quantities, prices, and amounts are stored
     - Every `replace_existing` row records `replaces_event_id` in its `detail`, so undo can follow chains of replacements. For replacements committed before that link existed, the replacing row is the first non-reversal row of the batch after the conflict's `REVERSAL`.
   - **How:** undo appends a copy of each replaced event. The copy keeps the original `import_file_id`, `source_kind` and `dedup_key`, takes the next free `occurrence_index`, and has `restored_from` and `restored_root` in `detail`.
     - Re-importing the original file therefore still finds duplicates.
-    - The ledger engine and conflict detection order same-day events by `restored_root`, so a restored event keeps its original FIFO position. Re-importing the batch replaces the same row as before.
+    - The ledger engine, the event lists and conflict detection order same-day events by `restored_root`, so a restored event keeps its original FIFO and display position. Re-importing the batch replaces the same row as before.
   - **Not restored:**
     - an event that was already restored once. Undoing twice is a no-op, and a restored copy the user deletes stays deleted.
     - an event whose own import has since been undone.
-    - an event with the same dedup identity, other than a restored copy, that was added later and is still active or was deleted or edited by the user.
+    - an event with the same dedup identity, other than a restored copy, that was added later and is still active, was deleted or edited by the user, or was itself replaced by this batch. The last case covers files committed before `ledger_id_floor` existed, whose earlier, already undone commits are otherwise indistinguishable.
   - **Still replaced elsewhere:** in these cases the copy is appended and immediately reversed on the other import's behalf, so undoing that import later brings it back:
     - A later committed import replaced the batch's replacement (a chain A ← B ← C with B undone), and its row would also have matched the restored event. Matching means the same identity, or a same-day or cross-source conflict with compatible trade ids. If C's row carries a different trade id from A's, A's row comes back next to it.
+    - A later committed import added a `replace_existing` row with the same broker trade id on the same account, day and event type. This happens after the event was replaced, so it is the same trade. A row the user kept alongside with `keep_both` does not count.
     - Other committed transactions still supersede a restored opening balance.
 
-    A restored real trade supersedes active opening balances on its account and instrument, as a commit does. Undo does not re-run later imports, so a restored event is not checked again against rows that later imports added as new.
+    A restored real trade supersedes active opening balances on its account and instrument, as a commit does.
+
+    Apart from these rules, undo does not re-run later imports. Their rows are not re-matched against restored events, whether they were added as new rows or as replacements of other events.
+  - **Cost:** lookups are cached for the length of one undo, so undoing thousands of replacements takes well under a second while it holds the write lock.
   - **User changes:** events the user deleted or edited before the undo keep that state, and an edited event is restored as edited. If the user deleted the batch's own replacement row and then undoes the batch, the older version that row had replaced comes back, because undo means "as if this batch was never imported".
   - **Response:** `reversed_events` counts the batch's events that were removed. `restored_events` counts events that are active again; copies that were restored and immediately reversed on another import's behalf are not counted.
 - **Event types:** `OPENING_LOT`, `BUY`, `SELL`, `DIVIDEND_REINVEST`, `SWITCH_OUT`, `SWITCH_IN`, `SWITCH_IN_MERGER`, `SWITCH_OUT_MERGER`, `SEGREGATION`, `SGB_ISSUE`, `REDEMPTION`, `TRANSFER_IN`, `TRANSFER_OUT`, `DIVIDEND`, `INTEREST`, `CONTRIBUTION`, `WITHDRAWAL`, `VALUATION`, `RSU_VEST`, and `REVERSAL`.

@@ -9,7 +9,9 @@ import contextlib
 import itertools
 import random
 import sqlite3
+import time
 from collections.abc import Iterator
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -731,7 +733,10 @@ def _replay_state(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]
 
 @contextlib.contextmanager
 def _pre_upgrade_commits() -> Iterator[None]:
-    """Commit the way releases before this fix did: no replacement links or reasons."""
+    """Import and undo the way releases before this fix did.
+
+    No replacement links, reversal reasons or `ledger_id_floor`, and undo restores nothing.
+    """
     real_append = pipeline._append_reversal_for_event
 
     def legacy_append(conn, target_event_id, import_file_id, now, extra_detail=None):  # noqa: ANN001
@@ -740,6 +745,8 @@ def _pre_upgrade_commits() -> Iterator[None]:
     with (
         patch.object(pipeline, "_append_reversal_for_event", legacy_append),
         patch.object(pipeline, "_link_replacement", lambda detail, _replaced: dict(detail)),
+        patch.object(pipeline, "_ledger_id_floor", lambda _conn, _existing: None),
+        patch.object(pipeline, "_restore_replaced_events", lambda _conn, _imp, _now: 0),
     ):
         yield
 
@@ -895,6 +902,9 @@ def test_restored_event_keeps_its_same_day_position(tmp_path: Path) -> None:
     assert (undo.reversed_events, undo.restored_events) == (1, 1)
     # The sale still matches the first 05-04 buy: realised cost 28000, open lot 3525.50.
     assert _replay_state(conn) == after_a
+    # Event lists show the restored buy in its original place too.
+    day_prices = [ev.price for ev in load_ledger(conn).events if ev.trade_date == date(2026, 5, 4)]
+    assert day_prices == [Decimal("3500.00"), Decimal("3525.50")]
 
     # Importing B again replaces the same row as the first time.
     _import(conn, cfg, b, "b.csv", resolution="replace_existing", source_kind="chavanni_csv")
@@ -969,4 +979,117 @@ def test_random_import_undo_sequences_match_fresh_import(tmp_path: Path, seed: i
             continue
         log.append(f"{op} {name}")
         assert _replay_state(conn) == oracle(committed), log
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review round 3 regressions
+# --------------------------------------------------------------------------------------
+
+
+def test_pre_upgrade_undo_reimport_cycle_does_not_double_count(tmp_path: Path) -> None:
+    """Recovery a user of an older release did after hitting #11, then undo after upgrading."""
+    cfg, conn = _setup(tmp_path)
+    with _pre_upgrade_commits():
+        _, res_a = _import(conn, cfg, CSV_A, "a.csv")
+        _, res_b = _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+        reverse_import(conn, res_b.import_file_id)
+        reverse_import(conn, res_a.import_file_id)
+        _import(conn, cfg, CSV_A, "a.csv")
+        _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+    assert _units(conn, HDFC) == Decimal("10")
+    assert _cost(conn, HDFC) == Decimal("16500.00")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    # Only the replacement from B's latest commit comes back: a fresh database with only A.
+    assert (undo.reversed_events, undo.restored_events) == (1, 1)
+    assert _units(conn, HDFC) == Decimal("10")
+    assert _cost(conn, HDFC) == Decimal("16000.00")
+    conn.close()
+
+
+def test_pre_upgrade_force_reparse_cycle_does_not_double_count(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    with _pre_upgrade_commits():
+        _import(conn, cfg, CSV_A, "a.csv")
+        _, res_b = _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+        reverse_import(conn, res_b.import_file_id)
+        _import(conn, cfg, CSV_A, "a.csv", force_reparse=True)
+        _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
+
+    undo = reverse_import(conn, res_b.import_file_id)
+    assert (undo.reversed_events, undo.restored_events) == (1, 1)
+    assert _units(conn, HDFC) == Decimal("10")
+    assert _cost(conn, HDFC) == Decimal("16000.00")
+    conn.close()
+
+
+def test_restore_stays_replaced_by_later_row_with_same_trade_id(tmp_path: Path) -> None:
+    a = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,T2\n"
+    b = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,\n" * 2
+    c = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,T2\n"
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, a, "a.csv")
+    prev_b = preview_import(conn, b, "b.csv")
+    res_b = commit_import(
+        conn,
+        cfg,
+        prev_b,
+        b,
+        pan_confirmations={u.account_key: PAN for u in prev_b.unconfirmed_accounts},
+        conflict_resolutions={0: "keep_both", 1: "replace_existing"},
+    )
+    _import(conn, cfg, c, "c.csv", resolution="replace_existing")
+    assert _units(conn, TCS) == Decimal("16")
+
+    reverse_import(conn, res_b.import_file_id)
+    # A fresh database with A then C: C's T2 row replaces A's T2 row.
+    assert _units(conn, TCS) == Decimal("8")
+    assert _cost(conn, TCS) == Decimal("28000.00")
+    conn.close()
+
+
+def test_restore_keeps_same_trade_id_row_the_user_kept_alongside(tmp_path: Path) -> None:
+    a = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3525.50,T2\n"
+    b = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,\n"
+    c = HEADER + b"TCS,INE467B01029,2026-05-04,NSE,EQ,buy,8,3500.00,T2\n"
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, a, "a.csv")
+    _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
+    _import(conn, cfg, c, "c.csv", resolution="keep_both")
+
+    reverse_import(conn, res_b.import_file_id)
+    # C's row was kept next to an existing one by choice; A's row comes back beside it.
+    assert _units(conn, TCS) == Decimal("16")
+    conn.close()
+
+
+def test_undo_of_thousands_of_replacements_is_fast(tmp_path: Path) -> None:
+    n = 2000
+    syms = [("TCS", TCS), ("ITC", "INE154A01025"), ("INFY", INFY), ("HDFCBANK", HDFC)]
+
+    def book(tag: str, extra: str) -> bytes:
+        rows = []
+        for i in range(n):
+            sym, isin = syms[i % 4]
+            day = (date(2020, 1, 1) + timedelta(days=i // 4)).isoformat()
+            trade_id = f"{tag}{i}" if tag else ""
+            rows.append(f"{sym},{isin},{day},NSE,EQ,buy,1,{100 + i % 50}.{extra},{trade_id}\n")
+        return HEADER + "".join(rows).encode()
+
+    cfg, conn = _setup(tmp_path)
+    _, res_f = _import(conn, cfg, book("F", "25"), "f.csv")
+    _, res_a = _import(conn, cfg, book("", "00"), "a.csv", resolution="replace_existing")
+    _, res_b = _import(conn, cfg, book("B", "50"), "b.csv", resolution="replace_existing")
+    assert res_b.inserted_events == n
+
+    started = time.monotonic()
+    undo_b = reverse_import(conn, res_b.import_file_id)
+    undo_a = reverse_import(conn, res_a.import_file_id)
+    elapsed = time.monotonic() - started
+    assert (undo_b.reversed_events, undo_b.restored_events) == (n, n)
+    assert (undo_a.reversed_events, undo_a.restored_events) == (n, n)
+    # Undo holds the write lock; it must stay well inside the 5 s busy timeout.
+    assert elapsed < 3.0, elapsed
+    assert res_f.import_file_id
     conn.close()

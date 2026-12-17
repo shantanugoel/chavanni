@@ -179,6 +179,10 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
             )
         )
 
+    if any("restored_root" in ev.detail for ev in events):
+        # An event restored by import undo is a new row; list it at the original row's place.
+        events.sort(key=lambda ev: (ev.trade_date, int(ev.detail.get("restored_root") or ev.id), ev.id))
+
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
     for r in conn.execute(
         """
