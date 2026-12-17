@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import re
 import sqlite3
+import string
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -603,6 +605,8 @@ def _nested_percent_encode(value: str, rounds: int) -> str:
         f"foo=1;PAN={SPOUSE}",
         "%20pan%09=x",
         "%5B%5D%00+pan+%00%5B%5D=x",
+        "%C2%A0pan%C2%A0=x",
+        "%C2%A0pan%09=x",
         _nested_percent_encode("pan", 2) + "=x",
         _nested_percent_encode("pan[]", 2) + "=x",
     ],
@@ -657,6 +661,37 @@ def test_http_refuses_pan_shaped_query_keys_and_values(
 @pytest.mark.parametrize(
     "query",
     [
+        f"q=%25{PRIMARY}",
+        f"q=%{PRIMARY}",
+        f"q=%3{PRIMARY}",
+        f"q=%3{SPOUSE}",
+        f"%{PRIMARY}=1",
+        "q=%25%41BCDE1234F",
+        "q=%25%41BCDE1234F&foo=1",
+        f"foo=1;q=%25{SPOUSE}",
+        "%25%41BCDE1234F=1",
+        "%25%41BCDE1234F=x",
+    ],
+)
+def test_http_refuses_pan_shaped_query_parts_in_every_decode_round(
+    tmp_path: Path, standalone: bool, query: str
+) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
+    assert status == 400, query
+    assert headers["content-type"].startswith("text/plain")
+    assert headers["cache-control"] == "no-store"
+    assert "location" not in headers
+    assert body == b"PAN query parameters are not accepted. Use pan_id."
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+@pytest.mark.parametrize(
+    "query",
+    [
         _nested_percent_encode("pan", 8) + "=x",
         _nested_percent_encode("pan", 9) + "=x",
         _nested_percent_encode("foo", 9) + "=x",
@@ -676,6 +711,54 @@ def test_http_refuses_query_parts_past_the_decode_cap(
     assert headers["cache-control"] == "no-store"
     assert "location" not in headers
     assert body == b"PAN query parameters are not accepted. Use pan_id."
+
+
+def _random_pan(rng: random.Random) -> str:
+    letters = string.ascii_uppercase
+    return (
+        "".join(rng.choice(letters) for _ in range(5))
+        + "".join(rng.choice(string.digits) for _ in range(4))
+        + rng.choice(letters)
+    )
+
+
+def _random_percent_wrapped(rng: random.Random, pan: str) -> str:
+    if rng.randrange(2):
+        payload = "".join(f"%{ord(ch):02X}" for ch in pan)
+    else:
+        payload = pan
+    payload = rng.choice(["", "%", "%25", "%3", "%2", "%25%", "%252", "%%"]) + payload
+    for _ in range(rng.randrange(3)):
+        payload = payload.replace("%", "%25")
+    return payload
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+def test_http_refuses_random_percent_wrapped_pans(tmp_path: Path, standalone: bool) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    rng = random.Random(0x5EED1234)
+    expected_body = b"PAN query parameters are not accepted. Use pan_id."
+    for _ in range(80):
+        pan = _random_pan(rng)
+        payload = _random_percent_wrapped(rng, pan)
+        mode = rng.randrange(4)
+        if mode == 0:
+            query = f"q={payload}"
+        elif mode == 1:
+            query = f"{payload}=1"
+        elif mode == 2:
+            query = f"foo=1&q={payload}&bar=2"
+        else:
+            query = f"foo=1;bar={payload}"
+        status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
+        assert status == 400, query
+        assert headers["content-type"].startswith("text/plain"), query
+        assert headers["cache-control"] == "no-store", query
+        assert "location" not in headers, query
+        assert body == expected_body, query
 
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])

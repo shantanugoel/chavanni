@@ -37,8 +37,8 @@ export function panOptionLabel(p: PanLike): string {
 
 const PAN_ID = /^p[0-9]{12}$/;
 const PAN_TOKEN = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/;
-const PAN_TOKEN_ALL = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/g;
 const MAX_DECODE_ROUNDS = 8;
+// Same junk characters as `_PAN_KEY_JUNK` in `src/chavanni/web/security_headers.py`.
 const KEY_JUNK = /[\[\]\u0000;\s]/g;
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder();
@@ -66,32 +66,42 @@ function percentDecodeOnce(value: string): string {
   return utf8Decoder.decode(new Uint8Array(bytes));
 }
 
-// Decode percent escapes up to the same cap as the server; a part still changing past it is
-// treated as suspicious and removed from the URL.
+// Decode percent escapes up to the same cap as the server; the raw text and every intermediate
+// round are returned because decoding a `%` next to a PAN can consume its first letters.
 function decodeUrlPart(
   raw: string,
   plusAsSpace = true
-): { value: string; suspicious: boolean } {
+): { value: string; rounds: string[]; suspicious: boolean } {
   let value = plusAsSpace ? raw.replace(/\+/g, " ") : raw;
+  const rounds = [value];
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
-    if (!value.includes("%")) return { value, suspicious: false };
+    if (!value.includes("%")) return { value, rounds, suspicious: false };
     const decoded = percentDecodeOnce(value);
-    if (decoded === value) return { value, suspicious: false };
+    if (decoded === value) return { value, rounds, suspicious: false };
     value = decoded;
+    rounds.push(value);
   }
   if (value.includes("%") && percentDecodeOnce(value) !== value) {
-    return { value, suspicious: true };
+    return { value, rounds, suspicious: true };
   }
-  return { value, suspicious: false };
+  return { value, rounds, suspicious: false };
 }
 
 function containsPanToken(text: string): boolean {
   return PAN_TOKEN.test(text);
 }
 
+function hasPanToken(rounds: string[]): boolean {
+  return rounds.some(containsPanToken);
+}
+
+function normalizedKey(value: string): string {
+  return value.toLowerCase().replace(KEY_JUNK, "");
+}
+
 function cleanPanParams(raw: string): { panRef: string | null; rest: string | null } {
   let panRef: string | null = null;
-  const kept = new URLSearchParams();
+  const kept: string[] = [];
   let changed = false;
   const body = raw.startsWith("?") ? raw.slice(1) : raw;
   for (const field of body.split(/[&;]/)) {
@@ -105,22 +115,19 @@ function cleanPanParams(raw: string): { panRef: string | null; rest: string | nu
       changed = true;
       continue;
     }
-    const name = key.value.toLowerCase().replace(KEY_JUNK, "");
-    if (name === "pan_id" && panRef === null && PAN_ID.test(value.value.trim())) {
+    const isPanKey = key.rounds.some((round) => normalizedKey(round) === "pan");
+    const isPanIdKey = key.rounds.some((round) => normalizedKey(round) === "pan_id");
+    if (isPanIdKey && panRef === null && PAN_ID.test(value.value.trim())) {
       panRef = value.value.trim();
     }
-    if (
-      name === "pan" ||
-      name === "pan_id" ||
-      containsPanToken(key.value) ||
-      containsPanToken(value.value)
-    ) {
+    if (isPanKey || isPanIdKey || hasPanToken(key.rounds) || hasPanToken(value.rounds)) {
       changed = true;
       continue;
     }
-    kept.append(key.value, value.value);
+    // Keep the original raw parameter text; only the check above uses decoded rounds.
+    kept.push(field);
   }
-  return { panRef, rest: changed ? kept.toString() : null };
+  return { panRef, rest: changed ? kept.join("&") : null };
 }
 
 /** Extract the opaque scope and remove PAN-like keys and PAN-shaped tokens from the query. */
@@ -132,10 +139,22 @@ export function splitPanFromSearch(search: string): { panRef: string | null; sea
 function stripPanFromHashBase(rawBase: string): { base: string; changed: boolean } {
   if (!rawBase) return { base: rawBase, changed: false };
   const decoded = decodeUrlPart(rawBase, false);
-  if (decoded.suspicious) return { base: "", changed: true };
-  if (!containsPanToken(decoded.value)) return { base: rawBase, changed: false };
-  const base = decoded.value.replace(PAN_TOKEN_ALL, "");
-  return { base, changed: true };
+  if (decoded.suspicious || hasPanToken(decoded.rounds)) {
+    return { base: "", changed: true };
+  }
+  return { base: rawBase, changed: false };
+}
+
+function cleanHashBase(rawBase: string): {
+  base: string;
+  changed: boolean;
+  panRef: string | null;
+} {
+  const stripped = stripPanFromHashBase(rawBase);
+  if (stripped.changed) return { base: "", changed: true, panRef: null };
+  const { panRef, rest } = cleanPanParams(rawBase);
+  if (rest === null) return { base: rawBase, changed: false, panRef };
+  return { base: rest, changed: true, panRef };
 }
 
 /** Clean a fragment while preserving its tab and unrelated parameters. */
@@ -151,9 +170,10 @@ export function splitPanFromHash(hash: string): { panRef: string | null; hash: s
     const { panRef, rest } = cleanPanParams(raw);
     return { panRef, hash: rest === null ? hash : rest ? `#${rest}` : "" };
   }
-  const cleanedBase = stripPanFromHashBase(raw.slice(0, q));
+  const cleanedBase = cleanHashBase(raw.slice(0, q));
   const rawQuery = raw.slice(q + 1);
-  const { panRef, rest } = cleanPanParams(rawQuery);
+  const { panRef: queryPanRef, rest } = cleanPanParams(rawQuery);
+  const panRef = cleanedBase.panRef ?? queryPanRef;
   if (!cleanedBase.changed && rest === null) return { panRef, hash };
   const query = rest === null ? rawQuery : rest;
   const out = `${cleanedBase.base}${query ? `?${query}` : ""}`;

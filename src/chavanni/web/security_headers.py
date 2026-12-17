@@ -86,31 +86,39 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
 MAX_PERCENT_DECODE_ROUNDS = 8
 _QUERY_SEPARATOR = re.compile(rb"[&;]")
 _PAN_SHAPED = re.compile(rb"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
-_PAN_KEY_JUNK = b"[]\x00;\t\n\r\v\f "
+# Same junk characters as `KEY_JUNK` in `frontend/src/lib/pan.ts`: brackets, NUL, `;` and the
+# whitespace JavaScript's `\s` matches (ASCII whitespace plus the Unicode space separators/BOM).
+_PAN_KEY_JUNK = frozenset(
+    "[]\x00;\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 
 
-def _decode_query_part(raw: bytes) -> tuple[bytes, bool]:
-    """Percent-decode a key or value up to the cap; flag a value that still changes."""
+def _decode_query_rounds(raw: bytes) -> tuple[list[bytes], bool]:
+    """Return the raw part and every percent-decoded round up to the cap.
+
+    The second value flags a part that is still changing after the cap. Every returned round must
+    be checked: decoding a `%` next to a PAN whose first letters are hex digits (`%ABCDE1234F`)
+    consumes those letters, so the PAN can disappear from the final round.
+    """
     value = raw.replace(b"+", b" ")
+    rounds = [value]
     for _ in range(MAX_PERCENT_DECODE_ROUNDS):
         if b"%" not in value:
-            return value, False
+            return rounds, False
         decoded = unquote_to_bytes(value)
         if decoded == value:
-            return value, False
+            return rounds, False
         value = decoded
+        rounds.append(value)
     if b"%" in value and unquote_to_bytes(value) != value:
-        return value, True
-    return value, False
+        return rounds, True
+    return rounds, False
 
 
 def _is_normalized_pan_key(decoded: bytes) -> bool:
-    return decoded.lower().translate(None, _PAN_KEY_JUNK) == b"pan"
-
-
-def _is_pan_query_key(key: bytes) -> bool:
-    decoded, suspicious = _decode_query_part(key)
-    return suspicious or _is_normalized_pan_key(decoded)
+    text = decoded.decode("utf-8", "replace").lower()
+    return "".join(ch for ch in text if ch not in _PAN_KEY_JUNK) == "pan"
 
 
 def _has_forbidden_query(query: bytes) -> bool:
@@ -118,15 +126,16 @@ def _has_forbidden_query(query: bytes) -> bool:
         return False
     for field in _QUERY_SEPARATOR.split(query):
         key, _separator, value = field.partition(b"=")
-        decoded_key, key_suspicious = _decode_query_part(key)
-        decoded_value, value_suspicious = _decode_query_part(value)
-        if (
-            key_suspicious
-            or value_suspicious
-            or _is_normalized_pan_key(decoded_key)
-            or _PAN_SHAPED.search(decoded_key) is not None
-            or _PAN_SHAPED.search(decoded_value) is not None
+        key_rounds, key_suspicious = _decode_query_rounds(key)
+        value_rounds, value_suspicious = _decode_query_rounds(value)
+        if key_suspicious or value_suspicious:
+            return True
+        if any(
+            _is_normalized_pan_key(round_part) or _PAN_SHAPED.search(round_part) is not None
+            for round_part in key_rounds
         ):
+            return True
+        if any(_PAN_SHAPED.search(round_part) is not None for round_part in value_rounds):
             return True
     return False
 

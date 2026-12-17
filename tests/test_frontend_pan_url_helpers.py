@@ -19,6 +19,8 @@ import { buildSameOriginUrl, normalizeSpaPathname } from "./frontend/src/lib/url
 
 const PAN = "ABCDE1234F";
 const PAN2 = "FGHIJ5678K";
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
 const nested = (value, rounds) => {
   let out = [...value]
     .map((ch) => "%" + ch.charCodeAt(0).toString(16).padStart(2, "0"))
@@ -94,6 +96,39 @@ assert.deepEqual(splitPanFromSearch("?" + nested("foo", 9) + "=secret"), {
 });
 assert.deepEqual(splitPanFromSearch("?foo=" + nested(PAN, 8)), { panRef: null, search: "" });
 assert.deepEqual(splitPanFromSearch("?foo=" + nested(PAN, 9)), { panRef: null, search: "" });
+// Percent prefixes before a PAN whose first letters are hex digits must not hide it in an
+// earlier decoding round (`%AB` would otherwise consume the first two letters).
+for (const q of [
+  "?q=%25" + PAN,
+  "?q=%" + PAN,
+  "?q=%3" + PAN,
+  "?q=%3" + PAN2,
+  "?%" + PAN + "=1",
+  "?q=%25%41BCDE1234F",
+  "?q=%25%41BCDE1234F&foo=1",
+]) {
+  const r = splitPanFromSearch(q);
+  assert.equal(r.panRef, null, q);
+  assert.ok(!r.search.includes("AB"), q + " -> " + r.search);
+  assert.ok(!r.search.includes("FG"), q + " -> " + r.search);
+}
+assert.deepEqual(splitPanFromSearch("?q=%25" + PAN + "&foo=1"), {
+  panRef: null,
+  search: "?foo=1",
+});
+// Kept query parameters keep their original raw text, not the multi-decoded value.
+assert.deepEqual(splitPanFromSearch("?note=100%2520off&pan=" + PAN), {
+  panRef: null,
+  search: "?note=100%2520off",
+});
+assert.deepEqual(splitPanFromSearch("?a=%2541&pan=" + PAN), {
+  panRef: null,
+  search: "?a=%2541",
+});
+assert.deepEqual(splitPanFromSearch("?%C2%A0pan%09=x&foo=1"), {
+  panRef: null,
+  search: "?foo=1",
+});
 assert.deepEqual(splitPanFromSearch("?pan_id=p123456789012&foo=1"), {
   panRef: "p123456789012",
   search: "?foo=1",
@@ -149,7 +184,7 @@ assert.deepEqual(splitPanFromHash("#" + PAN + "?foo=1&bar=2"), {
 });
 assert.deepEqual(splitPanFromHash("#prefix-" + PAN + "?foo=1"), {
   panRef: null,
-  hash: "#prefix-?foo=1",
+  hash: "#?foo=1",
 });
 assert.deepEqual(splitPanFromHash("#tax?" + PAN + "=1&instrument=2"), {
   panRef: null,
@@ -171,6 +206,43 @@ assert.deepEqual(splitPanFromHash("#tax?foo=" + nested(PAN, 9)), {
   panRef: null,
   hash: "#tax",
 });
+// Percent-prefixed PANs in the fragment query or base are caught in every decode round.
+assert.deepEqual(splitPanFromHash("#tax?foo=%25" + PAN), {
+  panRef: null,
+  hash: "#tax",
+});
+assert.deepEqual(splitPanFromHash("#%25" + PAN + "?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#tax?note=100%2520off&pan=" + PAN), {
+  panRef: null,
+  hash: "#tax?note=100%2520off",
+});
+// A PAN token anywhere in the fragment base drops the whole base; no partial splice can
+// leave another PAN behind.
+assert.deepEqual(splitPanFromHash("#ABCDE" + PAN + "1234F"), { panRef: null, hash: "" });
+assert.deepEqual(splitPanFromHash("#ABCDE" + PAN + "1234F?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#ABCDEFGHIJ5678K1234F?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#%4ZZZZZ9999Z1BCDE1234F?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
+// A `pan` key in the fragment base is stripped like one in the query.
+assert.deepEqual(splitPanFromHash("#pan=secret?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#pan=" + PAN + "?foo=1"), {
+  panRef: null,
+  hash: "#?foo=1",
+});
 assert.deepEqual(splitPanFromHash("#tax"), { panRef: null, hash: "#tax" });
 assert.deepEqual(splitPanFromHash("#overview?foo=1"), {
   panRef: null,
@@ -180,6 +252,93 @@ assert.deepEqual(splitPanFromHash("#" + PAN + "?pan_id=p123456789012&foo=1"), {
   panRef: "p123456789012",
   hash: "#?foo=1",
 });
+// Property check: random PANs wrapped in percent-encoding layers never survive in the URL,
+// in the raw text or in any percent-decoding round.
+let propSeed = 0x5eed1234;
+const propNext = () => {
+  propSeed = (Math.imul(propSeed, 1664525) + 1013904223) >>> 0;
+  return propSeed;
+};
+const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const digits = "0123456789";
+const panShape = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/;
+const decodeOnceTolerant = (value) => {
+  if (!value.includes("%")) return value;
+  const bytes = [];
+  for (let i = 0; i < value.length; ) {
+    if (
+      value[i] === "%" &&
+      i + 2 < value.length &&
+      /^[0-9A-Fa-f]{2}$/.test(value.slice(i + 1, i + 3))
+    ) {
+      bytes.push(parseInt(value.slice(i + 1, i + 3), 16));
+      i += 3;
+      continue;
+    }
+    const cp = value.codePointAt(i);
+    if (cp === undefined) break;
+    const ch = String.fromCodePoint(cp);
+    for (const byte of utf8Encoder.encode(ch)) bytes.push(byte);
+    i += ch.length;
+  }
+  return utf8Decoder.decode(new Uint8Array(bytes));
+};
+const allDecodeRounds = (value) => {
+  const rounds = [value];
+  let cur = value;
+  for (let i = 0; i < 8; i++) {
+    if (!cur.includes("%")) break;
+    const next = decodeOnceTolerant(cur);
+    if (next === cur) break;
+    rounds.push(next);
+    cur = next;
+  }
+  return rounds;
+};
+const propPrefixes = ["", "%", "%25", "%3", "%2", "%25%", "%252", "%%"];
+for (let i = 0; i < 250; i++) {
+  let pan = "";
+  for (let j = 0; j < 5; j++) pan += letters[propNext() % letters.length];
+  for (let j = 0; j < 4; j++) pan += digits[propNext() % digits.length];
+  pan += letters[propNext() % letters.length];
+  const encodeAll = propNext() % 2 === 0;
+  let payload = [...pan]
+    .map((ch) =>
+      encodeAll ? "%" + ch.charCodeAt(0).toString(16).padStart(2, "0") : ch
+    )
+    .join("");
+  payload = propPrefixes[propNext() % propPrefixes.length] + payload;
+  const layers = propNext() % 3;
+  for (let j = 0; j < layers; j++) payload = payload.replaceAll("%", "%25");
+  const mode = propNext() % 5;
+  let out;
+  let panRef;
+  if (mode === 0) {
+    const r = splitPanFromSearch("?q=" + payload);
+    out = r.search;
+    panRef = r.panRef;
+  } else if (mode === 1) {
+    const r = splitPanFromSearch("?" + payload + "=1");
+    out = r.search;
+    panRef = r.panRef;
+  } else if (mode === 2) {
+    const r = splitPanFromSearch("?foo=1&q=" + payload + "&bar=2");
+    out = r.search;
+    panRef = r.panRef;
+  } else if (mode === 3) {
+    const r = splitPanFromHash("#tax?foo=" + payload + "&bar=2");
+    out = r.hash;
+    panRef = r.panRef;
+  } else {
+    const r = splitPanFromHash("#" + payload + "?foo=1");
+    out = r.hash;
+    panRef = r.panRef;
+  }
+  assert.equal(panRef, null, [payload, out]);
+  for (const round of allDecodeRounds(out)) {
+    assert.ok(!panShape.test(round), [pan, payload, out, round]);
+  }
+}
 // buildSameOriginUrl / normalizeSpaPathname: always same-origin path-only, never throws.
 const origin = "https://app.example";
 assert.equal(normalizeSpaPathname("//tax"), "/tax");
