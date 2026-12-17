@@ -417,7 +417,7 @@ def test_cli_prints_one_line_for_migration_errors(
         migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
     )
     with pytest.raises(SystemExit) as excinfo:
-        cli_main(["seed-demo"])
+        cli_main(["migrate", "--yes"])
     assert excinfo.value.code == 1
     err = capsys.readouterr().err.strip()
     assert "failed and was rolled back" in err and len(err.splitlines()) == 1
