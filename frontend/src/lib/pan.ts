@@ -36,6 +36,22 @@ export function panOptionLabel(p: PanLike): string {
 }
 
 /**
+ * Take a PAN scope (`pan=` or `pan_id=`) out of a location search string such as `?pan=…`.
+ * Returns the PAN reference (if any) and the search without it; other parameters are kept.
+ */
+export function splitPanFromSearch(search: string): { panRef: string | null; search: string } {
+  const raw = search.startsWith("?") ? search.slice(1) : search;
+  if (!raw) return { panRef: null, search };
+  const params = new URLSearchParams(raw);
+  if (!params.has("pan") && !params.has("pan_id")) return { panRef: null, search };
+  const panRef = params.get("pan_id") || params.get("pan");
+  params.delete("pan");
+  params.delete("pan_id");
+  const rest = params.toString();
+  return { panRef: panRef || null, search: rest ? `?${rest}` : "" };
+}
+
+/**
  * Take a PAN scope (`pan=` or `pan_id=`) out of a location hash such as `#tax?pan=…&instrument=1`.
  * Returns the PAN reference (if any) and the hash without it; other parameters are kept.
  */

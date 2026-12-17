@@ -504,3 +504,79 @@ def test_dismiss_refuses_keys_with_a_household_pan_in_any_case(tmp_path: Path, v
     conn = connect_rw(cfg.db_path)
     assert conn.execute("SELECT count(*) FROM dismissed_notes").fetchone()[0] == 0
     conn.close()
+
+
+# --- SPA ?pan= links (issue #85) ---------------------------------------------------------------
+
+
+def _assert_redirect_headers(resp) -> None:  # noqa: ANN001
+    assert "no-store" in resp.headers.get("cache-control", "")
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert "default-src 'self'" in resp.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize("path", ["/", "/tax"])
+def test_signed_in_spa_pan_redirects_to_the_opaque_id(tmp_path: Path, path: str) -> None:
+    client, _cfg = _client(tmp_path)
+    pid = _ids(client)[PRIMARY]
+    r = client.get(f"{path}?pan={PRIMARY}&bucket=stocks&fy=2026-27", follow_redirects=False)
+    assert r.status_code in (303, 307)
+    loc = r.headers["location"]
+    assert not PAN_SHAPE.search(loc)
+    parsed = urlsplit(loc)
+    assert parsed.path == path
+    assert parsed.fragment == ""
+    q = parse_qs(parsed.query)
+    assert q == {"pan_id": [pid], "bucket": ["stocks"], "fy": ["2026-27"]}
+    _assert_redirect_headers(r)
+
+
+@pytest.mark.parametrize("path", ["/", "/tax"])
+def test_unauthenticated_spa_pan_is_dropped_identically_for_known_and_unknown(
+    tmp_path: Path, path: str
+) -> None:
+    client, _cfg = _client(tmp_path)
+    client.cookies.clear()
+    known = client.get(f"{path}?pan={PRIMARY}&bucket=stocks", follow_redirects=False)
+    unknown = client.get(f"{path}?pan=ZZZZZ9999Z&bucket=stocks", follow_redirects=False)
+    assert known.status_code == unknown.status_code in (303, 307)
+    assert known.headers["location"] == unknown.headers["location"]
+    assert known.content == unknown.content
+    loc = known.headers["location"]
+    assert not PAN_SHAPE.search(loc)
+    parsed = urlsplit(loc)
+    assert parsed.path == path
+    assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
+    _assert_redirect_headers(known)
+    _assert_redirect_headers(unknown)
+
+
+def test_signed_in_unknown_spa_pan_is_dropped_without_a_pan_id(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    r = client.get("/tax?pan=ZZZZZ9999Z&bucket=stocks", follow_redirects=False)
+    assert r.status_code in (303, 307)
+    loc = r.headers["location"]
+    assert not PAN_SHAPE.search(loc)
+    parsed = urlsplit(loc)
+    assert parsed.path == "/tax"
+    assert parse_qs(parsed.query) == {"bucket": ["stocks"]}
+    _assert_redirect_headers(r)
+
+
+def test_recovery_session_does_not_learn_whether_a_spa_pan_exists(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    seed_demo_data(conn)
+    sess = create_session(conn, scope="passkey_recovery_only")
+    conn.close()
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    known = client.get(f"/?pan={PRIMARY}", follow_redirects=False)
+    unknown = client.get("/?pan=ZZZZZ9999Z", follow_redirects=False)
+    assert known.status_code == unknown.status_code in (303, 307)
+    assert known.headers["location"] == unknown.headers["location"] == "/"
+    assert "pan_id" not in known.headers["location"]
+    _assert_redirect_headers(known)

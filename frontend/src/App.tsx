@@ -16,7 +16,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { ReconcilePage } from "./pages/ReconcilePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
-import { panById, splitPanFromHash } from "./lib/pan";
+import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -98,12 +98,17 @@ export const App: React.FC = () => {
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
-  // Old links could carry `pan=<PAN>` (or `pan_id=`) in the hash. Remember it, apply it once the
-  // PAN list has loaded, and let the hash sync below drop it from the address bar straight away.
+  // Old links could carry `pan=<PAN>` (or `pan_id=`) in the query string or hash. Remember it,
+  // apply it once the PAN list has loaded, and strip it from the address bar straight away without
+  // losing the path, other query parameters or the hash.
   const pendingPanRefFromUrl = useRef<string | null>(
     (() => {
-      const { panRef, hash } = splitPanFromHash(window.location.hash);
-      if (panRef) window.history.replaceState(null, "", hash);
+      const fromSearch = splitPanFromSearch(window.location.search);
+      const fromHash = splitPanFromHash(window.location.hash);
+      const panRef = fromSearch.panRef || fromHash.panRef;
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      const cleaned = `${window.location.pathname}${fromSearch.search}${fromHash.hash}`;
+      if (cleaned !== current) window.history.replaceState(null, "", cleaned);
       return panRef;
     })()
   );
@@ -165,8 +170,12 @@ export const App: React.FC = () => {
     const base = `#${tab}`;
     // Keep a deep-linked instrument in the hash (also when a link opened another tab with it).
     const nextHash = selectedInstrumentId ? `${base}?instrument=${selectedInstrumentId}` : base;
-    if (window.location.hash !== nextHash) {
-      window.history.replaceState(null, "", nextHash);
+    // Never carry a stale `pan=`/`pan_id=` query forward on a tab change; keep other parameters.
+    const { search } = splitPanFromSearch(window.location.search);
+    const nextUrl = `${window.location.pathname}${search}${nextHash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (current !== nextUrl) {
+      window.history.replaceState(null, "", nextUrl);
     }
   }, [tab, selectedInstrumentId]);
 
@@ -178,7 +187,8 @@ export const App: React.FC = () => {
       const { panRef, hash } = splitPanFromHash(window.location.hash);
       if (!panRef) return;
       pendingPanRefFromUrl.current = panRef;
-      window.history.replaceState(null, "", hash);
+      const { search } = splitPanFromSearch(window.location.search);
+      window.history.replaceState(null, "", `${window.location.pathname}${search}${hash}`);
       const inst = hash.match(/[?&]instrument=(\d+)/);
       if (inst) setSelectedInstrumentId(Number(inst[1]));
       const nextTab = hash.replace("#", "").split("?")[0] as NavTab;

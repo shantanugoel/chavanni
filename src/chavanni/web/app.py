@@ -30,7 +30,7 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
@@ -2609,9 +2609,43 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
-    def spa_fallback(full_path: str) -> Response:
+    def spa_fallback(full_path: str, request: Request) -> Response:
         if full_path.startswith("api/") or full_path == "mcp" or full_path.startswith("mcp/"):
             raise HTTPException(status_code=404, detail="Not found")
+        pairs = request.query_params.multi_items()
+        if any(k == "pan" for k, _ in pairs):
+            # Old SPA links can carry a full PAN in the query string. Take it out before the page
+            # renders. Only a signed-in full session may have the PAN translated to its opaque id;
+            # otherwise known and unknown PANs get the same redirect, so nothing leaks.
+            resolved_pid: str | None = None
+            sess = None
+            if request.cookies:
+                conn = connect_rw(cfg.db_path)
+                try:
+                    sess = current_session(request, conn, cfg)
+                    if sess is not None and sess.scope == "full":
+                        existing_id = next(
+                            (v.strip() for k, v in pairs if k == "pan_id" and v.strip()), None
+                        )
+                        if existing_id and pan_for_id(conn, existing_id) is not None:
+                            resolved_pid = existing_id
+                        else:
+                            legacy = next(
+                                (v for k, v in pairs if k == "pan" and v.strip()), ""
+                            )
+                            found = find_pan(conn, legacy) if legacy else None
+                            if found is not None:
+                                resolved_pid = found[1]
+                finally:
+                    conn.close()
+            kept = [(k, v) for k, v in pairs if k not in ("pan", "pan_id")]
+            if resolved_pid is not None:
+                kept.insert(0, ("pan_id", resolved_pid))
+            query = urlencode(kept)
+            location = f"{request.url.path}?{query}" if query else request.url.path
+            return RedirectResponse(
+                location, status_code=307, headers={"Cache-Control": "no-store"}
+            )
         index = STATIC_DIR / "index.html"
         if index.is_file():
             return FileResponse(index)
