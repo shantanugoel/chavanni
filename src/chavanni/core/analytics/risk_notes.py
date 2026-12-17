@@ -95,8 +95,26 @@ def compute_risk_notes(
         pid = pan_ids.get(p)
         if pid is None:
             continue  # no opaque id, so no key or link that keeps the PAN out of URLs
-        if g.ltcg_112a_headroom > Decimal("5000"):
-            label = redact_pans(ledger.pans[p].label) if p in ledger.pans else f"PAN ••••{p[-4:]}"
+        label = redact_pans(ledger.pans[p].label) if p in ledger.pans else f"PAN ••••{p[-4:]}"
+        if not g.totals_complete:
+            # A sale with an unknown cost or date may hold a gain or a loss, so the room left is
+            # unknown: never state a figure that could lead to more tax than shown (#13).
+            n = g.excluded_sales_count
+            notes.append(
+                RiskNote(
+                    note_key=f"tax:headroom_unknown:{pid}:{fy}",
+                    severity="warning",
+                    title=f"Tax-free LTCG room unknown ({label})",
+                    body=(
+                        f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
+                        f"need{'s' if n == 1 else ''} a cost or purchase date, so the Section 112A room "
+                        "left is unknown until you enter them."
+                    ),
+                    link_path=f"/tax?pan_id={pid}",
+                    link_label="Enter cost & date",
+                )
+            )
+        elif g.ltcg_112a_headroom > Decimal("5000"):
             notes.append(
                 RiskNote(
                     note_key=f"tax:headroom:{pid}:{fy}",

@@ -10,7 +10,16 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
 from chavanni.core.ledger.models import ZERO
+from chavanni.core.ledger.quality import (
+    ACQUIRED_KNOWN_KEY,
+    ACQUIRED_ON_KEY,
+    COST_KNOWN_KEY,
+    KNOWN,
+    AcquisitionFacts,
+    acquisition_facts,
+)
 
 IGNORED_INSTRUMENTS_KEY = "ignored_instruments"
 ALLOWED_EDIT_EVENT_TYPES = frozenset(
@@ -116,37 +125,60 @@ def delete_events(
     return reversed_count
 
 
+# Acquisitions whose purchase date can differ from the trade date the statement recorded.
+ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN"})
+
+
+def _stored_facts(conn: sqlite3.Connection, row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
+    """Cost/date knowledge of a stored event, inferred the same way as the ledger engine."""
+    if row["event_type"] not in ACQUISITION_EVENT_TYPES:
+        return KNOWN
+    stmt_vals: tuple[Decimal, ...] = ()
+    if row["event_type"] == "OPENING_LOT" and COST_KNOWN_KEY not in detail and row["import_file_id"] is not None:
+        snaps = conn.execute(
+            """
+            SELECT s.reported_value FROM statement_snapshots s
+            JOIN import_files f ON f.id = s.import_file_id
+            WHERE s.import_file_id = ? AND s.account_id = ? AND s.instrument_id = ? AND s.as_of = ?
+              AND f.status = 'committed' AND s.reported_value IS NOT NULL
+            """,
+            (row["import_file_id"], row["account_id"], row["instrument_id"], row["trade_date"]),
+        ).fetchall()
+        stmt_vals = tuple(Decimal(r["reported_value"]) for r in snaps)
+    kind = conn.execute("SELECT kind FROM instruments WHERE id = ?", (row["instrument_id"],)).fetchone()
+    return acquisition_facts(
+        str(row["event_type"]),
+        detail,
+        Decimal(row["amount"]),
+        Decimal(row["fees"]),
+        statement_values=stmt_vals,
+        instrument_kind=str(kind["kind"]) if kind is not None else None,
+    )
+
+
 def edit_event(
     conn: sqlite3.Connection,
     event_id: int,
     *,
-    event_type: str,
-    trade_date: str,
-    quantity: str,
-    price: str,
-    amount: str,
-    fees: str = "0",
+    event_type: str | None = None,
+    trade_date: str | None = None,
+    quantity: str | None = None,
+    price: str | None = None,
+    amount: str | None = None,
+    fees: str | None = None,
+    cost_known: bool | None = None,
+    acquired_on: str | None = None,
 ) -> dict[str, object]:
-    """Reverse an active event and append a corrected replacement row atomically."""
-    ev_type = event_type.strip().upper()
-    if ev_type not in ALLOWED_EDIT_EVENT_TYPES:
-        raise ValueError(f"Unsupported event_type '{event_type}'.")
-    try:
-        trade_d = date.fromisoformat(trade_date.strip())
-    except ValueError as exc:
-        raise ValueError("trade_date must be YYYY-MM-DD.") from exc
-    try:
-        qty_d = Decimal(str(quantity).strip())
-        px_d = Decimal(str(price).strip())
-        amt_d = Decimal(str(amount).strip())
-        fees_d = Decimal(str(fees).strip() or "0")
-    except InvalidOperation as exc:
-        raise ValueError("Quantity, price, amount, and fees must be valid numbers.") from exc
+    """Reverse an active event and append a corrected replacement row atomically.
 
-    for fld_name, val_d in (("quantity", qty_d), ("price", px_d), ("amount", amt_d), ("fees", fees_d)):
-        if not val_d.is_finite() or val_d < ZERO:
-            raise ValueError(f"{fld_name} must be finite and non-negative.")
+    A field left as None keeps the event's current value. If `amount` changes and `price` is not
+    given, the price becomes amount / quantity.
 
+    Cost and purchase-date knowledge (core/ledger/quality.py) carries over unless set here:
+    `cost_known=True` says the amount and fees are what was paid; `acquired_on` (YYYY-MM-DD) is the
+    real purchase date of an opening balance or transfer, kept apart from the trade date the
+    statement recorded; an empty `acquired_on` clears it again.
+    """
     row = conn.execute(
         """
         SELECT le.*, a.institution, a.external_id, a.owner_pan, i.name AS instrument_name
@@ -165,13 +197,87 @@ def edit_event(
     if row is None:
         raise KeyError(f"Active event #{event_id} not found.")
 
+    ev_type = (event_type if event_type is not None else str(row["event_type"])).strip().upper()
+    if ev_type not in ALLOWED_EDIT_EVENT_TYPES:
+        raise ValueError(f"Unsupported event_type '{event_type}'.")
+    try:
+        trade_d = date.fromisoformat((trade_date if trade_date is not None else str(row["trade_date"])).strip())
+    except ValueError as exc:
+        raise ValueError("trade_date must be YYYY-MM-DD.") from exc
+    def _num(fld_name: str, given: str | None, stored: object, *, blank: str | None = None) -> Decimal:
+        text = str(given if given is not None else stored).strip()
+        if given is not None and "," in text:
+            raise ValueError(f"Write the {fld_name} without commas, e.g. 120000.50.")
+        try:
+            val_d = Decimal(text or blank or "")
+        except InvalidOperation as exc:
+            raise ValueError(f"The {fld_name} must be a number, e.g. 120000.50.") from exc
+        if not val_d.is_finite() or val_d < ZERO:
+            raise ValueError(f"The {fld_name} can't be negative.")
+        return val_d
+
+    # Check each given number before the price is derived from them, so errors name the field sent.
+    qty_d = _num("quantity", quantity, row["quantity"])
+    amt_d = _num("amount", amount, row["amount"])
+    fees_d = _num("fees", fees, row["fees"], blank="0")
+    if price is not None:
+        px_d = _num("price", price, row["price"])
+    elif amount is not None and qty_d > ZERO:
+        px_d = (amt_d / qty_d).quantize(Decimal("0.0001"))
+    else:
+        px_d = _num("price", None, row["price"])
+
     try:
         old_detail = json.loads(row["detail"] or "{}")
         if not isinstance(old_detail, dict):
             old_detail = {}
     except json.JSONDecodeError:
         old_detail = {}
-    new_detail = {**old_detail, "edited_from_event_id": int(row["id"])}
+    new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+
+    acq_on = acquired_on.strip() if acquired_on is not None else None
+    if acq_on:
+        if ev_type not in ACQUIRED_ON_EVENT_TYPES:
+            raise ValueError(
+                "A separate purchase date applies only to opening balances and transfers in; "
+                "change the trade date instead."
+            )
+        try:
+            acq_d = date.fromisoformat(acq_on)
+        except ValueError as exc:
+            raise ValueError("acquired_on must be YYYY-MM-DD.") from exc
+        if acq_d > trade_d:
+            raise ValueError("The purchase date can't be after the date the units were recorded.")
+    if ev_type in ACQUISITION_EVENT_TYPES:
+        old_facts = _stored_facts(conn, row, old_detail)
+        if cost_known and not old_facts.cost_known and amount is None:
+            raise ValueError(
+                "Send the amount you paid with cost_known: the recorded amount came from the statement "
+                "and is not a cost."
+            )
+        if acq_on:
+            new_detail[ACQUIRED_ON_KEY] = acq_on
+            new_detail[ACQUIRED_KNOWN_KEY] = True
+        elif acq_on == "":
+            new_detail.pop(ACQUIRED_ON_KEY, None)
+            new_detail[ACQUIRED_KNOWN_KEY] = False
+        else:
+            new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
+        new_detail[COST_KNOWN_KEY] = cost_known if cost_known is not None else old_facts.cost_known
+    elif cost_known is not None or acq_on is not None:
+        raise ValueError("Cost and purchase date apply only to purchases, opening balances and transfers in.")
+    kept_acq = new_detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
+    if kept_acq and not acq_on:
+        # A purchase date entered earlier must still be on or before the (possibly new) trade date.
+        try:
+            kept_d = date.fromisoformat(str(kept_acq))
+        except ValueError:
+            kept_d = None
+        if kept_d is not None and kept_d > trade_d:
+            raise ValueError(
+                f"The purchase date ({kept_d.isoformat()}) can't be after the date the units were "
+                "recorded; change or clear the purchase date too."
+            )
 
     now = datetime.now(UTC).isoformat()
     dkey = hashlib.sha256(f"EDIT|{row['id']}|{now}|{secrets.token_hex(6)}".encode()).hexdigest()[:32]
@@ -221,6 +327,7 @@ def edit_event(
         )
         new_id = int(cur.lastrowid)
 
+    facts = acquisition_facts(ev_type, new_detail, amt_d, fees_d) if ev_type in ACQUISITION_EVENT_TYPES else KNOWN
     return {
         "id": new_id,
         "trade_date": trade_d.isoformat(),
@@ -234,6 +341,11 @@ def edit_event(
         "amount": f"{amt_d:.2f}",
         "fees": f"{fees_d:.2f}",
         "source_kind": "manual_edit",
+        "cost_known": facts.cost_known,
+        "acquired_known": facts.acquired_known,
+        "acquired_on": str(new_detail[ACQUIRED_ON_KEY]) if new_detail.get(ACQUIRED_ON_KEY) else None,
+        "quality_reasons": list(facts.reasons),
+        "quality_note": facts.note,
     }
 
 

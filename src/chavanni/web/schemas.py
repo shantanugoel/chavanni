@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+
+QUALITY_REASONS_DESC = (
+    "Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or "
+    "`purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17)."
+)
 
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
@@ -89,12 +94,19 @@ class RiskNoteDto(BaseModel):
 
 class AllocationRowDto(BaseModel):
     label: str
-    cost_basis: str
+    cost_basis: str | None = Field(
+        description=(
+            "Cost of the row's holdings whose cost is known (they add up to total_invested). None when "
+            "no holding in the row has a known cost."
+        )
+    )
     market_value: str | None
     pct: str
     day_change: str | None
-    unrealized_gain: str | None
+    unrealized_gain: str | None = Field(description="Over holdings whose cost is known.")
     unrealized_gain_pct: str | None
+    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain.")
+    cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
 
 
 class TwrPointDto(BaseModel):
@@ -118,6 +130,14 @@ class RecentEventDto(BaseModel):
     amount: str
     fees: str
     source_kind: str
+    cost_known: bool = True
+    acquired_known: bool = True
+    acquired_on: str | None = Field(
+        default=None,
+        description="Purchase date entered for an opening balance or transfer in, if it differs from trade_date.",
+    )
+    quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
+    quality_note: str | None = None
 
 
 class OverviewHoldingDto(BaseModel):
@@ -125,7 +145,7 @@ class OverviewHoldingDto(BaseModel):
     name: str
     kind: str
     market_value: str
-    cost_basis: str
+    cost_basis: str | None
     weight_pct: str
     unrealized_gain: str | None = None
     unrealized_gain_pct: str | None = None
@@ -145,7 +165,9 @@ class OverviewResponse(BaseModel):
     as_of: str
     scope_label: str
     net_worth: str | None
-    total_invested: str
+    total_invested: str | None = Field(
+        description="Cost of holdings whose cost is known. None when no holding's cost is known."
+    )
     total_gain: str | None
     total_gain_pct: str | None
     day_change: str | None
@@ -170,6 +192,20 @@ class OverviewResponse(BaseModel):
     top_gainers: list[OverviewHoldingDto] = Field(default_factory=list)
     top_losers: list[OverviewHoldingDto] = Field(default_factory=list)
     monthly_cashflows: list[MonthlyCashflowDto] = Field(default_factory=list)
+    cost_unknown_count: int = Field(
+        default=0,
+        description=(
+            "Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth "
+            "includes their market value."
+        ),
+    )
+    cost_unknown_value: str | None = Field(
+        default=None, description="Market value of the holdings counted in cost_unknown_count."
+    )
+    xirr_excluded_count: int = Field(
+        default=0,
+        description="Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.",
+    )
 
 
 class HoldingDto(BaseModel):
@@ -189,7 +225,7 @@ class HoldingDto(BaseModel):
     ter: str | None
     units: str
     avg_cost: str | None
-    cost_basis: str
+    cost_basis: str | None = Field(description="None when any open lot's cost is unknown.")
     latest_price: str | None
     price_date: str | None
     price_source: str | None
@@ -202,6 +238,11 @@ class HoldingDto(BaseModel):
     xirr_annualised: bool
     owner_pans: list[str]
     scheme_basis: str
+    cost_known: bool = True
+    acquired_known: bool = True
+    cost_unknown_units: str = "0.0000"
+    quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
+    quality_note: str | None = None
 
 
 class LotDto(BaseModel):
@@ -213,17 +254,27 @@ class LotDto(BaseModel):
     instrument_name: str
     isin: str | None
     kind: str
-    acq_date: str
+    acq_date: str | None = Field(description="Purchase date; None when it is unknown.")
     event_type: str
     original_units: str
     remaining_units: str
-    unit_cost: str
-    remaining_cost: str
-    remaining_fees: str
-    holding_days: int
-    term_status: str
+    unit_cost: str | None = Field(description="None when the cost is unknown.")
+    remaining_cost: str | None = Field(description="None when the cost is unknown.")
+    remaining_fees: str | None
+    holding_days: int | None
+    term_status: str | None = Field(description="LTCG / STCG / EXEMPT; None when the purchase date is unknown.")
     market_value: str | None
     unrealized_gain: str | None
+    recorded_on: str | None = Field(
+        default=None, description="Date the ledger first recorded the units (statement or transfer date)."
+    )
+    event_id: int | None = Field(
+        default=None, description="Ledger event that opened the lot (None for a bonus lot from a corporate action)."
+    )
+    cost_known: bool = True
+    acquired_known: bool = True
+    quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
+    quality_note: str | None = None
 
 
 class PricePointDto(BaseModel):
@@ -293,10 +344,51 @@ class RealizedGainRowDto(BaseModel):
     rule_version: str
 
 
+class IncompleteGainRowDto(BaseModel):
+    """A sale left out of every total because the lot's cost or purchase date is unknown."""
+
+    sell_event_id: int
+    lot_id: int
+    event_id: int | None = Field(description="Event to edit to enter the cost and purchase date.")
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    scheme_basis: str
+    acq_date: str | None
+    sell_date: str
+    holding_days: int | None
+    units: str
+    actual_cost: str | None
+    sale_consideration: str
+    transfer_expenses: str
+    stt: str
+    term: str | None
+    section: str | None
+    status: str = Field(description="needs_cost | needs_purchase_date | needs_cost_and_purchase_date")
+    quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
+    quality_note: str | None = None
+    lot_event: RecentEventDto | None = Field(
+        default=None,
+        description="The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}.",
+    )
+
+
 class GainsResponse(BaseModel):
     fy: str
     pan: str
     rows: list[RealizedGainRowDto]
+    incomplete_rows: list[IncompleteGainRowDto] = Field(
+        default_factory=list,
+        description="Sales that need a cost or purchase date. Listed, never counted in totals; follows rows_filter.",
+    )
+    excluded_sales_count: int = Field(
+        default=0, description="Sales of this PAN and FY left out of every total below (all asset types)."
+    )
+    totals_complete: bool = Field(
+        default=True, description="False while any sale is left out because its cost or purchase date is unknown."
+    )
     stcg_111a_gain: str
     stcg_slab_gain: str
     ltcg_112a_gain: str
@@ -305,7 +397,13 @@ class GainsResponse(BaseModel):
     ltcg_112a_exemption_limit: str
     ltcg_112a_exemption_used: str
     ltcg_112a_taxable: str
-    ltcg_112a_headroom: str
+    ltcg_112a_headroom: str | None = Field(
+        default=None,
+        description=(
+            "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
+            "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
@@ -340,8 +438,22 @@ class TaxHarvestResponse(BaseModel):
     pan: str
     ltcg_112a_realized: str
     ltcg_112a_limit: str
-    ltcg_112a_headroom: str
+    ltcg_112a_headroom: str | None = Field(
+        default=None,
+        description=(
+            "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
+            "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
     stcg_realized: str
+    excluded_sales_count: int = Field(
+        default=0,
+        description=(
+            "Sales of this PAN and FY left out of the realized figures because a cost or purchase date "
+            "is unknown. While above 0, no gain-harvesting candidates are listed."
+        ),
+    )
+    totals_complete: bool = True
     gain_harvest_candidates: list[HarvestCandidateDto]
     loss_harvest_candidates: list[HarvestCandidateDto]
     rows_filter: str = Field(
@@ -702,12 +814,28 @@ class ScheduleUpdateRequest(BaseModel):
 
 
 class EventUpdateRequest(BaseModel):
-    event_type: str
-    trade_date: str
-    quantity: str
-    price: str
-    amount: str
-    fees: str = "0"
+    """Fields left out keep their current value. If amount changes without a price, price = amount / quantity."""
+
+    event_type: str | None = None
+    trade_date: str | None = None
+    quantity: str | None = None
+    price: str | None = None
+    amount: str | None = None
+    fees: str | None = None
+    cost_known: StrictBool | None = Field(
+        default=None,
+        description=(
+            "true: the amount and fees are what was paid (send the amount too when the cost was unknown). "
+            "Left out: unchanged. Only JSON true/false."
+        ),
+    )
+    acquired_on: str | None = Field(
+        default=None,
+        description=(
+            "Real purchase date (YYYY-MM-DD) of an opening balance or transfer in; the trade date stays "
+            "the date the units were recorded. Empty string clears it. Left out: unchanged."
+        ),
+    )
 
 
 class BulkDeleteEventsRequest(BaseModel):

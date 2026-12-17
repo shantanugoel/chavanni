@@ -5,23 +5,168 @@ import type { components } from "../../api/schema";
 import { panOptionLabel } from "../../lib/pan";
 import { LedgerChart } from "../../charts/LedgerChart";
 import { InfoTip } from "../common/InfoTip";
+import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { todayIst } from "../../lib/istDate";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
+type RecentEventDto = components["schemas"]["RecentEventDto"];
 type PanDto = components["schemas"]["PanDto"];
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
 
+/** PATCH /api/events/{id}. Fields left out keep their current value. */
 export interface EventEditPayload {
-  event_type: string;
-  trade_date: string;
-  quantity: string;
-  price: string;
-  amount: string;
-  fees: string;
+  event_type?: string;
+  trade_date?: string;
+  quantity?: string;
+  price?: string;
+  amount?: string;
+  fees?: string;
+  /** True: amount + fees are what was paid (the cost is known). */
+  cost_known?: boolean;
+  /** Real purchase date of an opening balance or transfer in; "" clears it. */
+  acquired_on?: string;
 }
+
+/** Events whose purchase date can differ from the date the statement recorded them. */
+export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN"]);
+
+/**
+ * Turns a rupee amount typed with or without digit grouping ("1,20,000.50", "120000") into the
+ * plain decimal the API takes, or null if it is not a non-negative amount.
+ */
+export function rupeesInput(text: string): string | null {
+  const t = text.trim().replace(/^₹\s*/, "");
+  const plain = /^\d+(\.\d+)?$/;
+  const indian = /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/; // 1,20,000.50
+  const western = /^\d{1,3}(,\d{3})+(\.\d+)?$/; // 120,000.50
+  if (!plain.test(t) && !indian.test(t) && !western.test(t)) return null;
+  return t.replace(/,/g, "");
+}
+
+/** Whether a stored event still lacks a real cost or purchase date. */
+export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): boolean {
+  return (ev.quality_reasons?.length ?? 0) > 0;
+}
+
+interface CostEntryFormProps {
+  event: RecentEventDto;
+  privacy: boolean;
+  busy: boolean;
+  onSubmit: (payload: EventEditPayload) => Promise<void>;
+  onCancel: () => void;
+}
+
+/**
+ * Lets the user enter what they paid and when, for units a statement listed without either.
+ * Saves through the append-only event edit (a reversal plus a corrected row).
+ */
+export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSubmit, onCancel }) => {
+  const dateField = ACQUIRED_ON_EVENT_TYPES.has(event.event_type);
+  const [cost, setCost] = useState(event.cost_known ? event.amount : "");
+  const [charges, setCharges] = useState(event.cost_known ? event.fees : "0");
+  const [acquiredOn, setAcquiredOn] = useState(event.acquired_on || "");
+  const [err, setErr] = useState<string | null>(null);
+  const units = Number.isFinite(Number(event.quantity)) ? Number(event.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 }) : event.quantity;
+  return (
+    <form
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setErr(null);
+        const payload: EventEditPayload = {};
+        if (cost.trim()) {
+          const amount = rupeesInput(cost);
+          const fees = rupeesInput(charges || "0");
+          if (amount === null || fees === null) {
+            setErr("Enter amounts in rupees, like 120000 or 1,20,000.50.");
+            return;
+          }
+          payload.amount = amount;
+          payload.fees = fees;
+          payload.cost_known = true;
+        }
+        if (dateField && acquiredOn) payload.acquired_on = acquiredOn;
+        if (Object.keys(payload).length === 0) {
+          setErr("Enter the cost, the purchase date, or both.");
+          return;
+        }
+        try {
+          await onSubmit(payload);
+        } catch (ex) {
+          setErr(ex instanceof Error ? ex.message : "Failed to save cost and date");
+        }
+      }}
+      className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-surface)] space-y-2 text-[12px]"
+    >
+      <div className="font-semibold">Enter cost &amp; purchase date</div>
+      <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+        For the {units} units recorded on {event.trade_date} ({event.account_label}). Use the total you paid
+        for all of them, from your contract notes or broker statement.
+        {" "}Leave a field empty if you don't know it yet.
+      </p>
+      {err && (
+        <div
+          role="alert"
+          className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+        >
+          {err}
+        </div>
+      )}
+      <div className={`grid gap-1.5 ${dateField ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2"}`}>
+        {dateField && (
+          <label className="space-y-0.5">
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Purchase date</span>
+            <input
+              aria-label="Purchase date"
+              type="date"
+              max={event.trade_date}
+              value={acquiredOn}
+              onChange={(e) => setAcquiredOn(e.target.value)}
+              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            />
+          </label>
+        )}
+        <label className="space-y-0.5">
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Total cost (₹)</span>
+          <input
+            aria-label="Total cost"
+            type="text"
+            inputMode="decimal"
+            placeholder="e.g. 15000.00"
+            value={cost}
+            onChange={(e) => setCost(e.target.value)}
+            className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+          />
+        </label>
+        <label className="space-y-0.5">
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Charges (₹)</span>
+          <input
+            aria-label="Charges"
+            type="text"
+            inputMode="decimal"
+            value={charges}
+            onChange={(e) => setCharges(e.target.value)}
+            className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+          />
+        </label>
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={busy}
+          className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+        >
+          {busy ? "Saving…" : "Save cost & date"}
+        </button>
+        <button type="button" onClick={onCancel} className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+};
 
 export interface ManualPrefill {
   kind: string;
@@ -93,6 +238,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     fees: "0",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
+  const [costEntryEvId, setCostEntryEvId] = useState<number | null>(null);
   const [dangerOpen, setDangerOpen] = useState(false);
   const [removeConfirmOpen, setRemoveConfirmOpen] = useState(false);
   const [ignoreOnImport, setIgnoreOnImport] = useState(true);
@@ -102,6 +248,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   useEffect(() => {
     setEditingEvId(null);
     setConfirmDeleteEvId(null);
+    setCostEntryEvId(null);
     setDangerOpen(false);
     setRemoveConfirmOpen(false);
     setIgnoreOnImport(true);
@@ -177,14 +324,18 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Unrealized P&amp;L
               </div>
               <div className="text-[14px] font-semibold">
-                <Money
-                  value={detail.holding.unrealized_gain}
-                  privacy={privacy}
-                  decimals={2}
-                  signed
-                  showArrow
-                  pct={detail.holding.unrealized_gain_pct}
-                />
+                {detail.holding.unrealized_gain === null && !detail.holding.cost_known ? (
+                  <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="right" />
+                ) : (
+                  <Money
+                    value={detail.holding.unrealized_gain}
+                    privacy={privacy}
+                    decimals={2}
+                    signed
+                    showArrow
+                    pct={detail.holding.unrealized_gain_pct}
+                  />
+                )}
               </div>
             </div>
             <div className="space-y-0.5">
@@ -192,7 +343,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Cost basis
               </div>
               <div className="text-[13px] font-medium">
-                <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
+                {detail.holding.cost_basis === null ? (
+                  <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="left" />
+                ) : (
+                  <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
+                )}
               </div>
             </div>
             <div className="space-y-0.5">
@@ -209,6 +364,26 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               </div>
             </div>
           </div>
+
+          {(detail.holding.quality_reasons?.length ?? 0) > 0 && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+            >
+              <div className="font-semibold text-[var(--cv-warning)]">
+                {detail.holding.cost_known
+                  ? "Purchase date unknown"
+                  : `${detail.holding.acquired_known ? "Cost" : "Cost and purchase date"} unknown for ${Number(detail.holding.cost_unknown_units).toLocaleString("en-IN", { maximumFractionDigits: 4 })} units`}
+              </div>
+              <p className="text-[var(--cv-ink-muted)] leading-snug">
+                {detail.holding.quality_note || "The statement did not say what these units cost or when they were bought."}{" "}
+                {detail.holding.cost_known
+                  ? "Term, XIRR and tax wait for the date."
+                  : "Gain, XIRR and tax stay empty until you enter what you paid."}{" "}
+                Use “Enter cost &amp; date” on a lot below.
+              </p>
+            </div>
+          )}
 
           <button
             type="button"
@@ -334,25 +509,56 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 <tbody>
                   {detail.lots.map((l) => (
                     <tr key={l.lot_id}>
-                      <td className="font-mono-code text-[11px]">{l.acq_date}</td>
+                      <td className="font-mono-code text-[11px]">
+                        {l.acq_date ?? (
+                          <span title={l.recorded_on ? `Recorded on ${l.recorded_on}` : undefined}>
+                            <span className="font-sans text-[var(--cv-ink-muted)]">Unknown</span>
+                            {l.recorded_on && (
+                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">held by {l.recorded_on}</span>
+                            )}
+                          </span>
+                        )}
+                      </td>
                       <td className="num">
                         {Number.isFinite(Number(l.remaining_units))
                           ? Number(l.remaining_units).toFixed(3)
                           : l.remaining_units}
                       </td>
                       <td className="num">
-                        <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                        {l.remaining_cost === null ? (
+                          <QualityBadge reasons={l.quality_reasons} note={l.quality_note} compact align="right" />
+                        ) : (
+                          <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                        )}
+                        {l.event_id !== null && (l.quality_reasons?.length ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEvId(null);
+                              setCostEntryEvId(l.event_id ?? null);
+                            }}
+                            className="block ml-auto mt-0.5 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline whitespace-nowrap"
+                          >
+                            Enter cost &amp; date
+                          </button>
+                        )}
                       </td>
                       <td>
-                        <span
-                          className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[3px] ${
-                            l.term_status === "LTCG"
-                              ? "bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                              : "bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
-                          }`}
-                        >
-                          {l.term_status}
-                        </span>
+                        {l.term_status ? (
+                          <span
+                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[3px] ${
+                              l.term_status === "LTCG"
+                                ? "bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                                : "bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                            }`}
+                          >
+                            {l.term_status}
+                          </span>
+                        ) : (
+                          <span className="text-[10.5px] text-[var(--cv-ink-muted)]" title="Needs the purchase date">
+                            Unknown
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -360,6 +566,30 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               </table>
             </div>
           </div>
+
+          {costEntryEvId !== null &&
+            (() => {
+              const ev = detail.events.find((e) => e.id === costEntryEvId);
+              if (!ev) return null;
+              return (
+                <CostEntryForm
+                  key={ev.id}
+                  event={ev}
+                  privacy={privacy}
+                  busy={mutBusy}
+                  onCancel={() => setCostEntryEvId(null)}
+                  onSubmit={async (payload) => {
+                    setMutBusy(true);
+                    try {
+                      await onEditEvent(ev.id, payload);
+                      setCostEntryEvId(null);
+                    } finally {
+                      setMutBusy(false);
+                    }
+                  }}
+                />
+              );
+            })()}
 
           <div className="space-y-1.5">
             <h4 className="font-semibold text-[13px]">Transactions ({detail.events.length})</h4>
@@ -486,7 +716,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           : ev.quantity}
                       </td>
                       <td className="num">
-                        <Money value={ev.amount} privacy={privacy} decimals={2} />
+                        {ev.cost_known ? (
+                          <Money value={ev.amount} privacy={privacy} decimals={2} />
+                        ) : (
+                          <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} compact align="right" />
+                        )}
+                        {ev.cost_known && !ev.acquired_known && (
+                          <span className="block mt-0.5">
+                            <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} align="right" />
+                          </span>
+                        )}
                       </td>
                       <td>
                         {confirmDeleteEvId === ev.id ? (
@@ -522,12 +761,26 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5">
+                            {needsCostOrDate(ev) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingEvId(null);
+                                  setConfirmDeleteEvId(null);
+                                  setCostEntryEvId(ev.id);
+                                }}
+                                className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline whitespace-nowrap"
+                              >
+                                Enter cost
+                              </button>
+                            )}
                             <button
                               type="button"
                               aria-label={`Edit transaction ${ev.id}`}
                               title="Edit transaction"
                               onClick={() => {
                                 setConfirmDeleteEvId(null);
+                                setCostEntryEvId(null);
                                 setEditingEvId(ev.id);
                                 setEvDraft({
                                   event_type: ev.event_type,

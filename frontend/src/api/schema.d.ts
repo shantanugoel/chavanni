@@ -938,18 +938,35 @@ export interface components {
         AllocationRowDto: {
             /** Label */
             label: string;
-            /** Cost Basis */
-            cost_basis: string;
+            /**
+             * Cost Basis
+             * @description Cost of the row's holdings whose cost is known (they add up to total_invested). None when no holding in the row has a known cost.
+             */
+            cost_basis: string | null;
             /** Market Value */
             market_value: string | null;
             /** Pct */
             pct: string;
             /** Day Change */
             day_change: string | null;
-            /** Unrealized Gain */
+            /**
+             * Unrealized Gain
+             * @description Over holdings whose cost is known.
+             */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
+            /**
+             * Cost Unknown Count
+             * @description Holdings in this row left out of cost and gain.
+             * @default 0
+             */
+            cost_unknown_count: number;
+            /**
+             * Cost Unknown Value
+             * @description Market value of those holdings.
+             */
+            cost_unknown_value?: string | null;
         };
         /** AuthStatusResponse */
         AuthStatusResponse: {
@@ -1116,23 +1133,33 @@ export interface components {
             /** Fees */
             fees: string;
         };
-        /** EventUpdateRequest */
+        /**
+         * EventUpdateRequest
+         * @description Fields left out keep their current value. If amount changes without a price, price = amount / quantity.
+         */
         EventUpdateRequest: {
             /** Event Type */
-            event_type: string;
+            event_type?: string | null;
             /** Trade Date */
-            trade_date: string;
+            trade_date?: string | null;
             /** Quantity */
-            quantity: string;
+            quantity?: string | null;
             /** Price */
-            price: string;
+            price?: string | null;
             /** Amount */
-            amount: string;
+            amount?: string | null;
+            /** Fees */
+            fees?: string | null;
             /**
-             * Fees
-             * @default 0
+             * Cost Known
+             * @description true: the amount and fees are what was paid (send the amount too when the cost was unknown). Left out: unchanged. Only JSON true/false.
              */
-            fees: string;
+            cost_known?: boolean | null;
+            /**
+             * Acquired On
+             * @description Real purchase date (YYYY-MM-DD) of an opening balance or transfer in; the trade date stays the date the units were recorded. Empty string clears it. Left out: unchanged.
+             */
+            acquired_on?: string | null;
         };
         /** FreshnessChipDto */
         FreshnessChipDto: {
@@ -1157,6 +1184,23 @@ export interface components {
             pan: string;
             /** Rows */
             rows: components["schemas"]["RealizedGainRowDto"][];
+            /**
+             * Incomplete Rows
+             * @description Sales that need a cost or purchase date. Listed, never counted in totals; follows rows_filter.
+             */
+            incomplete_rows?: components["schemas"]["IncompleteGainRowDto"][];
+            /**
+             * Excluded Sales Count
+             * @description Sales of this PAN and FY left out of every total below (all asset types).
+             * @default 0
+             */
+            excluded_sales_count: number;
+            /**
+             * Totals Complete
+             * @description False while any sale is left out because its cost or purchase date is unknown.
+             * @default true
+             */
+            totals_complete: boolean;
             /** Stcg 111A Gain */
             stcg_111a_gain: string;
             /** Stcg Slab Gain */
@@ -1173,8 +1217,11 @@ export interface components {
             ltcg_112a_exemption_used: string;
             /** Ltcg 112A Taxable */
             ltcg_112a_taxable: string;
-            /** Ltcg 112A Headroom */
-            ltcg_112a_headroom: string;
+            /**
+             * Ltcg 112A Headroom
+             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
+             */
+            ltcg_112a_headroom?: string | null;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -1277,8 +1324,11 @@ export interface components {
             units: string;
             /** Avg Cost */
             avg_cost: string | null;
-            /** Cost Basis */
-            cost_basis: string;
+            /**
+             * Cost Basis
+             * @description None when any open lot's cost is unknown.
+             */
+            cost_basis: string | null;
             /** Latest Price */
             latest_price: string | null;
             /** Price Date */
@@ -1303,6 +1353,28 @@ export interface components {
             owner_pans: string[];
             /** Scheme Basis */
             scheme_basis: string;
+            /**
+             * Cost Known
+             * @default true
+             */
+            cost_known: boolean;
+            /**
+             * Acquired Known
+             * @default true
+             */
+            acquired_known: boolean;
+            /**
+             * Cost Unknown Units
+             * @default 0.0000
+             */
+            cost_unknown_units: string;
+            /**
+             * Quality Reasons
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             */
+            quality_reasons?: string[];
+            /** Quality Note */
+            quality_note?: string | null;
         };
         /** IgnoredInstrumentDto */
         IgnoredInstrumentDto: {
@@ -1436,6 +1508,67 @@ export interface components {
             /** Events */
             events: components["schemas"]["IncomeEventDto"][];
         };
+        /**
+         * IncompleteGainRowDto
+         * @description A sale left out of every total because the lot's cost or purchase date is unknown.
+         */
+        IncompleteGainRowDto: {
+            /** Sell Event Id */
+            sell_event_id: number;
+            /** Lot Id */
+            lot_id: number;
+            /**
+             * Event Id
+             * @description Event to edit to enter the cost and purchase date.
+             */
+            event_id: number | null;
+            /** Account Label */
+            account_label: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
+            /** Acq Date */
+            acq_date: string | null;
+            /** Sell Date */
+            sell_date: string;
+            /** Holding Days */
+            holding_days: number | null;
+            /** Units */
+            units: string;
+            /** Actual Cost */
+            actual_cost: string | null;
+            /** Sale Consideration */
+            sale_consideration: string;
+            /** Transfer Expenses */
+            transfer_expenses: string;
+            /** Stt */
+            stt: string;
+            /** Term */
+            term: string | null;
+            /** Section */
+            section: string | null;
+            /**
+             * Status
+             * @description needs_cost | needs_purchase_date | needs_cost_and_purchase_date
+             */
+            status: string;
+            /**
+             * Quality Reasons
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             */
+            quality_reasons?: string[];
+            /** Quality Note */
+            quality_note?: string | null;
+            /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
+            lot_event?: components["schemas"]["RecentEventDto"] | null;
+        };
         /** InstrumentIncomeDto */
         InstrumentIncomeDto: {
             /** Instrument Id */
@@ -1551,28 +1684,67 @@ export interface components {
             isin: string | null;
             /** Kind */
             kind: string;
-            /** Acq Date */
-            acq_date: string;
+            /**
+             * Acq Date
+             * @description Purchase date; None when it is unknown.
+             */
+            acq_date: string | null;
             /** Event Type */
             event_type: string;
             /** Original Units */
             original_units: string;
             /** Remaining Units */
             remaining_units: string;
-            /** Unit Cost */
-            unit_cost: string;
-            /** Remaining Cost */
-            remaining_cost: string;
+            /**
+             * Unit Cost
+             * @description None when the cost is unknown.
+             */
+            unit_cost: string | null;
+            /**
+             * Remaining Cost
+             * @description None when the cost is unknown.
+             */
+            remaining_cost: string | null;
             /** Remaining Fees */
-            remaining_fees: string;
+            remaining_fees: string | null;
             /** Holding Days */
-            holding_days: number;
-            /** Term Status */
-            term_status: string;
+            holding_days: number | null;
+            /**
+             * Term Status
+             * @description LTCG / STCG / EXEMPT; None when the purchase date is unknown.
+             */
+            term_status: string | null;
             /** Market Value */
             market_value: string | null;
             /** Unrealized Gain */
             unrealized_gain: string | null;
+            /**
+             * Recorded On
+             * @description Date the ledger first recorded the units (statement or transfer date).
+             */
+            recorded_on?: string | null;
+            /**
+             * Event Id
+             * @description Ledger event that opened the lot (None for a bonus lot from a corporate action).
+             */
+            event_id?: number | null;
+            /**
+             * Cost Known
+             * @default true
+             */
+            cost_known: boolean;
+            /**
+             * Acquired Known
+             * @default true
+             */
+            acquired_known: boolean;
+            /**
+             * Quality Reasons
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             */
+            quality_reasons?: string[];
+            /** Quality Note */
+            quality_note?: string | null;
         };
         /** ManualEventRequest */
         ManualEventRequest: {
@@ -1753,7 +1925,7 @@ export interface components {
             /** Market Value */
             market_value: string;
             /** Cost Basis */
-            cost_basis: string;
+            cost_basis: string | null;
             /** Weight Pct */
             weight_pct: string;
             /** Unrealized Gain */
@@ -1773,8 +1945,11 @@ export interface components {
             scope_label: string;
             /** Net Worth */
             net_worth: string | null;
-            /** Total Invested */
-            total_invested: string;
+            /**
+             * Total Invested
+             * @description Cost of holdings whose cost is known. None when no holding's cost is known.
+             */
+            total_invested: string | null;
             /** Total Gain */
             total_gain: string | null;
             /** Total Gain Pct */
@@ -1826,6 +2001,23 @@ export interface components {
             top_losers?: components["schemas"]["OverviewHoldingDto"][];
             /** Monthly Cashflows */
             monthly_cashflows?: components["schemas"]["MonthlyCashflowDto"][];
+            /**
+             * Cost Unknown Count
+             * @description Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth includes their market value.
+             * @default 0
+             */
+            cost_unknown_count: number;
+            /**
+             * Cost Unknown Value
+             * @description Market value of the holdings counted in cost_unknown_count.
+             */
+            cost_unknown_value?: string | null;
+            /**
+             * Xirr Excluded Count
+             * @description Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.
+             * @default 0
+             */
+            xirr_excluded_count: number;
         };
         /** PanDto */
         PanDto: {
@@ -1983,6 +2175,28 @@ export interface components {
             fees: string;
             /** Source Kind */
             source_kind: string;
+            /**
+             * Cost Known
+             * @default true
+             */
+            cost_known: boolean;
+            /**
+             * Acquired Known
+             * @default true
+             */
+            acquired_known: boolean;
+            /**
+             * Acquired On
+             * @description Purchase date entered for an opening balance or transfer in, if it differs from trade_date.
+             */
+            acquired_on?: string | null;
+            /**
+             * Quality Reasons
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             */
+            quality_reasons?: string[];
+            /** Quality Note */
+            quality_note?: string | null;
         };
         /** ReconcileRowDto */
         ReconcileRowDto: {
@@ -2205,10 +2419,24 @@ export interface components {
             ltcg_112a_realized: string;
             /** Ltcg 112A Limit */
             ltcg_112a_limit: string;
-            /** Ltcg 112A Headroom */
-            ltcg_112a_headroom: string;
+            /**
+             * Ltcg 112A Headroom
+             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
+             */
+            ltcg_112a_headroom?: string | null;
             /** Stcg Realized */
             stcg_realized: string;
+            /**
+             * Excluded Sales Count
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @default 0
+             */
+            excluded_sales_count: number;
+            /**
+             * Totals Complete
+             * @default true
+             */
+            totals_complete: boolean;
             /** Gain Harvest Candidates */
             gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
             /** Loss Harvest Candidates */

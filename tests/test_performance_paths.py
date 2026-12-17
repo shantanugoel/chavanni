@@ -55,7 +55,8 @@ def _reference_value_on(ledger: Ledger, d: date) -> tuple[Decimal, Decimal]:
         if lot.remaining_units <= ZERO:
             continue
         cost = lot.remaining_cost + lot.remaining_fees
-        cost_total += cost
+        if lot.cost_known:  # "invested" counts only what is known to have been paid (#13)
+            cost_total += cost
         pt = latest_price(ledger, lot.instrument_id, d, max_step_back_days=45)
         if pt is not None:
             val += lot.remaining_units * pt.price

@@ -6,6 +6,8 @@ import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { PanText } from "../components/common/PanText";
+import { QualityBadge } from "../components/common/QualityBadge";
+import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { formatIndianNumber, Money } from "../components/money/Money";
 import { maskPan, maskPanText, panById } from "../lib/pan";
 
@@ -14,6 +16,7 @@ type GainsResponse = components["schemas"]["GainsResponse"];
 type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
 type IncomeResponse = components["schemas"]["IncomeResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
+type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
 
 export interface TaxPageProps {
   pans: PanDto[];
@@ -28,6 +31,8 @@ export interface TaxPageProps {
   income: IncomeResponse | null;
   privacy: boolean;
   themeKey: string;
+  /** Saves a cost and purchase date for the event that opened a lot (PATCH /api/events/{id}). */
+  onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
 }
 
 function fmtCompactInrAxis(val: number, privacy: boolean): string {
@@ -51,8 +56,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   income,
   privacy,
   themeKey,
+  onEditEvent,
 }) => {
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
+  const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
+  const [costEntryBusy, setCostEntryBusy] = useState(false);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
 
@@ -412,6 +420,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
     );
   };
 
+  const incompleteRows = gains?.incomplete_rows ?? [];
   const limitNum = Number(gains?.ltcg_112a_exemption_limit || 125000);
   const usedNum = Number(gains?.ltcg_112a_exemption_used || 0);
   const pctUsed = limitNum > 0 ? Math.min(100, (usedNum / limitNum) * 100) : 0;
@@ -419,6 +428,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   // exceed the exemption itself (e.g. ₹1.75 L after a ₹50,000 net 112A loss).
   const limitLabel = `₹${formatIndianNumber(limitNum, { compact: true })}`;
   const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
+  const excludedCount = (tab === "harvest" ? harvest?.excluded_sales_count : gains?.excluded_sales_count) ?? 0;
+  const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
@@ -539,6 +550,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </button>
       </div>
 
+      {selectedPan && tab !== "income" && gains && gains.excluded_sales_count > 0 && (
+        <div
+          role="status"
+          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
+        >
+          <strong className="text-[var(--cv-warning)]">
+            {gains.excluded_sales_count === 1
+              ? "1 sale is left out of these totals."
+              : `${gains.excluded_sales_count} sales are left out of these totals.`}
+          </strong>{" "}
+          Chavanni doesn&apos;t know what was paid for the units sold, or when they were bought, so
+          it can&apos;t work out the gain or whether it is short or long term. Gains, estimated tax
+          and tax-free room below are incomplete until you enter the cost and purchase date
+          {tab === "realized" ? " in the list below" : " on the Realized gains tab"}. The 112A CSV
+          lists these sales with a status and no gain.
+        </div>
+      )}
+
       {/* Exemption Summary Strip (when single PAN & gains/harvest tabs) */}
       {selectedPan && tab !== "income" && gains && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -553,16 +582,25 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="h-2 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
               <div className={`h-full transition-all ${barTone}`} style={{ width: `${pctUsed}%` }} />
             </div>
-            <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
-            </div>
-            <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              {gainsHeadroomNum > limitNum
-                ? `${limitLabel} exemption plus losses that new gains offset first`
-                : gainsHeadroomNum <= 0
-                ? "New 112A gains would add to the estimated tax"
-                : `Yearly exemption: ${limitLabel}`}
-            </div>
+            {gains.ltcg_112a_headroom == null ? (
+              <div className="text-[11px] text-[var(--cv-warning)]">
+                Tax-free room left: unknown until {excludedLabel} get{excludedCount === 1 ? "s" : ""} a
+                cost or purchase date
+              </div>
+            ) : (
+              <>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                </div>
+                <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                  {gainsHeadroomNum > limitNum
+                    ? `${limitLabel} exemption plus losses that new gains offset first`
+                    : gainsHeadroomNum <= 0
+                    ? "New 112A gains would add to the estimated tax"
+                    : `Yearly exemption: ${limitLabel}`}
+                </div>
+              </>
+            )}
           </div>
 
           <div className="cv-card p-4 space-y-1">
@@ -608,6 +646,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Taxable 112A: <Money value={gains.ltcg_112a_taxable} privacy={privacy} />
             </div>
+            {gains.excluded_sales_count > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)]">
+                Leaves out {excludedLabel}: the tax may be higher
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -667,13 +710,88 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         />
       )}
 
+      {tab === "realized" && selectedPan && incompleteRows.length > 0 && (
+        <section className="space-y-2" aria-labelledby="needs-cost-heading">
+          <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
+            Sales that need a cost or date ({incompleteRows.length})
+          </h3>
+          <p className="text-[12px] text-[var(--cv-ink-muted)]">
+            These units came from a statement that listed what you held but not what you paid, when
+            you bought them, or both. Enter what is missing from your contract notes or broker
+            statement to add the sale to your gains.
+          </p>
+          <ul className="cv-card divide-y divide-[var(--cv-rule)]">
+            {incompleteRows.map((r: IncompleteGainRowDto) => {
+              const key = `${r.sell_event_id}-${r.lot_id}`;
+              const open = costEntryKey === key && !!r.lot_event;
+              return (
+                <li key={key} className="p-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <div className="min-w-[12rem] flex-1">
+                      <div className="font-semibold text-[13px]">{r.instrument_name}</div>
+                      <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                        Sold <span className="font-mono-code">{r.sell_date}</span> · {r.account_label}
+                        {r.acq_date ? ` · bought ${r.acq_date}` : ""}
+                      </div>
+                    </div>
+                    <div className="text-[12.5px] tabular-nums text-right">
+                      <div>{Number(r.units).toFixed(3)} units</div>
+                      <div className="text-[var(--cv-ink-muted)]">
+                        Proceeds <Money value={r.sale_consideration} privacy={privacy} decimals={2} />
+                      </div>
+                    </div>
+                    <QualityBadge reasons={r.quality_reasons} note={r.quality_note} align="right" />
+                    {r.lot_event ? (
+                      <button
+                        type="button"
+                        onClick={() => setCostEntryKey(open ? null : key)}
+                        aria-expanded={open}
+                        className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
+                      >
+                        Enter cost &amp; date
+                      </button>
+                    ) : (
+                      <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Enter it in Holdings</span>
+                    )}
+                  </div>
+                  {open && r.lot_event && (
+                    <CostEntryForm
+                      event={r.lot_event}
+                      privacy={privacy}
+                      busy={costEntryBusy}
+                      onCancel={() => setCostEntryKey(null)}
+                      onSubmit={async (payload) => {
+                        setCostEntryBusy(true);
+                        try {
+                          await onEditEvent(r.lot_event!.id, payload);
+                          setCostEntryKey(null);
+                        } finally {
+                          setCostEntryBusy(false);
+                        }
+                      }}
+                    />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
+
       {tab === "harvest" && selectedPan && harvest && (
         <div className="space-y-4">
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
               <strong>LTCG Exemption Harvesting:</strong>{" "}
-              {harvestHeadroomNum <= 0 ? (
+              {harvest.ltcg_112a_headroom == null ? (
+                <>
+                  The tax-free room left for Section 112A gains in FY {selectedFy} is unknown:{" "}
+                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost or purchase
+                  date, and each may be a gain or a loss. Enter them on the Realized gains tab. Until
+                  then no gain-harvesting candidates are listed, because selling could add to the tax.
+                </>
+              ) : harvestHeadroomNum <= 0 ? (
                 <>
                   No tax-free room is left for Section 112A long-term gains in FY {selectedFy}.
                   New 112A gains would add to the estimated tax.
@@ -720,7 +838,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     {harvest.gain_harvest_candidates.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          {harvestHeadroomNum <= 0
+                          {harvest.ltcg_112a_headroom == null
+                            ? "Tax-free room unknown until every sale has a cost and date, so no lots are listed."
+                            : harvestHeadroomNum <= 0
                             ? "No tax-free room left, so no lots are listed."
                             : "No open LTCG equity lots eligible."}
                         </td>
