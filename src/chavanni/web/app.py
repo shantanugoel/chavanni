@@ -1442,14 +1442,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
-        pan: str | None = Query(default=None, include_in_schema=False),
     ) -> list[PossibleDoubleCountDto]:
         """Shares counted twice: broker trades plus a depository row that the trades already explain.
 
         Report only; nothing is changed.
         """
         require_full_session(request, conn, cfg)
-        pan = _scope_pan(request, conn, pan_id, pan)
+        pan = _scope_pan(conn, pan_id)
         found = find_possible_double_counts(ledger_cache.get())
         return [
             PossibleDoubleCountDto(

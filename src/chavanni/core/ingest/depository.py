@@ -474,34 +474,50 @@ def plan_settlements(
                 accounts[synthetic_by_row[r.row_index].account_id],
             ),
         )
-        weights = [
-            (r.row_index, scores.get(r.row_index, ZERO))
-            for r in ordered_rows
-            if scores.get(r.row_index, ZERO) > ZERO
-        ]
-        if not weights:
-            settled_rows = [
-                r.row_index
-                for r in ordered_rows
-                if infos[r.row_index][1] is not None
-                and infos[r.row_index][1].settled > ZERO
-            ]
-            fallback = settled_rows or [r.row_index for r in ordered_rows]
-            weights = [(r_idx, Decimal("1")) for r_idx in fallback]
-        total_weight = sum((w for _, w in weights), ZERO)
-        if total_weight > ZERO:
-            remaining = stored_net
-            for i, (r_idx, weight) in enumerate(weights):
-                if i == len(weights) - 1:
-                    share = remaining
+        ordered_ids = [r.row_index for r in ordered_rows]
+        caps: dict[int, Decimal] = {}
+        for r_idx in ordered_ids:
+            m = infos[r_idx][1]
+            caps[r_idx] = m.settled if m is not None else ZERO
+        active = [r_idx for r_idx in ordered_ids if caps[r_idx] > ZERO]
+        if not active:
+            active = ordered_ids
+        weights = {r_idx: scores.get(r_idx, ZERO) for r_idx in active}
+        if sum(weights.values(), ZERO) <= ZERO:
+            weights = {r_idx: Decimal("1") for r_idx in active}
+        remaining = stored_net
+        while remaining > ZERO and active:
+            total_weight = sum((weights[r_idx] for r_idx in active), ZERO)
+            if total_weight <= ZERO:
+                weights = {r_idx: Decimal("1") for r_idx in active}
+                total_weight = Decimal(len(active))
+            capped_now: list[tuple[int, Decimal]] = []
+            for r_idx in active:
+                share = remaining * weights[r_idx] / total_weight
+                room = caps[r_idx] - extra_by_row.get(r_idx, ZERO)
+                if share >= room:
+                    capped_now.append((r_idx, room))
+            if capped_now:
+                capped_ids = set()
+                for r_idx, room in capped_now:
+                    if room > ZERO:
+                        extra_by_row[r_idx] = extra_by_row.get(r_idx, ZERO) + room
+                        remaining -= room
+                    capped_ids.add(r_idx)
+                active = [r_idx for r_idx in active if r_idx not in capped_ids]
+                continue
+            distributed = ZERO
+            for idx, r_idx in enumerate(active):
+                if idx == len(active) - 1:
+                    share = remaining - distributed
                 else:
-                    share = (stored_net * weight / total_weight).quantize(
+                    share = (remaining * weights[r_idx] / total_weight).quantize(
                         Decimal("0.000000000001")
                     )
-                    if share > remaining:
-                        share = remaining
-                    remaining -= share
-                extra_by_row[r_idx] = extra_by_row.get(r_idx, ZERO) + share
+                if share > ZERO:
+                    extra_by_row[r_idx] = extra_by_row.get(r_idx, ZERO) + share
+                    distributed += share
+            remaining = ZERO
 
     lost_text = ", ".join(
         f"#{ev.id} {_qty(lost)} units on {ev.trade_date.isoformat()}"
