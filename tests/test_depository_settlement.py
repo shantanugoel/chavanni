@@ -1219,3 +1219,400 @@ def test_cdsl_parser_warning_no_longer_asks_to_link_dedup_transfers() -> None:
     text = " ".join(parsed.warnings)
     assert "link/dedup" not in text
     assert "settle automatically" in text
+
+
+# --------------------------------------------------------------------------------------
+# Round-2 review findings: regressions
+# --------------------------------------------------------------------------------------
+
+
+def test_undo_cdsl_import_after_debit_rehoming_leaves_zerodha_only_state(env) -> None:
+    """A#1 = B#1: undoing CDSL after a broker import re-homed its debit must remove the debit."""
+    _, conn = env
+    raw = cdsl(
+        [
+            ("21-11-2026", REL, "CR", "10.000", "Market Purchase"),
+            ("24-11-2026", REL, "DR", "5.000", "Market Sale"),
+        ],
+        [(REL, "RELIANCE", "5.000")],
+    )
+    _, c_id = do_import(env, raw, "c.csv")
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-20", "buy", "10", "1000.00", "T1")),
+        "tb.csv",
+    )
+    assert units(conn, REL) == Decimal("5")
+    assert realized(conn).excluded_sales_count == 1
+
+    reverse_import(conn, c_id)
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_known is True and h.cost_basis == Decimal("10000.00")
+    rep = realized(conn)
+    assert rep.excluded_sales_count == 0
+    assert rep.incomplete_rows == []
+    assert rep.totals_complete
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert all(r.status == "match" for r in rows)
+
+    prev = preview_import(conn, raw, "c.csv")
+    assert [d.status for d in prev.diff_events] == ["settles", "question"]
+    assert prev.diff_events[1].question_kind == "market_sale"
+
+
+def test_undo_broker_import_after_debit_rehoming_restores_debit_on_demat(env) -> None:
+    """A#1 = B#1: undoing the broker import first leaves the CDSL debit back on the demat account."""
+    _, conn = env
+    raw = cdsl(
+        [
+            ("21-11-2026", REL, "CR", "10.000", "Market Purchase"),
+            ("24-11-2026", REL, "DR", "5.000", "Market Sale"),
+        ],
+        [(REL, "RELIANCE", "5.000")],
+    )
+    do_import(env, raw, "c.csv")
+    _, tb_id = do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-20", "buy", "10", "1000.00", "T1")),
+        "tb.csv",
+    )
+    reverse_import(conn, tb_id)
+    assert units(conn, REL) == Decimal("5")
+    kinds = [
+        r["kind"]
+        for r in conn.execute(
+            """
+            SELECT a.kind FROM ledger_events le JOIN accounts a ON a.id = le.account_id
+            WHERE le.event_type = 'TRANSFER_OUT'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            """
+        ).fetchall()
+    ]
+    assert kinds == ["demat"]
+    rep = realized(conn)
+    assert rep.excluded_sales_count == 1
+    assert rep.incomplete_rows and rep.incomplete_rows[0].units == Decimal("5")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+
+
+def test_partition_dormant_deducts_shared_capacity_across_rows_undo_broker_file(env) -> None:
+    """A#2 Repro A: undoing the second broker BUY keeps 4 settled + 6 woken = 10 units."""
+    _, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-04-10", "buy", "4", "1000.00", "T1")),
+        "tb1.csv",
+    )
+    do_import(
+        env,
+        cdsl([("11-04-2025", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")]),
+        "c.csv",
+        answers="add",
+    )
+    assert units(conn, REL) == Decimal("10")
+    _, z2_id = do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-04-10", "buy", "6", "1100.00", "T2")),
+        "tb2.csv",
+    )
+    assert units(conn, REL) == Decimal("10")
+    reverse_import(conn, z2_id)
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_unknown_units == Decimal("6")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+
+
+def test_partition_dormant_deducts_shared_capacity_when_editing_buy_down(env) -> None:
+    """A#2 Repro B: two CDSL credits sharing one BUY keep 6 settled + 4 woken when BUY is edited."""
+    from chavanni.core.ledger.mutations import edit_event
+
+    _, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")),
+        "tb.csv",
+    )
+    do_import(
+        env,
+        cdsl(
+            [
+                ("24-11-2026", REL, "CR", "4.000", "Market Purchase"),
+                ("25-11-2026", REL, "CR", "6.000", "Market Purchase"),
+            ],
+            [(REL, "RELIANCE", "10.000")],
+        ),
+        "c.csv",
+    )
+    assert units(conn, REL) == Decimal("10")
+    buy_id = conn.execute("SELECT id FROM ledger_events WHERE event_type = 'BUY'").fetchone()[0]
+    edit_event(conn, int(buy_id), quantity="6", amount="6000")
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_unknown_units == Decimal("4")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+
+
+def _import_deleted_fill_then_replacement(env):
+    """Steps 1-4 of A#3 = B#3: delete one fill of a settled 4+6 day, then import its replacement."""
+    from chavanni.core.ledger.mutations import delete_events
+
+    _, conn = env
+    do_import(
+        env,
+        zerodha(
+            ("RELIANCE", REL, "2026-11-23", "buy", "4", "1000.00", "T1"),
+            ("RELIANCE", REL, "2026-11-23", "buy", "6", "1100.00", "T2"),
+        ),
+        "tb1.csv",
+    )
+    do_import(
+        env,
+        cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")]),
+        "c.csv",
+    )
+    t1_id = conn.execute(
+        "SELECT id FROM ledger_events WHERE event_type = 'BUY' "
+        "AND json_extract(detail, '$.trade_id') = 'T1'"
+    ).fetchone()[0]
+    delete_events(conn, [int(t1_id)])
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_unknown_units == Decimal("4")
+    _, z2_id = do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-23", "buy", "4", "1005.00", "T3")),
+        "tb2.csv",
+    )
+    assert units(conn, REL) == Decimal("10")
+    return conn, z2_id
+
+
+def test_settling_partly_dormant_cdsl_row_keeps_both_parts_and_capacity(env) -> None:
+    """A#3 = B#3 Failure A/B: both the 6-unit settled part and 4-unit remainder survive."""
+    from chavanni.core.ledger.mutations import delete_events
+
+    conn, _ = _import_deleted_fill_then_replacement(env)
+    # Failure B: all 10 units of the 2026-11-23 net are already consumed, so an unrelated CR 6 asks.
+    unrelated = cdsl(
+        [("25-11-2026", REL, "CR", "6.000", "Market Purchase")],
+        [(REL, "RELIANCE", "16.000")],
+        settle_id="UNRELATED",
+    )
+    prev = preview_import(conn, unrelated, "new6.csv")
+    assert [d.status for d in prev.diff_events] == ["question"]
+
+    # Failure A: deleting the remaining original 6-unit fill wakes 6 units instead of dropping them.
+    t2_id = conn.execute(
+        "SELECT id FROM ledger_events WHERE event_type = 'BUY' "
+        "AND json_extract(detail, '$.trade_id') = 'T2'"
+    ).fetchone()[0]
+    delete_events(conn, [int(t2_id)])
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_unknown_units == Decimal("6")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+
+
+@pytest.mark.parametrize("first", ["z2", "z1"])
+def test_undo_broker_files_after_settling_partly_dormant_cdsl_row(env, first: str) -> None:
+    """A#3 = B#3: undoing the broker files in either order restores the earlier state."""
+    conn, z2_id = _import_deleted_fill_then_replacement(env)
+    z1_id = conn.execute(
+        "SELECT id FROM import_files WHERE source_kind = 'zerodha_tradebook' ORDER BY id LIMIT 1"
+    ).fetchone()[0]
+    order = [z2_id, z1_id] if first == "z2" else [z1_id, z2_id]
+    reverse_import(conn, order[0])
+    assert units(conn, REL) == Decimal("10")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+    reverse_import(conn, order[1])
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_known is False
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+
+
+def test_stored_debit_rehome_keeps_covered_demat_debit(env) -> None:
+    """A#4 = B#2: a debit already covered by demat units must stay on the demat account."""
+    _, conn = env
+    raw = cdsl(
+        [
+            ("20-11-2026", REL, "CR", "5.000", "Off-Market Transfer"),
+            ("21-11-2026", REL, "CR", "10.000", "Market Purchase"),
+            ("24-11-2026", REL, "DR", "5.000", "Off-Market Transfer"),
+        ],
+        [(REL, "RELIANCE", "10.000")],
+        settle_id="",
+    )
+    do_import(env, raw, "c.csv")
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-20", "buy", "10", "1000.00", "T1")),
+        "tb.csv",
+    )
+    h = holding(conn, REL)
+    assert h is not None and h.units == Decimal("10")
+    assert h.cost_known is True and h.cost_basis == Decimal("10000.00")
+    assert h.cost_unknown_units == Decimal("0")
+
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-12-01", "sell", "10", "1200.00", "T2")),
+        "sell.csv",
+    )
+    assert units(conn, REL) == Decimal("0")
+    rep = realized(conn)
+    assert rep.excluded_sales_count == 0
+    assert sum((r.units for r in rep.rows), Decimal("0")) == Decimal("10")
+    assert sum((r.gain for r in rep.rows), Decimal("0")) == Decimal("2000.00")
+
+
+def test_rehomes_in_one_pass_subtract_earlier_moves_from_balances(env) -> None:
+    """B non-blocking 2: two debits re-homed together cannot both target the same broker account."""
+    from chavanni.core.ingest.depository import plan_stored_debit_rehomes
+
+    cfg, conn = env
+    # Seed PAN, instrument and a demat account through a normal import.
+    do_import(
+        env,
+        cdsl([("31-12-2026", REL, "CR", "1.000", "Off-Market Transfer")], settle_id=""),
+        "seed.csv",
+    )
+    pan = conn.execute("SELECT pan FROM pans").fetchone()[0]
+    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (REL,)).fetchone()[0]
+    imp = conn.execute("SELECT id FROM import_files ORDER BY id LIMIT 1").fetchone()[0]
+    d1 = conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()[0]
+    now = "2026-11-01T00:00:00+00:00"
+
+    def add_account(kind: str, institution: str, ext: str) -> int:
+        return int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, created_at) "
+                "VALUES (?, ?, ?, ?, 'single', 'active', ?)",
+                (kind, institution, ext, pan, now),
+            ).lastrowid
+        )
+
+    d2 = add_account("demat", "CDSL", "BO-SECOND")
+    b1 = add_account("broker", "Zerodha", "BROKER-ONE")
+    b2 = add_account("broker", "Zerodha", "BROKER-TWO")
+
+    def add_event(event_type: str, account: int, day: str, qty: str, key: str, detail: dict | None = None) -> int:
+        return int(
+            conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+                "currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?, '0', '0', '0', 'INR', 'cdsl_dpc9', ?, ?, 0, ?, ?)",
+                (event_type, account, inst, day, qty, imp, key, json.dumps(detail or {}), now),
+            ).lastrowid
+        )
+
+    add_event("BUY", b1, "2026-11-20", "10", "b1buy")
+    add_event("BUY", b2, "2026-11-20", "7", "b2buy")
+    d1_debit = add_event(
+        "TRANSFER_OUT",
+        d1,
+        "2026-11-24",
+        "6",
+        "d1debit",
+        {"cdsl_depository_txn": True, "narration": "Off-Market Transfer"},
+    )
+    d2_debit = add_event(
+        "TRANSFER_OUT",
+        d2,
+        "2026-11-24",
+        "6",
+        "d2debit",
+        {"cdsl_depository_txn": True, "narration": "Off-Market Transfer"},
+    )
+    conn.commit()
+
+    moves = plan_stored_debit_rehomes(conn, [inst], {d1, d2})
+    targets = {base.id: target for base, target in moves}
+    assert targets == {d1_debit: b1, d2_debit: b2}
+
+
+@pytest.mark.parametrize("action", ["edit", "delete"])
+def test_user_suppressed_split_half_does_not_drop_a_second_cdsl_row(env, action: str) -> None:
+    """B#4: editing/deleting a split remainder must keep the overlapping file's second credit."""
+    from chavanni.core.ledger.mutations import delete_events, edit_event
+
+    cfg, conn = env
+    first = cdsl(
+        [("11-04-2025", REL, "CR", "15.000", "Market Purchase")],
+        [(REL, "RELIANCE", "15.000")],
+        settle_id="",
+    )
+    do_import(env, first, "c1.csv")
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-04-10", "buy", "10", "3500.00", "T1")),
+        "tb.csv",
+    )
+    overlap = cdsl(
+        [
+            ("11-04-2025", REL, "CR", "15.000", "Market Purchase"),
+            ("11-04-2025", REL, "CR", "15.000", "Market Purchase"),
+        ],
+        settle_id="",
+    )
+    # Find the 5-unit remainder (not the settled 10-unit copy) and edit or delete it as the user.
+    active_credits = conn.execute(
+        "SELECT id, quantity FROM ledger_events WHERE event_type = 'TRANSFER_IN' "
+        "AND NOT EXISTS (SELECT 1 FROM ledger_events rev "
+        "WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = ledger_events.id) "
+        "ORDER BY id"
+    ).fetchall()
+    remainder_id = next(int(r["id"]) for r in active_credits if Decimal(r["quantity"]) == Decimal("5"))
+    if action == "edit":
+        edit_event(
+            conn,
+            int(remainder_id),
+            amount="17500.00",
+            cost_known=True,
+            acquired_on="2025-04-08",
+        )
+        expected_total = Decimal("30")
+    else:
+        delete_events(conn, [int(remainder_id)])
+        expected_total = Decimal("25")
+    prev = preview_import(conn, overlap, "c2.csv")
+    statuses = [d.status for d in prev.diff_events]
+    assert statuses[0] == "duplicate"
+    assert statuses[1] in ("question", "conflict")
+    resolutions = {
+        d.row_index: ("add" if d.status == "question" else "keep_both")
+        for d in prev.diff_events
+        if d.status in ("question", "conflict")
+    }
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        overlap,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions=resolutions,
+    )
+    assert units(conn, REL) == expected_total
+
+
+def test_bonus_question_preview_does_not_promise_broker_settlement(env) -> None:
+    _, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2026-11-20", "buy", "5", "1000.00", "T1")),
+        "tb.csv",
+    )
+    raw = cdsl([("24-11-2026", REL, "CR", "10.000", "Bonus")], [(REL, "RELIANCE", "15.000")])
+    prev = preview_import(conn, raw, "bonus.csv")
+    (d,) = prev.diff_events
+    assert "later broker tradebook" not in d.reason.lower()

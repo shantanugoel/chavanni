@@ -281,6 +281,15 @@ def _find_other_pan_history_account(
     ).fetchone()
 
 
+def _logical_source_occurrence(row: sqlite3.Row) -> int:
+    """The source row's occurrence for dedup, collapsing settlement-split halves."""
+    detail = _detail_of(row)
+    src_occ = detail.get("source_occurrence_index")
+    if isinstance(src_occ, int):
+        return src_occ
+    return int(row["occurrence_index"])
+
+
 def _active_events_for_dedup(
     conn: sqlite3.Connection,
     source_kind: str,
@@ -308,10 +317,7 @@ def _active_events_for_dedup(
     # not two.
     logical: dict[int, sqlite3.Row] = {}
     for row in rows:
-        detail = _detail_of(row)
-        src_occ = detail.get("source_occurrence_index")
-        key = int(src_occ) if isinstance(src_occ, int) else int(row["occurrence_index"])
-        logical.setdefault(key, row)
+        logical.setdefault(_logical_source_occurrence(row), row)
     return list(logical.values())
 
 
@@ -321,10 +327,19 @@ def _user_suppressed_count_for_dedup(
     account_id: int,
     dedup_key: str,
 ) -> int:
-    """Count imported events reversed explicitly by user edit/deletion (not batch import reversal)."""
-    row = conn.execute(
+    """Count imported source rows reversed explicitly by user edit/deletion (not batch reversal).
+
+    Collapses split halves by `source_occurrence_index` and does not count a source occurrence that
+    still has an active row, so editing or deleting one half of a split never invents a second
+    imported row for an overlapping file.
+    """
+    active_keys = {
+        _logical_source_occurrence(row)
+        for row in _active_events_for_dedup(conn, source_kind, account_id, dedup_key)
+    }
+    rows = conn.execute(
         """
-        SELECT count(*) FROM ledger_events le
+        SELECT le.id, le.occurrence_index, le.detail FROM ledger_events le
         WHERE le.source_kind = ?
           AND (le.account_id = ? OR json_extract(le.detail, '$.depository_account_id') = ?)
           AND le.dedup_key = ?
@@ -340,8 +355,9 @@ def _user_suppressed_count_for_dedup(
           )
         """,
         (source_kind, account_id, account_id, dedup_key),
-    ).fetchone()
-    return int(row[0]) if row is not None else 0
+    ).fetchall()
+    suppressed_keys = {_logical_source_occurrence(row) for row in rows} - active_keys
+    return len(suppressed_keys)
 
 
 def _find_same_day_conflict(
@@ -1484,6 +1500,29 @@ def commit_import(
                 )
                 qty = abs(base.quantity)
                 source_occ = int(base.detail.get("source_occurrence_index", base.occurrence_index))
+                if st.existing_dormant is not None:
+                    existing = st.existing_dormant
+                    existing_qty = abs(existing.quantity)
+                    if existing_qty > 0:
+                        # Keep the already-settled part of a split stored row as its own settled
+                        # copy; reversing the whole DB row must not lose that quantity.
+                        existing_detail = dict(existing.detail)
+                        existing_detail.pop("confirmed_transfer", None)
+                        existing_detail["settled_quantity"] = str(existing_qty)
+                        existing_occ = int(
+                            existing_detail.get("source_occurrence_index", source_occ)
+                        )
+                        existing_detail["source_occurrence_index"] = existing_occ
+                        _append_event(
+                            parsed_like,
+                            existing.account_id,
+                            existing.instrument_id,
+                            quantity=existing_qty,
+                            amount=existing.amount,
+                            detail=existing_detail,
+                            source_kind=base.source_kind,
+                            event_import_id=base.import_file_id,
+                        )
                 _append_event(
                     parsed_like,
                     base.account_id,
@@ -1557,6 +1596,7 @@ def commit_import(
                     amount=base.amount,
                     detail=detail,
                     source_kind=base.source_kind,
+                    event_import_id=base.import_file_id,
                 )
 
         for snap in preview.snapshots:
@@ -1954,10 +1994,40 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
     ).fetchall()
 
     lookups = _UndoLookups(conn)
+    # A re-homed depository debit is a live replacement of a target attributed to the depository
+    # import, so it is not in this import's own rows above. Look for these active replacements once
+    # (one scan, not one query per restored event) and reverse them before restoring their target on
+    # the demat account.
+    stale_by_target: dict[int, list[int]] = {}
+    if replaced:
+        for r in conn.execute(
+            """
+            SELECT le.id, json_extract(le.detail, '$.replaces_event_id') AS replaces_id
+            FROM ledger_events le
+            WHERE le.event_type != 'REVERSAL'
+              AND json_extract(le.detail, '$.replaces_event_id') IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            ORDER BY le.id ASC
+            """
+        ).fetchall():
+            replaces_id = r["replaces_id"]
+            if isinstance(replaces_id, int):
+                stale_by_target.setdefault(replaces_id, []).append(int(r["id"]))
     restored = 0
     for t in replaced:
         target_id = int(t["id"])
         replacing_rev_id = int(t["replacing_reversal_id"])
+        for stale_id in stale_by_target.pop(target_id, []):
+            _append_reversal_for_event(
+                conn,
+                stale_id,
+                import_file_id,
+                now,
+                {"reason": "rehoming_superseded_by_undo"},
+            )
         if conn.execute(
             """
             SELECT 1 FROM ledger_events

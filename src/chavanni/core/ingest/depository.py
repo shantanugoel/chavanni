@@ -101,6 +101,8 @@ class StoredSettlement:
     allocations: tuple[Allocation, ...]  # refs are incoming row indexes
     remainder: Decimal
     reason: str
+    # The already-dormant part of this stored row when it was split by partition_dormant().
+    existing_dormant: LedgerEvent | None = None
 
     @property
     def settled(self) -> Decimal:
@@ -251,7 +253,7 @@ def _depository_reason(
     if qkind == QUESTION_BONUS:
         tail = (
             "The statement calls this a bonus issue, whose cost is zero. Choose whether to add the units "
-            "(cost \u20b90) or skip them. A later broker tradebook can still settle them if they came from a broker trade."
+            "(cost \u20b90) or skip them."
         )
     elif qkind == QUESTION_CREDIT:
         tail = (
@@ -490,6 +492,7 @@ def _plan_broker_file(
         for ev in stored
     ]
     stored_by_id = {ev.id: ev for ev in stored}
+    dormant_by_id = {ev.id: ev for ev in events.dormant}
     for m in match_settlements(dep_rows, trades, consumed_capacity(events.dormant)):
         if m.settled <= ZERO:
             continue
@@ -514,6 +517,7 @@ def _plan_broker_file(
                     f"Settled by this file's trades ({days}); the units stay counted once, "
                     f"with the cost from the trades.{added_note}"
                 ),
+                existing_dormant=dormant_by_id.get(ev.id),
             )
         )
 
@@ -582,18 +586,25 @@ def plan_stored_debit_rehomes(
             and ev.event_type == "TRANSFER_OUT"
             and ev.account_id in settled_account_ids
         ]
+        planned_adjustments: dict[int, Decimal] = defaultdict(Decimal)
         for debit in debits:
             qty = abs(debit.quantity)
             if qty <= ZERO:
                 continue
             balances = _account_balances_at(events, debit.trade_date)
-            if balances.get(debit.account_id, ZERO) >= qty:
+            for aid, delta in planned_adjustments.items():
+                balances[aid] = balances.get(aid, ZERO) + delta
+            # `debit` is already in `events.effective`, so its own quantity is already subtracted:
+            # a non-negative balance means the source account covers it and it must stay there.
+            if balances.get(debit.account_id, ZERO) >= ZERO:
                 continue
             target, _shortfall = _pick_target_account(
                 balances, accounts, qty, exclude_account_id=debit.account_id
             )
             if target is not None and target != debit.account_id:
                 moves.append((debit, target))
+                planned_adjustments[debit.account_id] += qty
+                planned_adjustments[target] -= qty
     return moves
 
 

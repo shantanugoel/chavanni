@@ -303,51 +303,102 @@ def _scale_amount(amount: Decimal, part: Decimal, whole: Decimal) -> Decimal:
 def _live_settled_entries(
     detail: Mapping[str, Any],
     roots: Mapping[int, int],
-    live_trades_by_root: Mapping[int, list[tuple[str, Decimal]]],
+    remaining_by_root: dict[int, Decimal],
+    row_date: date,
 ) -> tuple[list[dict[str, Any]], Decimal]:
     """Settlement entries still backed by live broker trades, and their total quantity.
 
     A settlement can point at several fills of one netted trade day. If one fill is deleted or
     edited, the rest of that day's net still settles the same side up to the remaining capacity.
+    `remaining_by_root` is shared across all stored rows in the partition pass and is reduced as
+    capacity is claimed, so two dormant rows pointing at the same live trade(s) cannot both claim
+    the same units. Entries are taken nearest-first to the row's own date, like matching.
     """
+    entries = settles_of(detail)
+
+    def _entry_order(item: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+        idx, entry = item
+        try:
+            entry_date = date.fromisoformat(str(entry["trade_date"]))
+        except ValueError:
+            entry_date = date.min
+        return (abs((row_date - entry_date).days), idx)
+
     adjusted: list[dict[str, Any]] = []
     total = ZERO
-    for entry in settles_of(detail):
+    for _idx, entry in sorted(enumerate(entries), key=_entry_order):
         side = str(entry["side"])
+        if side not in ("buy", "sell"):
+            continue
         qty = Decimal(str(entry["quantity"]))
         ref_roots = {roots.get(int(i), int(i)) for i in entry["event_ids"]}
-        net = ZERO
-        for root in ref_roots:
-            for event_type, trade_qty in live_trades_by_root.get(root, ()):
-                if event_type == "BUY":
-                    net += trade_qty
-                elif event_type == "SELL":
-                    net -= trade_qty
-        supported = abs(net) if (side == "buy" and net > ZERO) or (side == "sell" and net < ZERO) else ZERO
-        take = min(qty, supported)
-        if take > ZERO:
-            adjusted.append({**entry, "quantity": str(take)})
-            total += take
+        net = sum((remaining_by_root.get(root, ZERO) for root in ref_roots), ZERO)
+        supported = (
+            abs(net)
+            if (side == "buy" and net > ZERO) or (side == "sell" and net < ZERO)
+            else ZERO
+        )
+        to_take = min(qty, supported)
+        if to_take <= ZERO:
+            continue
+        left = to_take
+        for root in sorted(ref_roots):
+            if left <= ZERO:
+                break
+            available = remaining_by_root.get(root, ZERO)
+            if side == "buy":
+                if available <= ZERO:
+                    continue
+                used = min(available, left)
+                remaining_by_root[root] = available - used
+            else:
+                if available >= ZERO:
+                    continue
+                used = min(-available, left)
+                remaining_by_root[root] = available + used
+            left -= used
+        actual = to_take - left
+        if actual > ZERO:
+            adjusted.append({**entry, "quantity": str(actual)})
+            total += actual
     return adjusted, total
 
 
 def partition_dormant(
     all_events: Sequence[LedgerEvent],
     live_ids: set[int],
+    *,
+    lineage: Iterable[tuple[int, Mapping[str, Any]]] | None = None,
 ) -> tuple[list[LedgerEvent], list[LedgerEvent]]:
     """Split live events into effective rows and dormant settlement rows.
 
-    `all_events` must include reversed rows too so multi-hop lineage is visible. A stored settlement
-    whose live trade capacity is only partial keeps the settled part dormant and leaves the rest as
-    an active remainder row (with its original detail minus `settles`). `dormant` rows carry only
-    the live settlement capacity in `detail.settles`, which is what `consumed_capacity()` reads.
+    `lineage` may carry `(id, detail)` pairs for every event, including reversed rows, when
+    `all_events` itself holds only live events so multi-hop lineage is visible without building full
+    objects for reversed rows. A stored settlement whose live trade capacity is only partial keeps
+    the settled part dormant and leaves the rest as an active remainder row (with its original
+    detail minus `settles`). `dormant` rows carry only the live settlement capacity in
+    `detail.settles`, which is what `consumed_capacity()` reads.
     """
-    roots = lineage_roots((ev.id, ev.detail) for ev in all_events)
+    roots = lineage_roots(
+        lineage if lineage is not None else ((ev.id, ev.detail) for ev in all_events)
+    )
     live_events = [ev for ev in all_events if ev.id in live_ids]
-    live_trades_by_root: dict[int, list[tuple[str, Decimal]]] = defaultdict(list)
+    remaining_by_root: dict[int, Decimal] = defaultdict(Decimal)
     for ev in live_events:
         if ev.event_type in ("BUY", "SELL") and not ev.detail.get(DEPOSITORY_TXN_KEY):
-            live_trades_by_root[roots.get(ev.id, ev.id)].append((ev.event_type, abs(ev.quantity)))
+            root = roots.get(ev.id, ev.id)
+            qty = abs(ev.quantity)
+            remaining_by_root[root] += qty if ev.event_type == "BUY" else -qty
+
+    candidates = [ev for ev in live_events if settles_of(ev.detail)]
+    candidates.sort(
+        key=lambda ev: (ev.trade_date, 0 if ev.event_type == "TRANSFER_IN" else 1, ev.id)
+    )
+    allocations: dict[int, tuple[list[dict[str, Any]], Decimal]] = {}
+    for ev in candidates:
+        allocations[ev.id] = _live_settled_entries(
+            ev.detail, roots, remaining_by_root, ev.trade_date
+        )
 
     effective: list[LedgerEvent] = []
     dormant: list[LedgerEvent] = []
@@ -356,7 +407,7 @@ def partition_dormant(
         if not entries:
             effective.append(ev)
             continue
-        adjusted_entries, settled = _live_settled_entries(ev.detail, roots, live_trades_by_root)
+        adjusted_entries, settled = allocations[ev.id]
         qty = abs(ev.quantity)
         settled = min(qty, settled)
         if settled <= ZERO:
