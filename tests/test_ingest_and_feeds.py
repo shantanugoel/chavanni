@@ -55,8 +55,9 @@ def test_zerodha_preview_commit_dedup_twin_and_reversal(tmp_path: Path) -> None:
     assert prev2.new_count == 0
 
     # Reversing appends REVERSAL events and zeroes out holdings without deleting rows
-    rev_cnt = reverse_import(conn, res.import_file_id)
-    assert rev_cnt == 3
+    rev = reverse_import(conn, res.import_file_id)
+    assert rev.reversed_events == 3
+    assert rev.restored_events == 0
     assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == 6
     ledger = load_ledger(conn)
     assert len(ledger.events) == 0

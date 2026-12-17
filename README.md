@@ -19,7 +19,7 @@
 ## Features
 
 - **Multi-PAN Family Ledger (Append-Only SQLite WAL):** Tracks holdings across family PANs (`Family` or per-PAN scope) using `Decimal` arithmetic, immutable `ledger_events` (triggers block `UPDATE`/`DELETE`; edits and deletions append `REVERSAL` rows), and dated reference tables.
-- **Two-Step Statement Import & Deduplication:** Parses password-protected **CAMS / KFintech MF CAS** and **NSDL / CDSL Demat CAS PDFs** (`casparser`, auto-unlocking from encrypted saved CAS passwords), **Zerodha Console Tradebook CSV/XLSX**, **CDSL Easi DPC9 & UDiFF CSV**, and universal **Chavanni CSV**. Preview computes `+ New`, `= Duplicate`, `! Conflict`, and PAN routing before an atomic commit.
+- **Two-Step Statement Import & Deduplication:** Parses password-protected **CAMS / KFintech MF CAS** and **NSDL / CDSL Demat CAS PDFs** (`casparser`, auto-unlocking from encrypted saved CAS passwords), **Zerodha Console Tradebook CSV/XLSX**, **CDSL Easi DPC9 & UDiFF CSV**, and universal **Chavanni CSV**. Preview computes `+ New`, `= Duplicate`, `! Conflict`, and PAN routing before an atomic commit. Undoing an import reverses its events and restores anything it replaced or superseded, in one transaction.
 - **Manual Entry, Edits & Ignore Rules:** Record Buy, Sell, Dividend, Interest, Bonus, Split, EPF/PPF Deposit, SGB Issue, or Transfer events with live instrument autocomplete, non-destructive event edits/reversals, and per-instrument import ignore lists.
 - **Statement Reconciliation:** Compares printed CAS and CDSL closing unit balances against FIFO lot replay (`✓ Matches` vs `▲`/`▼` mismatch).
 - **Zero-Cost Bulk Feeds & Scheduling:**

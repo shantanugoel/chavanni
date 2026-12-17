@@ -1519,8 +1519,12 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/imports/{import_file_id}/reverse", tags=["imports"])
     def api_reverse_import(import_file_id: int, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
-        cnt = reverse_import(conn, import_file_id)
-        return {"import_file_id": import_file_id, "reversed_events": cnt}
+        res = reverse_import(conn, import_file_id)
+        return {
+            "import_file_id": import_file_id,
+            "reversed_events": res.reversed_events,
+            "restored_events": res.restored_events,
+        }
 
     @app.post("/api/manual-events", tags=["portfolio"])
     def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) -> dict:

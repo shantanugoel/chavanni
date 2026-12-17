@@ -158,8 +158,9 @@ def test_reversal_and_reimport_active_ordinal_matching(tmp_path: Path) -> None:
     c1 = commit_import(conn, cfg, p1, csv1, pan_confirmations={})
     assert c1.inserted_events == 1
 
-    rev_count = reverse_import(conn, c1.import_file_id)
-    assert rev_count == 1
+    rev = reverse_import(conn, c1.import_file_id)
+    assert rev.reversed_events == 1
+    assert rev.restored_events == 0
 
     # Re-import with a minor comment/whitespace change so file sha differs, active events = 0 -> classified NEW
     csv2 = csv1 + b"\n"

@@ -189,3 +189,12 @@ class ImportResult:
     skipped_duplicates: int
     inserted_snapshots: int
     warnings: list[str]
+
+
+@dataclass(frozen=True, slots=True)
+class ReverseImportResult:
+    """Outcome of undoing one import batch."""
+
+    import_file_id: int
+    reversed_events: int  # events of this import that the undo removed
+    restored_events: int  # older events this import had replaced or superseded, now back
