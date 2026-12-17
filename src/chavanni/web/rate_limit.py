@@ -32,6 +32,7 @@ MAX_WAIT_SECONDS = 15 * 60.0
 FORGET_AFTER_SECONDS = 60 * 60.0
 _MAX_TRACKED_ADDRESSES = 10_000
 _GLOBAL_KEY = "*"
+_MAX_BACKOFF_EXPONENT = 10
 
 
 @dataclass(slots=True)
@@ -74,7 +75,10 @@ class BackoffLimiter:
         rec.failures += 1
         rec.last_failure = now
         if rec.failures >= self.free_failures:
-            wait = min(MAX_WAIT_SECONDS, FIRST_WAIT_SECONDS * 2 ** (rec.failures - self.free_failures))
+            # Cap the exponent too, so the wait calculation itself can never overflow for a long
+            # sequence of failures; the wait is capped at MAX_WAIT_SECONDS anyway.
+            exponent = min(rec.failures - self.free_failures, _MAX_BACKOFF_EXPONENT)
+            wait = min(MAX_WAIT_SECONDS, FIRST_WAIT_SECONDS * 2**exponent)
             rec.locked_until = now + wait
 
     def clear(self, key: str) -> None:
@@ -112,6 +116,23 @@ class AuthRateLimits:
             )
         return 0 if wait <= 0 else max(1, int(wait + 0.999))
 
+    def begin_attempt(self, action: str, address: str) -> int:
+        """Check the wait and reserve the attempt as a failure in one locked step.
+
+        Returns the number of seconds to wait if the address (or everyone) is locked (0 if the
+        attempt may go ahead). Reserved attempts are cleared by `succeeded` on a correct secret, so
+        concurrent guesses cannot all pass the check before the first slow verification finishes.
+        """
+        with self._lock:
+            per_address = self._per_address[action]
+            everyone = self._everyone[action]
+            wait = max(per_address.wait_for(address), everyone.wait_for(_GLOBAL_KEY))
+            if wait > 0:
+                return max(1, int(wait + 0.999))
+            per_address.record_failure(address)
+            everyone.record_failure(_GLOBAL_KEY)
+            return 0
+
     def failed(self, action: str, address: str) -> None:
         with self._lock:
             self._per_address[action].record_failure(address)
@@ -131,15 +152,26 @@ def auth_limits(request: Request) -> AuthRateLimits:
     return request.app.state.auth_limits
 
 
+def _raise_limited(wait: int) -> None:
+    raise HTTPException(
+        status_code=429,
+        detail=f"Too many failed attempts. Try again in {_describe(wait)}.",
+        headers={"Retry-After": str(wait)},
+    )
+
+
+def reserve_attempt(request: Request, action: str) -> None:
+    """Refuse with `429` if locked, otherwise count this attempt before the slow check runs."""
+    wait = auth_limits(request).begin_attempt(action, client_address(request))
+    if wait:
+        _raise_limited(wait)
+
+
 def refuse_if_limited(request: Request, action: str) -> None:
     """Raise `429` with `Retry-After` while the caller (or everyone) is in a wait."""
     wait = auth_limits(request).retry_after(action, client_address(request))
     if wait:
-        raise HTTPException(
-            status_code=429,
-            detail=f"Too many failed attempts. Try again in {_describe(wait)}.",
-            headers={"Retry-After": str(wait)},
-        )
+        _raise_limited(wait)
 
 
 def _describe(seconds: int) -> str:

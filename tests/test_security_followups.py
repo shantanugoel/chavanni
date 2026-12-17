@@ -28,6 +28,7 @@ from chavanni.web.auth import (
     create_session,
     session_cookie_name,
 )
+from chavanni.web.rate_limit import AuthRateLimits
 
 HDRS = {"Origin": "https://localhost"}
 PAN_A = "ABCDE1234F"
@@ -368,6 +369,70 @@ def test_the_limiter_state_is_per_app_not_shared_between_apps(env, tmp_path: Pat
     assert _recovery(_client(other, cfg)).status_code == 401
 
 
+def test_backoff_does_not_overflow_after_more_than_1100_failures(env, clock: FakeClock) -> None:
+    cfg, _conn, app = env
+    limits = app.state.auth_limits
+    for _ in range(1100):
+        limits.failed(AuthRateLimits.RECOVERY, "testclient")
+    refused = _recovery(_client(app, cfg))
+    assert refused.status_code == 429
+    assert int(refused.headers["retry-after"]) == 15 * 60
+
+
+def test_global_backoff_does_not_overflow_after_more_than_1100_failures(env, clock: FakeClock) -> None:
+    cfg, _conn, app = env
+    limits = app.state.auth_limits
+    for i in range(1100):
+        limits.failed(AuthRateLimits.RECOVERY, f"203.0.113.{i % 200}")
+    refused = _recovery(_client(app, cfg, client=("192.0.2.88", 7000)))
+    assert refused.status_code == 429
+    assert int(refused.headers["retry-after"]) == 15 * 60
+
+
+def test_parallel_wrong_recovery_keys_are_limited_before_the_slow_check(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+
+    from chavanni.web import app as app_module
+
+    cfg, _conn, app = env
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def slow_verify(_conn, _candidate):  # noqa: ANN001, ANN202
+        nonlocal calls
+        with calls_lock:
+            calls += 1
+        time.sleep(0.25)
+        return False
+
+    monkeypatch.setattr(app_module, "verify_recovery_key", slow_verify)
+
+    async def hammer():  # noqa: ANN202
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="https://localhost") as c:
+            posts = [
+                c.post(
+                    "/api/auth/recovery/login",
+                    json={"recovery_key": WRONG_KEY},
+                    headers=HDRS,
+                )
+                for _ in range(20)
+            ]
+            return await asyncio.gather(*posts)
+
+    responses = asyncio.run(hammer())
+    statuses = [r.status_code for r in responses]
+    assert statuses.count(401) == 5
+    assert statuses.count(429) == 15
+    assert calls == 5
+
+
 # --- 5. /docs cannot be left blank by the CSP, so it is not served ------------------------------
 
 
@@ -536,6 +601,30 @@ def test_text_without_a_token_is_left_alone() -> None:
     assert redact_secrets("GET /api/overview?a=%2D1 200") == "GET /api/overview?a=%2D1 200"
 
 
+def test_token_containing_pan_shaped_text_is_masked_as_a_whole_token() -> None:
+    token = "chv_AbCdE1234FzzTAILsecret"
+    line = f"GET /mcp?access_token={token} HTTP/1.1"
+    assert redact_text(line) == "GET /mcp?access_token=chv_*** HTTP/1.1"
+
+
+def test_redaction_does_not_turn_encoded_control_characters_into_log_lines() -> None:
+    token = "chv_AbCdE1234FzzTAILsecret"
+    line = f'GET /x?a=%0aINFO:%20forged%0d&t={token} HTTP/1.1'
+    out = redact_text(line)
+    assert "\n" not in out and "\r" not in out
+    assert "%0a" in out and "%0d" in out
+    assert "chv_***" in out and "zzTAIL" not in out
+
+    pan_line = f"GET /x?a=%0aFORGED%0d&pan=ABCDE%31234F&t={token}"
+    pan_out = redact_text(pan_line)
+    assert "\n" not in pan_out and "\r" not in pan_out
+    assert "%0a" in pan_out and "%0d" in pan_out
+    assert "ABCDE" not in pan_out and "******234F" in pan_out
+
+    double = redact_text(f"GET /x?a=%250aFORGED&t={token} HTTP/1.1")
+    assert "\n" not in double and "%250a" in double
+
+
 # --- 3 (comment). CLI token expiry: cap, error and IST date -------------------------------------
 
 
@@ -621,6 +710,38 @@ def test_unknown_pan_id_error_says_how_to_find_the_right_one(
     with pytest.raises(SystemExit):
         cli_main.main(["mcp-token", "create", "--pan-id", "pNOPE"])
     assert "chavanni pans" in capsys.readouterr().err
+
+
+def test_cli_pans_refuses_a_missing_database_without_creating_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["pans"])
+    assert exc.value.code != 0
+    assert "chavanni migrate" in capsys.readouterr().err
+    assert not (tmp_path / "data" / "chavanni.db").exists()
+
+
+def test_cli_pans_does_not_migrate_an_older_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "data"
+    db = data / "chavanni.db"
+    _make_v4_db(db)
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(data))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
+    with pytest.raises(SystemExit) as exc:
+        cli_main.main(["pans"])
+    assert exc.value.code != 0
+    assert "chavanni migrate" in capsys.readouterr().err
+    conn = sqlite3.connect(str(db))
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    finally:
+        conn.close()
+    assert not (data / "backups" / "pre-migration").exists()
 
 
 # --- 8 (comment). PAN-limited MCP results do not call themselves "Family" ----------------------
@@ -751,6 +872,14 @@ def test_upgrade_from_v4_keeps_sessions_and_never_reuses_their_ids(tmp_path: Pat
             "'2026-12-02T00:00:00+00:00', ?)",
             (rid, h, scope, ua),
         )
+    # A session with id 10 was issued and signed out before the upgrade. A v4 table remembers no
+    # counter, so without seeding sqlite_sequence the next id would be 10 again.
+    raw.execute(
+        "INSERT INTO sessions (id, token_hash, scope, created_at, expires_at, last_seen_at, user_agent) "
+        "VALUES (10, 'hash-gone', 'full', '2026-12-01T00:00:00+00:00', "
+        "'2099-01-01T00:00:00+00:00', '2026-12-02T00:00:00+00:00', 'Gone')"
+    )
+    raw.execute("DELETE FROM sessions WHERE id = 10")
     raw.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'A', 1, '2026-01-01')")
     raw.close()
 
@@ -781,7 +910,7 @@ def test_upgrade_from_v4_keeps_sessions_and_never_reuses_their_ids(tmp_path: Pat
             "VALUES ('hash-c', 'full', 'x', 'y', 'z')"
         )
         newest = conn.execute("SELECT id FROM sessions WHERE token_hash = 'hash-c'").fetchone()[0]
-        assert newest > 9
+        assert newest > 10
         conn.execute("DELETE FROM sessions WHERE id = ?", (newest,))
         conn.execute(
             "INSERT INTO sessions (token_hash, scope, created_at, expires_at, last_seen_at) "
@@ -797,3 +926,60 @@ def test_migration_005_follows_the_migration_rules() -> None:
     for banned in ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "PRAGMA FOREIGN_KEYS"):
         assert banned not in text
 
+
+
+# --- 8. One folder that cannot be tightened does not stop the rest -----------------------------
+
+
+def test_permission_fixup_continues_when_one_folder_fails_and_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    cfg.data_dir.chmod(0o755)
+    cfg.db_path.chmod(0o644)
+    cfg.imports_dir.chmod(0o755)
+    raw = cfg.imports_dir / ("d" * 64)
+    raw.write_bytes(b"x")
+    raw.chmod(0o644)
+    real_chmod = os.chmod
+
+    def flaky(path, mode, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        if Path(path) == cfg.data_dir:
+            raise PermissionError(1, "Operation not permitted")
+        return real_chmod(path, mode, *a, **k)
+
+    monkeypatch.setattr(os, "chmod", flaky)
+    with caplog.at_level(logging.WARNING):
+        create_app(cfg)
+    assert _mode(cfg.db_path) == 0o600
+    assert _mode(cfg.imports_dir) == 0o700
+    assert _mode(raw) == 0o600
+    assert any(str(cfg.data_dir) in r.getMessage() for r in caplog.records)
+
+
+# --- 9. Docs match the current CSP and rate-limit behaviour ------------------------------------
+
+
+def test_docs_describe_current_csp_and_rate_limit_proxy_caveats() -> None:
+    root = Path(__file__).resolve().parent.parent
+    arch = (root / "docs" / "architecture.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "style-src 'self' 'unsafe-inline'" not in arch
+    assert "style-src 'self'" in arch and "style-src-attr 'unsafe-inline'" in arch
+    assert "keep recovery login refused" in readme
+    assert "chavanni auth create-session" in readme
+    assert "CHAVANNI_FORWARDED_ALLOW_IPS" in readme
+    assert "X-Forwarded-For" in readme and "Caddy" in readme
+
+
+# --- 10. Passkey removal confirm does not squeeze the Created column ---------------------------
+
+
+def test_passkey_removal_confirm_is_a_full_width_row() -> None:
+    root = Path(__file__).resolve().parent.parent
+    source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
+    passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
+    assert "<td colSpan={4}" in passkeys
+    assert "whitespace-nowrap" in passkeys

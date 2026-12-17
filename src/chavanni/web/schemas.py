@@ -6,12 +6,12 @@ from typing import Any
 
 from pydantic import BaseModel, Field, StrictBool
 
+from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
+
 QUALITY_REASONS_DESC = (
     "Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or "
     "`purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17)."
 )
-
-from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
 
 class HealthResponse(BaseModel):

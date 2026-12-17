@@ -118,7 +118,7 @@ from chavanni.web.auth import (
     set_session_cookie,
     verify_recovery_key,
 )
-from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, refuse_if_limited
+from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 from chavanni.web.schemas import (
     AccountDto,
     AllocationRowDto,
@@ -471,8 +471,10 @@ def _tighten_data_permissions(cfg: Config) -> None:
         cfg.ensure_dirs()  # logs one warning per path it could not change
     except OSError as exc:
         log.warning(
-            "Could not make Chavanni's data and config folders private (%s). Other users on this "
-            "machine may be able to read them; fix the folder permissions (chmod 700).",
+            "Could not make Chavanni's data folder (%s) or config folder (%s) private (%s). Other "
+            "users on this machine may be able to read them; fix the folder permissions (chmod 700).",
+            cfg.data_dir,
+            cfg.config_dir,
             exc.strerror or exc,
         )
 
@@ -595,9 +597,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         body: RecoveryLoginRequest, request: Request, response: Response, conn: DbDep
     ) -> dict:
         check_origin(request, cfg)
-        refuse_if_limited(request, AuthRateLimits.RECOVERY)
+        # Count the attempt before the slow scrypt check, so parallel guesses cannot all pass the
+        # limit while the first one is being verified.
+        reserve_attempt(request, AuthRateLimits.RECOVERY)
         if not verify_recovery_key(conn, body.recovery_key):
-            auth_limits(request).failed(AuthRateLimits.RECOVERY, client_address(request))
             raise HTTPException(status_code=401, detail="Invalid recovery key.")
         auth_limits(request).succeeded(AuthRateLimits.RECOVERY, client_address(request))
         sess = create_session(

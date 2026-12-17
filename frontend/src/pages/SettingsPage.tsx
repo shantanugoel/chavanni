@@ -989,61 +989,75 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     </tr>
                   ) : (
                     passkeys.map((pk) => (
-                      <tr key={pk.id}>
-                        <td className="font-semibold">{pk.label}</td>
-                        <td className="font-mono-code text-[12px]">{formatIstDate(pk.created_at)}</td>
-                        <td className="font-mono-code text-[12px]">
-                          {pk.last_used_at ? formatIst(pk.last_used_at) : "—"}
-                        </td>
-                        <td>
-                          {confirmPasskeyId === pk.id ? (
-                            <span className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
-                              <span className="text-[var(--cv-ink-muted)]">
-                                Also signs out every other device.
+                      <React.Fragment key={pk.id}>
+                        <tr>
+                          <td className="font-semibold">{pk.label}</td>
+                          <td className="font-mono-code text-[12px] whitespace-nowrap">
+                            {formatIstDate(pk.created_at)}
+                          </td>
+                          <td className="font-mono-code text-[12px] whitespace-nowrap">
+                            {pk.last_used_at ? formatIst(pk.last_used_at) : "—"}
+                          </td>
+                          <td>
+                            {confirmPasskeyId === pk.id ? (
+                              <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                                Confirming…
                               </span>
+                            ) : (
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  setErrMsg(null);
-                                  try {
-                                    const n = await onDeletePasskey(pk.id);
-                                    setConfirmPasskeyId(null);
-                                    setStatusMsg(
-                                      n === 0
-                                        ? "Passkey removed."
-                                        : `Passkey removed. ${n} other session${n === 1 ? " was" : "s were"} signed out.`
-                                    );
-                                  } catch (err) {
-                                    setErrMsg(
-                                      err instanceof Error
-                                        ? err.message
-                                        : "Failed to remove passkey"
-                                    );
-                                  }
-                                }}
-                                className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
+                                onClick={() => setConfirmPasskeyId(pk.id)}
+                                className="text-[12px] text-[var(--cv-loss)] hover:underline"
                               >
                                 Remove
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmPasskeyId(null)}
-                                className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
-                              >
-                                Cancel
-                              </button>
-                            </span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmPasskeyId(pk.id)}
-                              className="text-[12px] text-[var(--cv-loss)] hover:underline"
-                            >
-                              Remove
-                            </button>
-                          )}
-                        </td>
-                      </tr>
+                            )}
+                          </td>
+                        </tr>
+                        {confirmPasskeyId === pk.id && (
+                          <tr>
+                            <td colSpan={4} className="bg-[var(--cv-surface-sunken)]">
+                              <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                                <span className="text-[var(--cv-ink-muted)]">
+                                  Remove passkey &ldquo;{pk.label}&rdquo;? Also signs out every
+                                  other device.
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setErrMsg(null);
+                                    try {
+                                      const n = await onDeletePasskey(pk.id);
+                                      setConfirmPasskeyId(null);
+                                      setStatusMsg(
+                                        n === 0
+                                          ? "Passkey removed."
+                                          : `Passkey removed. ${n} other session${n === 1 ? " was" : "s were"} signed out.`
+                                      );
+                                    } catch (err) {
+                                      setErrMsg(
+                                        err instanceof Error
+                                          ? err.message
+                                          : "Failed to remove passkey"
+                                      );
+                                    }
+                                  }}
+                                  className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
+                                >
+                                  Remove
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPasskeyId(null)}
+                                  className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     ))
                   )}
                 </tbody>

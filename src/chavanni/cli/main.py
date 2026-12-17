@@ -6,6 +6,7 @@ import argparse
 import getpass
 import json
 import os
+import sqlite3
 import sys
 from contextlib import ExitStack
 from datetime import timedelta
@@ -15,7 +16,7 @@ import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config
-from chavanni.core.db.connect import SchemaVersionError, connect_rw
+from chavanni.core.db.connect import SCHEMA_VERSION, SchemaVersionError, connect_ro, connect_rw
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
     DatabaseInUseError,
@@ -261,9 +262,18 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "pans":
-        cfg.ensure_dirs()
-        migrate(cfg.db_path)
-        conn = connect_rw(cfg.db_path)
+        # A listing command must never upgrade the schema (or create a missing database).
+        if not cfg.db_path.is_file():
+            raise SchemaVersionError(
+                f"Database not found at {cfg.db_path}. Run `chavanni migrate` first."
+            )
+        try:
+            conn = connect_ro(cfg.db_path)
+        except sqlite3.Error as exc:
+            raise SchemaVersionError(
+                f"Could not open {cfg.db_path} (expected schema version {SCHEMA_VERSION}): {exc}. "
+                "Run `chavanni migrate` first."
+            ) from exc
         try:
             rows = conn.execute("SELECT pan, pan_id, label FROM pans ORDER BY is_primary DESC, label").fetchall()
         finally:

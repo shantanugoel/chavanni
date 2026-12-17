@@ -7,9 +7,9 @@
 -- AUTOINCREMENT makes SQLite remember the largest number ever used, so a number is never reused.
 --
 -- SQLite cannot add AUTOINCREMENT to an existing table, so the table is rebuilt and every row is
--- copied with its number, hash and details unchanged: nobody is signed out by this upgrade. Only
--- numbers already free before the upgrade (above the largest session still there) can be handed
--- out once more; that cannot be undone, and a page loaded before the upgrade is gone by then.
+-- copied with its number, hash and details unchanged: nobody is signed out by this upgrade.
+-- `sqlite_sequence` is then seeded a generous margin (1000) above the largest surviving id, so a
+-- number issued and then signed out shortly before the upgrade cannot come back either.
 
 CREATE TABLE sessions_v5 (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,3 +27,8 @@ SELECT id, token_hash, scope, created_at, expires_at, last_seen_at, user_agent F
 DROP TABLE sessions;
 
 ALTER TABLE sessions_v5 RENAME TO sessions;
+
+-- Seed the counter well above every surviving id (and above ids recently freed before the upgrade).
+DELETE FROM sqlite_sequence WHERE name IN ('sessions', 'sessions_v5');
+INSERT INTO sqlite_sequence (name, seq)
+SELECT 'sessions', COALESCE((SELECT MAX(id) FROM sessions), 0) + 1000;

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from chavanni.core.permissions import database_files, ensure_private_dir, harden_owned_paths
+
+log = logging.getLogger(__name__)
 
 DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "cas_cams": 35,
@@ -112,9 +115,19 @@ class Config:
         statements, backups, lock files, `config.toml`) are fixed here, at every startup. Returns a
         warning for each path that could not be changed (they are also logged); never raises for that.
         """
+        warnings: list[str] = []
         for d in (self.data_dir, self.config_dir, self.imports_dir, self.backups_dir, self.locks_dir):
-            ensure_private_dir(d)
-        return self.tighten_permissions()
+            try:
+                ensure_private_dir(d)
+            except OSError as exc:
+                msg = (
+                    f"Could not create or make {d} private ({exc.strerror or exc}). Other users on "
+                    f"this machine may be able to read it. Fix it with: chmod 700 {d}"
+                )
+                warnings.append(msg)
+                log.warning(msg)
+        warnings.extend(self.tighten_permissions())
+        return warnings
 
     def tighten_permissions(self) -> list[str]:
         """Clear group/other access on the paths Chavanni owns, and only those.
