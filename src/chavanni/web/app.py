@@ -237,30 +237,56 @@ def _scope_pan(
     is redirected (307) to the same URL with `pan_id` instead, so browser history, download links
     and later log lines only see the opaque id; other methods are answered directly.
     """
-    if pan_id is not None and pan_id.strip():
+    has_id = pan_id is not None and bool(pan_id.strip())
+    has_legacy = legacy_pan is not None and bool(legacy_pan.strip())
+    if has_id:
+        assert pan_id is not None
         pan = pan_for_id(conn, pan_id)
         if pan is None:
             raise HTTPException(status_code=404, detail="Unknown PAN id.")
-        return pan
-    if legacy_pan is not None and legacy_pan.strip():
+        pid = pan_id.strip()
+    elif has_legacy:
+        assert legacy_pan is not None
         found = find_pan(conn, legacy_pan)
         if found is None:
             raise HTTPException(status_code=404, detail="Unknown PAN.")
         pan, pid = found
-        if request.method in ("GET", "HEAD"):
-            params = [
-                (k, v) for k, v in request.query_params.multi_items() if k not in ("pan", "pan_id")
-            ]
-            params.append(("pan_id", pid))
-            raise HTTPException(
-                status_code=307,
-                detail="Use pan_id instead of pan.",
-                headers={"Location": f"{request.url.path}?{urlencode(params)}"},
-            )
+    else:
+        pan = None
+    if has_legacy and request.method in ("GET", "HEAD"):
+        # Also when `pan_id` is given: the PAN must not stay in the address bar or history.
+        params = [
+            (k, v) for k, v in request.query_params.multi_items() if k not in ("pan", "pan_id")
+        ]
+        params.insert(0, ("pan_id", pid))
+        raise HTTPException(
+            status_code=307,
+            detail="Use pan_id instead of pan.",
+            headers={"Location": f"{request.url.path}?{urlencode(params)}"},
+        )
+    if pan is not None:
         return pan
     if required:
         raise HTTPException(status_code=422, detail="pan_id is required.")
     return None
+
+
+_OLD_HEADROOM_KEY = re.compile(r"^tax:headroom:([A-Za-z]{5}[0-9]{4}[A-Za-z]):(.+)$")
+
+
+def _opaque_note_key(conn: sqlite3.Connection, note_key: str) -> str:
+    """Never store a PAN-bearing note key.
+
+    Tabs opened before schema v3 still hold `tax:headroom:<PAN>:<FY>`; translate those to the
+    opaque `tax:headroom:<pan_id>:<FY>`. Any other key with PAN-shaped text is refused.
+    """
+    if redact_pans(note_key) == note_key:
+        return note_key
+    m = _OLD_HEADROOM_KEY.match(note_key)
+    found = find_pan(conn, m.group(1)) if m else None
+    if m is None or found is None:
+        raise HTTPException(status_code=400, detail="Note keys must not contain a PAN.")
+    return f"tax:headroom:{found[1]}:{m.group(2)}"
 
 
 def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
@@ -452,7 +478,10 @@ def create_app(config: Config | None = None) -> FastAPI:
         require_full_session(request, conn, cfg)
         pans = [
             PanDto(
-                pan=r["pan"], pan_id=r["pan_id"], label=r["label"], is_primary=bool(r["is_primary"])
+                pan=r["pan"],
+                pan_id=r["pan_id"],
+                label=redact_pans(str(r["label"])),
+                is_primary=bool(r["is_primary"]),
             )
             for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
         ]
@@ -1807,6 +1836,7 @@ def create_app(config: Config | None = None) -> FastAPI:
     @app.post("/api/notes/{note_key:path}/dismiss", tags=["portfolio"])
     def dismiss_note(note_key: str, body: NoteActionRequest, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
+        note_key = _opaque_note_key(conn, note_key)
         if body.action not in ("dismiss", "snooze"):
             raise HTTPException(status_code=400, detail="action must be 'dismiss' or 'snooze'.")
         if body.action == "snooze" and (body.snooze_days < 1 or body.snooze_days > 3650):
@@ -2071,7 +2101,9 @@ def create_app(config: Config | None = None) -> FastAPI:
                 (pan, label, 1 if body.is_primary else 0, now),
             )
             row = conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (pan,)).fetchone()
-        return PanDto(pan=pan, pan_id=row["pan_id"], label=label, is_primary=body.is_primary)
+        return PanDto(
+            pan=pan, pan_id=row["pan_id"], label=redact_pans(label), is_primary=body.is_primary
+        )
 
     @app.patch("/api/settings/pans/{pan_ref}", response_model=PanDto, tags=["settings"])
     def rename_pan(
@@ -2093,7 +2125,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                 "UPDATE pans SET label = ?, is_primary = ? WHERE pan = ?",
                 (label, 1 if is_prim else 0, clean_pan),
             )
-        return PanDto(pan=clean_pan, pan_id=pid, label=label, is_primary=is_prim)
+        return PanDto(pan=clean_pan, pan_id=pid, label=redact_pans(label), is_primary=is_prim)
 
     @app.post("/api/settings/accounts/{account_id}/reassign-pan", tags=["settings"])
     def reassign_account_pan(

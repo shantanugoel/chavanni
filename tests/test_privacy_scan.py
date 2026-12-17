@@ -127,3 +127,50 @@ def test_extra_local_patterns_file(tmp_path: Path) -> None:
     extra = tmp_path / "private-patterns.txt"
     extra.write_text(r"example-house\.net" + "\n", encoding="utf-8")
     assert _run(repo, "--extra-patterns", str(extra)).returncode == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"pan": "' + "qwert" + "9876y" + '"}',
+        "x," + "QwErT" + "9876y",
+        "id" + PLANTED_PAN + "2026",
+        "cas password " + PLANTED_PAN + "01011990",
+    ],
+)
+def test_lowercase_glued_and_password_shaped_pans_fail(tmp_path: Path, text: str) -> None:
+    repo = _repo(tmp_path, {"data.txt": text + "\n"})
+    res = _run(repo)
+    assert res.returncode == 1, (text, res.stdout)
+    assert PLANTED_PAN.lower() not in res.stdout.lower()
+
+
+def test_lowercase_sample_pan_is_allowed(tmp_path: Path) -> None:
+    repo = _repo(tmp_path, {"t.py": f'PAN = "{SAMPLE_PAN.lower()}"\n'}, allowlist=f"pan {SAMPLE_PAN}\n")
+    assert _run(repo).returncode == 0
+
+
+def test_private_patterns_are_read_from_a_worktree(tmp_path: Path) -> None:
+    """In a `git worktree`, `.git` is a file; the patterns live in the common git dir."""
+    repo = _repo(tmp_path, {"doc.md": "llm at ai.example-" + "house.net\n"})
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "x"],
+        check=True,
+    )
+    (repo / ".git" / "info").mkdir(exist_ok=True)
+    (repo / ".git" / "info" / "private-patterns").write_text(r"example-house\.net" + "\n", encoding="utf-8")
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", str(wt)], check=True)
+    assert (wt / ".git").is_file()
+    assert _run(repo).returncode == 1
+    assert _run(wt).returncode == 1
+
+
+def test_binary_files_are_skipped_and_documented(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "blob.bin").write_bytes(b"\0\0" + PLANTED_PAN.encode())
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    assert _run(repo).returncode == 0
+    assert "NUL" in SCRIPT.read_text(encoding="utf-8")

@@ -31,7 +31,7 @@ from chavanni.core.ledger.engine import (
     scheme_basis_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
-from chavanni.core.log_redaction import uvicorn_log_config
+from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import check_mcp_token_ro, get_app_settings, touch_mcp_token
 from chavanni.core.tax.gains import GainsReport, HarvestCandidate, realized_gains, tax_harvesting
@@ -198,7 +198,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             out.append(
                 {
                     "masked_pan": mask_pan(p),
-                    "label": info.label,
+                    # Old databases may have the PAN itself as the label.
+                    "label": redact_pans(info.label),
                     "is_primary": info.is_primary,
                     "accounts_count": len(accs),
                     "accounts": [

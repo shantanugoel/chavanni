@@ -13,13 +13,36 @@ import copy
 import logging
 import re
 from typing import Any
+from urllib.parse import unquote
 
-_PAN_SHAPED = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])")
+# A PAN in any case. The compact form is matched anywhere, also glued to other letters or digits
+# (`idABCDE1234F2026`, a PAN+DOB CAS password) and next to a percent escape (`%3AABCDE1234F%3A`).
+# The spaced or dashed form (`ABCDE 1234 F`, `ABCDE-1234-F`) only as a separate word, so ordinary
+# text such as "upserted 1234 rows" is left alone.
+_PAN_SHAPED = re.compile(
+    r"[A-Za-z]{5}[0-9]{4}[A-Za-z]"
+    r"|(?<![A-Za-z0-9])[A-Za-z]{5}([ -])[0-9]{4}\1[A-Za-z](?![A-Za-z0-9])"
+)
+
+
+def _mask(match: re.Match[str]) -> str:
+    compact = re.sub(r"[ -]", "", match.group(0))
+    return "******" + compact[-4:].upper()
 
 
 def redact_pans(text: str) -> str:
-    """Replace PAN-shaped substrings with `******` plus their last four characters."""
-    return _PAN_SHAPED.sub(lambda m: "******" + m.group(0)[-4:].upper(), text)
+    """Replace PAN-shaped substrings with `******` plus their last four characters.
+
+    Percent-encoded text (uvicorn logs request paths and queries as sent) is also checked
+    decoded, so a PAN split by an escape (`ABCDE%31234F`) is caught too; when that finds one,
+    the decoded text is returned, masked.
+    """
+    out = _PAN_SHAPED.sub(_mask, text)
+    if "%" in out:
+        decoded = unquote(out)
+        if decoded != out and _PAN_SHAPED.search(decoded):
+            out = _PAN_SHAPED.sub(_mask, decoded)
+    return out
 
 
 def _redact_value(value: Any) -> Any:

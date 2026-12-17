@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Fail if tracked files contain personal data: PANs, home-folder paths or private hostnames.
 
-Run by ./scripts/check.sh (and so by CI). Only files tracked by git are scanned (`git ls-files`);
-binary files are skipped. Findings are printed masked, so the CI log never repeats them.
+Run by ./scripts/check.sh (and so by CI). Only files tracked by git are scanned (`git ls-files`).
+Binary files, meaning any file with a NUL byte in its first 8 KB (PDF, XLSX, images, UTF-16
+text), are skipped, so do not rely on this scan for committed statements or spreadsheets.
+Findings are printed masked, so the CI log never repeats them.
 
 What counts as a finding:
-- PAN-shaped text (`[A-Z]{5}[0-9]{4}[A-Z]`) other than the made-up sample PANs in the allow-list;
+- PAN-shaped text (`[A-Z]{5}[0-9]{4}[A-Z]` in any case, also glued to other letters or digits,
+  such as a PAN+date-of-birth CAS password) other than the made-up sample PANs in the allow-list;
 - a home-folder path: `/home/<user>/`, `/Users/<user>/` or `C:\\Users\\<user>\\`;
 - a private hostname or address: names under `.lan`, `.local`, `.internal`, `.intranet`,
   `.localdomain`, `.home.arpa` or `.ts.net`, and RFC 1918 / Tailscale IPv4 addresses.
@@ -18,7 +21,8 @@ A line containing `privacy-scan: allow` is not reported either.
 
 Private domains that are not recognisable by their ending (a personal domain, say) can be listed as
 regular expressions in an untracked file, so they are never committed themselves: pass
-`--extra-patterns FILE`, or put them in `.git/info/private-patterns` (read automatically).
+`--extra-patterns FILE`, or put them in `info/private-patterns` inside the git directory
+(`.git/info/private-patterns`; in a `git worktree` the main checkout's, read automatically).
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-PAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Za-z0-9])")
+PAN = re.compile(r"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
 HOME_PATH = re.compile(
     r"(?<![A-Za-z0-9_.$}-])(?:/home/|/Users/|[A-Za-z]:\\Users\\)"
     r"(?!\$|\{|%|<|USER|user\b|username\b)[A-Za-z0-9._-]+[/\\]"
@@ -81,7 +85,7 @@ def load_allowlist(path: Path) -> Allowlist:
         kind, _, value = line.partition(" ")
         value = value.strip()
         if kind == "pan" and value:
-            allow.pans.add(value)
+            allow.pans.add(value.upper())
         elif kind == "skip" and value:
             allow.skips.append(value)
         elif kind == "host" and value:
@@ -110,6 +114,18 @@ def tracked_files(root: Path) -> list[str]:
     return [p for p in res.stdout.decode("utf-8").split("\0") if p]
 
 
+def _git_info_patterns(root: Path) -> Path:
+    """`info/private-patterns` in the git directory; `.git` is a file in a worktree."""
+    res = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    common = Path(res.stdout.strip()) if res.returncode == 0 and res.stdout.strip() else root / ".git"
+    return common / "info" / "private-patterns"
+
+
 def scan_text(
     rel: str, text: str, allow: Allowlist, extra: list[re.Pattern[str]]
 ) -> list[Finding]:
@@ -118,7 +134,7 @@ def scan_text(
         if ALLOW_MARKER in line:
             continue
         for m in PAN.finditer(line):
-            if m.group(0) not in allow.pans:
+            if m.group(0).upper() not in allow.pans:
                 found.append(Finding(rel, lineno, "PAN", _mask(m.group(0))))
         for m in HOME_PATH.finditer(line):
             found.append(Finding(rel, lineno, "home-folder path", _mask(m.group(0))))
@@ -156,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
 
     root = args.root.resolve()
     allow = load_allowlist(args.allowlist or root / DEFAULT_ALLOWLIST)
-    extra = load_extra_patterns([*args.extra_patterns, root / ".git" / "info" / "private-patterns"])
+    extra = load_extra_patterns([*args.extra_patterns, _git_info_patterns(root)])
     findings = scan(root, allow, extra)
     if not findings:
         print("Privacy scan: no PANs, home-folder paths or private hostnames in tracked files.")

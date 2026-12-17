@@ -16,7 +16,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { ReconcilePage } from "./pages/ReconcilePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
-import { panById } from "./lib/pan";
+import { panById, splitPanFromHash } from "./lib/pan";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -99,8 +99,9 @@ export const App: React.FC = () => {
   // PAN list has loaded, and let the hash sync below drop it from the address bar straight away.
   const pendingPanRefFromUrl = useRef<string | null>(
     (() => {
-      const m = window.location.hash.match(/[?&]pan(?:_id)?=([^&]+)/);
-      return m ? decodeURIComponent(m[1]) : null;
+      const { panRef, hash } = splitPanFromHash(window.location.hash);
+      if (panRef) window.history.replaceState(null, "", hash);
+      return panRef;
     })()
   );
   const [selectedBucket, setSelectedBucket] = useState("all");
@@ -157,10 +158,8 @@ export const App: React.FC = () => {
   // Sync URL hash for deep-linking right panel & screen
   useEffect(() => {
     const base = `#${tab}`;
-    const nextHash =
-      tab === "holdings" && selectedInstrumentId
-        ? `${base}?instrument=${selectedInstrumentId}`
-        : base;
+    // Keep a deep-linked instrument in the hash (also when a link opened another tab with it).
+    const nextHash = selectedInstrumentId ? `${base}?instrument=${selectedInstrumentId}` : base;
     if (window.location.hash !== nextHash) {
       window.history.replaceState(null, "", nextHash);
     }
@@ -171,10 +170,18 @@ export const App: React.FC = () => {
   const [hashPanTick, setHashPanTick] = useState(0);
   useEffect(() => {
     const onHashChange = () => {
-      const m = window.location.hash.match(/[?&]pan(?:_id)?=([^&]+)/);
-      if (!m) return;
-      pendingPanRefFromUrl.current = decodeURIComponent(m[1]);
-      window.history.replaceState(null, "", window.location.hash.replace(/[?&]pan(?:_id)?=[^&]+/, ""));
+      const { panRef, hash } = splitPanFromHash(window.location.hash);
+      if (!panRef) return;
+      pendingPanRefFromUrl.current = panRef;
+      window.history.replaceState(null, "", hash);
+      const inst = hash.match(/[?&]instrument=(\d+)/);
+      if (inst) setSelectedInstrumentId(Number(inst[1]));
+      const nextTab = hash.replace("#", "").split("?")[0] as NavTab;
+      if (
+        ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(nextTab)
+      ) {
+        setTab(nextTab);
+      }
       setHashPanTick((n) => n + 1);
     };
     window.addEventListener("hashchange", onHashChange);

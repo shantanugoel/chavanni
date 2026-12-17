@@ -34,3 +34,21 @@ export function panById<T extends PanLike>(pans: T[], panId: string): T | undefi
 export function panOptionLabel(p: PanLike): string {
   return `${maskPanText(p.label)} · ${maskPan(p.pan)}`;
 }
+
+/**
+ * Take a PAN scope (`pan=` or `pan_id=`) out of a location hash such as `#tax?pan=…&instrument=1`.
+ * Returns the PAN reference (if any) and the hash without it; other parameters are kept.
+ */
+export function splitPanFromHash(hash: string): { panRef: string | null; hash: string } {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const q = raw.indexOf("?");
+  if (q < 0) return { panRef: null, hash };
+  const base = raw.slice(0, q);
+  const params = new URLSearchParams(raw.slice(q + 1));
+  const panRef = params.get("pan_id") || params.get("pan");
+  if (!params.has("pan") && !params.has("pan_id")) return { panRef: null, hash };
+  params.delete("pan");
+  params.delete("pan_id");
+  const rest = params.toString();
+  return { panRef: panRef || null, hash: `#${base}${rest ? `?${rest}` : ""}` };
+}

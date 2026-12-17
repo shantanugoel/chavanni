@@ -26,3 +26,9 @@ SET note_key = 'tax:headroom:'
     || substr(note_key, 24)
 WHERE note_key LIKE 'tax:headroom:%'
   AND EXISTS (SELECT 1 FROM pans p WHERE p.pan = substr(dismissed_notes.note_key, 14, 10));
+
+-- Before schema v3 a blank label defaulted to the PAN itself, and labels are shown unmasked in
+-- pickers and sent to MCP clients. Give such rows the label new PANs get instead.
+UPDATE pans
+SET label = 'Member ' || substr(pan, 7, 4)
+WHERE upper(trim(label)) = pan;

@@ -342,3 +342,116 @@ def test_upgrade_from_v2_assigns_ids_and_rewrites_dismissed_note_keys(tmp_path: 
         with write_tx(conn):
             conn.execute("UPDATE pans SET pan_id = ? WHERE pan = ?", (ids[PRIMARY], SPOUSE))
     conn.close()
+
+
+# --- Review follow-ups (PR #67) ----------------------------------------------------------------
+
+COMPACT_PAN = re.compile(r"[A-Za-z]{5}[ -]?[0-9]{4}[ -]?[A-Za-z]")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"POST /api/notes/tax%3Aheadroom%3A{SPOUSE}%3A2026-27/dismiss HTTP/1.1",
+        f"GET /api/overview?x=Aarav%20{PRIMARY} HTTP/1.1",
+        f"GET /api/x?pans={PRIMARY}%2C{SPOUSE} HTTP/1.1",
+        "GET /api/gains?pan=ABCDE%31234F HTTP/1.1",
+        "PAN ABCDE 1234 F on file",
+        "PAN ABCDE-1234-F on file",
+        f"password {PRIMARY}01011990",
+        f"lower {PRIMARY.lower()} and Mixed AbCdE1234f",
+        f"idx{PRIMARY}",
+    ],
+)
+def test_log_filter_masks_encoded_spaced_and_glued_pans(text: str) -> None:
+    from chavanni.core.log_redaction import redact_pans
+
+    out = redact_pans(text)
+    assert not COMPACT_PAN.search(out), out
+    for part in ("ABCDE", "FGHIJ"):
+        assert part not in out.upper(), out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Prices upserted 1234 rows for 12 funds",
+        "GET /assets/index-Bc-4fJsO.js HTTP/1.1",
+        "GET /api/holdings?pan_id=1df7f0d1275e HTTP/1.1",
+        "POST /api/notes/tax%3Aheadroom%3Ad14e0c492106%3A2026-27/dismiss",
+    ],
+)
+def test_log_filter_leaves_ordinary_text_alone(text: str) -> None:
+    from chavanni.core.log_redaction import redact_pans
+
+    assert redact_pans(text) == text
+
+
+def test_dismissing_an_old_pan_bearing_note_key_stores_the_opaque_key(tmp_path: Path) -> None:
+    client, cfg = _client(tmp_path)
+    pid = _ids(client)[SPOUSE]
+    fy = indian_fy(today_ist())
+    r = client.post(f"/api/notes/tax%3Aheadroom%3A{SPOUSE}%3A{fy}/dismiss", json={"action": "dismiss"})
+    assert r.status_code == 200, r.text
+    assert r.json()["note_key"] == f"tax:headroom:{pid}:{fy}"
+    r2 = client.post(f"/api/notes/other:{PRIMARY.lower()}/dismiss", json={"action": "dismiss"})
+    assert r2.status_code == 400
+    assert PRIMARY not in r2.text.upper()
+    conn = connect_rw(cfg.db_path)
+    keys = [row[0] for row in conn.execute("SELECT note_key FROM dismissed_notes")]
+    conn.close()
+    assert keys == [f"tax:headroom:{pid}:{fy}"]
+    notes = client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]
+    assert not [n for n in notes if n["note_key"].startswith("tax:headroom:")]
+
+
+def test_pan_next_to_pan_id_is_still_redirected_away(tmp_path: Path) -> None:
+    client, _cfg = _client(tmp_path)
+    pid = _ids(client)[SPOUSE]
+    r = client.get(f"/api/holdings?pan_id={pid}&pan={PRIMARY}&bucket=stocks", follow_redirects=False)
+    assert r.status_code == 307
+    loc = r.headers["location"]
+    assert not PAN_SHAPE.search(loc)
+    q = parse_qs(urlsplit(loc).query)
+    assert q == {"pan_id": [pid], "bucket": ["stocks"]}
+
+
+def test_pan_shaped_labels_are_masked_in_api_mcp_and_file_names(tmp_path: Path) -> None:
+    import asyncio
+
+    from chavanni.mcp.server import create_mcp_server
+
+    client, cfg = _client(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):  # an old database where a blank label defaulted to the PAN
+        conn.execute("UPDATE pans SET label = pan WHERE pan = ?", (SPOUSE,))
+    conn.close()
+    pid = _ids(client)[SPOUSE]
+
+    meta = client.get("/api/meta").text
+    assert f'"label":"{SPOUSE}"' not in meta.replace(" ", "")
+    fy = indian_fy(today_ist())
+    disp = client.get(f"/api/income.csv?fy={fy}&pan_id={pid}").headers["content-disposition"]
+    assert not PAN_SHAPE.search(disp)
+
+    res = asyncio.run(create_mcp_server(cfg).call_tool("list_pans", {}))
+    payload = getattr(res, "structured_content", None)
+    rows = payload["result"] if isinstance(payload, dict) else payload
+    labels = [row["label"] for row in rows]
+    assert labels and not any(PAN_SHAPE.search(lbl) for lbl in labels), labels
+
+
+def test_upgrade_from_v2_renames_labels_that_are_the_pan(tmp_path: Path) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    db.parent.mkdir(parents=True)
+    _make_v2_db(db)
+    conn = connect_rw(db, check_version=False)
+    conn.execute(
+        "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('PQRST6789K', ' pqrst6789k ', 0, '2026-01-01')"
+    )
+    conn.close()
+    migrate(db)
+    conn = connect_rw(db)
+    labels = {r["pan"]: r["label"] for r in conn.execute("SELECT pan, label FROM pans")}
+    conn.close()
+    assert labels == {PRIMARY: "One", SPOUSE: "Two", "PQRST6789K": "Member 789K"}
