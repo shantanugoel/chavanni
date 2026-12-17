@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -10,11 +9,12 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
+from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
-from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.ledger.engine import indian_fy, load_ledger
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
 from chavanni.web.app import create_app
@@ -155,7 +155,7 @@ def test_settings_apis_income_and_autocomplete(tmp_path: Path) -> None:
 
     # Verify compute_income directly
     ledger = load_ledger(conn)
-    fy_cur = f"{date.today().year}-{(date.today().year + 1) % 100:02d}" if date.today().month >= 4 else f"{date.today().year - 1}-{date.today().year % 100:02d}"
+    fy_cur = indian_fy(today_ist())
     inc = compute_income(ledger, fy_cur)
     assert inc.taxable_dividend > Decimal("10000")
     assert inc.taxable_interest >= Decimal("2000")

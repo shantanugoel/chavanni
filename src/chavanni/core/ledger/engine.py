@@ -10,6 +10,7 @@ from collections import defaultdict, deque
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
+from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.ledger.models import (
     HUNDRED,
     ONE,
@@ -88,7 +89,7 @@ def _dec(val: str | None, default: Decimal = ZERO) -> Decimal:
 
 def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
     """Load all facts and reference data as of `as_of` in a single read transaction."""
-    effective_as_of = as_of or date.today()
+    effective_as_of = as_of or today_ist()
     as_of_iso = effective_as_of.isoformat()
 
     pans: dict[str, PanInfo] = {}
@@ -288,12 +289,16 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
     import_latest_dates: dict[str, date] = {}
     for r in conn.execute(
         """
-        SELECT source_kind, MAX(substr(imported_at, 1, 10)) AS max_d
-        FROM import_files WHERE status = 'committed' GROUP BY source_kind
+        SELECT source_kind, imported_at
+        FROM import_files WHERE status = 'committed'
         """
     ):
-        if r["max_d"]:
-            import_latest_dates[r["source_kind"]] = date.fromisoformat(r["max_d"])
+        # imported_at is a UTC timestamp; its business date is the IST date.
+        if r["imported_at"]:
+            d = to_ist_date(r["imported_at"])
+            prev_d = import_latest_dates.get(r["source_kind"])
+            if prev_d is None or d > prev_d:
+                import_latest_dates[r["source_kind"]] = d
 
     return Ledger(
         as_of=effective_as_of,

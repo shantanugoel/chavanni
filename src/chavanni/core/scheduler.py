@@ -9,13 +9,12 @@ import sys
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
+from chavanni.core import clock
+from chavanni.core.clock import IST
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.jobs import run_job
-
-IST = ZoneInfo("Asia/Kolkata")
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,7 +177,7 @@ def next_run_ist(expr: str, after: datetime | None = None) -> datetime | None:
     sorted_mins = sorted(mins)
     sorted_hours = sorted(hours)
 
-    ref = (after or datetime.now(IST)).astimezone(IST)
+    ref = (after or clock.now_ist()).astimezone(IST)
     cur = (ref.replace(second=0, microsecond=0)) + timedelta(minutes=1)
     limit = cur + timedelta(days=366)
 
@@ -242,7 +241,7 @@ def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
         if row is not None:
             latest_runs[spec.job_name] = row
 
-    now_ist = datetime.now(IST)
+    now_ist = clock.now_ist()
     items: list[dict[str, object]] = []
     for spec in SCHEDULED_JOBS:
         en_key, cron_key = scheduler_setting_keys(spec)
@@ -331,7 +330,7 @@ def run_scheduler_loop(
     print(f"[scheduler] started (poll={poll_seconds:.1f}s, tz=Asia/Kolkata)", file=sys.stdout, flush=True)
 
     while not ev.is_set():
-        now_ist = datetime.now(IST)
+        now_ist = clock.now_ist()
         minute_key = (now_ist.year, now_ist.month, now_ist.day, now_ist.hour, now_ist.minute)
         try:
             conn = connect_rw(config.db_path)

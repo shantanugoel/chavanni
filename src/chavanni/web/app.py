@@ -40,6 +40,7 @@ from chavanni.core.analytics.returns import (
     xirr,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
+from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.ingest.models import ImportPreview
@@ -405,7 +406,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             )
             for r in conn.execute("SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id")
         ]
-        today = date.today()
+        today = today_ist()
         cur_fy = indian_fy(today)
         cur_yr = int(cur_fy.split("-")[0])
         fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, cur_yr - 5, -1)]
@@ -426,7 +427,7 @@ def create_app(config: Config | None = None) -> FastAPI:
         period: str = Query(default="ALL"),
     ) -> OverviewResponse:
         require_full_session(request, conn, cfg)
-        today = date.today()
+        today = today_ist()
         ledger = ledger_cache.get(today)
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
@@ -537,10 +538,10 @@ def create_app(config: Config | None = None) -> FastAPI:
             ("sync-bhavcopy", "NSE Bhavcopy", bhav_thresh),
         ]:
             jrow = conn.execute(
-                "SELECT substr(finished_at, 1, 10) AS d FROM job_runs WHERE job_name IN (?, 'sync-all') AND status = 'ok' ORDER BY id DESC LIMIT 1",
+                "SELECT finished_at AS d FROM job_runs WHERE job_name IN (?, 'sync-all') AND status = 'ok' ORDER BY id DESC LIMIT 1",
                 (jname,),
             ).fetchone()
-            ld = date.fromisoformat(jrow["d"]) if jrow and jrow["d"] else None
+            ld = to_ist_date(jrow["d"]) if jrow and jrow["d"] else None
             age = (today - ld).days if ld else None
             chips.append(
                 FreshnessChipDto(
@@ -1714,7 +1715,7 @@ def create_app(config: Config | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="snooze_days must be between 1 and 3650.")
         now = datetime.now(UTC).isoformat()
         until = (
-            (date.today() + timedelta(days=body.snooze_days)).isoformat()
+            (today_ist() + timedelta(days=body.snooze_days)).isoformat()
             if body.action == "snooze"
             else None
         )

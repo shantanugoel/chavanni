@@ -6,10 +6,10 @@ import math
 import sqlite3
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from zoneinfo import ZoneInfo
 
 import httpx
 
+from chavanni.core.clock import IST
 from chavanni.core.db.connect import write_tx
 
 MFAPI_NIFTY50_URL = "https://api.mfapi.in/mf/120716"  # UTI Nifty 50 Index Fund - Direct Growth (TRI proxy)
@@ -46,7 +46,6 @@ def _parse_benchmark_payload(payload: dict) -> tuple[list[tuple[str, str]], str]
     if result:
         timestamps = result[0].get("timestamp") or []
         closes = ((result[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or []
-        ist = ZoneInfo("Asia/Kolkata")
         y_rows: list[tuple[str, str]] = []
         for ts, close in zip(timestamps, closes, strict=False):
             if ts is None or close is None:
@@ -57,7 +56,7 @@ def _parse_benchmark_payload(payload: dict) -> tuple[list[tuple[str, str]], str]
                 continue
             if not math.isfinite(close_f) or close_f <= 0:
                 continue
-            d = datetime.fromtimestamp(int(ts), tz=ist).date().isoformat()
+            d = datetime.fromtimestamp(int(ts), tz=IST).date().isoformat()
             px = Decimal(str(round(close_f, 2)))
             y_rows.append((d, str(px)))
         if y_rows:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import twr_and_series
+from chavanni.core.clock import IST, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -87,9 +88,12 @@ def test_freshness_chips_omit_unimported_sources_and_track_imported(tmp_path: Pa
         assert kinds2["cdsl_dpc9"]["stale"] is False
         assert kinds2["cdsl_dpc9"]["age_days"] == 0
 
-        # Backdate the CDSL DPC9 import beyond staleness threshold (35d) -> stale=True
+        # Backdate the CDSL DPC9 import beyond staleness threshold (35d) -> stale=True.
+        # Stored as UTC, but its business date is the IST date (noon IST is unambiguous).
         conn = connect_rw(cfg.db_path)
-        old_ts = datetime.combine(date.today() - timedelta(days=60), datetime.min.time(), tzinfo=UTC).isoformat()
+        old_ts = (
+            datetime.combine(today_ist() - timedelta(days=60), time(12, 0), tzinfo=IST).astimezone(UTC).isoformat()
+        )
         with write_tx(conn):
             conn.execute("UPDATE import_files SET imported_at = ? WHERE id = ?", (old_ts, res2.import_file_id))
         conn.close()

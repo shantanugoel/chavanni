@@ -8,6 +8,7 @@ import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 
 
@@ -18,7 +19,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         return {"already_seeded": 1, "events": int(existing)}
 
     now = datetime.now(UTC).isoformat()
-    today = date.today()
+    today = today_ist()
     fy_start = date(today.year if today.month >= 4 else today.year - 1, 4, 1)
     fy_prev_end = date(fy_start.year, 3, 31)
     start_month = date(today.year - 3, today.month, 1)

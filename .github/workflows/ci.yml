@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      # frontend/package.json has no packageManager field; pin the pnpm that wrote pnpm-lock.yaml.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 12.29.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install Python dependencies
+        run: uv sync --frozen
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      # Lint, tests (TZ=UTC), OpenAPI type drift, frontend typecheck and build.
+      - name: Run checks
+        run: ./scripts/check.sh
+        env:
+          TZ: UTC
+
+      # Business dates are IST whatever the server zone; run the tests in IST too.
+      - name: Run tests in Asia/Kolkata
+        run: uv run pytest
+        env:
+          TZ: Asia/Kolkata

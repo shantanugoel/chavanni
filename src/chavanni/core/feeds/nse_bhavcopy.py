@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 
 import httpx
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.models import is_etf_instrument
 
@@ -110,7 +111,7 @@ def sync_nse_bhavcopy(
     max_lookback_days: int = 7,
 ) -> dict[str, object]:
     """Download latest available NSE CM UDiFF Bhavcopy zip and upsert held/equity prices."""
-    target_date = as_of or date.today()
+    target_date = as_of or today_ist()
     csv_text: str | None = None
     fetched_date: date | None = None
 

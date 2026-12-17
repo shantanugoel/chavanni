@@ -13,6 +13,7 @@ import httpx
 import zstandard as zstd
 from casparser_isin import MFISINDb
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 
 HISTORICAL_MF_RELEASE_API = (
@@ -152,7 +153,7 @@ def sync_historical_mf_navs(
     amfi_to_id = {str(r["amfi_code"]): int(r["id"]) for r in held if r["amfi_code"]}
     isin_to_id = {str(r["isin"]): int(r["id"]) for r in held if r["isin"]}
 
-    today = date.today()
+    today = today_ist()
     default_cutoff = today - timedelta(days=365 * lookback_years)
     max_cutoff = today - timedelta(days=365 * MAX_LOOKBACK_YEARS)
     cutoff_by_id: dict[int, str] = {}

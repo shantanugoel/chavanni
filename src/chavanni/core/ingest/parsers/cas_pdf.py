@@ -14,6 +14,7 @@ from casparser.enums import TransactionType
 from casparser.exceptions import CASParseError, IncorrectPasswordError, ParserException
 from casparser_isin import MFISINDb
 
+from chavanni.core.clock import today_ist
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -147,7 +148,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     source_kind = "cas_cdsl" if "CDSL" in file_type else "cas_nsdl"
     stmt_period = cas_data.get("statement_period") or {}
     cov_start = _parse_date(stmt_period.get("from") or stmt_period.get("from_"))
-    cov_end = _parse_date(stmt_period.get("to")) or date.today()
+    cov_end = _parse_date(stmt_period.get("to")) or today_ist()
     inv_info = cas_data.get("investor_info") or {}
     inv_name = str(inv_info.get("name") or "").strip()
 

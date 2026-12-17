@@ -6,10 +6,10 @@ import math
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 import httpx
 
+from chavanni.core.clock import IST, today_ist
 from chavanni.core.db.connect import write_tx
 
 YAHOO_CHART_URL = (
@@ -20,7 +20,6 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "application/json,text/plain,*/*",
 }
-IST = ZoneInfo("Asia/Kolkata")
 
 
 def _parse_yahoo_chart_prices(payload: dict) -> list[tuple[str, Decimal]]:
@@ -83,7 +82,7 @@ def sync_historical_equity_prices(
     as_of: date | None = None,
 ) -> dict[str, object]:
     """Backfill historical daily closes for held equities, ETFs, and SGBs."""
-    today = as_of or date.today()
+    today = as_of or today_ist()
     held = conn.execute(
         """
         SELECT i.id, i.ticker, i.exchange, MIN(le.trade_date) AS first_trade,

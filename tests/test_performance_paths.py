@@ -11,6 +11,7 @@ from chavanni.core.analytics.returns import (
     _sample_dates,
     twr_and_series,
 )
+from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -28,7 +29,7 @@ def _seeded(tmp_path: Path) -> tuple[Config, Ledger]:
     seed_demo_data(conn)
     # Add a mid-history split on a held stock so checkpoints straddle a corporate action.
     row = conn.execute("SELECT id FROM instruments WHERE ticker = 'INFY'").fetchone()
-    split_day = (date.today() - timedelta(days=400)).isoformat()
+    split_day = (today_ist() - timedelta(days=400)).isoformat()
     with write_tx(conn):
         conn.execute(
             "INSERT OR IGNORE INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, "

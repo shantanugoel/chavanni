@@ -7,9 +7,10 @@ import json
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
@@ -31,7 +32,7 @@ class JobResult:
 def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     """Create an online SQLite backup, run PRAGMA integrity_check, and prune 14d/12m retention."""
     config.ensure_dirs()
-    today = date.today()
+    today = today_ist()
     daily_dir = config.backups_dir / "daily"
     monthly_dir = config.backups_dir / "monthly"
     daily_dir.mkdir(parents=True, exist_ok=True)
@@ -105,12 +106,12 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     if has_mf:
         has_mf_holdings = conn.execute("SELECT 1 FROM mf_portfolio_holdings LIMIT 1").fetchone() is not None
         last_mf_run = conn.execute(
-            "SELECT substr(finished_at, 1, 10) AS d FROM job_runs WHERE job_name = 'sync-mf-portfolios' AND status = 'ok' ORDER BY id DESC LIMIT 1"
+            "SELECT finished_at AS d FROM job_runs WHERE job_name = 'sync-mf-portfolios' AND status = 'ok' ORDER BY id DESC LIMIT 1"
         ).fetchone()
         need_mf_sync = not has_mf_holdings
         if not need_mf_sync and last_mf_run and last_mf_run["d"]:
             try:
-                need_mf_sync = (date.today() - date.fromisoformat(last_mf_run["d"])) > timedelta(days=30)
+                need_mf_sync = (today_ist() - to_ist_date(last_mf_run["d"])) > timedelta(days=30)
             except ValueError:
                 need_mf_sync = True
         if need_mf_sync:

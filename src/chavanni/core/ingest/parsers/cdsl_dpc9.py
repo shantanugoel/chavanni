@@ -10,6 +10,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from chavanni.core.clock import today_ist
 from chavanni.core.ingest.models import (
     ParsedAccount,
     ParsedEvent,
@@ -150,7 +151,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
     text = data.decode("utf-8-sig", errors="replace")
     cur_bo_id = "CDSL-DEMAT"
-    cur_stmt_date = date.today()
+    cur_stmt_date = today_ist()
     pan_by_bo: dict[str, str] = {}
     stmt_date_by_bo: dict[str, date] = {}
     cov_start_by_bo: dict[str, date] = {}
@@ -628,7 +629,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         ParsedSnapshot(
             account_key=f"demat:CDSL:{row_bo}",
             instrument_key=isin,
-            as_of=cov_end_by_bo.get(row_bo) or date.today(),
+            as_of=cov_end_by_bo.get(row_bo) or today_ist(),
             reported_units=qty,
             reported_value=val,
         )
@@ -650,7 +651,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
             detected_pan=pan_by_bo.get(row_bo),
             holder_names=(holder_by_bo[row_bo],) if holder_by_bo.get(row_bo) else (),
             coverage_start=cov_start_by_bo.get(row_bo),
-            coverage_end=cov_end_by_bo.get(row_bo) or date.today(),
+            coverage_end=cov_end_by_bo.get(row_bo) or today_ist(),
         )
         for row_bo in bo_order
     ]

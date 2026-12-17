@@ -17,6 +17,7 @@ import threading
 from datetime import date
 from pathlib import Path
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.models import Ledger
@@ -38,8 +39,8 @@ class LedgerCache:
         return self._conn
 
     def get(self, as_of: date | None = None) -> Ledger:
-        """Return a shared, read-only Ledger for `as_of` (default today)."""
-        key = as_of or date.today()
+        """Return a shared, read-only Ledger for `as_of` (default today in IST)."""
+        key = as_of or today_ist()
         with self._lock:
             conn = self._connection()
             version = int(conn.execute("PRAGMA data_version").fetchone()[0])

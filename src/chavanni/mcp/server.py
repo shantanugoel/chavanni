@@ -17,6 +17,7 @@ from starlette.routing import Mount
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import portfolio_cashflows, twr_and_series, xirr
+from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ledger.engine import (
@@ -48,11 +49,11 @@ def _parse_iso_date(raw: str | None, field_name: str) -> date | None:
 
 
 def _parse_as_of(as_of: str | None) -> date:
-    return _parse_iso_date(as_of, "as_of") or date.today()
+    return _parse_iso_date(as_of, "as_of") or today_ist()
 
 
 def _resolve_fy(fy: str | None) -> str:
-    target = fy.strip() if fy else indian_fy(date.today())
+    target = fy.strip() if fy else indian_fy(today_ist())
     fy_bounds(target)
     return target
 

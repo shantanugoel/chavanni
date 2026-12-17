@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import load_ledger, replay_lots
@@ -212,7 +212,7 @@ def test_epf_above_250k_taxable_interest_and_harvesting(tmp_path: Path) -> None:
         )
         conn.execute(
             "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, ?, 'nse_bhavcopy', '1850')",
-            (eq_id, date.today().isoformat()),
+            (eq_id, today_ist().isoformat()),
         )
 
     ledger = load_ledger(conn)

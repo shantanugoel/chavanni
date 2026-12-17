@@ -97,6 +97,8 @@ Run the full check suite (ruff lint, pytest suite, OpenAPI TypeScript schema dri
 ./scripts/check.sh
 ```
 
+GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --frozen` and frontend dependencies with `pnpm install --frozen-lockfile`, then repeats the pytest suite with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
+
 ## Documentation & Roadmap
 
 - [Architecture](docs/architecture.md) — runtime, SQLite WAL schema, ingestion pipeline, tax/analytics engine, interfaces, and security
