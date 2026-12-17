@@ -11,6 +11,7 @@ a 500 would carry no headers. `internal_error_response` is installed as the app'
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
@@ -82,17 +83,56 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
     return response
 
 
+MAX_PERCENT_DECODE_ROUNDS = 8
+_QUERY_SEPARATOR = re.compile(rb"[&;]")
+_PAN_SHAPED = re.compile(rb"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
+_PAN_KEY_JUNK = b"[]\x00;\t\n\r\v\f "
+
+
+def _decode_query_part(raw: bytes) -> tuple[bytes, bool]:
+    """Percent-decode a key or value up to the cap; flag a value that still changes."""
+    value = raw.replace(b"+", b" ")
+    for _ in range(MAX_PERCENT_DECODE_ROUNDS):
+        if b"%" not in value:
+            return value, False
+        decoded = unquote_to_bytes(value)
+        if decoded == value:
+            return value, False
+        value = decoded
+    if b"%" in value and unquote_to_bytes(value) != value:
+        return value, True
+    return value, False
+
+
+def _is_normalized_pan_key(decoded: bytes) -> bool:
+    return decoded.lower().translate(None, _PAN_KEY_JUNK) == b"pan"
+
+
 def _is_pan_query_key(key: bytes) -> bool:
-    while b"%" in key:
-        decoded = unquote_to_bytes(key)
-        if decoded == key:
-            break
-        key = decoded
-    return key.lower() == b"pan"
+    decoded, suspicious = _decode_query_part(key)
+    return suspicious or _is_normalized_pan_key(decoded)
+
+
+def _has_forbidden_query(query: bytes) -> bool:
+    if not query:
+        return False
+    for field in _QUERY_SEPARATOR.split(query):
+        key, _separator, value = field.partition(b"=")
+        decoded_key, key_suspicious = _decode_query_part(key)
+        decoded_value, value_suspicious = _decode_query_part(value)
+        if (
+            key_suspicious
+            or value_suspicious
+            or _is_normalized_pan_key(decoded_key)
+            or _PAN_SHAPED.search(decoded_key) is not None
+            or _PAN_SHAPED.search(decoded_value) is not None
+        ):
+            return True
+    return False
 
 
 class RejectPanQueryMiddleware:
-    """Refuse PAN query keys before routing, authentication or any PAN lookup."""
+    """Refuse PAN query keys or values before routing, authentication or any PAN lookup."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -100,13 +140,21 @@ class RejectPanQueryMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             query = scope.get("query_string", b"")
-            if query and any(_is_pan_query_key(field.partition(b"=")[0]) for field in query.split(b"&")):
+            if _has_forbidden_query(query):
                 response = PlainTextResponse(
                     "PAN query parameters are not accepted. Use pan_id.",
                     status_code=400,
                     headers={"Cache-Control": "no-store"},
                 )
-                await response(scope, receive, send)
+                if scope.get("method") == "HEAD":
+                    async def send_headers_only(message: dict[str, Any]) -> None:
+                        if message["type"] == "http.response.body":
+                            message = {**message, "body": b""}
+                        await send(message)
+
+                    await response(scope, receive, send_headers_only)
+                else:
+                    await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 

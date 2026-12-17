@@ -552,6 +552,13 @@ def test_http_refuses_pan_query_keys_before_routing(
         f"p%61n={SPOUSE}",
         f"%2550%2541%254e={SPOUSE}",
         f"pan_id=p123456789012&pan={PRIMARY}&PAN={SPOUSE}",
+        "pan[]=x",
+        "pan%5B%5D=x",
+        "pan%00=x",
+        ";pan=x",
+        f"foo=1;pan={PRIMARY}",
+        f"{PRIMARY}=1",
+        f"foo={SPOUSE}",
         "pan=",
         "pan",
     )
@@ -569,8 +576,126 @@ def test_http_refuses_pan_query_keys_before_routing(
             assert headers["cache-control"] == "no-store"
             assert "location" not in headers
             assert not any(PAN_SHAPE.search(header) for header in headers.values())
-            assert body == expected_body
+            assert body == (b"" if method == "HEAD" else expected_body)
 
+
+def _nested_percent_encode(value: str, rounds: int) -> str:
+    """Encode every byte once, then wrap each `%` in `%25` for each further round."""
+    encoded = "".join(f"%{byte:02x}" for byte in value.encode())
+    for _ in range(rounds - 1):
+        encoded = encoded.replace("%", "%25")
+    return encoded
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        "pan[]=x",
+        "pan%5B%5D=x",
+        "%5Bpan%5D=x",
+        "%5B%5Dpan%5B%5D=x",
+        "pan%00=x",
+        "%00pan%00=x",
+        "p%00a%00n=x",
+        ";pan=x",
+        f"foo=1;pan={PRIMARY}",
+        f"foo=1;PAN={SPOUSE}",
+        "%20pan%09=x",
+        "%5B%5D%00+pan+%00%5B%5D=x",
+        _nested_percent_encode("pan", 2) + "=x",
+        _nested_percent_encode("pan[]", 2) + "=x",
+    ],
+)
+def test_http_refuses_odd_pan_like_query_keys(
+    tmp_path: Path, standalone: bool, query: str
+) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
+    assert status == 400, query
+    assert headers["content-type"].startswith("text/plain")
+    assert headers["cache-control"] == "no-store"
+    assert "location" not in headers
+    assert body == b"PAN query parameters are not accepted. Use pan_id."
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        f"{PRIMARY}=1",
+        f"{SPOUSE.lower()}=1",
+        "%41BCDE1234F=1",
+        f"{_nested_percent_encode(PRIMARY, 2)}=1",
+        f"foo={PRIMARY}",
+        f"foo={SPOUSE.lower()}",
+        "foo=%41BCDE1234F",
+        f"foo={_nested_percent_encode(PRIMARY, 2)}",
+        f"foo=1;bar={SPOUSE}",
+        f"foo=prefix-{PRIMARY}",
+        f"{PRIMARY}-prefix=1",
+    ],
+)
+def test_http_refuses_pan_shaped_query_keys_and_values(
+    tmp_path: Path, standalone: bool, query: str
+) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
+    assert status == 400, query
+    assert headers["cache-control"] == "no-store"
+    assert "location" not in headers
+    assert body == b"PAN query parameters are not accepted. Use pan_id."
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _nested_percent_encode("pan", 8) + "=x",
+        _nested_percent_encode("pan", 9) + "=x",
+        _nested_percent_encode("foo", 9) + "=x",
+        "foo=" + _nested_percent_encode(PRIMARY, 8),
+        "foo=" + _nested_percent_encode(PRIMARY, 9),
+    ],
+)
+def test_http_refuses_query_parts_past_the_decode_cap(
+    tmp_path: Path, standalone: bool, query: str
+) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    status, headers, body = _raw_asgi_get(app, raw_path="/", query=query)
+    assert status == 400, query
+    assert headers["cache-control"] == "no-store"
+    assert "location" not in headers
+    assert body == b"PAN query parameters are not accepted. Use pan_id."
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
+def test_http_head_refusal_has_headers_and_no_body(tmp_path: Path, standalone: bool) -> None:
+    client, cfg = _client(tmp_path)
+    app = client.app
+    if standalone:
+        app = mcp_server.build_standalone_http_app(cfg, mcp_server.create_mcp_server(cfg))
+    query = f"pan={PRIMARY}"
+    get_status, get_headers, get_body = _raw_asgi_get(app, raw_path="/", query=query, method="GET")
+    head_status, head_headers, head_body = _raw_asgi_get(
+        app, raw_path="/", query=query, method="HEAD"
+    )
+    assert get_status == head_status == 400
+    assert get_body == b"PAN query parameters are not accepted. Use pan_id."
+    assert head_body == b""
+    assert head_headers["content-type"] == get_headers["content-type"]
+    assert head_headers["content-length"] == get_headers["content-length"]
+    assert head_headers["cache-control"] == "no-store"
+    assert "location" not in head_headers
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["web", "standalone-mcp"])
 def test_mcp_does_not_redirect_malformed_paths(tmp_path: Path, standalone: bool) -> None:

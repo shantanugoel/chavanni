@@ -19,6 +19,13 @@ import { buildSameOriginUrl, normalizeSpaPathname } from "./frontend/src/lib/url
 
 const PAN = "ABCDE1234F";
 const PAN2 = "FGHIJ5678K";
+const nested = (value, rounds) => {
+  let out = [...value]
+    .map((ch) => "%" + ch.charCodeAt(0).toString(16).padStart(2, "0"))
+    .join("");
+  for (let i = 1; i < rounds; i++) out = out.replaceAll("%", "%25");
+  return out;
+};
 
 // splitPanFromSearch: case- and encoding-insensitive keys, all occurrences removed.
 for (const q of ["?PAN=" + PAN, "?Pan=" + PAN, "?%50%41%4e=" + PAN, "?p%61n=" + PAN]) {
@@ -56,6 +63,42 @@ assert.deepEqual(splitPanFromSearch("?%2550%2541%254e=secret&foo=%2541BCDE1234F"
   panRef: null,
   search: "",
 });
+
+// PAN-shaped tokens are stripped wherever they appear in the query, and `;` is a separator.
+assert.deepEqual(splitPanFromSearch("?" + PAN), { panRef: null, search: "" });
+assert.deepEqual(splitPanFromSearch("?" + PAN + "=1&foo=2"), { panRef: null, search: "?foo=2" });
+assert.deepEqual(splitPanFromSearch("?foo=1;pan=" + PAN), { panRef: null, search: "?foo=1" });
+assert.deepEqual(splitPanFromSearch("?foo=1;bar=2;pan=" + PAN), {
+  panRef: null,
+  search: "?foo=1&bar=2",
+});
+assert.deepEqual(splitPanFromSearch("?foo=prefix-" + PAN + "&bar=1"), {
+  panRef: null,
+  search: "?bar=1",
+});
+assert.deepEqual(splitPanFromSearch("?pan%5B%5D=x&pan%00=y&%5B%5Dpan%5B%5D=z&foo=1"), {
+  panRef: null,
+  search: "?foo=1",
+});
+assert.deepEqual(splitPanFromSearch("?" + nested("pan", 8) + "=secret"), {
+  panRef: null,
+  search: "",
+});
+assert.deepEqual(splitPanFromSearch("?" + nested("pan", 9) + "=secret"), {
+  panRef: null,
+  search: "",
+});
+assert.deepEqual(splitPanFromSearch("?" + nested("foo", 9) + "=secret"), {
+  panRef: null,
+  search: "",
+});
+assert.deepEqual(splitPanFromSearch("?foo=" + nested(PAN, 8)), { panRef: null, search: "" });
+assert.deepEqual(splitPanFromSearch("?foo=" + nested(PAN, 9)), { panRef: null, search: "" });
+assert.deepEqual(splitPanFromSearch("?pan_id=p123456789012&foo=1"), {
+  panRef: "p123456789012",
+  search: "?foo=1",
+});
+assert.deepEqual(splitPanFromSearch("?foo=1;bar=2"), { panRef: null, search: "?foo=1;bar=2" });
 
 // splitPanFromHash: key case, encoding, and PAN-shaped values in hash queries.
 assert.deepEqual(splitPanFromHash("#tax?PAN=" + PAN), { panRef: null, hash: "#tax" });
@@ -98,6 +141,45 @@ assert.deepEqual(splitPanFromHash("#tax?pan_id=p123456789012&pan=" + PAN), {
 });
 assert.deepEqual(splitPanFromHash("#" + PAN), { panRef: null, hash: "" });
 
+// A PAN as the fragment base before `?`, a hash query key, `;`, and nested escapes.
+assert.deepEqual(splitPanFromHash("#" + PAN + "?foo=1"), { panRef: null, hash: "#?foo=1" });
+assert.deepEqual(splitPanFromHash("#" + PAN + "?foo=1&bar=2"), {
+  panRef: null,
+  hash: "#?foo=1&bar=2",
+});
+assert.deepEqual(splitPanFromHash("#prefix-" + PAN + "?foo=1"), {
+  panRef: null,
+  hash: "#prefix-?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#tax?" + PAN + "=1&instrument=2"), {
+  panRef: null,
+  hash: "#tax?instrument=2",
+});
+assert.deepEqual(splitPanFromHash("#tax?foo=1;pan=" + PAN), {
+  panRef: null,
+  hash: "#tax?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#tax?" + nested("pan", 8) + "=secret"), {
+  panRef: null,
+  hash: "#tax",
+});
+assert.deepEqual(splitPanFromHash("#tax?" + nested("pan", 9) + "=secret"), {
+  panRef: null,
+  hash: "#tax",
+});
+assert.deepEqual(splitPanFromHash("#tax?foo=" + nested(PAN, 9)), {
+  panRef: null,
+  hash: "#tax",
+});
+assert.deepEqual(splitPanFromHash("#tax"), { panRef: null, hash: "#tax" });
+assert.deepEqual(splitPanFromHash("#overview?foo=1"), {
+  panRef: null,
+  hash: "#overview?foo=1",
+});
+assert.deepEqual(splitPanFromHash("#" + PAN + "?pan_id=p123456789012&foo=1"), {
+  panRef: "p123456789012",
+  hash: "#?foo=1",
+});
 // buildSameOriginUrl / normalizeSpaPathname: always same-origin path-only, never throws.
 const origin = "https://app.example";
 assert.equal(normalizeSpaPathname("//tax"), "/tax");
