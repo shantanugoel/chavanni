@@ -136,18 +136,21 @@ def compute_income(
         amt = _q2(ev.amount)
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
+            # See docs/tax-rules.md#dividends-and-interest
             tax_amt = amt
             ex_amt = ZERO
             tax_bucket = "taxable_ifos"
             tot_div += tax_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
         elif inst.kind == "ppf":
+            # See docs/tax-rules.md#dividends-and-interest
             tax_amt = ZERO
             ex_amt = amt
             tax_bucket = "exempt"
             tot_ex_int += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
         elif inst.kind == "epf":
+            # See docs/tax-rules.md#epf-taxable-interest
             epf_state = rep.cash_balances.get((ev.account_id, ev.instrument_id))
             fy_split = epf_state.fy_interest.get(fy) if epf_state is not None else None
             if fy_split is not None and fy_split.total > ZERO:
@@ -163,6 +166,7 @@ def compute_income(
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
         else:
             # SGB 2.5% coupon and other taxable interest
+            # See docs/tax-rules.md#dividends-and-interest
             tax_amt = amt
             ex_amt = ZERO
             tax_bucket = "taxable_ifos"

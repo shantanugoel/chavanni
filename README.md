@@ -27,7 +27,7 @@
   - **NSE UDiFF CM Bhavcopy** daily stock, ETF, and SGB EOD closes + **NSE index CSVs** for sector & market-cap metadata.
   - **Historical Backfills:** `captn3m0/historical-mf-data` `.db.zst` + offline `casparser-isin` (31-Jan-2018 FMVs) + `mfapi.in` for MFs; Yahoo chart split-unadjusted closes for equities/ETFs/SGBs.
   - **Monthly MF Portfolios** (`captn3m0/india-mutual-funds-info` `.db.zst`), **Nifty 50 Benchmark**, and online SQLite backups (`PRAGMA integrity_check`, 14 daily / 12 monthly copies).
-- **Indian Tax Engine & Income Tracker:** Per-PAN FIFO capital gains under FY 2026-27 rules (₹1.25 L Section 112A exemption across shares & equity MFs, 20% Section 111A STCG, split-adjusted 31-Jan-2018 grandfathering, Section 50AA debt MFs, SGB primary vs secondary exemption, EPF > ₹2.5 L/yr taxable interest split), **Dividends & Interest tracker** (monthly Apr–Mar chart & CSV export), **Schedule 112A CSV export**, and **Tax Harvesting** candidates.
+- **Indian Tax Engine & Income Tracker:** Per-PAN FIFO capital gains under FY 2026-27 rules (₹1.25 L Section 112A exemption across shares & equity MFs, 20% Section 111A STCG, split-adjusted 31-Jan-2018 grandfathering, Section 50AA debt MFs, SGB primary vs secondary exemption, EPF > ₹2.5 L/yr taxable interest split), **Dividends & Interest tracker** (monthly Apr–Mar chart & CSV export), **Schedule 112A CSV export**, and **Tax Harvesting** candidates. Tax figures are estimates. The rules, their sources and evidence levels, and the known differences between them and the code are listed in [docs/tax-rules.md](docs/tax-rules.md). AI agents checked them against published sources; no CA or other tax professional has reviewed them.
 - **Portfolio Analytics:** **TWR · portfolio** vs **Nifty 50**, **XIRR · your money**, direct + MF look-through equity exposure, **SEBI Feb-2026 pairwise MF overlap** (`Σ min(wA, wB)`, excluding hedged equity), **Effective Stocks (`1 / Σw²`)**, Direct vs Regular plan fee drag audit, and proactive Overview margin notes.
 - **Security, Settings & MCP Access:** WebAuthn passkeys with 128-bit base32 recovery key, AES-256-GCM encrypted secrets, family PAN & schedule management in Settings, and a DB-enforced read-only MCP server over **stdio** (`chavanni mcp`) and **Bearer-authenticated Streamable HTTP** (`/mcp` or `chavanni mcp --http`).
 
@@ -129,6 +129,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull r
 ## Documentation & Roadmap
 
 - [Architecture](docs/architecture.md) — runtime, SQLite WAL schema, ingestion pipeline, tax/analytics engine, interfaces, and security
+- [Tax rules](docs/tax-rules.md) — each Indian tax rule the app uses, with sources, evidence level, and known differences with the code (checked by agents, not reviewed by a CA)
 - [Design Language](docs/design-language.md) — tokens, typography, number formatting, layout, and shortcuts
 - [GitHub Issues](https://github.com/shantanugoel/chavanni/issues) — pending features, parsers, and enhancements
 

@@ -136,6 +136,7 @@ def _estimate_section_tax(
     extra_offset: Decimal = ZERO,
 ) -> Decimal:
     """Estimate tax respecting per-row rate_pct (e.g. pre/post 23-Jul-2024) and loss/exemption offsets."""
+    # See docs/tax-rules.md#loss-set-off and docs/tax-rules.md#section-112a-exemption
     by_rate: dict[Decimal, Decimal] = defaultdict(Decimal)
     for r in rows:
         if r.section == section and r.tax_rate_pct is not None:
@@ -173,6 +174,8 @@ def _set_off_offsets(
     stcg_111a: Decimal, stcg_slab: Decimal, ltcg_112a: Decimal, ltcg_112: Decimal
 ) -> tuple[Decimal, Decimal, Decimal]:
     """Losses the estimate sets off against other buckets (Section 70).
+
+    See docs/tax-rules.md#loss-set-off.
 
     Returns `(offset_111a, offset_112a, offset_112)`:
     - 111A gains absorb a net slab/50AA short-term loss;
@@ -259,6 +262,7 @@ def realized_gains(
         if m.sell_date < fy_start or m.sell_date > fy_end:
             continue
         # Transfers between own demats & Section 47(xviii) MF mergers are non-taxable
+        # See docs/tax-rules.md#corporate-actions-and-transfers
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER"):
             continue
 
@@ -281,6 +285,7 @@ def realized_gains(
         grandfathered = False
 
         # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018
+        # See docs/tax-rules.md#grandfathering-31-jan-2018
         if (
             decision.section == "112A"
             and m.acq_date <= GRANDFATHERING_DATE
@@ -338,6 +343,7 @@ def realized_gains(
     exempt = sum((r.gain for r in rows if r.term == "EXEMPT"), ZERO)
 
     # Section 70 intra-head loss set-off: net STCL can offset LTCG; net 112 LTCL can offset 112A LTCG
+    # See docs/tax-rules.md#loss-set-off and docs/tax-rules.md#section-112a-exemption
     net_stcg = stcg_111a + stcg_slab
     stcl_offset = -net_stcg if net_stcg < ZERO else ZERO
     ltcl_112_offset = -ltcg_112 if ltcg_112 < ZERO else ZERO
@@ -480,6 +486,7 @@ def tax_harvesting(
         acc = ledger.accounts[lot.account_id]
         mkt_val = lot.remaining_units * pt.price
         cost = lot.cost_with_fees
+        # See docs/tax-rules.md#grandfathering-31-jan-2018
         if lot.acq_date <= GRANDFATHERING_DATE and lot.instrument_id in ledger.nav_2018:
             fmv_u = (
                 ledger.nav_2018[lot.instrument_id] / lot.post_2018_split_factor
@@ -549,6 +556,7 @@ def has_approaching_ltcg_lot(
         inst = ledger.instruments[lot.instrument_id]
         if scheme_basis_on(ledger, lot.instrument_id, ledger.as_of) != "equity_oriented":
             continue
+        # See docs/tax-rules.md#holding-periods
         ltcg_date = add_months(lot.acq_date, 12) + timedelta(days=1)
         delta = (ltcg_date - ledger.as_of).days
         if 0 <= delta <= within_days:

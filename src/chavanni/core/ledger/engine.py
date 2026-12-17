@@ -34,7 +34,9 @@ from chavanni.core.ledger.models import (
     StatementSnapshot,
 )
 
+# See docs/tax-rules.md#grandfathering-31-jan-2018
 DATE_2018_01_31 = date(2018, 1, 31)
+# See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
 
 ACQUISITION_EVENTS = frozenset(
@@ -320,7 +322,11 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
 def _apply_corporate_action(
     lots: deque[OpenLot], ca: CorporateAction, owner_pan: str | None, account_id: int
 ) -> None:
-    """Apply split, bonus, or demerger to existing open lots in place."""
+    """Apply split, bonus, or demerger to existing open lots in place.
+
+    See docs/tax-rules.md#corporate-actions-and-transfers and
+    docs/tax-rules.md#grandfathering-31-jan-2018 (split adjustment of the 31-Jan-2018 value).
+    """
     if not lots:
         return
     if ca.action_kind == "SPLIT":
@@ -385,6 +391,7 @@ def _apply_corporate_action(
 
 
 def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
+    # Same-day buys sort before sells; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":
         prio = 0
     elif ev.event_type in ACQUISITION_EVENTS:
@@ -477,6 +484,7 @@ def _replay(
                     state.manual_valuation = None
                     state.total_contributions += ev.amount
                     if inst.kind == "epf":
+                        # See docs/tax-rules.md#epf-taxable-interest
                         if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
                             exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
                             taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
@@ -565,6 +573,7 @@ def _replay(
                     continue
                 acq_date = ev.trade_date
                 split_factor = ONE
+                # See docs/tax-rules.md#corporate-actions-and-transfers
                 if ev.event_type in ("SWITCH_IN_MERGER", "TRANSFER_IN", "SEGREGATION"):
                     orig = ev.detail.get("original_acq_date")
                     if orig:
@@ -595,6 +604,7 @@ def _replay(
                     remaining_cost=ev.amount,
                     remaining_fees=ev.fees,
                     post_2018_split_factor=split_factor,
+                    # See docs/tax-rules.md#sgb-redemption-exemption
                     is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
                 )
                 if lots and new_lot.acq_date < lots[-1].acq_date:
@@ -611,6 +621,7 @@ def _replay(
                 total_sell_fees = ev.fees
                 total_stt = Decimal(str(ev.detail.get("stt", "0")))
 
+                # FIFO per (account, instrument); see docs/tax-rules.md#corporate-actions-and-transfers
                 # Proportional allocation with exact remainder conservation on final slice
                 sale_amt_rem = total_sale_amt
                 sell_fees_rem = total_sell_fees
@@ -733,7 +744,10 @@ def latest_price(
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
-    """Return dated classification basis ('equity_oriented', 'specified_mf', 'other')."""
+    """Return dated classification basis ('equity_oriented', 'specified_mf', 'other').
+
+    See docs/tax-rules.md#equity-oriented-fund and docs/tax-rules.md#section-50aa-specified-mutual-fund.
+    """
     inst = ledger.instruments[instrument_id]
     rows = ledger.scheme_classes.get(instrument_id, [])
     for row in reversed(rows):
