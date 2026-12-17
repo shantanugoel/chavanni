@@ -777,7 +777,7 @@ class McpTokenDto(BaseModel):
     created_at: str
     last_used_at: str | None
     revoked_at: str | None
-    # None = the token never expires (every token made before schema v4).
+    # None = the token never expires.
     expires_at: str | None = None
     expired: bool = False
     # None = the token can read every PAN.

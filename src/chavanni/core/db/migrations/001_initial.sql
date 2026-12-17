@@ -1,11 +1,24 @@
--- SQLite WAL database schema — Chavanni v1.
+-- SQLite WAL database schema - Chavanni baseline (schema version 1).
 
 CREATE TABLE IF NOT EXISTS pans (
     pan TEXT PRIMARY KEY,
     label TEXT NOT NULL,
     is_primary INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    pan_id TEXT
 ) STRICT;
+
+-- Opaque id for each PAN: `p` plus 12 random digits. It has one letter, so it can never look like
+-- a PAN (five letters, four digits, a letter) to the log filter or the privacy scan. The trigger
+-- fills it for every new row, whichever code path inserts the PAN.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pans_pan_id ON pans(pan_id);
+
+CREATE TRIGGER IF NOT EXISTS pans_assign_pan_id
+AFTER INSERT ON pans
+WHEN NEW.pan_id IS NULL
+BEGIN
+    UPDATE pans SET pan_id = ('p' || printf('%012d', (random() & 9223372036854775807) % 1000000000000)) WHERE pan = NEW.pan;
+END;
 
 CREATE TABLE IF NOT EXISTS accounts (
     id INTEGER PRIMARY KEY,
@@ -220,11 +233,13 @@ CREATE TABLE IF NOT EXISTS webauthn_credentials (
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token_hash TEXT NOT NULL UNIQUE,
     scope TEXT NOT NULL DEFAULT 'full',
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    last_seen_at TEXT NOT NULL
+    last_seen_at TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS recovery_keys (
@@ -241,3 +256,30 @@ CREATE TABLE IF NOT EXISTS bootstrap_tokens (
     expires_at TEXT NOT NULL,
     consumed_at TEXT
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS mcp_tokens (
+    id INTEGER PRIMARY KEY,
+    label TEXT NOT NULL,
+    token_prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT,
+    expires_at TEXT,
+    allowed_pan_ids TEXT
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_mcp_tokens_prefix ON mcp_tokens(token_prefix);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES
+    ('mcp_http_enabled', 'true', '2026-01-01T00:00:00+00:00'),
+    ('staleness_cas_days', '35', '2026-01-01T00:00:00+00:00'),
+    ('staleness_broker_days', '35', '2026-01-01T00:00:00+00:00'),
+    ('staleness_nav_days', '3', '2026-01-01T00:00:00+00:00'),
+    ('staleness_bhavcopy_days', '4', '2026-01-01T00:00:00+00:00');

@@ -336,7 +336,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             out.append(
                 {
                     "masked_pan": mask_pan(p),
-                    # Old databases may have the PAN itself as the label.
+                    # Mask any PAN-shaped label before returning it.
                     "label": redact_pans(info.label),
                     "is_primary": info.is_primary,
                     "accounts_count": len(accs),

@@ -168,12 +168,11 @@ JOBS: dict[str, Callable[[sqlite3.Connection, Config], dict]] = {
 }
 
 
-# Feed jobs whose results also come from `sync-all`, with the key of their part of its summary and
-# the `prices.source` they write.
-FEED_JOBS: dict[str, tuple[str, str]] = {
-    "sync-nav": ("sync_nav", "amfi_nav"),
-    "sync-bhavcopy": ("sync_bhavcopy", "nse_bhavcopy"),
-    "sync-benchmark": ("sync_benchmark", ""),
+# Feed jobs whose results also come from `sync-all`, with the key of their part of its summary.
+FEED_JOBS: dict[str, str] = {
+    "sync-nav": "sync_nav",
+    "sync-bhavcopy": "sync_bhavcopy",
+    "sync-benchmark": "sync_benchmark",
 }
 
 
@@ -195,10 +194,10 @@ def _parse_data_date(raw: object) -> date | None:
 def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
     """When a feed last succeeded (its own job or `sync-all`) and the date of the data it fetched.
 
-    A run that succeeded but found only old data reports that old date. Runs recorded before data
-    dates were stored fall back to the newest price of that source for instruments in the ledger.
+    A run that succeeded but found only old data reports that old date. A run whose summary has
+    no `data_date` reports none.
     """
-    part_key, source = FEED_JOBS[job_name]
+    part_key = FEED_JOBS[job_name]
     row = conn.execute(
         """
         SELECT job_name, finished_at, summary FROM job_runs
@@ -219,15 +218,6 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
     data_d: date | None = None
     if isinstance(summary, dict) and "data_date" in summary:
         data_d = _parse_data_date(summary.get("data_date"))
-    elif source:
-        prow = conn.execute(
-            """
-            SELECT MAX(as_of) AS d FROM prices
-            WHERE source = ? AND instrument_id IN (SELECT DISTINCT instrument_id FROM ledger_events)
-            """,
-            (source,),
-        ).fetchone()
-        data_d = _parse_data_date(prow["d"]) if prow else None
     return FeedCheck(last_checked_at=str(row["finished_at"]) if row["finished_at"] else None, data_date=data_d)
 
 

@@ -401,6 +401,30 @@ def test_job_that_succeeds_with_old_data_is_shown_as_old(
     assert nav["last_checked_at"] is not None
 
 
+def test_job_run_without_data_date_does_not_fall_back_to_prices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.jobs import latest_feed_check
+
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 23, 40))
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-17', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    conn.close()
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 17, 19, 0, 5), {"parsed_rows": 10})
+    conn = connect_rw(cfg.db_path)
+    try:
+        check = latest_feed_check(conn, "sync-bhavcopy")
+    finally:
+        conn.close()
+    assert check.last_checked_at is not None
+    assert check.data_date is None
+
+
 def test_fresh_data_is_not_stale_and_schedule_shows_last_data_date(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
