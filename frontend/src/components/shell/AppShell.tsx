@@ -18,6 +18,7 @@ import {
   Sun,
 } from "lucide-react";
 import React, { useState } from "react";
+import { panOptionLabel } from "../../lib/pan";
 import { BrandMark } from "../common/BrandMark";
 
 export type NavTab =
@@ -33,6 +34,8 @@ export type ThemeMode = "system" | "light" | "dark";
 
 export interface PanOption {
   pan: string;
+  /** Opaque id: the value used for the scope and in URLs, never the PAN. */
+  pan_id: string;
   label: string;
 }
 
@@ -255,8 +258,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 >
                   <option value="">Family (All PANs)</option>
                   {pans.map((p) => (
-                    <option key={p.pan} value={p.pan}>
-                      {p.label} · {p.pan.slice(-4)}
+                    <option key={p.pan_id} value={p.pan_id}>
+                      {panOptionLabel(p)}
                     </option>
                   ))}
                 </select>

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Fail if tracked files contain personal data: PANs, home-folder paths or private hostnames.
+
+Run by ./scripts/check.sh (and so by CI). Only files tracked by git are scanned (`git ls-files`);
+binary files are skipped. Findings are printed masked, so the CI log never repeats them.
+
+What counts as a finding:
+- PAN-shaped text (`[A-Z]{5}[0-9]{4}[A-Z]`) other than the made-up sample PANs in the allow-list;
+- a home-folder path: `/home/<user>/`, `/Users/<user>/` or `C:\\Users\\<user>\\`;
+- a private hostname or address: names under `.lan`, `.local`, `.internal`, `.intranet`,
+  `.localdomain`, `.home.arpa` or `.ts.net`, and RFC 1918 / Tailscale IPv4 addresses.
+
+Allow-list (`scripts/privacy-allowlist.txt`, one entry per line, `#` starts a comment):
+    pan ABCDE1234F        a made-up sample PAN that may appear anywhere
+    skip path/glob/*      files never scanned (fnmatch glob on the repo-relative path)
+    host name.example     a hostname or address that is fine to publish
+A line containing `privacy-scan: allow` is not reported either.
+
+Private domains that are not recognisable by their ending (a personal domain, say) can be listed as
+regular expressions in an untracked file, so they are never committed themselves: pass
+`--extra-patterns FILE`, or put them in `.git/info/private-patterns` (read automatically).
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+PAN = re.compile(r"(?<![A-Za-z0-9])[A-Z]{5}[0-9]{4}[A-Z](?![A-Za-z0-9])")
+HOME_PATH = re.compile(
+    r"(?<![A-Za-z0-9_.$}-])(?:/home/|/Users/|[A-Za-z]:\\Users\\)"
+    r"(?!\$|\{|%|<|USER|user\b|username\b)[A-Za-z0-9._-]+[/\\]"
+)
+PRIVATE_HOST = re.compile(
+    r"(?<![A-Za-z0-9.-])(?:[A-Za-z0-9-]+\.)+"
+    r"(?:lan|local|internal|intranet|localdomain|home\.arpa|ts\.net)(?![A-Za-z0-9-])",
+    re.IGNORECASE,
+)
+PRIVATE_IP = re.compile(
+    r"(?<![0-9.])(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7]))"
+    r"\.\d{1,3}\.\d{1,3}(?![0-9.]*\d)"
+)
+ALLOW_MARKER = "privacy-scan: allow"
+DEFAULT_ALLOWLIST = Path("scripts") / "privacy-allowlist.txt"
+
+
+@dataclass(frozen=True)
+class Finding:
+    path: str
+    line: int
+    kind: str
+    masked: str
+
+
+@dataclass
+class Allowlist:
+    pans: set[str]
+    skips: list[str]
+    hosts: set[str]
+
+
+def _mask(text: str) -> str:
+    if len(text) <= 4:
+        return "*" * len(text)
+    return "*" * (len(text) - 4) + text[-4:]
+
+
+def load_allowlist(path: Path) -> Allowlist:
+    allow = Allowlist(pans=set(), skips=[], hosts=set())
+    if not path.is_file():
+        return allow
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        kind, _, value = line.partition(" ")
+        value = value.strip()
+        if kind == "pan" and value:
+            allow.pans.add(value)
+        elif kind == "skip" and value:
+            allow.skips.append(value)
+        elif kind == "host" and value:
+            allow.hosts.add(value.lower())
+        else:
+            raise SystemExit(f"{path}: cannot read allow-list line: {raw!r}")
+    return allow
+
+
+def load_extra_patterns(paths: list[Path]) -> list[re.Pattern[str]]:
+    out: list[re.Pattern[str]] = []
+    for path in paths:
+        if not path.is_file():
+            continue
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if line and not line.startswith("#"):
+                out.append(re.compile(line, re.IGNORECASE))
+    return out
+
+
+def tracked_files(root: Path) -> list[str]:
+    res = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"], capture_output=True, check=True
+    )
+    return [p for p in res.stdout.decode("utf-8").split("\0") if p]
+
+
+def scan_text(
+    rel: str, text: str, allow: Allowlist, extra: list[re.Pattern[str]]
+) -> list[Finding]:
+    found: list[Finding] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if ALLOW_MARKER in line:
+            continue
+        for m in PAN.finditer(line):
+            if m.group(0) not in allow.pans:
+                found.append(Finding(rel, lineno, "PAN", _mask(m.group(0))))
+        for m in HOME_PATH.finditer(line):
+            found.append(Finding(rel, lineno, "home-folder path", _mask(m.group(0))))
+        for rx, kind in ((PRIVATE_HOST, "private hostname"), (PRIVATE_IP, "private address")):
+            for m in rx.finditer(line):
+                if m.group(0).lower() not in allow.hosts:
+                    found.append(Finding(rel, lineno, kind, _mask(m.group(0))))
+        for rx in extra:
+            for m in rx.finditer(line):
+                found.append(Finding(rel, lineno, "private pattern", _mask(m.group(0))))
+    return found
+
+
+def scan(root: Path, allow: Allowlist, extra: list[re.Pattern[str]]) -> list[Finding]:
+    findings: list[Finding] = []
+    for rel in tracked_files(root):
+        if any(fnmatch.fnmatch(rel, g) for g in allow.skips):
+            continue
+        path = root / rel
+        if not path.is_file():
+            continue  # deleted in the working tree but still in the index
+        data = path.read_bytes()
+        if b"\0" in data[:8192]:
+            continue  # binary
+        findings.extend(scan_text(rel, data.decode("utf-8", errors="replace"), allow, extra))
+    return findings
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--allowlist", type=Path, default=None)
+    parser.add_argument("--extra-patterns", type=Path, action="append", default=[])
+    args = parser.parse_args(argv)
+
+    root = args.root.resolve()
+    allow = load_allowlist(args.allowlist or root / DEFAULT_ALLOWLIST)
+    extra = load_extra_patterns([*args.extra_patterns, root / ".git" / "info" / "private-patterns"])
+    findings = scan(root, allow, extra)
+    if not findings:
+        print("Privacy scan: no PANs, home-folder paths or private hostnames in tracked files.")
+        return 0
+    print("Privacy scan found personal-looking data in tracked files (values masked):")
+    for f in findings:
+        print(f"  {f.path}:{f.line}: {f.kind} {f.masked}")
+    print(
+        "Replace it with a placeholder. Made-up sample PANs and public hosts go in "
+        f"{DEFAULT_ALLOWLIST}; a single line can end with '{ALLOW_MARKER}'."
+    )
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

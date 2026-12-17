@@ -7,6 +7,9 @@ cd "$ROOT_DIR"
 echo "==> Running ruff lint..."
 uv run ruff check src tests
 
+echo "==> Scanning tracked files for PANs, home-folder paths and private hostnames..."
+uv run python scripts/check_private_data.py
+
 echo "==> Running pytest..."
 uv run pytest
 

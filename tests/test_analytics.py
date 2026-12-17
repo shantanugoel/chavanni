@@ -14,6 +14,7 @@ from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.models import MfHoldingRow
+from chavanni.core.pans import pan_ids
 from chavanni.core.seed_demo import seed_demo_data
 
 
@@ -65,7 +66,7 @@ def test_effective_stocks_and_risk_notes(tmp_path: Path) -> None:
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
     ledger = load_ledger(conn)
-    notes = compute_risk_notes(ledger, cfg, dismissed={})
+    notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn))
     keys = {n.note_key for n in notes}
     assert "reconcile:mismatches" in keys
     assert "plan:regular_drag" in keys

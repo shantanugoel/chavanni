@@ -5,7 +5,9 @@ import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
+import { PanText } from "../components/common/PanText";
 import { formatIndianNumber, Money } from "../components/money/Money";
+import { maskPan, maskPanText, panById } from "../lib/pan";
 
 type PanDto = components["schemas"]["PanDto"];
 type GainsResponse = components["schemas"]["GainsResponse"];
@@ -15,8 +17,9 @@ type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
 
 export interface TaxPageProps {
   pans: PanDto[];
+  /** Opaque `pan_id` of the PAN in scope ("" for the family). */
   selectedPan: string;
-  onSelectPan: (pan: string) => void;
+  onSelectPan: (panId: string) => void;
   availableFys: string[];
   selectedFy: string;
   onSelectFy: (fy: string) => void;
@@ -50,6 +53,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   themeKey,
 }) => {
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
+  const scopedPan = panById(pans, selectedPan);
+  const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
 
   const incomeChartOption = useMemo(
     () => (tokens: ReturnType<typeof import("../charts/theme").readChartTokens>) => {
@@ -225,21 +230,26 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
         {pans.map((p) => (
           <button
-            key={p.pan}
+            key={p.pan_id}
             type="button"
-            onClick={() => onSelectPan(p.pan)}
+            onClick={() => onSelectPan(p.pan_id)}
             className="p-3.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] hover:border-[var(--cv-accent)] hover:bg-[var(--cv-accent-soft)]/30 text-left transition-colors group"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-[14px] text-[var(--cv-ink)]">{p.label}</span>
+              <span className="font-semibold text-[14px] text-[var(--cv-ink)]">
+                {maskPanText(p.label)}
+              </span>
               {p.is_primary && (
                 <span className="px-1.5 py-0.5 rounded-[4px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[10px] font-semibold">
                   Primary
                 </span>
               )}
             </div>
-            <div className="font-mono-code text-[12px] text-[var(--cv-ink-muted)] mt-1">
-              {p.pan}
+            <div
+              className="font-mono-code text-[12px] text-[var(--cv-ink-muted)] mt-1"
+              aria-label="PAN hidden"
+            >
+              {maskPan(p.pan)}
             </div>
             <div className="mt-2.5 text-[11.5px] font-semibold text-[var(--cv-accent)] inline-flex items-center gap-1">
               <span>View FY {selectedFy} tax worksheet</span>
@@ -442,8 +452,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <h1 className="text-[20px] font-semibold tracking-tight">
             {tab === "income" ? "Dividends & Interest Income" : "Tax & Schedule 112A"}
           </h1>
-          <span className="font-mono-code text-[12px] px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
-            {selectedPan ? `PAN ${selectedPan}` : "Family Scope"}
+          <span className="inline-flex items-center gap-1.5 text-[12px] px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+            {scopedPan ? (
+              <>
+                <span className="font-semibold">{maskPanText(scopedPan.label)}</span>
+                <span className="text-[var(--cv-ink-muted)]">PAN</span>
+                <PanText pan={scopedPan.pan} privacy={privacy} />
+              </>
+            ) : (
+              <span className="font-mono-code">Family Scope</span>
+            )}
           </span>
           <select
             aria-label="Financial Year"
@@ -462,7 +480,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         {tab === "income" ? (
           <a
             href={`/api/income.csv?fy=${encodeURIComponent(selectedFy)}${
-              selectedPan ? `&pan=${encodeURIComponent(selectedPan)}` : ""
+              selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
             }`}
             download={`chavanni_income_${selectedFy}.csv`}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
@@ -473,7 +491,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         ) : (
           selectedPan && (
             <a
-              href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan=${encodeURIComponent(selectedPan)}`}
+              href={`/api/gains/schedule-112a.csv?fy=${encodeURIComponent(selectedFy)}&pan_id=${encodeURIComponent(selectedPan)}`}
               download={`chavanni_schedule_112a_${selectedFy}.csv`}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold transition-colors"
             >
@@ -610,7 +628,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           data={gains.rows}
           columns={realizedColumns}
           searchPlaceholder="Filter realized disposals…"
-          emptyMessage={`No realized disposals for PAN ${selectedPan} in FY ${selectedFy}.`}
+          emptyMessage={`No realized disposals for ${scopeName} in FY ${selectedFy}.`}
           numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
           footerRow={
             gains.rows.length > 0 ? (

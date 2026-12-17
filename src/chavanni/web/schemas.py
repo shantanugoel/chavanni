@@ -42,6 +42,8 @@ class LoginVerifyRequest(BaseModel):
 
 class PanDto(BaseModel):
     pan: str
+    # Opaque id used in URLs and query strings instead of the PAN (never PAN-shaped).
+    pan_id: str
     label: str
     is_primary: bool
 

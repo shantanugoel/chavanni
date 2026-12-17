@@ -11,6 +11,7 @@ import httpx
 
 from chavanni.core.clock import IST, today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY, per_holding_lookups_enabled
 
 YAHOO_CHART_URL = (
     "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
@@ -81,7 +82,11 @@ def sync_historical_equity_prices(
     min_existing_points: int = 0,
     as_of: date | None = None,
 ) -> dict[str, object]:
-    """Backfill historical daily closes for held equities, ETFs, and SGBs."""
+    """Backfill historical daily closes for held equities, ETFs, and SGBs.
+
+    Yahoo Finance is asked about one ticker at a time, so it learns what is held. Nothing is sent
+    when the `per_holding_lookups_enabled` setting is off.
+    """
     today = as_of or today_ist()
     held = conn.execute(
         """
@@ -101,6 +106,16 @@ def sync_historical_equity_prices(
             "synced_instruments": 0,
             "prices_upserted": 0,
             "failed_tickers": [],
+        }
+
+    if not per_holding_lookups_enabled(conn):
+        return {
+            "held_instruments": len(held),
+            "synced_instruments": 0,
+            "prices_upserted": 0,
+            "failed_tickers": [],
+            "skipped": f"Per-holding lookups are off ({PER_HOLDING_LOOKUPS_KEY} = false); "
+            "Yahoo Finance was not asked about any ticker.",
         }
 
     existing_bhav_dates = {

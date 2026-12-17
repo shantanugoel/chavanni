@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 from chavanni.core.db.connect import write_tx
+from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY
 from chavanni.core.ledger.mutations import IGNORED_INSTRUMENTS_KEY
 from chavanni.core.scheduler import SCHEDULED_JOBS, scheduler_setting_keys, validate_cron
 
@@ -20,6 +21,9 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "staleness_nav_days": "3",
     "staleness_bhavcopy_days": "4",
     IGNORED_INSTRUMENTS_KEY: "[]",
+    # When "false", feeds never send a request that names a held fund or ticker (mfapi.in per
+    # scheme, Yahoo per ticker); only bulk files that are the same for everyone are downloaded.
+    PER_HOLDING_LOOKUPS_KEY: "true",
 }
 for _spec in SCHEDULED_JOBS:
     _en_k, _cron_k = scheduler_setting_keys(_spec)

@@ -1,0 +1,28 @@
+-- Schema v3: an opaque id for each PAN (issue #30).
+--
+-- URLs, API filters, note keys and links name a PAN by `pan_id` instead of the PAN itself, so PANs
+-- stay out of access logs, proxy logs and browser history. The id is random and says nothing about
+-- the PAN. A trigger fills it for every new row, whichever code path inserts the PAN.
+
+ALTER TABLE pans ADD COLUMN pan_id TEXT;
+
+UPDATE pans SET pan_id = lower(hex(randomblob(6))) WHERE pan_id IS NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pans_pan_id ON pans(pan_id);
+
+CREATE TRIGGER IF NOT EXISTS pans_assign_pan_id
+AFTER INSERT ON pans
+WHEN NEW.pan_id IS NULL
+BEGIN
+    UPDATE pans SET pan_id = lower(hex(randomblob(6))) WHERE pan = NEW.pan;
+END;
+
+-- Dismissed or snoozed Section 112A headroom notes were keyed `tax:headroom:<PAN>:<FY>`.
+-- Re-key them to the opaque id so they stay dismissed. Keys for PANs no longer in the table are
+-- left as they are; no note can be shown for them.
+UPDATE dismissed_notes
+SET note_key = 'tax:headroom:'
+    || (SELECT p.pan_id FROM pans p WHERE p.pan = substr(dismissed_notes.note_key, 14, 10))
+    || substr(note_key, 24)
+WHERE note_key LIKE 'tax:headroom:%'
+  AND EXISTS (SELECT 1 FROM pans p WHERE p.pan = substr(dismissed_notes.note_key, 14, 10));

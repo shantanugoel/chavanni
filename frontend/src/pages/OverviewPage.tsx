@@ -33,7 +33,7 @@ export interface OverviewPageProps {
   onSelectPeriod: (period: string) => void;
   onNavigate: (
     tab: NavTab,
-    extra?: { pan?: string; instrumentId?: number; inboxTab?: "upload" | "history" | "jobs" }
+    extra?: { panId?: string; instrumentId?: number; inboxTab?: "upload" | "history" | "jobs" }
   ) => void;
   onOpenManual: () => void;
   onDismissNote: (noteKey: string, action: "dismiss" | "snooze") => void;
@@ -1434,8 +1434,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     type="button"
                     onClick={() => {
                       if (note.link_path.startsWith("/tax")) {
-                        const m = note.link_path.match(/pan=([^&]+)/);
-                        onNavigate("tax", { pan: m ? m[1] : undefined });
+                        const m = note.link_path.match(/[?&]pan_id=([^&]+)/);
+                        onNavigate("tax", { panId: m ? decodeURIComponent(m[1]) : undefined });
                       } else if (note.link_path.startsWith("/reconcile")) {
                         onNavigate("reconcile");
                       } else if (note.link_path.startsWith("/overlap")) {

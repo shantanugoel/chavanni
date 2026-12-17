@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -10,6 +11,7 @@ from chavanni.core.analytics.lookthrough import LookThroughReport, compute_look_
 from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
 from chavanni.core.ledger.models import ZERO, HoldingSummary, Ledger, ReplayResult
+from chavanni.core.log_redaction import redact_pans
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains
 
 
@@ -36,12 +38,17 @@ def compute_risk_notes(
     config: Config,
     *,
     dismissed: dict[str, tuple[str, str | None]],
+    pan_ids: Mapping[str, str],
     pan: str | None = None,
     holdings_list: list[HoldingSummary] | None = None,
     lookthrough: LookThroughReport | None = None,
     replay: ReplayResult | None = None,
 ) -> list[RiskNote]:
-    """Generate concise, actionable margin notes for the Overview screen."""
+    """Generate concise, actionable margin notes for the Overview screen.
+
+    `pan_ids` maps each PAN to its opaque id (`chavanni.core.pans.pan_ids`). Note keys and links
+    use that id, never the PAN: note keys travel in URL paths when a note is dismissed.
+    """
     today = ledger.as_of
     rep = replay if replay is not None else replay_lots(ledger)
     h_list = holdings_list if holdings_list is not None else compute_holdings(ledger, rep, pan=pan)
@@ -85,18 +92,21 @@ def compute_risk_notes(
     target_pans = [pan] if pan else sorted(ledger.pans.keys())
     for p in target_pans:
         g = realized_gains(ledger, fy, p, replay=rep)
+        pid = pan_ids.get(p)
+        if pid is None:
+            continue  # no opaque id, so no key or link that keeps the PAN out of URLs
         if g.ltcg_112a_headroom > Decimal("5000"):
-            label = ledger.pans[p].label if p in ledger.pans else p
+            label = redact_pans(ledger.pans[p].label) if p in ledger.pans else f"PAN ••••{p[-4:]}"
             notes.append(
                 RiskNote(
-                    note_key=f"tax:headroom:{p}:{fy}",
+                    note_key=f"tax:headroom:{pid}:{fy}",
                     severity="info",
                     title=f"LTCG harvest headroom ({label})",
                     body=(
                         f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
                     ),
-                    link_path=f"/tax?pan={p}",
+                    link_path=f"/tax?pan_id={pid}",
                     link_label="View Tax Harvesting",
                 )
             )

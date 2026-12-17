@@ -31,6 +31,7 @@ from chavanni.core.ledger.engine import (
     scheme_basis_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.log_redaction import uvicorn_log_config
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import check_mcp_token_ro, get_app_settings, touch_mcp_token
 from chavanni.core.tax.gains import GainsReport, HarvestCandidate, realized_gains, tax_harvesting
@@ -822,4 +823,10 @@ def run_mcp_http(
 ) -> None:
     """Run standalone Streamable HTTP MCP server on the network (Bearer-token protected)."""
     cfg = config or Config.load()
-    uvicorn.run(build_standalone_http_app(cfg, create_mcp_server(cfg)), host=host, port=port)
+    # Mask PAN-shaped text in access and error logs, like `chavanni web` (issue #30).
+    uvicorn.run(
+        build_standalone_http_app(cfg, create_mcp_server(cfg)),
+        host=host,
+        port=port,
+        log_config=uvicorn_log_config(),
+    )

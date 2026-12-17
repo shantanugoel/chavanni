@@ -24,6 +24,7 @@ from chavanni.core.db.restore import (
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
+from chavanni.core.log_redaction import uvicorn_log_config
 from chavanni.core.scheduler import run_scheduler_loop
 from chavanni.core.secrets import list_secret_names, set_secret
 from chavanni.core.seed_demo import seed_demo_data
@@ -162,6 +163,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
             host=args.host,
             port=args.port,
             forwarded_allow_ips=args.forwarded_allow_ips,
+            log_config=uvicorn_log_config(),
         )
         return
 

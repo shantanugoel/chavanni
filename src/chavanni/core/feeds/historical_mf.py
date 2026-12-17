@@ -15,6 +15,7 @@ from casparser_isin import MFISINDb
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.feeds.lookups import per_holding_lookups_enabled
 
 HISTORICAL_MF_RELEASE_API = (
     "https://api.github.com/repos/captn3m0/historical-mf-data/releases/latest"
@@ -135,7 +136,12 @@ def sync_historical_mf_navs(
     local_zst_path: Path | None = None,
     lookback_years: int = 5,
 ) -> dict[str, int]:
-    """Import historical NAVs for held MF schemes via mfapi.in + funds.db.zst + offline 2018 FMVs."""
+    """Import historical NAVs for held MF schemes via mfapi.in + funds.db.zst + offline 2018 FMVs.
+
+    mfapi.in is asked about one scheme code at a time, so it learns what is held. With the
+    `per_holding_lookups_enabled` setting off it is skipped and every scheme comes from the bulk
+    captn3m0/historical-mf-data archive, which is the same download for everyone.
+    """
     fmv_seeded = seed_2018_fmvs_offline(conn)
 
     held = conn.execute(
@@ -209,7 +215,12 @@ def sync_historical_mf_navs(
     client = http or (httpx.Client(timeout=60.0, follow_redirects=True) if local_zst_path is None else None)
 
     try:
-        if local_zst_path is None and client is not None and remaining_amfi:
+        if (
+            local_zst_path is None
+            and client is not None
+            and remaining_amfi
+            and per_holding_lookups_enabled(conn)
+        ):
             mfapi_count, remaining_amfi = _sync_from_mfapi(
                 conn, client, remaining_amfi, cutoff_by_id, existing_amfi_dates
             )

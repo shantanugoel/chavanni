@@ -14,6 +14,7 @@ import React, { useRef, useState } from "react";
 import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
 import { formatIst, lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
+import { maskPan, panOptionLabel } from "../lib/pan";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type ImportFileDto = components["schemas"]["ImportFileDto"];
@@ -864,8 +865,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                               >
                                 <option value="">Select PAN…</option>
                                 {pans.map((p) => (
-                                  <option key={p.pan} value={p.pan}>
-                                    {p.label} ({p.pan})
+                                  <option key={p.pan_id} value={p.pan}>
+                                    {panOptionLabel(p)}
                                   </option>
                                 ))}
                                 <option value="__custom__">Other PAN…</option>
@@ -873,7 +874,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             ) : (
                               <div className="flex items-center gap-1">
                                 <input
-                                  type="text"
+                                  type={privacy ? "password" : "text"}
+                                  aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
+                                  autoComplete="off"
                                   value={panMap[acc.account_key] || ""}
                                   onChange={(e) =>
                                     setPanMap({
@@ -933,7 +936,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                 <option value="">Auto (create or match)</option>
                                 {accounts.map((a) => (
                                   <option key={a.id} value={a.id}>
-                                    {a.institution} · {a.external_id} ({a.owner_pan || "No PAN"})
+                                    {a.institution} · {a.external_id} (
+                                    {a.owner_pan ? maskPan(a.owner_pan) : "No PAN"})
                                   </option>
                                 ))}
                               </select>

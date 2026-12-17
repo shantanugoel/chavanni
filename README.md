@@ -1,6 +1,6 @@
 # Chavanni
 
-**Chavanni** is a local-first Indian stocks, mutual funds, SGB, and provident-fund portfolio & tax workbench built for a multi-PAN household—with zero paid APIs, full offline privacy, and an immutable append-only SQLite WAL ledger.
+**Chavanni** is a local-first Indian stocks, mutual funds, SGB, and provident-fund portfolio & tax workbench built for a multi-PAN household—with zero paid APIs, your data kept on your own machine, and an immutable append-only SQLite WAL ledger. It is not fully offline: it downloads public market data, and by default two history backfills ask about individual holdings (see [What leaves your machine](#what-leaves-your-machine)).
 
 > **Scope:** Chavanni is an end-of-day tracking and tax-worksheet workbench. It intentionally does not fetch emails, connect broker OAuth, execute trades, stream intraday ticks, or file tax returns.
 
@@ -30,6 +30,26 @@
 - **Indian Tax Engine & Income Tracker:** Per-PAN FIFO capital gains under FY 2026-27 rules (₹1.25 L Section 112A exemption across shares & equity MFs, 20% Section 111A STCG, split-adjusted 31-Jan-2018 grandfathering, Section 50AA debt MFs, SGB primary vs secondary exemption, EPF > ₹2.5 L/yr taxable interest split), **Dividends & Interest tracker** (monthly Apr–Mar chart & CSV export), **Schedule 112A CSV export**, and **Tax Harvesting** candidates. Tax figures are estimates. The rules, their sources and evidence levels, and the known differences between them and the code are listed in [docs/tax-rules.md](docs/tax-rules.md). AI agents checked them against published sources; no CA or other tax professional has reviewed them.
 - **Portfolio Analytics:** **TWR · portfolio** vs **Nifty 50**, **XIRR · your money**, direct + MF look-through equity exposure, **SEBI Feb-2026 pairwise MF overlap** (`Σ min(wA, wB)`, excluding hedged equity), **Effective Stocks (`1 / Σw²`)**, Direct vs Regular plan fee drag audit, and proactive Overview margin notes.
 - **Security, Settings & MCP Access:** WebAuthn passkeys with 128-bit base32 recovery key, AES-256-GCM encrypted secrets, family PAN & schedule management in Settings, and a DB-enforced read-only MCP server over **stdio** (`chavanni mcp`) and **Bearer-authenticated Streamable HTTP** (`/mcp` or `chavanni mcp --http`).
+
+## What leaves your machine
+
+Chavanni keeps your ledger, statements and PANs in your own SQLite database and sends none of them anywhere. It does download public market data. These are all the outside services it contacts, and what each one receives:
+
+| Service | When | What it receives | Reveals your holdings? |
+| --- | --- | --- | --- |
+| AMFI (`portal.amfiindia.com`) | `sync-nav` | A request for `NAVAll.txt`, the same file for everyone | No |
+| NSE archives (`nsearchives.nseindia.com`, `niftyindices.com`) | `sync-bhavcopy`, `sync-equity-metadata` | Requests for the daily bhavcopy zip and the index constituent lists | No |
+| GitHub (`api.github.com` and release downloads) | `sync-mf-portfolios`, `sync-historical-nav` | Requests for the latest `captn3m0/india-mutual-funds-info` and `captn3m0/historical-mf-data` archives | No |
+| mfapi.in | `sync-benchmark` | A request for one fixed index fund (scheme `120716`), the same for everyone | No |
+| Yahoo Finance | `sync-benchmark` (fallback) | A request for the Nifty 50 index (`^NSEI`) | No |
+| **mfapi.in** | `sync-historical-nav` (also run by `sync-all`) | **The AMFI scheme code of each mutual fund you hold**, one request per fund | **Yes**, unless per-holding lookups are off |
+| **Yahoo Finance** | `sync-historical-equity` (also run by `sync-all`) | **The ticker of each stock, ETF and SGB you hold**, one request per ticker | **Yes**, unless per-holding lookups are off |
+
+Every service also sees your IP address and the time of each request. No request carries a PAN, a name, an amount or a quantity.
+
+**Turning off per-holding lookups:** Settings → Sync & Backups → *Per-holding price lookups*, or the `per_holding_lookups_enabled` app setting (`PATCH /api/settings/preferences` with `{"preferences": {"per_holding_lookups_enabled": "false"}}`). When it is off, no request names a fund or ticker you hold: fund history comes only from the bulk `historical-mf-data` archive (funds missing from it get no back-history), and stock, ETF and SGB history is not backfilled (prices still fill in from the daily bhavcopy from then on). It is on by default.
+
+**PANs in the app:** URLs, API query strings, note keys and links name a PAN by an opaque id (`pan_id` from `/api/meta`), never by the PAN, so PANs do not reach access logs, proxy logs or browser history. Old links that still carry `?pan=<PAN>` keep working: the server redirects them to the `pan_id` form (after checking the session). As a safety net, `chavanni web` and `chavanni mcp --http` mask anything PAN-shaped in their logs to `******XXXX`. The screens mask PANs to `••••••XXXX`; each one has a reveal button, and privacy mode (`P`) always masks. CSV download URLs and file names never contain a PAN (files are named after the PAN's label). The file contents do: the Schedule 112A, income and full ledger CSVs have a PAN column, because they are records of whose gain, income or transaction each row is.
 
 ## Quickstart
 
@@ -149,11 +169,13 @@ If you changed a timer's `OnCalendar`, set the same time in Settings. The Docker
 
 ## Development & Verification
 
-Run the full check suite (ruff lint, pytest suite, OpenAPI TypeScript schema drift check, TypeScript typecheck, and Vite production build):
+Run the full check suite (ruff lint, a privacy scan of tracked files, pytest suite, OpenAPI TypeScript schema drift check, TypeScript typecheck, and Vite production build):
 
 ```bash
 ./scripts/check.sh
 ```
+
+The privacy scan (`scripts/check_private_data.py`) fails if any file tracked by git contains PAN-shaped text other than the made-up sample PANs, a home-folder path (`/home/<user>/`, `/Users/<user>/`), or a private hostname or address (`.lan`, `.local`, `.internal`, `.home.arpa`, `.ts.net`, RFC 1918 and Tailscale IPs). Findings are printed masked. Sample PANs, public hosts and skipped files go in `scripts/privacy-allowlist.txt`, and a single line can carry `privacy-scan: allow`. A personal domain that the scan cannot recognise can be listed as a regular expression in the untracked file `.git/info/private-patterns`.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --frozen` and frontend dependencies with `pnpm install --frozen-lockfile`, then repeats the pytest suite with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
 

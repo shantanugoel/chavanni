@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { panOptionLabel } from "../../lib/pan";
 import type { components } from "../../api/schema";
 import type { NavTab, PanOption, ThemeMode } from "../shell/AppShell";
 
@@ -225,12 +226,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onSelect: () => onSelectPan(""),
       },
       ...pans.map((p) => ({
-        id: `pan-${p.pan}`,
+        id: `pan-${p.pan_id}`,
         section: "Switch PAN Scope",
-        label: `${p.label} · ${p.pan}`,
-        sub: selectedPan === p.pan ? "Currently active" : "Scope all views to this PAN",
+        label: panOptionLabel(p),
+        sub: selectedPan === p.pan_id ? "Currently active" : "Scope all views to this PAN",
         icon: Users,
-        onSelect: () => onSelectPan(p.pan),
+        onSelect: () => onSelectPan(p.pan_id),
       })),
     ];
 

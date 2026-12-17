@@ -668,7 +668,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/settings/pans/{pan}": {
+    "/api/settings/pans/{pan_ref}": {
         parameters: {
             query?: never;
             header?: never;
@@ -681,8 +681,11 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Rename Pan */
-        patch: operations["rename_pan_api_settings_pans__pan__patch"];
+        /**
+         * Rename Pan
+         * @description Rename a PAN. `pan_ref` is its opaque `pan_id`; the PAN itself is accepted for old clients.
+         */
+        patch: operations["rename_pan_api_settings_pans__pan_ref__patch"];
         trace?: never;
     };
     "/api/settings/accounts/{account_id}/reassign-pan": {
@@ -1729,6 +1732,8 @@ export interface components {
         PanDto: {
             /** Pan */
             pan: string;
+            /** Pan Id */
+            pan_id: string;
             /** Label */
             label: string;
             /** Is Primary */
@@ -2406,7 +2411,7 @@ export interface operations {
     get_overview_api_overview_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
                 period?: string;
             };
@@ -2439,7 +2444,7 @@ export interface operations {
     get_holdings_api_holdings_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -2471,7 +2476,7 @@ export interface operations {
     get_holding_detail_api_holdings__instrument_id__get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
             };
             header?: never;
             path: {
@@ -2504,7 +2509,7 @@ export interface operations {
     get_lots_api_lots_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -2536,7 +2541,7 @@ export interface operations {
     get_events_api_events_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
                 limit?: number;
             };
@@ -2703,7 +2708,7 @@ export interface operations {
     get_reconcile_api_reconcile_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -2734,9 +2739,9 @@ export interface operations {
     };
     get_gains_api_gains_get: {
         parameters: {
-            query: {
+            query?: {
                 fy?: string;
-                pan: string;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -2767,9 +2772,9 @@ export interface operations {
     };
     get_schedule_112a_csv_api_gains_schedule_112a_csv_get: {
         parameters: {
-            query: {
+            query?: {
                 fy?: string;
-                pan: string;
+                pan_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -2799,9 +2804,9 @@ export interface operations {
     };
     get_tax_harvest_api_gains_harvest_get: {
         parameters: {
-            query: {
+            query?: {
                 fy?: string;
-                pan: string;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -2833,7 +2838,7 @@ export interface operations {
     get_look_through_api_analytics_look_through_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -3145,7 +3150,7 @@ export interface operations {
         parameters: {
             query?: {
                 fy?: string;
-                pan?: string | null;
+                pan_id?: string | null;
                 bucket?: string;
             };
             header?: never;
@@ -3178,7 +3183,7 @@ export interface operations {
         parameters: {
             query?: {
                 fy?: string;
-                pan?: string | null;
+                pan_id?: string | null;
             };
             header?: never;
             path?: never;
@@ -3393,12 +3398,12 @@ export interface operations {
             };
         };
     };
-    rename_pan_api_settings_pans__pan__patch: {
+    rename_pan_api_settings_pans__pan_ref__patch: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                pan: string;
+                pan_ref: string;
             };
             cookie?: never;
         };
@@ -3717,7 +3722,7 @@ export interface operations {
     export_ledger_csv_api_export_ledger_csv_get: {
         parameters: {
             query?: {
-                pan?: string | null;
+                pan_id?: string | null;
             };
             header?: never;
             path?: never;

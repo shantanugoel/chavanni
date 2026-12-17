@@ -533,7 +533,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           <a
             href={
               selectedPan
-                ? `/api/export/ledger.csv?pan=${encodeURIComponent(selectedPan)}`
+                ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
                 : "/api/export/ledger.csv"
             }
             download="chavanni_ledger.csv"

@@ -16,8 +16,10 @@ import {
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
+import { PanText } from "../components/common/PanText";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
 import { formatDayMonth, formatIst, formatIstDate } from "../lib/istDate";
+import { maskPan, maskPanText } from "../lib/pan";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
@@ -33,6 +35,8 @@ export interface SettingsPageProps {
   secretNames: string[];
   pans: PanDto[];
   accounts: AccountDto[];
+  /** Privacy mode: PANs stay masked and cannot be revealed. */
+  privacy: boolean;
   onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
   onCreateMcpToken: (label: string) => Promise<McpTokenCreatedResponse>;
   onRevokeMcpToken: (id: number) => Promise<void>;
@@ -80,6 +84,7 @@ function base64urlToBuffer(b64u: string): ArrayBuffer {
 }
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
+  privacy,
   summary,
   mcpTokens,
   passkeys,
@@ -366,9 +371,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </thead>
                 <tbody>
                   {pans.map((p) => (
-                    <tr key={p.pan}>
-                      <td className="font-mono-code font-semibold">{p.pan}</td>
-                      <td>{p.label}</td>
+                    <tr key={p.pan_id}>
+                      <td className="font-semibold">
+                        <PanText pan={p.pan} privacy={privacy} />
+                      </td>
+                      <td>{maskPanText(p.label)}</td>
                       <td>
                         {p.is_primary ? (
                           <span className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold">
@@ -404,8 +411,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <td>{a.kind}</td>
                       <td className="font-semibold">{a.institution}</td>
                       <td className="font-mono-code text-[12px]">{a.external_id}</td>
-                      <td className="font-mono-code text-[12px]">
-                        {a.owner_pan || "Unassigned"}
+                      <td className="text-[12px]">
+                        <PanText pan={a.owner_pan} privacy={privacy} empty="Unassigned" />
                       </td>
                       <td>
                         <div className="flex items-center gap-1.5">
@@ -418,8 +425,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           >
                             <option value="">Select PAN…</option>
                             {pans.map((p) => (
-                              <option key={p.pan} value={p.pan}>
-                                {p.pan} ({p.label})
+                              <option key={p.pan_id} value={p.pan}>
+                                {maskPan(p.pan)} ({maskPanText(p.label)})
                               </option>
                             ))}
                           </select>
@@ -655,6 +662,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          </div>
+
+          <div className="cv-card p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 max-w-2xl">
+                <h2 className="text-[15px] font-semibold">Per-holding price lookups</h2>
+                <p className="text-[12.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+                  Most feeds download files that are the same for everyone (AMFI NAVs, NSE
+                  bhavcopy, index lists, mutual-fund archives), so those servers learn nothing
+                  about what you hold. Two history backfills ask about one holding at a time:{" "}
+                  <strong>mfapi.in</strong> receives each held fund&apos;s scheme code and{" "}
+                  <strong>Yahoo Finance</strong> receives each held stock, ETF or SGB ticker. Turn
+                  this off and neither is asked; fund history then comes from the bulk archive
+                  only, and stock history fills from daily bhavcopies from now on.
+                </p>
+              </div>
+              <ToggleSwitch
+                checked={(summary?.preferences?.per_holding_lookups_enabled ?? "true") !== "false"}
+                label={
+                  (summary?.preferences?.per_holding_lookups_enabled ?? "true") !== "false"
+                    ? "On"
+                    : "Off"
+                }
+                ariaLabel="Per-holding price lookups"
+                onChange={async (next) => {
+                  setErrMsg(null);
+                  try {
+                    await onUpdatePreferences({
+                      per_holding_lookups_enabled: next ? "true" : "false",
+                    });
+                    setStatusMsg(
+                      next
+                        ? "Per-holding lookups turned on."
+                        : "Per-holding lookups turned off. No request will name a holding."
+                    );
+                  } catch (err) {
+                    setErrMsg(err instanceof Error ? err.message : "Failed to save setting");
+                  }
+                }}
+              />
             </div>
           </div>
 

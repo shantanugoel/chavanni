@@ -2,6 +2,7 @@ import * as echarts from "echarts";
 import { AlertTriangle, ChevronDown, ChevronRight, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
+import { panOptionLabel } from "../../lib/pan";
 import { LedgerChart } from "../../charts/LedgerChart";
 import { InfoTip } from "../common/InfoTip";
 import { Money, ReturnBadge } from "../money/Money";
@@ -598,7 +599,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-[var(--cv-ink-muted)]">
-                    Clears this holding{selectedPan ? ` (PAN ${selectedPan})` : ""} from
+                    Clears this holding{selectedPan ? " for the PAN in scope" : ""} from
                     calculations and reconciliation snapshots using append-only REVERSAL records.
                   </p>
                   <label className="flex items-center gap-1.5 text-[11px]">
@@ -856,7 +857,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             >
               {pans.map((p) => (
                 <option key={p.pan} value={p.pan}>
-                  {p.label} · {p.pan}
+                  {panOptionLabel(p)}
                 </option>
               ))}
               <option value="__custom__">Enter another PAN…</option>

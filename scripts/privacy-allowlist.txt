@@ -1,0 +1,28 @@
+# Allow-list for scripts/check_private_data.py (run by ./scripts/check.sh and CI).
+#
+#   pan <PAN>      a made-up sample PAN that may appear in code, tests, fixtures and docs
+#   skip <glob>    repo-relative files that are never scanned
+#   host <name>    a hostname or address that is fine to publish
+#
+# Only add PANs that are obviously made up. Never add a real person's PAN, home path or host.
+
+# Made-up sample PANs used by the demo data, fixtures and tests.
+pan ABCDE1234F
+pan FGHIJ5678K
+pan PQRST6789K
+pan ZZZZZ9999Z
+pan AAAAA1111A
+pan BBBBB2222B
+pan QQQQQ1111Q
+pan WWWWW1234W
+pan OLDPN1234A
+pan NOPAN0000N
+pan AAAPZ5454Q
+pan AAAPZ9999Q
+
+# The WebAuthn user name for the single owner (not a real host).
+host chavanni.local
+
+# Lockfiles are generated and full of version strings and hashes.
+skip uv.lock
+skip frontend/pnpm-lock.yaml

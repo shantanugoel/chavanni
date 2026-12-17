@@ -22,6 +22,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import indian_fy, load_ledger
+from chavanni.core.pans import pan_ids
 from chavanni.core.tax.gains import (
     RealizedGainRow,
     estimate_capital_gains_tax,
@@ -170,8 +171,9 @@ def test_headroom_note_reads_correctly_above_the_exemption(tmp_path: Path) -> No
     with write_tx(conn):
         _ltcg_112a(conn, acc, "-50000")
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
-    notes = compute_risk_notes(load_ledger(conn, as_of=date(2026, 3, 31)), cfg, dismissed={})
-    note = next(n for n in notes if n.note_key == f"tax:headroom:{PAN}:{FY}")
+    ids = pan_ids(conn)
+    notes = compute_risk_notes(load_ledger(conn, as_of=date(2026, 3, 31)), cfg, dismissed={}, pan_ids=ids)
+    note = next(n for n in notes if n.note_key == f"tax:headroom:{ids[PAN]}:{FY}")
     assert "₹1.75 L" in note.body
     assert "of ₹1.25 L" not in note.body
 

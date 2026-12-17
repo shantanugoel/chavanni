@@ -16,6 +16,7 @@ import { OverviewPage } from "./pages/OverviewPage";
 import { ReconcilePage } from "./pages/ReconcilePage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
+import { panById } from "./lib/pan";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -91,7 +92,17 @@ export const App: React.FC = () => {
       ? h
       : "overview";
   });
+  // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
+  // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
+  // Old links could carry `pan=<PAN>` (or `pan_id=`) in the hash. Remember it, apply it once the
+  // PAN list has loaded, and let the hash sync below drop it from the address bar straight away.
+  const pendingPanRefFromUrl = useRef<string | null>(
+    (() => {
+      const m = window.location.hash.match(/[?&]pan(?:_id)?=([^&]+)/);
+      return m ? decodeURIComponent(m[1]) : null;
+    })()
+  );
   const [selectedBucket, setSelectedBucket] = useState("all");
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
   const [selectedFy, setSelectedFy] = useState("");
@@ -154,6 +165,39 @@ export const App: React.FC = () => {
       window.history.replaceState(null, "", nextHash);
     }
   }, [tab, selectedInstrumentId]);
+
+  // An old link pasted into an open tab only changes the hash: pick its PAN up the same way and
+  // take it out of the address bar.
+  const [hashPanTick, setHashPanTick] = useState(0);
+  useEffect(() => {
+    const onHashChange = () => {
+      const m = window.location.hash.match(/[?&]pan(?:_id)?=([^&]+)/);
+      if (!m) return;
+      pendingPanRefFromUrl.current = decodeURIComponent(m[1]);
+      window.history.replaceState(null, "", window.location.hash.replace(/[?&]pan(?:_id)?=[^&]+/, ""));
+      setHashPanTick((n) => n + 1);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  // Apply a PAN scope from an old link once PANs are known, and drop a scope whose PAN is gone
+  // (for example after a restore).
+  useEffect(() => {
+    if (!meta) return;
+    const pending = pendingPanRefFromUrl.current;
+    if (pending) {
+      pendingPanRefFromUrl.current = null;
+      const hit = meta.pans.find(
+        (p) => p.pan_id === pending || p.pan === pending.trim().toUpperCase()
+      );
+      if (hit) {
+        setSelectedPan(hit.pan_id);
+        return;
+      }
+    }
+    if (selectedPan && !meta.pans.some((p) => p.pan_id === selectedPan)) setSelectedPan("");
+  }, [meta, selectedPan, hashPanTick]);
 
   // Apply light/dark/system theme
   useEffect(() => {
@@ -242,7 +286,7 @@ export const App: React.FC = () => {
 
   const scopeQs = useCallback(() => {
     const p = new URLSearchParams();
-    if (selectedPan) p.set("pan", selectedPan);
+    if (selectedPan) p.set("pan_id", selectedPan);
     if (selectedBucket && selectedBucket !== "all") p.set("bucket", selectedBucket);
     return p.toString();
   }, [selectedPan, selectedBucket]);
@@ -328,7 +372,7 @@ export const App: React.FC = () => {
                   : "";
               const incPromise = apiJson<IncomeResponse>(
                 `/api/income?fy=${encodeURIComponent(fyToUse)}${
-                  selectedPan ? `&pan=${encodeURIComponent(selectedPan)}` : ""
+                  selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : ""
                 }${bucketQs}`,
                 reqInit
               );
@@ -336,13 +380,13 @@ export const App: React.FC = () => {
                 const [incRes, gRes, hRes] = await Promise.all([
                   incPromise,
                   apiJson<GainsResponse>(
-                    `/api/gains?fy=${encodeURIComponent(fyToUse)}&pan=${encodeURIComponent(
+                    `/api/gains?fy=${encodeURIComponent(fyToUse)}&pan_id=${encodeURIComponent(
                       selectedPan
                     )}${bucketQs}`,
                     reqInit
                   ),
                   apiJson<TaxHarvestResponse>(
-                    `/api/gains/harvest?fy=${encodeURIComponent(fyToUse)}&pan=${encodeURIComponent(
+                    `/api/gains/harvest?fy=${encodeURIComponent(fyToUse)}&pan_id=${encodeURIComponent(
                       selectedPan
                     )}${bucketQs}`,
                     reqInit
@@ -437,7 +481,7 @@ export const App: React.FC = () => {
       return;
     }
     const ac = new AbortController();
-    const qs = selectedPan ? `?pan=${encodeURIComponent(selectedPan)}` : "";
+    const qs = selectedPan ? `?pan_id=${encodeURIComponent(selectedPan)}` : "";
     apiJson<HoldingDetailResponse>(`/api/holdings/${selectedInstrumentId}${qs}`, {
       signal: ac.signal,
     })
@@ -509,7 +553,8 @@ export const App: React.FC = () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          pan: selectedPan || null,
+          // The request body (not the URL) carries the PAN itself.
+          pan: panById(metaRef.current?.pans || [], selectedPan)?.pan || null,
           ignore_future_imports: ignoreFutureImports,
           clear_snapshots: true,
         }),
@@ -744,7 +789,7 @@ export const App: React.FC = () => {
                 setManualPanelOpen(true);
               }}
               onNavigate={(nextTab, extra) => {
-                if (extra?.pan) setSelectedPan(extra.pan);
+                if (extra?.panId) setSelectedPan(extra.panId);
                 if (extra?.instrumentId) setSelectedInstrumentId(extra.instrumentId);
                 if (extra?.inboxTab) setInboxSubTab(extra.inboxTab);
                 setTab(nextTab);
@@ -904,6 +949,7 @@ export const App: React.FC = () => {
               secretNames={secretNames}
               pans={pans}
               accounts={meta?.accounts || []}
+              privacy={privacy}
               onUpdatePreferences={async (prefs) => {
                 await apiJson("/api/settings/preferences", {
                   method: "PATCH",

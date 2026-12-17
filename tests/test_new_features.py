@@ -30,7 +30,7 @@ def test_schema_v1_to_v2_upgrade(tmp_path: Path) -> None:
     conn.close()
 
     ver = migrate(db_path)
-    assert ver == SCHEMA_VERSION == 2
+    assert ver == SCHEMA_VERSION
     conn2 = connect_rw(db_path)
     assert conn2.execute("SELECT value FROM app_settings WHERE key = 'mcp_http_enabled'").fetchone()[0] == "true"
     conn2.close()
@@ -169,7 +169,7 @@ def test_settings_apis_income_and_autocomplete(tmp_path: Path) -> None:
     # Settings summary & PAN upsert
     sum_r = client.get("/api/settings/summary")
     assert sum_r.status_code == 200
-    assert sum_r.json()["schema_version"] == 2
+    assert sum_r.json()["schema_version"] == SCHEMA_VERSION
 
     pan_r = client.post(
         "/api/settings/pans",
