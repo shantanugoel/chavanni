@@ -12,6 +12,7 @@ a 500 would carry no headers. `internal_error_response` is installed as the app'
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -78,6 +79,57 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
     response = JSONResponse({"detail": "Internal Server Error"}, status_code=500)
     response.raw_headers = add_security_headers(list(response.raw_headers), request.url.path)
     return response
+
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
+def _strip_pan_keys_from_location(location: str) -> str:
+    """Remove any case variant (including percent-encoded) of the `pan` query key from a Location."""
+    parsed = urlsplit(location)
+    if not parsed.query:
+        return location
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in pairs if k.lower() != "pan"]
+    if len(kept) == len(pairs):
+        return location
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path, urlencode(kept), parsed.fragment))
+
+
+class RedirectSafetyMiddleware:
+    """Safety net for every redirect response emitted by the app.
+
+    Strips any case variant of a `pan` query key from `Location`, and ensures every redirect has
+    `Cache-Control: no-store` (handlers may already set it; this also covers framework responses).
+    """
+
+    def __init__(self, app: Any, config: Config | None = None) -> None:
+        self.app = app
+        self.config = config
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_redirect_safety(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                status = int(message.get("status", 200))
+                if status in _REDIRECT_STATUSES:
+                    headers: list[tuple[bytes, bytes]] = []
+                    for key, value in message.get("headers", []):
+                        lower = key.lower()
+                        if lower == b"cache-control":
+                            continue
+                        if lower == b"location":
+                            location = value.decode("latin-1")
+                            value = _strip_pan_keys_from_location(location).encode("latin-1")
+                        headers.append((key, value))
+                    headers.append((b"cache-control", b"no-store"))
+                    message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_redirect_safety)
 
 
 class SecurityHeadersMiddleware:

@@ -5,6 +5,7 @@ Node 24 strips TypeScript types, so the pure helpers in frontend/src/lib can be 
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -65,6 +66,18 @@ assert.deepEqual(splitPanFromHash("#tax?foo=" + PAN.toLowerCase() + "&bar=1"), {
   panRef: null,
   hash: "#tax?bar=1",
 });
+assert.deepEqual(splitPanFromHash("#tax?foo=safe&foo=" + PAN), {
+  panRef: null,
+  hash: "#tax?foo=safe",
+});
+assert.deepEqual(splitPanFromHash("#tax?foo=" + PAN + "&foo=safe"), {
+  panRef: null,
+  hash: "#tax?foo=safe",
+});
+assert.deepEqual(splitPanFromHash("#tax?foo=safe&foo=" + PAN + "&bar=1"), {
+  panRef: null,
+  hash: "#tax?foo=safe&bar=1",
+});
 
 // buildSameOriginUrl / normalizeSpaPathname: always same-origin path-only, never throws.
 const origin = "https://app.example";
@@ -94,14 +107,83 @@ for (const pathname of [
 }
 assert.equal(buildSameOriginUrl("//tax", "", "#overview", origin), "/tax#overview");
 assert.equal(buildSameOriginUrl("/%2Fevil.com", "", "", origin), "/%2Fevil.com");
+// Dot-segment paths whose resolved pathname can start with `//` stay same-origin.
+for (const pathname of [
+  "/.//evil.com",
+  "/..//evil.com",
+  "/a/..//evil.com",
+  "/%2e//evil.com",
+  "/%2e%2e//evil.com",
+]) {
+  const out = buildSameOriginUrl(pathname, "?foo=1", "#tax", origin);
+  assert.ok(out.startsWith("/"), [pathname, out]);
+  assert.ok(!out.startsWith("//"), [pathname, out]);
+  assert.ok(!out.startsWith("/\\"), [pathname, out]);
+  assert.ok(!out.includes("//"), [pathname, out]);
+  const u = new URL(out, origin);
+  assert.equal(u.origin, origin, [pathname, out]);
+  assert.equal(u.search, "?foo=1", [pathname, out]);
+  assert.equal(u.hash, "#tax", [pathname, out]);
+}
 // A full URL supplied as a pathname is still a same-origin path.
-assert.equal(buildSameOriginUrl("http://evil.com/x", "", "", origin), "/http://evil.com/x");
+assert.equal(buildSameOriginUrl("http://evil.com/x", "", "", origin), "/http:/evil.com/x");
+
+// Fuzz a few thousand generated pathnames: output must always resolve to the same origin.
+let seed = 0x5eed1234;
+const next = () => {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed;
+};
+const parts = [
+  "",
+  ".",
+  "..",
+  "%2e",
+  "%2e%2e",
+  "evil.com",
+  "tax",
+  "a",
+  "http:",
+  "@evil.com",
+  "127.0.0.1:9999",
+  "..%2f",
+];
+const seps = ["/", "//", "///", "\\", "/./", "/../", "%2f", "%5c", "/%2e/"];
+const prefixes = ["/", "//", "///", "/\\", ""];
+for (let i = 0; i < 4000; i++) {
+  const count = 1 + (next() % 4);
+  let pathname = prefixes[next() % prefixes.length];
+  for (let j = 0; j < count; j++) {
+    if (j > 0) pathname += seps[next() % seps.length];
+    pathname += parts[next() % parts.length];
+  }
+  const out = buildSameOriginUrl(pathname, "?foo=1", "#tax", origin);
+  assert.ok(out.startsWith("/"), [pathname, out]);
+  assert.ok(!out.startsWith("//"), [pathname, out]);
+  assert.ok(!out.startsWith("/\\"), [pathname, out]);
+  assert.ok(!out.includes("\\"), [pathname, out]);
+  assert.ok(!out.includes("//"), [pathname, out]);
+  const u = new URL(out, origin);
+  assert.equal(u.origin, origin, [pathname, out]);
+  assert.equal(u.search, "?foo=1", [pathname, out]);
+  assert.equal(u.hash, "#tax", [pathname, out]);
+}
 """
 
 
 def test_frontend_pan_and_url_helpers() -> None:
     node = shutil.which("node")
     assert node is not None, "node is required to test the frontend helpers"
+    version = subprocess.run(
+        [node, "--version"], cwd=ROOT, capture_output=True, text=True, check=False
+    ).stdout.strip()
+    match = re.match(r"v?(\d+)\.(\d+)", version)
+    assert match is not None, f"could not parse node version from {version!r}"
+    major, minor = int(match.group(1)), int(match.group(2))
+    assert (major, minor) >= (22, 6), (
+        f"Node 22.6 or newer is required to strip TypeScript types from the frontend helpers; "
+        f"found {version}"
+    )
     result = subprocess.run(
         [node, "--input-type=module", "-e", SCRIPT],
         cwd=ROOT,

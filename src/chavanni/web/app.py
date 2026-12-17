@@ -31,6 +31,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
@@ -199,7 +200,11 @@ from chavanni.web.schemas import (
     UnconfirmedAccountDto,
     UnderlyingStockDto,
 )
-from chavanni.web.security_headers import SecurityHeadersMiddleware, internal_error_response
+from chavanni.web.security_headers import (
+    RedirectSafetyMiddleware,
+    SecurityHeadersMiddleware,
+    internal_error_response,
+)
 
 log = logging.getLogger(__name__)
 
@@ -255,41 +260,68 @@ _SPA_TAB_PATHS = frozenset(
 )
 
 
+def _strip_control_chars(value: str) -> str:
+    return "".join(ch for ch in value if ord(ch) >= 0x20 and ord(ch) != 0x7F)
+
+
 def _decode_unsafe_path_escapes(value: str) -> str:
-    """Decode percent-escaped separators and control characters that could change the path shape."""
+    """Decode percent-escaped separators, dots and control characters that change path shape."""
 
     def repl(match: re.Match[str]) -> str:
         code = int(match.group(1), 16)
         ch = chr(code)
-        if ch in "/\\" or code < 0x20 or code == 0x7F:
+        if ch in "./\\" or code < 0x20 or code == 0x7F:
             return ch
         return match.group(0)
 
     return re.sub(r"%([0-9A-Fa-f]{2})", repl, value)
 
 
+def _normalize_dot_segments(path: str) -> str:
+    """Collapse repeated slashes and `.`/`..` segments into one canonical absolute path."""
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(part)
+    return "/" + "/".join(parts)
+
+
 def _safe_spa_redirect_path(raw_path: str) -> tuple[str, str]:
     """Return a same-origin path-only SPA redirect target and an optional hash tab.
 
-    Never echo the raw request path into Location: collapse leading slashes/backslashes, strip
-    control characters, and map known tab pathnames (``/tax``) to their hash route (``/#tax``).
+    Never echo the raw request path into Location: strip control characters before percent-decoding
+    (and again after), collapse leading/repeated slashes and backslashes, collapse dot segments, and
+    map known tab pathnames (``/tax``) to their hash route (``/#tax``).
     """
-    decoded = _decode_unsafe_path_escapes(raw_path)
-    cleaned = "".join(ch for ch in decoded if ord(ch) >= 0x20 and ord(ch) != 0x7F)
-    cleaned = cleaned.replace("\\", "/")
+    decoded = _decode_unsafe_path_escapes(_strip_control_chars(raw_path))
+    cleaned = _strip_control_chars(decoded).replace("\\", "/")
     cleaned = "/" + cleaned.lstrip("/")
-    stripped = cleaned.rstrip("/") or "/"
-    tab = stripped[1:]
+    normalized = _normalize_dot_segments(cleaned)
+    tab = normalized[1:]
     if tab in _SPA_TAB_PATHS:
         return "/", f"#{tab}"
-    return quote(cleaned, safe="/%:@-._~!$&'()*+,;="), ""
+    return quote(normalized, safe="/%:@-._~!$&'()*+,;="), ""
+
+
+def _first_pan_value(pairs: list[tuple[str, str]], name: str) -> str | None:
+    """First nonblank value for `name`, preferring the exact lowercase key when both are present."""
+    exact = [v.strip() for k, v in pairs if k == name and v.strip()]
+    if exact:
+        return exact[0]
+    variants = [v.strip() for k, v in pairs if k.lower() == name and v.strip()]
+    return variants[0] if variants else None
 
 
 def _scope_pan(
     request: Request,
     conn: sqlite3.Connection,
-    pan_id: str | None,
-    legacy_pan: str | None,
+    _pan_id: str | None = None,
+    _legacy_pan: str | None = None,
     *,
     required: bool = False,
 ) -> str | None:
@@ -298,28 +330,36 @@ def _scope_pan(
     Call after the session check, so an unauthenticated caller cannot learn which PANs exist.
     `pan_id` is the opaque id from `/api/meta`. The old `pan=<PAN>` parameter still works: a GET
     is redirected (307) to the same URL with `pan_id` instead, so browser history, download links
-    and later log lines only see the opaque id; other methods are answered directly.
+    and later log lines only see the opaque id; other methods are answered directly. Both query
+    keys are matched case-insensitively after URL decoding, and every occurrence (of either key,
+    in any case) is removed from the redirect so a second raw PAN can never be echoed.
     """
-    has_id = pan_id is not None and bool(pan_id.strip())
-    has_legacy = legacy_pan is not None and bool(legacy_pan.strip())
+    pairs = list(request.query_params.multi_items())
+    pan_entries = [(k, v) for k, v in pairs if k.lower() == "pan"]
+    id_entries = [(k, v) for k, v in pairs if k.lower() == "pan_id"]
+    id_value = _first_pan_value(pairs, "pan_id")
+    legacy_value = _first_pan_value(pairs, "pan")
+    has_id = id_value is not None
+    has_legacy = legacy_value is not None
     if has_id:
-        assert pan_id is not None
-        pan = pan_for_id(conn, pan_id)
+        assert id_value is not None
+        pan = pan_for_id(conn, id_value)
         if pan is None:
             raise HTTPException(status_code=404, detail="Unknown PAN id.")
-        pid = pan_id.strip()
+        pid = id_value
     elif has_legacy:
-        assert legacy_pan is not None
-        found = find_pan(conn, legacy_pan)
+        assert legacy_value is not None
+        found = find_pan(conn, legacy_value)
         if found is None:
             raise HTTPException(status_code=404, detail="Unknown PAN.")
         pan, pid = found
     else:
         pan = None
-    if has_legacy and request.method in ("GET", "HEAD"):
+    canonical_id_only = len(id_entries) == 1 and id_entries[0][0] == "pan_id" and not pan_entries
+    if (has_legacy or (has_id and not canonical_id_only)) and request.method in ("GET", "HEAD"):
         # Also when `pan_id` is given: the PAN must not stay in the address bar or history.
         params = [
-            (k, v) for k, v in request.query_params.multi_items() if k not in ("pan", "pan_id")
+            (k, v) for k, v in pairs if k.lower() not in ("pan", "pan_id")
         ]
         params.insert(0, ("pan_id", pid))
         raise HTTPException(
@@ -510,6 +550,19 @@ DbDep = Annotated[sqlite3.Connection, Depends(get_db)]
 WEB_LOCK_FILENAME = "web.lock"
 
 
+class _SPACatchAllRoute(APIRoute):
+    """SPA catch-all that also matches paths containing newlines or control characters.
+
+    Starlette's `{path}` converter compiles `.*` without `re.DOTALL`, so a newline path falls
+    through the router; with `redirect_slashes` enabled Starlette then builds its own 307 echoing
+    the raw query string and skips the no-store/Cache-Control rules.
+    """
+
+    def __init__(self, *args, **kwargs):  # noqa: ANN002, ANN003
+        super().__init__(*args, **kwargs)
+        self.path_regex = re.compile(self.path_regex.pattern, re.DOTALL)
+
+
 @contextlib.contextmanager
 def _single_web_process_lock(cfg: Config):
     """Refuse a second web server on the same data folder (the rate limits are in memory)."""
@@ -576,6 +629,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        redirect_slashes=False,
     )
     app.add_exception_handler(Exception, internal_error_response)
     app.state.config = cfg
@@ -589,6 +643,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             request.scope["path"] = "/mcp/"
         return await call_next(request)
 
+    # Safety net for every redirect the app (or a dependency) emits: strip any case variant of the
+    # `pan` query key from Location, and mark every redirect no-store.
+    app.add_middleware(RedirectSafetyMiddleware)
     # Added last so it is outermost: every response gets the headers, including the static files
     # and the mounted /mcp app.
     app.add_middleware(SecurityHeadersMiddleware, config=cfg)
@@ -2644,7 +2701,6 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=assets_dir), name="spa-assets")
 
-    @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     def spa_fallback(full_path: str, request: Request) -> Response:
         if (
             full_path == "api"
@@ -2708,5 +2764,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         if index.is_file():
             return FileResponse(index)
         return PlainTextResponse("Chavanni frontend not built yet. Run pnpm --dir frontend build.", status_code=200)
+
+    app.router.add_api_route(
+        "/{full_path:path}",
+        spa_fallback,
+        methods=["GET", "HEAD"],
+        include_in_schema=False,
+        route_class_override=_SPACatchAllRoute,
+    )
 
     return app

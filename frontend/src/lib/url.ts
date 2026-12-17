@@ -6,11 +6,15 @@
  * passing anything to the History API.
  */
 
-/** `//tax` → `/tax`, `/\evil.com` → `/evil.com`, control characters removed. */
+/**
+ * Normalize a pathname to one leading slash: control characters removed, backslashes turned into
+ * slashes, and every run of slashes collapsed. `//tax` → `/tax`, `/\evil.com` → `/evil.com`.
+ */
 export function normalizeSpaPathname(pathname: string): string {
   const cleaned = pathname
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\\/g, "/")
+    .replace(/\/+/g, "/")
     .replace(/^\/+/, "");
   return cleaned ? `/${cleaned}` : "/";
 }
@@ -23,11 +27,29 @@ export function buildSameOriginUrl(
   origin: string = window.location.origin
 ): string {
   const safePath = normalizeSpaPathname(pathname);
+  let resolved: URL;
   try {
-    const resolved = new URL(`${safePath}${search}${hash}`, origin);
-    if (resolved.origin !== origin) return "/";
-    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+    resolved = new URL(`${safePath}${search}${hash}`, origin);
   } catch {
-    return "/";
+    return hash ? (hash.startsWith("#") ? `/${hash}` : `/#${hash}`) : "/";
   }
+  const fallback = resolved.hash ? `/${resolved.hash}` : "/";
+  if (resolved.origin !== origin) return fallback;
+  let outPath = normalizeSpaPathname(resolved.pathname);
+  if (
+    !outPath.startsWith("/") ||
+    outPath.startsWith("//") ||
+    outPath.startsWith("/\\") ||
+    outPath.includes("\\")
+  ) {
+    return fallback;
+  }
+  outPath = `/${outPath.replace(/^\/+/, "")}`;
+  const out = `${outPath}${resolved.search}${resolved.hash}`;
+  try {
+    if (new URL(out, origin).origin !== origin) return fallback;
+  } catch {
+    return fallback;
+  }
+  return out;
 }

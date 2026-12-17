@@ -92,15 +92,16 @@ export function splitPanFromHash(hash: string): { panRef: string | null; hash: s
   const base = raw.slice(0, q);
   const params = new URLSearchParams(raw.slice(q + 1));
   const panRef = panRefFromParams(params);
-  let changed = stripPanKeys(params);
-  for (const key of [...params.keys()]) {
-    const value = params.get(key);
-    if (value !== null && PAN_SHAPED_EXACT.test(value.trim())) {
-      params.delete(key);
+  const cleaned = new URLSearchParams();
+  let changed = false;
+  for (const [key, value] of params.entries()) {
+    if (isPanKey(key) || PAN_SHAPED_EXACT.test(value.trim())) {
       changed = true;
+      continue;
     }
+    cleaned.append(key, value);
   }
   if (!changed) return { panRef: null, hash };
-  const rest = params.toString();
+  const rest = cleaned.toString();
   return { panRef, hash: `#${base}${rest ? `?${rest}` : ""}` };
 }
