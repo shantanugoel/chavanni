@@ -49,11 +49,17 @@ import re
 import shlex
 import sqlite3
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from chavanni.core.clock import now_ist
 from chavanni.core.db.backup import BackupError, integrity_problems, write_checked_backup
-from chavanni.core.db.connect import SCHEMA_VERSION
+from chavanni.core.db.connect import (
+    SCHEMA_VERSION,
+    DatabaseNeedsRecoveryError,
+    has_sidecars,
+    run_read_only,
+)
 from chavanni.core.permissions import ensure_private_dir, private_database_files, private_file
 
 MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
@@ -118,6 +124,16 @@ class MigrationBusyError(MigrationError):
     """Another connection held the write lock too long; nothing was backed up or applied."""
 
 
+@dataclass(frozen=True, slots=True)
+class DatabaseInspection:
+    """What a read-only look at a database file can tell without creating or changing anything."""
+
+    exists: bool
+    version: int
+    # Missing, or an empty SQLite file with user_version 0 and no tables (as migrate() treats it).
+    is_new: bool
+
+
 # (child table, parent table, foreign-key columns, their values) -> how a violation is matched
 # before and after a migration; the shown text names the row by table and rowid only.
 _FkKey = tuple[str, str, tuple[str, ...], tuple[object, ...]]
@@ -170,6 +186,148 @@ def _is_new_database(conn: sqlite3.Connection, current: int) -> bool:
     if current != 0:
         return False
     return conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0] == 0
+
+
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+_SQLITE_HEADER_BYTES = 100
+# SQLite stores its schema version as a 4-byte big-endian integer at byte offset 60.
+_USER_VERSION_OFFSET = 60
+
+
+def _not_a_database(db_path: Path) -> MigrationError:
+    return MigrationError(
+        f"Database {db_path} is not a valid Chavanni database (not a SQLite format 3 file). "
+        "Nothing was changed."
+    )
+
+
+def _stat_key(st: os.stat_result) -> tuple[int, int, int]:
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _read_stable_header(db_path: Path) -> tuple[os.stat_result, bytes] | None:
+    """Read the first 100 bytes twice with stable stats, or None if the file may be changing.
+
+    Only safe when no `-wal`, `-shm` or `-journal` exists: the header on disk is then
+    authoritative. Reading the first 100 bytes creates no files and does not invoke SQLite.
+    The stat before and after must match so a concurrent write or replacement falls back to
+    the SQLite read path.
+    """
+    try:
+        before = db_path.stat()
+        with db_path.open("rb") as fh:
+            header = fh.read(_SQLITE_HEADER_BYTES)
+            middle = db_path.stat()
+            fh.seek(0)
+            header_again = fh.read(_SQLITE_HEADER_BYTES)
+        after = db_path.stat()
+    except OSError as exc:
+        raise MigrationError(
+            f"Could not read database {db_path}: {exc}. Nothing was changed."
+        ) from exc
+    if (
+        header != header_again
+        or _stat_key(before) != _stat_key(middle)
+        or _stat_key(middle) != _stat_key(after)
+        or has_sidecars(db_path)
+    ):
+        return None
+    return after, header
+
+
+def _decode_user_version(header: bytes) -> int:
+    # SQLite's PRAGMA user_version is a signed 32-bit integer.
+    return int.from_bytes(header[_USER_VERSION_OFFSET : _USER_VERSION_OFFSET + 4], "big", signed=True)
+
+
+def _inspect_header(db_path: Path) -> DatabaseInspection | None:
+    """Read the schema version from the SQLite header, or None if the file may be changing."""
+    snapshot = _read_stable_header(db_path)
+    if snapshot is None:
+        return None
+    before, header = snapshot
+    if before.st_size == 0:
+        return DatabaseInspection(exists=True, version=0, is_new=True)
+    if (
+        len(header) < _SQLITE_HEADER_BYTES
+        or not header.startswith(_SQLITE_MAGIC)
+        or before.st_size < 512
+    ):
+        raise _not_a_database(db_path)
+    version = _decode_user_version(header)
+    if version != 0:
+        return DatabaseInspection(exists=True, version=version, is_new=False)
+    # Version 0 can be a brand-new database or one with stray tables; count the schema with a
+    # one-shot read-only connection (plain ?mode=ro first, immutable only in a read-only folder).
+    try:
+        tables = run_read_only(
+            db_path,
+            lambda conn: int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0]),
+            check_version=False,
+        )
+    except DatabaseNeedsRecoveryError as exc:
+        raise MigrationError(str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise MigrationError(
+            f"Could not open database {db_path}: {exc}. Nothing was changed."
+        ) from exc
+    # Re-check the header after counting tables: if a concurrent v0 -> vN migration committed in
+    # between (or a sidecar appeared), fall back to the SQLite read path so the caller sees its
+    # new version instead of a stale version 0 inspection.
+    again = _read_stable_header(db_path)
+    if again is None:
+        return None
+    after, header_again = again
+    if (
+        after.st_size < 512
+        or len(header_again) < _SQLITE_HEADER_BYTES
+        or not header_again.startswith(_SQLITE_MAGIC)
+        or header_again != header
+        or _stat_key(after) != _stat_key(before)
+        or _decode_user_version(header_again) != 0
+    ):
+        return None
+    return DatabaseInspection(exists=True, version=0, is_new=tables == 0)
+
+
+def _inspect_with_sqlite(db_path: Path) -> DatabaseInspection:
+    """Read version and schema with plain `?mode=ro` (required when sidecars may exist)."""
+
+    def read(conn: sqlite3.Connection) -> tuple[int, int]:
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        tables = int(conn.execute("SELECT count(*) FROM sqlite_master").fetchone()[0])
+        return version, tables
+
+    try:
+        version, tables = run_read_only(
+            db_path, read, check_version=False, allow_immutable=False
+        )
+    except DatabaseNeedsRecoveryError as exc:
+        raise MigrationError(str(exc)) from exc
+    except sqlite3.Error as exc:
+        raise MigrationError(
+            f"Could not open database {db_path}: {exc}. Nothing was changed."
+        ) from exc
+    return DatabaseInspection(exists=True, version=version, is_new=version == 0 and tables == 0)
+
+
+def inspect_database(db_path: Path) -> DatabaseInspection:
+    """Inspect a database file read-only, without creating it, a lock, or any sidecar changes.
+
+    With no `-wal`/`-shm`/`-journal` beside it, the schema version is read from the SQLite file
+    header (no SQLite connection and no files created). If any sidecar exists, or the header read
+    races a change, plain `?mode=ro` is used so SQLite sees live WAL frames and recovery state; a
+    hot rollback journal that read-only SQLite cannot recover is refused with a clear message.
+    """
+    if not db_path.exists():
+        return DatabaseInspection(exists=False, version=0, is_new=True)
+    if not db_path.is_file():
+        raise MigrationError(f"Database path {db_path} is not a regular file. Nothing was changed.")
+    if not has_sidecars(db_path):
+        from_header = _inspect_header(db_path)
+        if from_header is not None:
+            return from_header
+    return _inspect_with_sqlite(db_path)
 
 
 _WAL_HEADER_BYTES = 32
@@ -290,7 +448,11 @@ def _is_locked(exc: sqlite3.OperationalError) -> bool:
 
 
 def _pre_migration_backup(
-    conn: sqlite3.Connection, db_path: Path, backups_dir: Path, old: int, new: int
+    conn: sqlite3.Connection,
+    db_path: Path,
+    backups_dir: Path,
+    old: int,
+    new: int,
 ) -> Path | None:
     """Take (or reuse) the pre-migration copy. On return `conn` holds the write lock (an open
     `BEGIN IMMEDIATE`), so the first migration starts from exactly the state that was copied.
@@ -335,14 +497,19 @@ def _pre_migration_backup(
 
 
 def _write_pre_migration_copy(
-    src: sqlite3.Connection, backups_dir: Path, old: int, new: int, fingerprint: str | None
+    src: sqlite3.Connection,
+    backups_dir: Path,
+    old: int,
+    new: int,
+    fingerprint: str | None,
 ) -> Path:
     stamp = now_ist().strftime("%Y%m%dT%H%M%S")
-    dest = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
+    base = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
+    dest = base
     n = 1
     while dest.exists():
         n += 1
-        dest = dest.with_name(f"chavanni-v{old}-to-v{new}-{stamp}-{n}.db")
+        dest = base.with_name(f"{base.stem}-{n}{base.suffix}")
     copied_version = write_checked_backup(src, dest)
     if copied_version != old:  # cannot happen while the write lock is held; never name a wrong copy
         dest.unlink(missing_ok=True)
@@ -410,8 +577,32 @@ def _create_private_file(path: Path) -> None:
         os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
 
 
+def recover_hot_journal(db_path: Path) -> None:
+    """Open read-write once so SQLite rolls back a hot `-journal` left by a crashed writer.
+
+    Only `chavanni migrate` calls this (after interactive confirmation or with `--yes`); inspect
+    and listing reads never recover a journal themselves.
+    """
+    try:
+        conn = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
+        try:
+            conn.execute(f"PRAGMA busy_timeout = {int(LOCK_TIMEOUT_SECONDS * 1000)}")
+            conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise MigrationError(
+            f"Could not recover database {db_path}: {exc}. Nothing was changed."
+        ) from exc
+
+
 def migrate(
-    db_path: Path, *, backups_dir: Path | None = None, backup: bool = True, report_path: Path | None = None
+    db_path: Path,
+    *,
+    backups_dir: Path | None = None,
+    backup: bool = True,
+    report_path: Path | None = None,
+    used_backup: list[Path] | None = None,
 ) -> int:
     """Ensure WAL mode and apply pending numbered SQL migrations, each in its own transaction.
 
@@ -419,6 +610,8 @@ def migrate(
     `backup=False` skips the pre-migration copy; only for throwaway copies (restore staging).
     `report_path` is the database named in warnings (default `db_path`); restore passes the live
     path, because the staging copy it migrates is deleted afterwards.
+    If `used_backup` is given, the path of the pre-migration backup actually used (new or reused)
+    is appended to it.
     """
     ensure_private_dir(db_path.parent)
     backups_root = backups_dir if backups_dir is not None else db_path.parent / "backups"
@@ -427,7 +620,7 @@ def migrate(
     # explicit BEGIN/COMMIT below are the only transaction boundaries.
     conn = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
     try:
-        return _migrate(conn, db_path, backups_root, backup, report_path)
+        return _migrate(conn, db_path, backups_root, backup, report_path, used_backup)
     finally:
         conn.close()
         # The database, its WAL files and the backups were created under the caller's umask.
@@ -435,7 +628,12 @@ def migrate(
 
 
 def _migrate(
-    conn: sqlite3.Connection, db_path: Path, backups_root: Path, backup: bool, report_path: Path | None
+    conn: sqlite3.Connection,
+    db_path: Path,
+    backups_root: Path,
+    backup: bool,
+    report_path: Path | None,
+    used_backup: list[Path] | None = None,
 ) -> int:
     # Off for the whole run (it cannot change inside a transaction); each migration is checked
     # with PRAGMA foreign_key_check before it commits, and it is switched back on at the end.
@@ -474,7 +672,11 @@ def _migrate(
     backup_path: Path | None = None
     if backup and not _is_new_database(conn, current):
         try:
-            backup_path = _pre_migration_backup(conn, db_path, backups_root, current, pending[-1][0])
+            backup_path = _pre_migration_backup(
+                conn, db_path, backups_root, current, pending[-1][0]
+            )
+            if used_backup is not None and backup_path is not None:
+                used_backup.append(backup_path)
         except MigrationBusyError:
             raise
         except (OSError, sqlite3.Error, BackupError) as exc:

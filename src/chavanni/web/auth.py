@@ -35,6 +35,7 @@ from webauthn.helpers.structs import (
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import write_tx
+from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 
 SESSION_TTL = timedelta(days=7)
 BOOTSTRAP_TTL = timedelta(minutes=15)
@@ -463,7 +464,9 @@ def begin_registration(
     else:
         if not bootstrap_token:
             raise HTTPException(status_code=400, detail="Bootstrap token required for initial passkey registration.")
-        # Validate token without consuming until verify succeeds
+        # Validate token without consuming until verify succeeds. Count the attempt before the
+        # check too, so parallel guesses are refused once the allowance is used.
+        reserve_attempt(request, AuthRateLimits.BOOTSTRAP)
         th = _hash_token(bootstrap_token.strip())
         now = datetime.now(UTC).isoformat()
         row = conn.execute(
@@ -472,6 +475,7 @@ def begin_registration(
         ).fetchone()
         if row is None or row["consumed_at"] is not None or row["expires_at"] < now:
             raise HTTPException(status_code=403, detail="Bootstrap token invalid or expired.")
+        auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
 
     rp_id = _effective_rp_id(request, config)
     existing_creds = [
@@ -514,6 +518,8 @@ def complete_registration(
 
     if registered and sess is None:
         raise HTTPException(status_code=401, detail="Session required.")
+    if not registered:
+        reserve_attempt(request, AuthRateLimits.BOOTSTRAP)
 
     challenge = _pop_challenge(challenge_id, "reg")
     rp_id = _effective_rp_id(request, config)
@@ -557,6 +563,8 @@ def complete_registration(
         if sess is not None and sess.scope == "passkey_recovery_only":
             conn.execute("DELETE FROM sessions WHERE id = ?", (sess.row_id,))
 
+    if not registered:
+        auth_limits(request).succeeded(AuthRateLimits.BOOTSTRAP, client_address(request))
     full_sess = create_session(conn, scope="full", user_agent=request.headers.get("user-agent"))
     set_session_cookie(response, config, full_sess)
     return {

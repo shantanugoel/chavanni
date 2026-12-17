@@ -2,12 +2,32 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from chavanni.core.permissions import ensure_private_dir, harden_permissions
+from chavanni.core.permissions import database_files, ensure_private_dir, harden_owned_paths
+
+log = logging.getLogger(__name__)
+
+
+class ConfigError(ValueError):
+    """Raised when a configuration environment variable is invalid."""
+
+
+def _env_dir(name: str, default: Path) -> Path:
+    """Read a directory variable; an explicitly set but empty value is an error, not a fallback."""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    if not raw.strip():
+        raise ConfigError(
+            f"{name} is set but empty or only whitespace. Set it to a folder path or unset it."
+        )
+    return Path(raw).expanduser()
+
 
 DEFAULT_STALENESS_DAYS: dict[str, int] = {
     "cas_cams": 35,
@@ -43,16 +63,16 @@ class Config:
         data_dir: Path | None = None,
         config_dir: Path | None = None,
     ) -> Config:
-        resolved_data = Path(
-            data_dir
-            or os.environ.get("CHAVANNI_DATA_DIR")
-            or Path.home() / ".local" / "share" / "chavanni"
-        ).expanduser()
-        resolved_config = Path(
-            config_dir
-            or os.environ.get("CHAVANNI_CONFIG_DIR")
-            or Path.home() / ".config" / "chavanni"
-        ).expanduser()
+        resolved_data = (
+            Path(data_dir).expanduser()
+            if data_dir is not None
+            else _env_dir("CHAVANNI_DATA_DIR", Path.home() / ".local" / "share" / "chavanni")
+        )
+        resolved_config = (
+            Path(config_dir).expanduser()
+            if config_dir is not None
+            else _env_dir("CHAVANNI_CONFIG_DIR", Path.home() / ".config" / "chavanni")
+        )
 
         raw_cfg: dict = {}
         cfg_file = resolved_config / "config.toml"
@@ -106,12 +126,43 @@ class Config:
         )
 
     def ensure_dirs(self) -> list[str]:
-        """Create the data and config folders as 0700 and tighten anything already there.
+        """Create the data and config folders as 0700 and clear group/other access on what is there.
 
         Files and folders left by older versions (0644 / 0755: the database and its WAL files, raw
         statements, backups, lock files, `config.toml`) are fixed here, at every startup. Returns a
         warning for each path that could not be changed (they are also logged); never raises for that.
         """
+        warnings: list[str] = []
+        failed_dirs: set[Path] = set()
         for d in (self.data_dir, self.config_dir, self.imports_dir, self.backups_dir, self.locks_dir):
-            ensure_private_dir(d)
-        return harden_permissions(self.data_dir, self.config_dir)
+            try:
+                ensure_private_dir(d)
+            except OSError as exc:
+                msg = (
+                    f"Could not create or make {d} private ({exc.strerror or exc}). Other users on "
+                    f"this machine may be able to read it. Fix it with: chmod 700 {d}"
+                )
+                warnings.append(msg)
+                log.warning(msg)
+                failed_dirs.add(d)
+        warnings.extend(self._tighten_permissions(skip=failed_dirs))
+        return warnings
+
+    def tighten_permissions(self) -> list[str]:
+        """Clear group/other access on the paths Chavanni owns, and only those.
+
+        The data and config folders are tightened themselves, but their other contents are not
+        touched: `CHAVANNI_CONFIG_DIR` may point at a shared folder. What is repaired is the database
+        and its `-wal`/`-shm`/`-journal` files, `config.toml`, `master.key`, and the whole of
+        `imports/`, `backups/` and `locks/`. Only group and other bits are cleared; a file the owner
+        can execute stays executable. Returns one warning per path that could not be changed.
+        """
+        return self._tighten_permissions()
+
+    def _tighten_permissions(self, *, skip: set[Path] | None = None) -> list[str]:
+        return harden_owned_paths(
+            dirs=[self.data_dir, self.config_dir],
+            files=[*database_files(self.db_path), self.config_dir / "config.toml", self.config_dir / "master.key"],
+            trees=[self.imports_dir, self.backups_dir, self.locks_dir],
+            skip=tuple(skip or ()),
+        )

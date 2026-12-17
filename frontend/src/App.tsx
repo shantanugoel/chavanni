@@ -1041,8 +1041,12 @@ export const App: React.FC = () => {
                 return res;
               }}
               onDeletePasskey={async (id) => {
-                await apiJson(`/api/settings/passkeys/${id}`, { method: "DELETE" });
+                const res = await apiJson<{ signed_out: number }>(
+                  `/api/settings/passkeys/${id}`,
+                  { method: "DELETE" }
+                );
                 await refreshData();
+                return res.signed_out;
               }}
               onSaveSecret={async (name, value) => {
                 await apiJson("/api/settings/secrets", {

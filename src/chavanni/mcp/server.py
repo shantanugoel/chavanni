@@ -95,6 +95,15 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
     )
 
 
+def _family_scope(ledger: Ledger) -> str:
+    """The `scope` of a result that adds up every PAN the caller may see.
+
+    "Family" for a token (or stdio session) with no PAN limit; a PAN-limited token must not be told
+    its figures are the whole family's, so those say they cover only the PANs it was limited to.
+    """
+    return "Selected PANs" if ledger.memo.get(_RESTRICTED_KEY) else "Family"
+
+
 BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed_gold"]
 
 
@@ -374,7 +383,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         gain = totals.gain
         return {
             "as_of": eff_date.isoformat(),
-            "scope": mask_pan(eff_pan) if eff_pan else "Family",
+            "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "bucket": bucket,
             "holdings_count": len(hs),
             "priced_holdings_count": len(valued),
@@ -660,7 +669,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         reps = [realized_gains(ledger, target_fy, p, rep_replay) for p in _ordered_pans(ledger)]
         out: dict[str, Any] = {
             "fy": target_fy,
-            "scope": "Family",
+            "scope": _family_scope(ledger),
             "pan": None,
             "ltcg_112a_gain": f"{sum((r.ltcg_112a_gain for r in reps), ZERO):.2f}",
             "ltcg_112a_exemption_limit": f"{sum((r.ltcg_112a_exemption_limit for r in reps), ZERO):.2f}",
@@ -751,7 +760,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         all_complete = all(res.totals_complete for _, res in results)
         fam: dict[str, Any] = {
             "fy": target_fy,
-            "scope": "Family",
+            "scope": _family_scope(ledger),
             "ltcg_112a_realized": f"{sum((res.ltcg_112a_realized for _, res in results), ZERO):.2f}",
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
@@ -795,7 +804,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         mf_schemes_total = len(lt.mf_schemes)
         mf_schemes_with_holdings = sum(1 for sid, _, _ in lt.mf_schemes if ledger.mf_holdings.get(sid))
         return {
-            "scope": mask_pan(eff_pan) if eff_pan else "Family",
+            "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "total_equity_value": f"{lt.total_equity_value:.2f}",
             "total_portfolio_value": f"{lt.total_portfolio_value:.2f}",
             "effective_stocks": str(lt.effective_stocks) if lt.effective_stocks else None,
@@ -868,7 +877,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         rep = compute_income(ledger, target_fy, pan=eff_pan)
         return {
             "fy": rep.fy,
-            "scope": mask_pan(eff_pan) if eff_pan else "Family",
+            "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "total_income": f"{rep.total_income:.2f}",
             "taxable_dividend": f"{rep.taxable_dividend:.2f}",
             "taxable_interest": f"{rep.taxable_interest:.2f}",
@@ -1029,8 +1038,9 @@ def _warn_if_exposed(host: str, port: int) -> None:
         "portfolio data cross the network unencrypted. Put a reverse proxy that terminates TLS in "
         "front of it (see deploy/Caddyfile) or bind to 127.0.0.1."
     )
+    # Printed, not logged as well: the command has no logging set up yet at this point, so Python's
+    # last-resort handler would write the same line to stderr a second time.
     print(msg, file=sys.stderr)
-    log.warning(msg)
 
 
 def run_mcp_http(

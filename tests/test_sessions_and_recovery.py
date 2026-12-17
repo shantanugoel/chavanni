@@ -124,7 +124,7 @@ def test_upgrade_from_v3_signs_everyone_out_and_keeps_other_data(tmp_path: Path)
     raw.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'A', 1, '2026-01-01')")
     raw.close()
 
-    assert migrate(db) == 4
+    assert migrate(db) == 5
 
     conn = sqlite3.connect(str(db))
     conn.row_factory = sqlite3.Row

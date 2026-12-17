@@ -121,6 +121,10 @@ def parse_allowed_pan_ids(raw: str | None) -> list[str] | None:
     return [str(x) for x in parsed]
 
 
+# The longest an MCP token may be made to live, from the API and the CLI alike.
+MCP_TOKEN_MAX_DAYS = 3650
+
+
 def create_mcp_token(
     conn: sqlite3.Connection,
     label: str,
