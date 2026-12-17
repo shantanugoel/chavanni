@@ -28,6 +28,7 @@ from chavanni.core.ledger.models import (
     OpenLot,
     PanInfo,
     PricePoint,
+    ReconcileAccountPart,
     ReconcileRow,
     ReplayResult,
     SchemeClassRow,
@@ -40,6 +41,12 @@ from chavanni.core.ledger.quality import (
     AcquisitionFacts,
     acquisition_facts,
     is_opening_balance,
+)
+from chavanni.core.ledger.settlement import (
+    DEPOSITORY_ACCOUNT_KINDS,
+    is_dormant,
+    is_market_sale,
+    lineage_ids,
 )
 
 # See docs/tax-rules.md#grandfathering-31-jan-2018
@@ -187,6 +194,16 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
             )
         )
 
+    # A stored depository row that broker trades settle counts for no units while those trades are
+    # live (issue #14); if they are undone or deleted it counts again.
+    dormant_events: list[LedgerEvent] = []
+    if any("settles" in ev.detail for ev in events):
+        lineage = lineage_ids((ev.id, ev.detail) for ev in events)
+        dormant_events = [ev for ev in events if is_dormant(ev.detail, lineage)]
+        if dormant_events:
+            dormant_ids = {ev.id for ev in dormant_events}
+            events = [ev for ev in events if ev.id not in dormant_ids]
+
     if any("restored_root" in ev.detail for ev in events):
         # An event restored by import undo is a new row; list it at the original row's place.
         events.sort(key=lambda ev: (ev.trade_date, int(ev.detail.get("restored_root") or ev.id), ev.id))
@@ -328,6 +345,7 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
+        dormant_events=dormant_events,
     )
 
 
@@ -697,6 +715,8 @@ def _replay(
                     continue
                 total_sell_qty = qty_to_close
                 total_sale_amt = ev.amount
+                # A depository market-sale debit has no price: it is a sale, not a transfer.
+                sale_price_known = not is_market_sale(ev.event_type, ev.detail)
                 total_sell_fees = ev.fees
                 total_stt = Decimal(str(ev.detail.get("stt", "0")))
 
@@ -763,6 +783,7 @@ def _replay(
                             cost_known=lot.cost_known,
                             acquired_known=lot.acquired_known,
                             quality_note=lot.quality_note,
+                            sale_price_known=sale_price_known,
                         )
                     )
                     qty_to_close -= take
@@ -1114,48 +1135,107 @@ def compute_reconcile(
     pan: str | None = None,
     bucket: str | None = None,
 ) -> list[ReconcileRow]:
-    """Compare latest statement closing snapshots against computed FIFO ledger balances."""
+    """Compare the latest statement closing balances with the units the ledger computes.
+
+    A mutual fund folio is compared on its own. Demat and broker statements are compared by PAN and
+    instrument (issue #14): the statement balances of all of a PAN's demat accounts are added up and
+    compared with all units the ledger holds in those accounts, as of the latest statement date. A
+    depository statement lists the same shares as the broker's tradebook, so a per-account check lets
+    a double count look like a match. If you hold the same security in two demat accounts, import both
+    statements; with only one, the other account's units show up as a difference.
+    """
     latest_by_key: dict[tuple[int, int], StatementSnapshot] = {}
     for snap in ledger.snapshots:
         key = (snap.account_id, snap.instrument_id)
         if key not in latest_by_key:
             latest_by_key[key] = snap
 
-    rows: list[ReconcileRow] = []
-    # Reconcile each snapshot at its own as_of date using one forward replay pass.
-    snap_dates = sorted({s.as_of for s in latest_by_key.values()})
-    date_idx = {d: i for i, d in enumerate(snap_dates)}
-    cps = replay_checkpoints(ledger, snap_dates)
+    def _live(acc: Account | None) -> bool:
+        return acc is not None and acc.status != "superseded" and acc.superseded_by is None
 
+    # Snapshots of one group: ("pan", pan, instrument) for demat/broker accounts with a known owner,
+    # otherwise ("account", account, instrument).
+    groups: dict[tuple[str, object, int], list[StatementSnapshot]] = defaultdict(list)
     for (acc_id, inst_id), snap in latest_by_key.items():
         acc = ledger.accounts.get(acc_id)
         inst = ledger.instruments.get(inst_id)
-        if acc is None or inst is None or acc.status == "superseded" or acc.superseded_by is not None:
+        if inst is None or not _live(acc):
             continue
+        assert acc is not None
         if pan and acc.owner_pan != pan:
             continue
         if not inst.matches_bucket(bucket):
             continue
+        if acc.owner_pan and acc.kind in DEPOSITORY_ACCOUNT_KINDS:
+            groups[("pan", acc.owner_pan, inst_id)].append(snap)
+        else:
+            groups[("account", acc_id, inst_id)].append(snap)
 
+    # Reconcile each group at its latest statement date using one forward replay pass.
+    group_dates = {gk: max(sn.as_of for sn in sns) for gk, sns in groups.items()}
+    snap_dates = sorted(set(group_dates.values()))
+    date_idx = {d: i for i, d in enumerate(snap_dates)}
+    cps = replay_checkpoints(ledger, snap_dates)
+
+    def _computed(acc_id: int, inst_id: int, as_of: date) -> Decimal:
         key_cps = cps.get((acc_id, inst_id))
-        computed = key_cps[date_idx[snap.as_of]][0] if key_cps else ZERO
-        diff = computed - snap.reported_units
+        return key_cps[date_idx[as_of]][0] if key_cps else ZERO
+
+    rows: list[ReconcileRow] = []
+    for gk, sns in groups.items():
+        kind, owner, inst_id = gk
+        inst = ledger.instruments[inst_id]
+        as_of = group_dates[gk]
+        sns = sorted(sns, key=lambda sn: (-sn.as_of.toordinal(), sn.account_id))
+        top = sns[0]
+        if kind == "pan":
+            parts_accounts = sorted(
+                {
+                    a.id
+                    for a in ledger.accounts.values()
+                    if a.owner_pan == owner and a.kind in DEPOSITORY_ACCOUNT_KINDS and _live(a)
+                    and ((a.id, inst_id) in cps or any(sn.account_id == a.id for sn in sns))
+                }
+            )
+        else:
+            parts_accounts = [int(owner)]  # type: ignore[call-overload]
+        reported_by_acc = {sn.account_id: sn.reported_units for sn in sns}
+        parts = tuple(
+            ReconcileAccountPart(
+                account_label=f"{ledger.accounts[a].institution} · {ledger.accounts[a].external_id}",
+                computed_units=_computed(a, inst_id, as_of),
+                reported_units=reported_by_acc.get(a),
+            )
+            for a in parts_accounts
+        )
+        computed = sum((pt.computed_units for pt in parts), ZERO)
+        reported = sum((sn.reported_units for sn in sns), ZERO)
+        values = [sn.reported_value for sn in sns]
+        reported_value = sum((v for v in values if v is not None), ZERO) if all(v is not None for v in values) else None
+        diff = computed - reported
         status = "match" if abs(diff) <= Decimal("0.005") else "mismatch"
+        acc_top = ledger.accounts[top.account_id]
         rows.append(
             ReconcileRow(
-                account_id=acc_id,
-                account_label=f"{acc.institution} · {acc.external_id}",
-                owner_pan=acc.owner_pan,
+                account_id=top.account_id,
+                account_label=(
+                    " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
+                    if kind == "pan"
+                    else f"{acc_top.institution} · {acc_top.external_id}"
+                ),
+                owner_pan=acc_top.owner_pan,
                 instrument_id=inst_id,
                 instrument_name=inst.name,
                 isin=inst.isin,
-                as_of=snap.as_of,
-                source_kind=snap.source_kind,
-                reported_units=snap.reported_units,
+                as_of=as_of,
+                source_kind=top.source_kind,
+                reported_units=reported,
                 computed_units=computed,
                 diff_units=diff,
-                reported_value=snap.reported_value,
+                reported_value=reported_value,
                 status=status,
+                scope=kind,
+                breakdown=parts,
             )
         )
 

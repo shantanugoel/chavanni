@@ -378,6 +378,8 @@ class ClosedLotMatch:
     cost_known: bool = True
     acquired_known: bool = True
     quality_note: str | None = None
+    # False for a depository debit that was a market sale: the statement gives no sale price.
+    sale_price_known: bool = True
 
 
 class FyInterestSplit(NamedTuple):
@@ -438,6 +440,9 @@ class Ledger:
     import_latest_dates: dict[str, date]
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
+    # Stored depository rows that count for no units because broker trades already settle them
+    # (core/ledger/settlement.py). They are not in `events`; kept for reporting and matching.
+    dormant_events: list[LedgerEvent] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -498,6 +503,15 @@ class HoldingSummary:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconcileAccountPart:
+    """One account's share of a Reconcile row: what the ledger holds there and what a statement says."""
+
+    account_label: str
+    computed_units: Decimal
+    reported_units: Decimal | None  # None when this account has no statement of its own
+
+
+@dataclass(frozen=True, slots=True)
 class ReconcileRow:
     account_id: int
     account_label: str
@@ -512,3 +526,7 @@ class ReconcileRow:
     diff_units: Decimal
     reported_value: Decimal | None
     status: str  # match | mismatch
+    # Demat and broker rows compare all of the PAN's demat accounts with the statements (issue #14), so
+    # the same shares held as broker trades and as a depository credit cannot both look right.
+    scope: str = "account"  # account | pan
+    breakdown: tuple[ReconcileAccountPart, ...] = ()

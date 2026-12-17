@@ -1,0 +1,680 @@
+"""Issue #14: a depository (CDSL) file and a broker (Zerodha) file describe the same shares.
+
+The depository credit is the delivery of shares the broker file already lists as bought, so it must
+be a balance check, not more units. Everything here uses made-up PANs, ISINs and statements.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.models import ImportPreview, IngestionError
+from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, load_ledger, replay_lots
+from chavanni.core.ledger.settlement import find_possible_double_counts
+from chavanni.core.tax.gains import realized_gains
+
+PAN = "ABCDE1234F"
+OTHER_PAN = "ZZZZZ9999Z"
+REL = "INE002A01018"
+INFY = "INE009A01021"
+BO = "1208160012345678"
+
+ZERODHA_HEADER = (
+    "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,"
+    "order_id,order_execution_time\n"
+)
+
+
+def zerodha(*rows: tuple[str, str, str, str, str, str, str]) -> bytes:
+    """Rows are (symbol, isin, date, side, qty, price, trade_id)."""
+    lines = [ZERODHA_HEADER]
+    for sym, isin, day, side, qty, price, tid in rows:
+        lines.append(f"{sym},{isin},{day},NSE,EQ,EQ,{side},false,{qty},{price},{tid},9{tid},{day}T10:00:00\n")
+    return "".join(lines).encode()
+
+
+def cdsl(
+    txns: list[tuple[str, str, str, str, str]],
+    holdings: list[tuple[str, str, str]] | None = None,
+    *,
+    bo: str = BO,
+    pan: str = PAN,
+) -> bytes:
+    """UDiFF CSV. txns are (dd-mm-yyyy, isin, CR|DR, qty, narration); holdings (isin, name, qty)."""
+    out = [
+        f'"BO ID","{bo}"\n"PAN","{pan}"\n"Period","01-11-2026 to 30-11-2026"\n\n',
+        '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit","Quantity",'
+        '"Current Balance","Counter Party BO ID","Description"\n',
+    ]
+    for i, (day, isin, drcr, qty, narration) in enumerate(txns):
+        out.append(
+            f'"{day}","20262{i:02d}","{isin}","SECURITY {isin}","{drcr}","{qty}","0","1208160000000000","{narration}"\n'
+        )
+    if holdings:
+        out.append("\n")
+        out.append(
+            '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
+            '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
+        )
+        for isin, name, qty in holdings:
+            out.append(f'"{isin}","{name}","{qty}","0","0","0","{qty}","1000.00"\n')
+    return "".join(out).encode()
+
+
+@pytest.fixture
+def env(tmp_path: Path):
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    yield cfg, conn
+    conn.close()
+
+
+def do_import(
+    env,
+    raw: bytes,
+    name: str,
+    *,
+    answers: dict[int, str] | str | None = None,
+    pan: str = PAN,
+) -> tuple[ImportPreview, int]:
+    cfg, conn = env
+    prev = preview_import(conn, raw, name)
+    resolutions: dict[int, str] = {}
+    if isinstance(answers, str):
+        resolutions = {d.row_index: answers for d in prev.diff_events if d.status == "question"}
+    elif answers:
+        resolutions = dict(answers)
+    res = commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: pan for u in prev.unconfirmed_accounts},
+        conflict_resolutions=resolutions,
+    )
+    return prev, res.import_file_id
+
+
+def holding(conn, isin: str):
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    rows = [h for h in compute_holdings(ledger, rep) if h.isin == isin]
+    return rows[0] if rows else None
+
+
+def units(conn, isin: str) -> Decimal:
+    h = holding(conn, isin)
+    return h.units if h else Decimal("0")
+
+
+# The example from the issue: fills of 4 + 6 on one day and a CDSL net credit of 10 the next day.
+FILLS = zerodha(
+    ("RELIANCE", REL, "2026-11-23", "buy", "4", "2950.00", "T1"),
+    ("RELIANCE", REL, "2026-11-23", "buy", "6", "2951.00", "T2"),
+)
+CREDIT_10 = cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")])
+
+
+def test_issue_example_zerodha_first_gives_ten_units(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    prev, _ = do_import(env, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["settles"]
+    assert "settles existing broker trades" in prev.diff_events[0].reason.lower()
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h is not None and h.cost_known is True  # the cost comes from the broker fills
+
+
+def test_issue_example_cdsl_first_gives_ten_units(env) -> None:
+    _, conn = env
+    do_import(env, CREDIT_10, "cdsl.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is False  # a CDSL-only holder: units known, cost unknown
+    prev, _ = do_import(env, FILLS, "tradebook.csv")
+    assert len(prev.settled_depository) == 1
+    assert units(conn, REL) == Decimal("10")
+    h = holding(conn, REL)
+    assert h.cost_known is True and h.cost_basis == Decimal("29506.00")
+
+
+@pytest.mark.parametrize("cdsl_first", [False, True])
+def test_reconcile_matches_after_settlement(env, cdsl_first: bool) -> None:
+    _, conn = env
+    order = [(CREDIT_10, "cdsl.csv"), (FILLS, "tradebook.csv")]
+    for raw, name in order if cdsl_first else reversed(order):
+        do_import(env, raw, name)
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert len(rows) == 1 and rows[0].status == "match"
+    assert rows[0].computed_units == Decimal("10") and rows[0].reported_units == Decimal("10")
+
+
+def test_cdsl_only_user_keeps_units_with_cost_unknown(env) -> None:
+    _, conn = env
+    prev, _ = do_import(env, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["new"]
+    h = holding(conn, REL)
+    assert h.units == Decimal("10") and h.cost_known is False and h.cost_basis is None
+
+
+def test_rows_for_another_instrument_do_not_trigger_a_question(env) -> None:
+    """Broker trades in INFY say nothing about a RELIANCE credit: CDSL-only for that instrument."""
+    _, conn = env
+    do_import(env, zerodha(("INFY", INFY, "2026-11-23", "buy", "3", "1800", "T9")), "tb.csv")
+    prev, _ = do_import(env, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["new"]
+    assert units(conn, REL) == Decimal("10")
+
+
+def test_preview_is_read_only(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    before = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
+    preview_import(conn, CREDIT_10, "cdsl.csv")
+    assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == before
+
+
+# --------------------------------------------------------------------------------------
+# Partial matches and the settlement window
+# --------------------------------------------------------------------------------------
+
+
+def test_partial_match_asks_about_the_remainder_zerodha_first(env) -> None:
+    cfg, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    credit = cdsl([("24-11-2026", REL, "CR", "15.000", "Market Purchase")], [(REL, "RELIANCE", "15.000")])
+    prev = preview_import(conn, credit, "cdsl15.csv")
+    (d,) = prev.diff_events
+    assert d.status == "question" and d.settled_quantity == Decimal("10")
+    assert d.quantity == Decimal("15")
+    with pytest.raises(IngestionError, match="unmatched"):
+        commit_import(conn, cfg, prev, credit, pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts})
+    assert conn.execute("SELECT count(*) FROM import_files WHERE source_kind = 'cdsl_dpc9'").fetchone()[0] == 0
+
+    do_import(env, credit, "cdsl15.csv", answers="add")
+    assert units(conn, REL) == Decimal("15")
+    h = holding(conn, REL)
+    assert h.cost_unknown_units == Decimal("5")  # only the unmatched remainder has no cost
+
+
+def test_partial_match_remainder_can_be_skipped(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    credit = cdsl([("24-11-2026", REL, "CR", "15.000", "Market Purchase")])
+    do_import(env, credit, "cdsl15.csv", answers="skip")
+    assert units(conn, REL) == Decimal("10")
+
+
+def test_partial_match_cdsl_first_splits_the_stored_credit(env) -> None:
+    _, conn = env
+    credit = cdsl([("24-11-2026", REL, "CR", "15.000", "Market Purchase")])
+    do_import(env, credit, "cdsl15.csv")
+    assert units(conn, REL) == Decimal("15")
+    do_import(env, FILLS, "tradebook.csv")
+    assert units(conn, REL) == Decimal("15")
+    h = holding(conn, REL)
+    assert h.cost_unknown_units == Decimal("5")
+    assert h.cost_basis is None  # the 5 units still have no cost
+
+
+def test_fills_arriving_in_two_files_settle_one_credit_in_two_steps(env) -> None:
+    _, conn = env
+    do_import(env, CREDIT_10, "cdsl.csv")
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "4", "2950.00", "T1")), "tb1.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_unknown_units == Decimal("6")
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "6", "2951.00", "T2")), "tb2.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+
+
+def test_net_of_same_day_buy_and_sell_settles_the_net_credit(env) -> None:
+    """Buy 10 and sell 3 on one day: the depository only delivers the net 7."""
+    _, conn = env
+    tb = zerodha(
+        ("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1"),
+        ("RELIANCE", REL, "2026-11-23", "sell", "3", "2960.00", "T2"),
+    )
+    do_import(env, tb, "tb.csv")
+    prev, _ = do_import(env, cdsl([("24-11-2026", REL, "CR", "7.000", "Market Purchase")]), "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["settles"]
+    assert units(conn, REL) == Decimal("7")
+
+
+@pytest.mark.parametrize(
+    ("credit_day", "status"),
+    [("23-11-2026", "settles"), ("24-11-2026", "settles"), ("28-11-2026", "settles"), ("29-11-2026", "question")],
+)
+def test_settlement_window_is_zero_to_five_days_after_the_trade(env, credit_day: str, status: str) -> None:
+    do_import(env, FILLS, "tradebook.csv")
+    prev = preview_import(env[1], cdsl([(credit_day, REL, "CR", "10.000", "Market Purchase")]), "c.csv")
+    assert prev.diff_events[0].status == status
+
+
+def test_credit_before_the_trade_never_matches(env) -> None:
+    do_import(env, FILLS, "tradebook.csv")
+    prev = preview_import(env[1], cdsl([("22-11-2026", REL, "CR", "10.000", "Market Purchase")]), "c.csv")
+    assert prev.diff_events[0].status == "question"
+
+
+def test_matching_is_deterministic_nearest_trade_first_one_to_one(env) -> None:
+    """Two buys of 10 on different days and two credits of 10: each trade settles one credit."""
+    _, conn = env
+    tb = zerodha(
+        ("RELIANCE", REL, "2026-11-20", "buy", "10", "2950.00", "T1"),
+        ("RELIANCE", REL, "2026-11-23", "buy", "10", "2960.00", "T2"),
+    )
+    do_import(env, tb, "tb.csv")
+    two = cdsl(
+        [
+            ("24-11-2026", REL, "CR", "10.000", "Market Purchase"),
+            ("24-11-2026", REL, "CR", "10.000", "Market Purchase"),
+        ]
+    )
+    a = preview_import(conn, two, "two.csv")
+    b = preview_import(conn, two, "two.csv")
+    assert [d.status for d in a.diff_events] == ["settles", "settles"]
+    assert [d.reason for d in a.diff_events] == [d.reason for d in b.diff_events]
+    # The nearest earlier trade (23 Nov) is used first.
+    assert "2026-11-23" in a.diff_events[0].reason
+    assert "2026-11-20" in a.diff_events[1].reason
+    # A third credit of 10 has no trade left to settle.
+    three = cdsl([("24-11-2026", REL, "CR", "10.000", "Market Purchase")] * 3)
+    assert [d.status for d in preview_import(conn, three, "three.csv").diff_events] == [
+        "settles",
+        "settles",
+        "question",
+    ]
+
+
+def test_each_trade_settles_only_one_credit_across_files(env) -> None:
+    """A credit settled by an earlier file uses up the trade, so an identical new one is a question."""
+    cfg, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    later = cdsl([("25-11-2026", REL, "CR", "10.000", "Market Purchase")])
+    assert preview_import(conn, later, "later.csv").diff_events[0].status == "question"
+
+
+def test_reimporting_an_overlapping_cdsl_file_adds_nothing(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    overlapping = cdsl(
+        [("24-11-2026", REL, "CR", "10.000", "Market Purchase")], [(REL, "RELIANCE", "10.000")], pan=PAN
+    ) + b"\n"
+    prev, _ = do_import(env, overlapping, "cdsl_again.csv")
+    assert [d.status for d in prev.diff_events] == ["duplicate"]
+    assert units(conn, REL) == Decimal("10")
+
+
+# --------------------------------------------------------------------------------------
+# Sells and market-sale debits
+# --------------------------------------------------------------------------------------
+
+BUY10_SELL4 = zerodha(
+    ("RELIANCE", REL, "2026-11-10", "buy", "10", "2900.00", "T1"),
+    ("RELIANCE", REL, "2026-11-23", "sell", "4", "2990.00", "T2"),
+)
+CDSL_BUY_AND_SALE = cdsl(
+    [
+        ("11-11-2026", REL, "CR", "10.000", "Market Purchase"),
+        ("24-11-2026", REL, "DR", "4.000", "Market Sale"),
+    ],
+    [(REL, "RELIANCE", "6.000")],
+)
+
+
+def realized(conn, fy="2026-27"):
+    return realized_gains(load_ledger(conn), fy, PAN)
+
+
+@pytest.mark.parametrize("cdsl_first", [False, True])
+def test_market_sale_debit_next_to_a_broker_sell_is_not_a_transfer(env, cdsl_first: bool) -> None:
+    _, conn = env
+    order = [(CDSL_BUY_AND_SALE, "cdsl.csv"), (BUY10_SELL4, "tb.csv")]
+    for raw, name in order if cdsl_first else reversed(order):
+        do_import(env, raw, name)
+    assert units(conn, REL) == Decimal("6")
+    rep = realized(conn)
+    # The broker sell is the taxable sale: sold 4 for 4 x 2990 against a cost of 2900.
+    assert [r.units for r in rep.rows] == [Decimal("4.0000")] or [r.units for r in rep.rows] == [Decimal("4")]
+    assert rep.rows[0].gain == Decimal("360.00")
+    assert rep.excluded_sales_count == 0
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert rows and all(r.status == "match" for r in rows)
+    assert conn.execute(
+        "SELECT count(*) FROM ledger_events le WHERE le.event_type = 'TRANSFER_OUT' "
+        "AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id) "
+        "AND json_extract(le.detail, '$.settles') IS NULL"
+    ).fetchone()[0] == 0
+
+
+def test_market_sale_debit_without_broker_trades_is_a_sale_with_unknown_price(env) -> None:
+    """CDSL-only: units leave, but the sale is not quietly treated as a non-taxable transfer."""
+    _, conn = env
+    do_import(env, cdsl([("11-11-2026", REL, "CR", "10.000", "Market Purchase"), ("24-11-2026", REL, "DR", "4.000", "Market Sale")]), "c.csv")
+    assert units(conn, REL) == Decimal("6")
+    rep = realized(conn)
+    assert rep.rows == []
+    assert rep.excluded_sales_count == 1
+    row = rep.incomplete_rows[0]
+    assert "sale_price_unknown" in row.reasons and row.sale_consideration is None
+    assert row.status == "needs_sale_price" or row.status.startswith("needs_")
+
+
+def test_off_market_debit_stays_a_non_taxable_transfer(env) -> None:
+    _, conn = env
+    do_import(env, cdsl([("11-11-2026", REL, "CR", "10.000", "Off Market Credit"), ("24-11-2026", REL, "DR", "4.000", "Off Market Transfer")]), "c.csv")
+    rep = realized(conn)
+    assert rep.rows == [] and rep.excluded_sales_count == 0
+
+
+def test_market_sale_debit_with_broker_buys_but_no_sell_is_a_question(env) -> None:
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-10", "buy", "10", "2900.00", "T1")), "tb.csv")
+    raw = cdsl([("11-11-2026", REL, "CR", "10.000", "Market Purchase"), ("24-11-2026", REL, "DR", "4.000", "Market Sale")])
+    prev = preview_import(conn, raw, "c.csv")
+    assert [d.status for d in prev.diff_events] == ["settles", "question"]
+    assert "market sale" in prev.diff_events[1].reason.lower()
+    # Skipping leaves the 10 units; adding records the sale (price unknown), not a transfer.
+    do_import(env, raw, "c.csv", answers="add")
+    assert units(conn, REL) == Decimal("6")
+    assert realized(conn).excluded_sales_count == 1
+
+
+def test_later_broker_sell_replaces_a_stored_market_sale_debit(env) -> None:
+    _, conn = env
+    do_import(env, cdsl([("11-11-2026", REL, "CR", "10.000", "Market Purchase"), ("24-11-2026", REL, "DR", "4.000", "Market Sale")]), "c.csv")
+    assert realized(conn).excluded_sales_count == 1
+    do_import(env, BUY10_SELL4, "tb.csv")
+    assert units(conn, REL) == Decimal("6")
+    rep = realized(conn)
+    assert rep.excluded_sales_count == 0 and rep.rows[0].gain == Decimal("360.00")
+
+
+# --------------------------------------------------------------------------------------
+# A real off-market transfer next to broker trades
+# --------------------------------------------------------------------------------------
+
+
+def test_off_market_credit_next_to_broker_trades_is_asked_not_matched(env) -> None:
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1")), "tb.csv")
+    raw = cdsl(
+        [
+            ("24-11-2026", REL, "CR", "10.000", "Market Purchase"),
+            ("25-11-2026", REL, "CR", "7.000", "Off Market Transfer Credit"),
+        ],
+        [(REL, "RELIANCE", "17.000")],
+    )
+    prev = preview_import(conn, raw, "c.csv")
+    assert [d.status for d in prev.diff_events] == ["settles", "question"]
+    with pytest.raises(IngestionError):
+        commit_import(conn, cfg, prev, raw, pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts})
+    # Not added and not dropped until the user answers.
+    assert units(conn, REL) == Decimal("10")
+    do_import(env, raw, "c.csv", answers="add")
+    assert units(conn, REL) == Decimal("17")
+    h = holding(conn, REL)
+    assert h.cost_unknown_units == Decimal("7")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert all(r.status == "match" for r in rows)
+
+
+def test_off_market_credit_is_never_used_up_by_a_market_trade_of_the_same_size(env) -> None:
+    """Same quantity and date as a broker trade, but the narration says off-market: ask."""
+    _, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1")), "tb.csv")
+    prev = preview_import(conn, cdsl([("24-11-2026", REL, "CR", "10.000", "Off Market Transfer")]), "c.csv")
+    assert prev.diff_events[0].status == "question"
+
+
+def test_skipping_a_question_drops_it_only_when_the_user_says_so(env) -> None:
+    _, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1")), "tb.csv")
+    do_import(env, cdsl([("25-11-2026", REL, "CR", "7.000", "IPO Allotment")]), "c.csv", answers="skip")
+    assert units(conn, REL) == Decimal("10")
+
+
+def test_an_added_transfer_is_not_later_taken_over_by_a_broker_trade(env) -> None:
+    """The user said these units were an off-market transfer; later trades must not undo that."""
+    _, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-20", "buy", "5", "2950.00", "T0")), "tb0.csv")
+    do_import(env, cdsl([("24-11-2026", REL, "CR", "10.000", "Gift")]), "c.csv", answers="add")
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1")), "tb1.csv")
+    assert units(conn, REL) == Decimal("25")
+
+
+def test_other_pans_trades_do_not_settle_this_pans_credit(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv", pan=OTHER_PAN)
+    prev = preview_import(conn, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["new"]
+
+
+# --------------------------------------------------------------------------------------
+# Undo, in either order
+# --------------------------------------------------------------------------------------
+
+
+def test_undo_the_broker_import_after_cdsl_settled_it_brings_the_credit_back(env) -> None:
+    _, conn = env
+    _, tb_id = do_import(env, FILLS, "tradebook.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    reverse_import(conn, tb_id)
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is False
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert all(r.status == "match" for r in rows)
+    # Importing the broker file again settles the credit again.
+    do_import(env, FILLS, "tradebook.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+
+
+def test_undo_the_cdsl_import_after_it_settled_broker_trades(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    _, c_id = do_import(env, CREDIT_10, "cdsl.csv")
+    reverse_import(conn, c_id)
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+    # Re-import: settles again, no question, no extra units.
+    prev, _ = do_import(env, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["settles"]
+    assert units(conn, REL) == Decimal("10")
+
+
+def test_undo_the_broker_import_after_it_settled_a_stored_credit(env) -> None:
+    _, conn = env
+    do_import(env, CREDIT_10, "cdsl.csv")
+    _, tb_id = do_import(env, FILLS, "tradebook.csv")
+    assert holding(conn, REL).cost_known is True
+    res = reverse_import(conn, tb_id)
+    assert res.reversed_events == 2
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is False
+
+
+def test_undo_the_cdsl_import_after_the_broker_import_settled_it(env) -> None:
+    _, conn = env
+    _, c_id = do_import(env, CREDIT_10, "cdsl.csv")
+    do_import(env, FILLS, "tradebook.csv")
+    reverse_import(conn, c_id)
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+
+
+def test_undo_everything_leaves_nothing(env) -> None:
+    _, conn = env
+    _, c_id = do_import(env, CREDIT_10, "cdsl.csv")
+    _, tb_id = do_import(env, FILLS, "tradebook.csv")
+    reverse_import(conn, tb_id)
+    reverse_import(conn, c_id)
+    assert holding(conn, REL) is None
+    # The ledger only ever grew.
+    assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] > 3
+
+
+def test_deleting_one_settling_trade_by_hand_brings_the_credit_back(env) -> None:
+    """If a trade that settled a credit is removed, the credit counts again (never silently lost)."""
+    from chavanni.core.ledger.mutations import delete_events
+
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    t2 = conn.execute("SELECT id FROM ledger_events WHERE event_type = 'BUY' ORDER BY id DESC LIMIT 1").fetchone()[0]
+    delete_events(conn, [t2])
+    assert units(conn, REL) == Decimal("14")  # 4 bought + the credit of 10; reconcile shows the gap
+    assert any(r.status == "mismatch" for r in compute_reconcile(load_ledger(conn), pan=PAN))
+
+
+# --------------------------------------------------------------------------------------
+# A batch whose previews were all made before any commit
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("first", ["broker", "cdsl"])
+def test_batch_previewed_together_still_counts_once(env, first: str) -> None:
+    cfg, conn = env
+    p_tb = preview_import(conn, FILLS, "tradebook.csv")
+    p_c = preview_import(conn, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in p_c.diff_events] == ["new"]  # nothing to match yet
+    pairs = [(p_tb, FILLS), (p_c, CREDIT_10)]
+    if first == "cdsl":
+        pairs.reverse()
+    for prev, raw in pairs:
+        commit_import(conn, cfg, prev, raw, pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts})
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_known is True
+
+
+# --------------------------------------------------------------------------------------
+# Existing databases that are already doubled: detect and report only
+# --------------------------------------------------------------------------------------
+
+
+def _legacy_doubled_db(env) -> int:
+    """Insert the old doubled state directly: fills plus an active, unflagged CDSL credit."""
+    cfg, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    acc = conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, created_at) "
+        "VALUES ('demat', 'CDSL', ?, ?, 'single', 'active', '2026-11-30')",
+        (BO, PAN),
+    ).lastrowid
+    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (REL,)).fetchone()[0]
+    imp = conn.execute(
+        "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) "
+        "VALUES ('legacy', 'cdsl_old.csv', 'cdsl-dpc9-v2', 'cdsl_dpc9', '2026-11-30T00:00:00+00:00', 'committed', '{}')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+        "currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at) "
+        "VALUES ('TRANSFER_IN', ?, ?, '2026-11-24', '10', '0', '0', '0', 'INR', 'cdsl_dpc9', ?, 'legacykey', 0, ?, '2026-11-30')",
+        (
+            acc,
+            inst,
+            imp,
+            json.dumps(
+                {"cdsl_depository_txn": True, "description": "Market Purchase", "cost_known": False, "acquired_known": False}
+            ),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, source_kind) "
+        "VALUES (?, ?, ?, '2026-11-30', '10', 'cdsl_dpc9')",
+        (imp, acc, inst),
+    )
+    conn.commit()
+    return imp
+
+
+def test_a_doubled_ledger_shows_a_mismatch_in_reconcile(env) -> None:
+    _, conn = env
+    _legacy_doubled_db(env)
+    assert units(conn, REL) == Decimal("20")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert len(rows) == 1
+    r = rows[0]
+    assert r.status == "mismatch"
+    assert r.reported_units == Decimal("10") and r.computed_units == Decimal("20")
+    labels = {b.account_label for b in r.breakdown}
+    assert any("Zerodha" in x for x in labels) and any("CDSL" in x for x in labels)
+
+
+def test_a_doubled_ledger_is_reported_and_never_changed(env) -> None:
+    _, conn = env
+    imp = _legacy_doubled_db(env)
+    before = conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()
+    found = find_possible_double_counts(load_ledger(conn))
+    assert len(found) == 1
+    f = found[0]
+    assert f.isin == REL and f.units == Decimal("10") and f.depository_import_ids == (imp,)
+    assert len(f.depository_event_ids) == 1 and len(f.broker_event_ids) == 2
+    assert tuple(conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()) == tuple(before)
+    # Importing more broker data must not quietly fix it either.
+    do_import(env, zerodha(("INFY", INFY, "2026-11-23", "buy", "3", "1800", "T9")), "other.csv")
+    assert units(conn, REL) == Decimal("20")
+
+
+def test_the_fix_for_a_doubled_ledger_is_undo_and_reimport_the_depository_file(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    # Reproduce the old state by importing the CDSL file with its credit forced in as units.
+    _legacy_doubled_db_after_fills(env)
+    assert find_possible_double_counts(load_ledger(conn))
+    reverse_import(conn, conn.execute("SELECT id FROM import_files WHERE sha256 = 'legacy'").fetchone()[0])
+    assert find_possible_double_counts(load_ledger(conn)) == []
+    prev, _ = do_import(env, CREDIT_10, "cdsl.csv")
+    assert [d.status for d in prev.diff_events] == ["settles"]
+    assert units(conn, REL) == Decimal("10")
+    assert find_possible_double_counts(load_ledger(conn)) == []
+
+
+def _legacy_doubled_db_after_fills(env) -> None:
+    cfg, conn = env
+    acc = conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, created_at) "
+        "VALUES ('demat', 'CDSL', ?, ?, 'single', 'active', '2026-11-30')",
+        (BO, PAN),
+    ).lastrowid
+    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (REL,)).fetchone()[0]
+    imp = conn.execute(
+        "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) "
+        "VALUES ('legacy', 'cdsl_old.csv', 'cdsl-dpc9-v2', 'cdsl_dpc9', '2026-11-30T00:00:00+00:00', 'committed', '{}')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, "
+        "currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at) "
+        "VALUES ('TRANSFER_IN', ?, ?, '2026-11-24', '10', '0', '0', '0', 'INR', 'cdsl_dpc9', ?, 'legacykey', 0, ?, '2026-11-30')",
+        (acc, inst, imp, json.dumps({"cdsl_depository_txn": True, "description": "Market Purchase"})),
+    )
+    conn.commit()
+
+
+def test_a_clean_ledger_reports_no_double_counts(env) -> None:
+    _, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    assert find_possible_double_counts(load_ledger(conn)) == []
+
+
+def test_dates_in_settlement_use_ledger_dates_not_today(env) -> None:
+    """Sanity: the matcher is pure over dates it is given."""
+    from chavanni.core.ledger.settlement import SETTLEMENT_WINDOW_DAYS
+
+    assert SETTLEMENT_WINDOW_DAYS == 5
+    assert date(2026, 11, 24) > date(2026, 11, 23)

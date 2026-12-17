@@ -299,6 +299,29 @@ class HoldingDetailResponse(BaseModel):
     fmv_2018_01_31: str | None
 
 
+class ReconcileAccountPartDto(BaseModel):
+    account_label: str
+    computed_units: str
+    reported_units: str | None = Field(description="None when this account has no statement of its own.")
+
+
+class PossibleDoubleCountDto(BaseModel):
+    """Broker trades and depository rows for the same shares, both counted (issue #14). Report only."""
+
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    units: str
+    depository_event_ids: list[int]
+    depository_import_ids: list[int] = Field(
+        description="Import batches of the depository rows. Undo the batch, then import the file again: "
+        "it will settle the broker trades instead of adding units."
+    )
+    broker_event_ids: list[int]
+    depository_accounts: list[str]
+    broker_accounts: list[str]
+
+
 class ReconcileRowDto(BaseModel):
     account_id: int
     account_label: str
@@ -313,6 +336,12 @@ class ReconcileRowDto(BaseModel):
     diff_units: str
     reported_value: str | None
     status: str
+    scope: str = Field(
+        default="account",
+        description="'pan': the statement balances of all of a PAN's demat accounts are compared with all "
+        "units the ledger holds in them; 'account': one folio on its own.",
+    )
+    breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
 
 
 class RealizedGainRowDto(BaseModel):
@@ -359,12 +388,16 @@ class IncompleteGainRowDto(BaseModel):
     holding_days: int | None
     units: str
     actual_cost: str | None
-    sale_consideration: str
+    sale_consideration: str | None = Field(
+        description="None when a depository statement shows a market sale but no price."
+    )
     transfer_expenses: str
     stt: str
     term: str | None
     section: str | None
-    status: str = Field(description="needs_cost | needs_purchase_date | needs_cost_and_purchase_date")
+    status: str = Field(
+        description="needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date"
+    )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
     lot_event: RecentEventDto | None = Field(
@@ -546,6 +579,28 @@ class DiffEventDto(BaseModel):
     price: str
     amount: str
     fees: str
+    settled_quantity: str = Field(
+        default="0.0000",
+        description="Units of a depository row that existing broker trades settle (they add no units).",
+    )
+    question_kind: str | None = Field(
+        default=None,
+        description="For status 'question': credit | debit | market_sale. Answer it in conflict_resolutions "
+        "with 'add' or 'skip'; the import is refused until every question has an answer.",
+    )
+
+
+class SettledDepositoryRowDto(BaseModel):
+    """A depository row already stored that the file being imported settles."""
+
+    event_id: int
+    account_label: str
+    event_type: str
+    trade_date: str
+    quantity: str
+    settled_quantity: str
+    remainder: str
+    reason: str
 
 
 class ImportPreviewResponse(BaseModel):
@@ -559,9 +614,19 @@ class ImportPreviewResponse(BaseModel):
     new_count: int
     duplicate_count: int
     conflict_count: int
+    settles_count: int = Field(
+        default=0, description="Depository rows that existing broker trades settle: no units are added."
+    )
+    question_count: int = Field(
+        default=0, description="Depository rows no broker trade explains; each needs an add or skip answer."
+    )
     snapshot_count: int
     unconfirmed_accounts: list[UnconfirmedAccountDto]
     diff_events: list[DiffEventDto]
+    settled_depository: list[SettledDepositoryRowDto] = Field(
+        default_factory=list,
+        description="Stored depository rows that this file's broker trades settle when it is committed.",
+    )
     warnings: list[str]
 
 
@@ -580,6 +645,8 @@ class ImportCommitResponse(BaseModel):
     inserted_events: int
     skipped_duplicates: int
     inserted_snapshots: int
+    settled_events: int = 0
+    settled_stored_rows: int = 0
     warnings: list[str]
 
 

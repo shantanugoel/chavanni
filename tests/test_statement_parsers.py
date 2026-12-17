@@ -782,7 +782,8 @@ def test_conflict_detection_and_per_row_resolution_via_api(tmp_path: Path) -> No
     assert r_commit3.status_code == 200
     assert r_commit3.json()["inserted_events"] == 1
 
-    # Also test cross-source T+1 conflict detection (CDSL DPC9 transfer matching existing INFY buy within 2 days)
+    # A CDSL DPC9 credit next to an existing Zerodha INFY buy of the same size is that trade's
+    # delivery: it settles the trade instead of being a conflict or more units (issue #14).
     dpc9_cross = b"01~1208160012345678~ABCDE1234F~2026-04-30\n05~INE009A01021~INFOSYS~CR~2026-04-13~5~1800.00\n"
     r_cross = client.post(
         "/api/imports/preview",
@@ -791,8 +792,10 @@ def test_conflict_detection_and_per_row_resolution_via_api(tmp_path: Path) -> No
     )
     assert r_cross.status_code == 200
     cross_body = r_cross.json()
-    assert cross_body["conflict_count"] == 1
-    assert "Cross-source match" in cross_body["diff_events"][0]["reason"]
+    assert cross_body["conflict_count"] == 0
+    assert cross_body["settles_count"] == 1
+    assert cross_body["diff_events"][0]["status"] == "settles"
+    assert "Settles existing broker trades" in cross_body["diff_events"][0]["reason"]
     conn2.close()
 
 

@@ -25,6 +25,8 @@ from decimal import Decimal
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
+# A depository debit that says it was a market sale but gives no price (issue #14).
+SALE_PRICE_UNKNOWN = "sale_price_unknown"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"

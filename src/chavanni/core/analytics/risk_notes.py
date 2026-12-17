@@ -11,6 +11,7 @@ from chavanni.core.analytics.lookthrough import LookThroughReport, compute_look_
 from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
 from chavanni.core.ledger.models import ZERO, HoldingSummary, Ledger, ReplayResult
+from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains
 
@@ -65,6 +66,23 @@ def compute_risk_notes(
                 severity="warning",
                 title=f"{len(mismatches)} statement balance mismatch{'es' if len(mismatches) > 1 else ''}",
                 body=f"{mismatches[0].instrument_name} differs by {mismatches[0].diff_units:+.3f} units vs statement.",
+                link_path="/reconcile",
+                link_label="Review Reconcile",
+            )
+        )
+
+    # 1b. Shares counted twice: broker trades plus a depository credit for the same shares (#14)
+    doubles = [d for d in find_possible_double_counts(ledger) if pan is None or d.pan == pan]
+    if doubles:
+        notes.append(
+            RiskNote(
+                note_key="reconcile:double_counts",
+                severity="warning",
+                title=f"{len(doubles)} holding{'s' if len(doubles) > 1 else ''} may be counted twice",
+                body=(
+                    f"{doubles[0].instrument_name}: {doubles[0].units:.3f} units appear as broker trades "
+                    "and again as a depository credit. Undo the depository import and import it again."
+                ),
                 link_path="/reconcile",
                 link_label="Review Reconcile",
             )

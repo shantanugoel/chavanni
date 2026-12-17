@@ -16,7 +16,7 @@ from chavanni.core.ledger.engine import (
     scheme_basis_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
-from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN
+from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, SALE_PRICE_UNKNOWN
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
     add_months,
@@ -55,13 +55,20 @@ class RealizedGainRow:
     rule_version: str
 
 
+SALE_PRICE_NOTE = (
+    "Your depository statement shows this as a sale on the exchange but lists no price. Import the "
+    "broker's tradebook to record the sale with its real price."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class IncompleteGainRow:
     """A sale (one FIFO slice of it) whose gain can't be worked out because the lot's cost or
     purchase date is unknown. It is listed, but left out of every total and tax estimate.
 
     `acq_date`, `section`, `term` and `holding_days` are None when the purchase date is unknown;
-    `actual_cost` is None when the cost is unknown.
+    `actual_cost` is None when the cost is unknown; `sale_consideration` is None when the sale price
+    is unknown (a CDSL market-sale debit, which lists no price).
     """
 
     sell_event_id: int
@@ -78,7 +85,7 @@ class IncompleteGainRow:
     holding_days: int | None
     units: Decimal
     actual_cost: Decimal | None
-    sale_consideration: Decimal
+    sale_consideration: Decimal | None
     transfer_expenses: Decimal
     stt: Decimal
     term: str | None
@@ -89,7 +96,9 @@ class IncompleteGainRow:
 
     @property
     def status(self) -> str:
-        """`needs_cost`, `needs_purchase_date` or `needs_cost_and_purchase_date`."""
+        """`needs_sale_price`, `needs_cost`, `needs_purchase_date` or `needs_cost_and_purchase_date`."""
+        if SALE_PRICE_UNKNOWN in self.reasons:
+            return "needs_sale_price"
         cost = COST_UNKNOWN in self.reasons
         when = PURCHASE_DATE_UNKNOWN in self.reasons
         if cost and when:
@@ -324,12 +333,51 @@ def realized_gains(
             continue
         # Transfers between own demats & Section 47(xviii) MF mergers are non-taxable
         # See docs/tax-rules.md#corporate-actions-and-transfers
-        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER"):
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
 
         inst = ledger.instruments[m.instrument_id]
         acc = ledger.accounts[m.account_id]
         basis = scheme_basis_on(ledger, m.instrument_id, m.sell_date)
+
+        if not m.sale_price_known:
+            # A depository "market sale" debit: a taxable sale, but the statement gives no price.
+            # Never treat it as a transfer and never work out a gain: list it, out of the totals.
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=m.account_id,
+                    account_label=f"{acc.institution} · {acc.external_id}",
+                    instrument_id=m.instrument_id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=basis,
+                    acq_date=m.acq_date if m.acquired_known else None,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=_q2(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None,
+                    sale_consideration=None,
+                    transfer_expenses=_q2(m.allocated_sell_fees),
+                    stt=_q2(m.stt),
+                    term=None,
+                    section=None,
+                    possibly_112a=basis == "equity_oriented",
+                    reasons=tuple(
+                        r
+                        for r, missing in (
+                            (SALE_PRICE_UNKNOWN, True),
+                            (COST_UNKNOWN, not m.cost_known),
+                            (PURCHASE_DATE_UNKNOWN, not m.acquired_known),
+                        )
+                        if missing
+                    ),
+                    note=SALE_PRICE_NOTE,
+                )
+            )
+            continue
 
         if not (m.cost_known and m.acquired_known):
             # See core/ledger/quality.py: never work out a gain or tax class from a made-up
@@ -505,6 +553,7 @@ def realized_gains(
 
 
 _STATUS_LABELS = {
+    "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",
     "needs_cost_and_purchase_date": "Needs cost and purchase date",
@@ -589,7 +638,11 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             acquired_tag = "On or before 31st Jan 2018"
         else:
             acquired_tag = "After 31st Jan 2018"
-        sale_per_unit = (ir.sale_consideration / ir.units).quantize(Decimal("0.0001")) if ir.units else ZERO
+        sale_per_unit = (
+            (ir.sale_consideration / ir.units).quantize(Decimal("0.0001"))
+            if ir.units and ir.sale_consideration is not None
+            else None
+        )
         writer.writerow(
             [
                 _csv_safe(report.pan),
@@ -598,8 +651,8 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 _csv_safe(ir.isin or ""),
                 _csv_safe(ir.instrument_name),
                 f"{ir.units:.4f}",
-                f"{sale_per_unit:.4f}",
-                f"{ir.sale_consideration:.2f}",
+                f"{sale_per_unit:.4f}" if sale_per_unit is not None else "",
+                f"{ir.sale_consideration:.2f}" if ir.sale_consideration is not None else "",
                 "",
                 f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else "",
                 "",

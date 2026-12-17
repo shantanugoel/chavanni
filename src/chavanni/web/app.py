@@ -79,6 +79,7 @@ from chavanni.core.ledger.mutations import (
     remove_instrument_events,
 )
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
+from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import find_pan, pan_for_id, pan_ids
 from chavanni.core.permissions import harden_permissions
@@ -166,11 +167,13 @@ from chavanni.web.schemas import (
     PanUpsertRequest,
     PasskeyDto,
     PlanAuditRowDto,
+    PossibleDoubleCountDto,
     PreferencesUpdateRequest,
     PricePointDto,
     RealizedGainRowDto,
     ReassignPanRequest,
     RecentEventDto,
+    ReconcileAccountPartDto,
     ReconcileRowDto,
     RecoveryKeyCreatedResponse,
     RecoveryKeyStatusDto,
@@ -185,6 +188,7 @@ from chavanni.web.schemas import (
     SecretSetRequest,
     SessionDto,
     SettingsSummaryResponse,
+    SettledDepositoryRowDto,
     SignOutOthersResponse,
     TaxHarvestResponse,
     TwrPointDto,
@@ -1370,8 +1374,53 @@ def create_app(config: Config | None = None) -> FastAPI:
                 diff_units=f"{r.diff_units:.4f}",
                 reported_value=_s(r.reported_value),
                 status=r.status,
+                scope=r.scope,
+                breakdown=[
+                    ReconcileAccountPartDto(
+                        account_label=pt.account_label,
+                        computed_units=f"{pt.computed_units:.4f}",
+                        reported_units=(
+                            f"{pt.reported_units:.4f}" if pt.reported_units is not None else None
+                        ),
+                    )
+                    for pt in r.breakdown
+                ],
             )
             for r in rows
+        ]
+
+    @app.get(
+        "/api/reconcile/possible-double-counts",
+        response_model=list[PossibleDoubleCountDto],
+        tags=["reconcile"],
+    )
+    def get_possible_double_counts(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        pan: str | None = Query(default=None, include_in_schema=False),
+    ) -> list[PossibleDoubleCountDto]:
+        """Shares counted twice: broker trades plus a depository credit that the trades already explain.
+
+        Report only; nothing is changed.
+        """
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(request, conn, pan_id, pan)
+        found = find_possible_double_counts(ledger_cache.get())
+        return [
+            PossibleDoubleCountDto(
+                instrument_id=f.instrument_id,
+                instrument_name=f.instrument_name,
+                isin=f.isin,
+                units=f"{f.units:.4f}",
+                depository_event_ids=list(f.depository_event_ids),
+                depository_import_ids=list(f.depository_import_ids),
+                broker_event_ids=list(f.broker_event_ids),
+                depository_accounts=list(f.depository_accounts),
+                broker_accounts=list(f.broker_accounts),
+            )
+            for f in found
+            if not pan or f.pan == pan
         ]
 
     @app.get("/api/gains", response_model=GainsResponse, tags=["tax"])
@@ -1441,7 +1490,7 @@ def create_app(config: Config | None = None) -> FastAPI:
                     holding_days=r.holding_days,
                     units=f"{r.units:.4f}",
                     actual_cost=_s(r.actual_cost),
-                    sale_consideration=_s(r.sale_consideration) or "0.00",
+                    sale_consideration=_s(r.sale_consideration),
                     transfer_expenses=_s(r.transfer_expenses) or "0.00",
                     stt=_s(r.stt) or "0.00",
                     term=r.term,
@@ -1674,6 +1723,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             new_count=prev.new_count,
             duplicate_count=prev.duplicate_count,
             conflict_count=prev.conflict_count,
+            settles_count=prev.settles_count,
+            question_count=prev.question_count,
             snapshot_count=len(prev.snapshots),
             unconfirmed_accounts=[
                 UnconfirmedAccountDto(
@@ -1706,8 +1757,23 @@ def create_app(config: Config | None = None) -> FastAPI:
                     price=_s(d.price) or "0.00",
                     amount=_s(d.amount) or "0.00",
                     fees=_s(d.fees) or "0.00",
+                    settled_quantity=f"{d.settled_quantity:.4f}",
+                    question_kind=d.question_kind,
                 )
                 for d in prev.diff_events
+            ],
+            settled_depository=[
+                SettledDepositoryRowDto(
+                    event_id=r.event_id,
+                    account_label=r.account_label,
+                    event_type=r.event_type,
+                    trade_date=r.trade_date.isoformat(),
+                    quantity=f"{r.quantity:.4f}",
+                    settled_quantity=f"{r.settled_quantity:.4f}",
+                    remainder=f"{r.remainder:.4f}",
+                    reason=r.reason,
+                )
+                for r in prev.settled_depository
             ],
             warnings=prev.warnings,
         )
@@ -1746,6 +1812,8 @@ def create_app(config: Config | None = None) -> FastAPI:
             inserted_events=res.inserted_events,
             skipped_duplicates=res.skipped_duplicates,
             inserted_snapshots=res.inserted_snapshots,
+            settled_events=res.settled_events,
+            settled_stored_rows=res.settled_stored_rows,
             warnings=res.warnings,
         )
 
