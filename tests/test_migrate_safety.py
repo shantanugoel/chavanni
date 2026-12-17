@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -817,3 +819,59 @@ def test_committed_change_pinned_in_wal_by_a_reader_gets_its_own_backup(
     assert len(backups) == 2  # one new copy for the changed state, then reused
     (newer,) = [b for b in backups if b != first]
     assert any("PQRST6789K" in line for line in _snapshot(newer)[1])
+
+
+_HOLD_CHECKPOINT_LOCK = """
+import fcntl, sys
+fh = open(sys.argv[1], "r+b")
+fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 121)  # WAL_CKPT_LOCK: shm lock byte 120 + 1
+print("locked", flush=True)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shm locks")
+def test_backup_is_not_reused_while_another_process_holds_the_checkpoint_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Another process (a sqlite3 shell running wal_checkpoint(TRUNCATE), Litestream, an older
+    # Chavanni) holds the WAL checkpoint lock, so our checkpoint cannot report the WAL's frames.
+    db_path = tmp_path / "data" / "chavanni.db"
+    migrate(db_path)
+    _seed_some_rows(db_path)
+    broken = SCHEMA_VERSION + 1
+    monkeypatch.setattr(
+        migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{broken:03d}_broken.sql": BROKEN_MIGRATION})
+    )
+    with pytest.raises(migrate_mod.MigrationError):
+        migrate(db_path)
+    (first,) = _pre_migration_files(db_path)
+
+    # A committed change that stays only in the WAL.
+    writer = connect_rw(db_path)
+    writer.execute("PRAGMA wal_autocheckpoint = 0")
+    with write_tx(writer):
+        writer.execute(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ('committed_marker', 'x', '2026-01-02')"
+        )
+    holder = subprocess.Popen(
+        [sys.executable, "-c", _HOLD_CHECKPOINT_LOCK, str(db_path) + "-shm"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
+        probe = sqlite3.connect(str(db_path), autocommit=True)
+        assert probe.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()[0] == 1  # the lock is really held
+        probe.close()
+        with pytest.raises(migrate_mod.MigrationError) as excinfo:
+            migrate(db_path)
+    finally:
+        holder.communicate("", timeout=10)
+        writer.close()
+
+    named = Path(str(excinfo.value).rsplit(" is at ", 1)[1].rstrip("."))
+    assert named != first
+    assert any("committed_marker" in line for line in _snapshot(named)[1])
+    assert len(_pre_migration_files(db_path)) == 2

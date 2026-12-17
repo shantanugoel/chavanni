@@ -404,3 +404,33 @@ def test_live_db_locked_by_outside_program_is_refused_not_damaged(
     assert _pre_restore_files(cfg) == []
     assert not list(cfg.data_dir.glob(".restore-*"))
     assert _snapshot(cfg.db_path) == before
+
+
+def test_orphan_warning_during_restore_names_the_live_database(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    import shlex
+
+    # A data folder with a space in its name, so the printed command must quote the path.
+    cfg = Config.load(data_dir=tmp_path / "my data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    old = tmp_path / "v1.db"
+    conn = sqlite3.connect(str(old), isolation_level=None)
+    conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
+    conn.execute("PRAGMA user_version = 1")
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+        "VALUES ('demat', 'Broker', 'O1', 'ZZZZZ9999Z', '2025-01-01')"
+    )
+    conn.close()
+
+    with caplog.at_level(logging.WARNING):
+        result = restore_database(cfg, old)
+    assert result.restored_version == SCHEMA_VERSION
+    warned = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
+    assert "accounts row 1 -> pans" in warned
+    assert f"sqlite3 {shlex.quote(str(cfg.db_path))} 'PRAGMA foreign_key_check'" in warned
+    assert ".restore-" not in warned

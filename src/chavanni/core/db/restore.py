@@ -326,7 +326,7 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
             source_version = _inspect(staged, source)
             if source_version < SCHEMA_VERSION:
                 try:
-                    migrate(staged, backup=False)
+                    migrate(staged, backup=False, report_path=live)
                 except MigrationError as exc:
                     raise RestoreError(
                         f"{source} has schema version {source_version} and could not be upgraded to "

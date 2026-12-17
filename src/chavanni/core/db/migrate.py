@@ -45,6 +45,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import shlex
 import sqlite3
 from collections import Counter
 from pathlib import Path
@@ -173,8 +174,8 @@ _WAL_HEADER_BYTES = 32
 _WAL_FRAME_HEADER_BYTES = 24
 
 
-def _fingerprint(side: sqlite3.Connection, db_path: Path) -> str:
-    """SHA-256 of the committed database content as stored on disk.
+def _fingerprint(side: sqlite3.Connection, db_path: Path) -> str | None:
+    """SHA-256 of the committed database content as stored on disk, or None if it cannot be known.
 
     Must be called while another connection holds the write lock, so nothing can commit meanwhile.
     A PASSIVE checkpoint (which works alongside a writer and never waits) folds the committed WAL
@@ -183,8 +184,16 @@ def _fingerprint(side: sqlite3.Connection, db_path: Path) -> str:
     migration) and are not part of the database, so they are never hashed. If a reader kept some
     committed frames from being folded in, those frames are hashed too, so the fingerprint can only
     become stricter, never looser.
+
+    If the checkpoint could not run (another connection holds the checkpoint lock, e.g. a
+    `wal_checkpoint(TRUNCATE)` from the sqlite3 shell or Litestream waiting for our write lock, which
+    SQLite reports as `(1, -1, -1)`), the number of committed WAL frames is unknown, and so is
+    whether the main file alone is the whole database. Then None is returned: no earlier copy is
+    reused and the fresh copy gets no fingerprint, so a stale copy is never named as the safe one.
     """
-    _busy, wal_frames, folded = side.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+    busy, wal_frames, folded = side.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+    if busy or wal_frames < 0 or folded < 0:
+        return None
     page_size = int(side.execute("PRAGMA page_size").fetchone()[0])
     h = hashlib.sha256()
     parts: list[tuple[Path, int | None]] = [(db_path, None)]
@@ -309,9 +318,10 @@ def _pre_migration_backup(
         side = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
         side.execute(f"PRAGMA busy_timeout = {int(LOCK_TIMEOUT_SECONDS * 1000)}")
         fingerprint = _fingerprint(side, db_path)
-        reused = _reusable_backup(backups_dir, old, new, fingerprint)
-        if reused is not None:
-            return reused
+        if fingerprint is not None:
+            reused = _reusable_backup(backups_dir, old, new, fingerprint)
+            if reused is not None:
+                return reused
         return _write_pre_migration_copy(side, backups_dir, old, new, fingerprint)
     except BaseException:
         if conn.in_transaction:
@@ -323,7 +333,7 @@ def _pre_migration_backup(
 
 
 def _write_pre_migration_copy(
-    src: sqlite3.Connection, backups_dir: Path, old: int, new: int, fingerprint: str
+    src: sqlite3.Connection, backups_dir: Path, old: int, new: int, fingerprint: str | None
 ) -> Path:
     stamp = now_ist().strftime("%Y%m%dT%H%M%S")
     dest = backups_dir / PRE_MIGRATION_DIRNAME / f"chavanni-v{old}-to-v{new}-{stamp}.db"
@@ -335,6 +345,8 @@ def _write_pre_migration_copy(
     if copied_version != old:  # cannot happen while the write lock is held; never name a wrong copy
         dest.unlink(missing_ok=True)
         raise BackupError(f"the copy is at schema version {copied_version}, expected {old}")
+    if fingerprint is None:
+        return dest  # state unknown: never offer this copy for reuse
     marker = _fingerprint_file(dest)
     tmp_marker = marker.with_name(f".{marker.name}.tmp")
     tmp_marker.write_text(fingerprint + "\n", encoding="utf-8")
@@ -389,11 +401,15 @@ def _apply_one(
         raise
 
 
-def migrate(db_path: Path, *, backups_dir: Path | None = None, backup: bool = True) -> int:
+def migrate(
+    db_path: Path, *, backups_dir: Path | None = None, backup: bool = True, report_path: Path | None = None
+) -> int:
     """Ensure WAL mode and apply pending numbered SQL migrations, each in its own transaction.
 
     `backups_dir` defaults to `<db dir>/backups` (the same place as `Config.backups_dir`).
     `backup=False` skips the pre-migration copy; only for throwaway copies (restore staging).
+    `report_path` is the database named in warnings (default `db_path`); restore passes the live
+    path, because the staging copy it migrates is deleted afterwards.
     """
     db_path.parent.mkdir(parents=True, exist_ok=True)
     backups_root = backups_dir if backups_dir is not None else db_path.parent / "backups"
@@ -469,7 +485,7 @@ def migrate(db_path: Path, *, backups_dir: Path | None = None, backup: bool = Tr
                         "them correctly. List them with: sqlite3 %s 'PRAGMA foreign_key_check'",
                         len(preexisting),
                         _describe(preexisting),
-                        db_path,
+                        shlex.quote(str(report_path if report_path is not None else db_path)),
                     )
         finally:
             if backup:
