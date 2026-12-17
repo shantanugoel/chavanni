@@ -423,13 +423,16 @@ def _store_challenge(challenge: bytes, kind: str, *, owner: int | None = None) -
 
 
 def _pop_challenge(cid: str, expected_kind: str, *, owner: int | None = None) -> bytes:
+    now = datetime.now(UTC)
     with _CHALLENGE_LOCK:
         entry = _CHALLENGES.get(cid)
         if entry is None:
             raise HTTPException(status_code=400, detail="WebAuthn challenge expired or missing.")
         challenge, exp, kind, entry_owner = entry
-        if kind != expected_kind or exp < datetime.now(UTC):
+        if exp < now:
             _CHALLENGES.pop(cid, None)
+            raise HTTPException(status_code=400, detail="WebAuthn challenge expired.")
+        if kind != expected_kind:
             raise HTTPException(status_code=400, detail="WebAuthn challenge expired.")
         if entry_owner != owner:
             raise HTTPException(

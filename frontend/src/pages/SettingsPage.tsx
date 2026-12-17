@@ -17,6 +17,7 @@ import {
 import React, { useEffect, useState } from "react";
 import type { components } from "../api/schema";
 import { PanText } from "../components/common/PanText";
+import { RecoveryKeyNotice } from "../components/common/RecoveryKeyNotice";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
 import { formatDayMonth, formatIst, formatIstDate } from "../lib/istDate";
 import { maskPan, maskPanText } from "../lib/pan";
@@ -134,6 +135,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   // Empty = every PAN; otherwise the opaque ids of the PANs the token may read.
   const [tokenPanIds, setTokenPanIds] = useState<string[]>([]);
   const [newRecoveryKey, setNewRecoveryKey] = useState<RecoveryKeyCreatedResponse | null>(null);
+  const [issuedPasskeyRecoveryKey, setIssuedPasskeyRecoveryKey] = useState<string | null>(null);
   const [confirmRecoveryKey, setConfirmRecoveryKey] = useState(false);
   const [confirmSignOutOthers, setConfirmSignOutOthers] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -227,9 +229,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           },
         }),
       });
-      if (!verRes.ok)
-        throw new Error((await verRes.json()).detail || "Passkey registration failed");
-      setStatusMsg("New passkey registered.");
+      if (!verRes.ok) {
+        let detail = "Passkey registration failed";
+        try {
+          const body = await verRes.json();
+          if (body && typeof body.detail === "string" && body.detail) detail = body.detail;
+        } catch {
+          // Non-JSON error response (e.g. proxy error page)
+        }
+        throw new Error(detail);
+      }
+      let recoveryKey: string | null = null;
+      try {
+        const data = (await verRes.json()) as { recovery_key?: unknown };
+        if (typeof data?.recovery_key === "string" && data.recovery_key) {
+          recoveryKey = data.recovery_key;
+        }
+      } catch {
+        // An empty or non-JSON success body means no recovery key was issued.
+      }
+      if (recoveryKey) {
+        setNewRecoveryKey(null);
+        setIssuedPasskeyRecoveryKey(recoveryKey);
+        setStatusMsg(null);
+      } else {
+        setIssuedPasskeyRecoveryKey(null);
+        setStatusMsg("New passkey registered.");
+      }
       await onRefresh();
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "Passkey error");
@@ -945,7 +971,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       {/* 3. Security & Secrets */}
       {subTab === "security" && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          {issuedPasskeyRecoveryKey && (
+            <div className="cv-card p-4 sm:p-5">
+              <RecoveryKeyNotice
+                recoveryKey={issuedPasskeyRecoveryKey}
+                title="Passkey registered. Save your recovery key."
+                description="This 128-bit key is shown once and stored only as a scrypt hash. Store it somewhere safe, away from this computer, to regain access if you lose your device. It will not be shown again."
+                onDismiss={() => setIssuedPasskeyRecoveryKey(null)}
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           <div className="cv-card p-5 space-y-3">
             <h2 className="text-[15px] font-semibold flex items-center gap-1.5">
               <KeyRound className="w-4 h-4 text-[var(--cv-accent)]" />
@@ -1332,6 +1369,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     setErrMsg(null);
                     try {
                       setNewRecoveryKey(await onCreateRecoveryKey());
+                      setIssuedPasskeyRecoveryKey(null);
                       setConfirmRecoveryKey(false);
                     } catch (err) {
                       setErrMsg(
@@ -1361,39 +1399,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </button>
             )}
             {newRecoveryKey && (
-              <div className="p-3.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] space-y-2">
-                <div className="flex items-center justify-between gap-2 text-[12px] font-semibold text-[var(--cv-gain)]">
-                  <span className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4" />
-                    Save this recovery key now (shown once). The old key no longer works.
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => copyText("rec", newRecoveryKey.recovery_key)}
-                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
-                    >
-                      {copiedKey === "rec" ? (
-                        <Check className="w-3 h-3 text-[var(--cv-gain)]" />
-                      ) : (
-                        <Copy className="w-3 h-3" />
-                      )}
-                      <span>{copiedKey === "rec" ? "Copied" : "Copy"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewRecoveryKey(null)}
-                      className="px-2.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
-                    >
-                      I have saved it
-                    </button>
-                  </span>
-                </div>
-                <div className="font-mono-code text-[14px] p-2.5 rounded-[5px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] select-all break-all">
-                  {newRecoveryKey.recovery_key}
-                </div>
-              </div>
+              <RecoveryKeyNotice
+                recoveryKey={newRecoveryKey.recovery_key}
+                title="Save this recovery key now (shown once). The old key no longer works."
+                onDismiss={() => setNewRecoveryKey(null)}
+              />
             )}
+          </div>
           </div>
         </div>
       )}
