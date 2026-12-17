@@ -133,6 +133,7 @@ def harden_owned_paths(
     dirs: Sequence[Path] = (),
     files: Sequence[Path] = (),
     trees: Sequence[Path] = (),
+    skip: Sequence[Path] = (),
 ) -> list[str]:
     """Clear group/other access on exactly the paths given, and nothing else.
 
@@ -141,8 +142,11 @@ def harden_owned_paths(
     changed (also logged); never raises for a file-system problem.
     """
     warnings: list[str] = []
+    skip_set = {Path(p) for p in skip}
 
     def fix(path: Path) -> None:
+        if path in skip_set:
+            return
         try:
             _tighten(path)
         except FileNotFoundError:

@@ -116,6 +116,7 @@ class Config:
         warning for each path that could not be changed (they are also logged); never raises for that.
         """
         warnings: list[str] = []
+        failed_dirs: set[Path] = set()
         for d in (self.data_dir, self.config_dir, self.imports_dir, self.backups_dir, self.locks_dir):
             try:
                 ensure_private_dir(d)
@@ -126,7 +127,8 @@ class Config:
                 )
                 warnings.append(msg)
                 log.warning(msg)
-        warnings.extend(self.tighten_permissions())
+                failed_dirs.add(d)
+        warnings.extend(self._tighten_permissions(skip=failed_dirs))
         return warnings
 
     def tighten_permissions(self) -> list[str]:
@@ -138,8 +140,12 @@ class Config:
         `imports/`, `backups/` and `locks/`. Only group and other bits are cleared; a file the owner
         can execute stays executable. Returns one warning per path that could not be changed.
         """
+        return self._tighten_permissions()
+
+    def _tighten_permissions(self, *, skip: set[Path] | None = None) -> list[str]:
         return harden_owned_paths(
             dirs=[self.data_dir, self.config_dir],
             files=[*database_files(self.db_path), self.config_dir / "config.toml", self.config_dir / "master.key"],
             trees=[self.imports_dir, self.backups_dir, self.locks_dir],
+            skip=tuple(skip or ()),
         )

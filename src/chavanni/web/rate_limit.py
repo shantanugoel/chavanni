@@ -39,7 +39,7 @@ _MAX_BACKOFF_EXPONENT = 10
 class _Record:
     failures: int = 0
     locked_until: float = 0.0
-    last_failure: float = 0.0
+    last_failure: float | None = None
 
 
 class BackoffLimiter:
@@ -52,7 +52,11 @@ class BackoffLimiter:
 
     def _live(self, key: str, now: float) -> _Record | None:
         rec = self._records.get(key)
-        if rec is not None and rec.last_failure and now - rec.last_failure > FORGET_AFTER_SECONDS:
+        if (
+            rec is not None
+            and rec.last_failure is not None
+            and now - rec.last_failure > FORGET_AFTER_SECONDS
+        ):
             del self._records[key]
             return None
         return rec
@@ -69,7 +73,14 @@ class BackoffLimiter:
         if rec is None:
             if len(self._records) >= _MAX_TRACKED_ADDRESSES:
                 # Drop the record that has been quiet longest; a flood of fake addresses cannot grow memory.
-                oldest = min(self._records, key=lambda k: self._records[k].last_failure)
+                oldest = min(
+                    self._records,
+                    key=lambda k: (
+                        self._records[k].last_failure
+                        if self._records[k].last_failure is not None
+                        else float("-inf")
+                    ),
+                )
                 del self._records[oldest]
             rec = self._records[key] = _Record()
         rec.failures += 1

@@ -143,6 +143,15 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "export-openapi":
         _run_command(args, cfg)
         return
+    if args.command == "pans":
+        # A read-only listing must not create lock folders or files, even when the data folder is
+        # missing; unlike the other database commands it does not take the shared database lock.
+        try:
+            _run_command(args, cfg)
+        except (MigrationError, SchemaVersionError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
 
     # Every other command may open the database: hold the shared lock so `restore` cannot swap the
     # file underneath it, and so this command does not start while a restore is running.

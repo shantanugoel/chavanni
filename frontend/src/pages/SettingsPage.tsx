@@ -1017,8 +1017,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         {confirmPasskeyId === pk.id && (
                           <tr>
                             <td colSpan={4} className="bg-[var(--cv-surface-sunken)]">
-                              <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                                <span className="text-[var(--cv-ink-muted)]">
+                              <div className="flex max-w-[calc(100vw-80px)] flex-wrap items-center gap-2 text-[12px]">
+                                <span className="min-w-0 break-words text-[var(--cv-ink-muted)]">
                                   Remove passkey &ldquo;{pk.label}&rdquo;? Also signs out every
                                   other device.
                                 </span>

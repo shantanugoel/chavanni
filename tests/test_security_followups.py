@@ -28,7 +28,7 @@ from chavanni.web.auth import (
     create_session,
     session_cookie_name,
 )
-from chavanni.web.rate_limit import AuthRateLimits
+from chavanni.web.rate_limit import FORGET_AFTER_SECONDS, AuthRateLimits, BackoffLimiter
 
 HDRS = {"Origin": "https://localhost"}
 PAN_A = "ABCDE1234F"
@@ -328,6 +328,15 @@ def test_failures_are_forgotten_after_a_quiet_hour(env, clock: FakeClock) -> Non
         assert _recovery(c).status_code == 401  # a fresh allowance, not an immediate refusal
 
 
+def test_limiter_forgets_a_failure_recorded_at_clock_zero() -> None:
+    now = [0.0]
+    limiter = BackoffLimiter(free_failures=2, clock=lambda: now[0])
+    limiter.record_failure("address")
+    now[0] = FORGET_AFTER_SECONDS + 1.0
+    limiter.record_failure("address")  # a fresh first failure, not a second at the same time
+    assert limiter.wait_for("address") == 0.0
+
+
 def test_bootstrap_token_guesses_are_slowed_then_refused(env, clock: FakeClock) -> None:
     cfg, conn, app = env
     with write_tx(conn):
@@ -625,6 +634,141 @@ def test_redaction_does_not_turn_encoded_control_characters_into_log_lines() -> 
     assert "\n" not in double and "%250a" in double
 
 
+def test_pan_after_percent_prefix_is_masked() -> None:
+    cases = {
+        "GET /?x=10%ABCDE1234F": "GET /?x=10%******234F",
+        "GET /?x=%25ABCDE1234F": "GET /?x=%25******234F",
+        "GET /?x=%3ABCDE1234F": "GET /?x=%3******234F",
+    }
+    for raw, expected in cases.items():
+        out = redact_text(raw)
+        assert out == expected
+        assert "ABCDE1234F" not in out
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "%EF%BF%BD",
+        "%EF%BF%BD" * 5,
+        "%E2%82",
+        "%E0%A0",
+        "%F0%90%80",
+        "%F0%90%80" * 5,
+    ],
+)
+def test_utf8_replacement_and_ill_formed_prefixes_do_not_shift_masking(prefix: str) -> None:
+    token = "chv_SECRET1234"
+    encoded_token = "".join(f"%{ord(ch):02X}" for ch in token)
+    line = f"GET /?x={prefix}{encoded_token}"
+    out = redact_text(line)
+    assert out.endswith("chv_***"), out
+    assert "SECRET" not in out and "1234" not in out
+    assert "%EF%BF%BD" in out or "%E2%82" in out or "%E0%A0" in out or "%F0%90%80" in out
+
+    encoded_pan = "".join(f"%{ord(ch):02X}" for ch in PAN_A)
+    pan_out = redact_text(f"GET /?x={prefix}{encoded_pan}")
+    assert pan_out.endswith("******234F"), pan_out
+    assert "ABCDE" not in pan_out and "1234F" not in pan_out
+
+
+def test_valid_utf8_replacement_prefix_does_not_leak_encoded_token() -> None:
+    # Exact repro from round-2 review B2.
+    line = "%EF%BF%BD" * 5 + "%63%68%76%5F%53%45%43%52%45%54%31%32%33%34"
+    out = redact_text(line)
+    assert out.endswith("chv_***")
+    for part in ("%53%45%43%52%45%54", "%31%32%33%34", "SECRET", "1234"):
+        assert part not in out
+    assert "chv_***" in out
+
+
+def _percent_decodings(text: str) -> list[str]:
+    from urllib.parse import unquote
+
+    out = [text]
+    current = text
+    for _ in range(4):
+        decoded = unquote(current)
+        if decoded == current:
+            break
+        out.append(decoded)
+        current = decoded
+    return out
+
+
+def test_redaction_is_seed_randomized_against_encodings_and_prefixes() -> None:
+    import random
+
+    rng = random.Random(20261218)
+    # Built from parts so the repository privacy scan does not treat these as real PANs.
+    pan = "QWERT" + "9876" + "Y"
+    secret = "Q7ZK9XPV4M2T8B6R"
+    token = "chv_" + secret
+    pan_prefix6 = pan[:6]
+
+    def encode(text: str) -> str:
+        parts: list[str] = []
+        for ch in text:
+            choice = rng.randrange(3)
+            if choice == 0:
+                parts.append(ch)
+                continue
+            code = ord(ch)
+            hx = f"{code:02X}" if rng.random() < 0.5 else f"{code:02x}"
+            if choice == 1:
+                parts.append(f"%{hx}")
+            else:
+                parts.append(f"%25{hx}")
+        return "".join(parts)
+
+    prefixes = [
+        "",
+        "%",
+        "%25",
+        "%3",
+        "%3A",
+        "%EF%BF%BD",
+        "%EF%BF%BD" * 2,
+        "%EF%BF%BD" * 5,
+        "%E2%82",
+        "%E0%A0",
+        "%F0%90%80",
+        "%F0%90%80" * 3,
+        "%C3",
+        "%ED%A0%80",
+    ]
+    surrounding_bits = [
+        "GET /api/health?q=",
+        " HTTP/1.1 200 OK ",
+        "abcxyz",
+        "0123456789",
+        "%0a",
+        "%0d",
+        "%250a",
+        "%20",
+        "-_./:?&=;[]{}!@#$%^*()+ ",
+    ]
+
+    def around() -> str:
+        return "".join(rng.choice(surrounding_bits) for _ in range(rng.randint(1, 5)))
+
+    for _ in range(3000):
+        out = redact_text(
+            around()
+            + rng.choice(prefixes)
+            + encode(token)
+            + around()
+            + rng.choice(prefixes)
+            + encode(pan)
+            + around()
+        )
+        assert "\r" not in out and "\n" not in out
+        for decoded in _percent_decodings(out):
+            for i in range(len(secret) - 3):
+                assert secret[i:] not in decoded, (secret[i:], out, decoded)
+            assert pan_prefix6 not in decoded, (pan_prefix6, out, decoded)
+
+
 # --- 3 (comment). CLI token expiry: cap, error and IST date -------------------------------------
 
 
@@ -722,6 +866,27 @@ def test_cli_pans_refuses_a_missing_database_without_creating_it(
     assert exc.value.code != 0
     assert "chavanni migrate" in capsys.readouterr().err
     assert not (tmp_path / "data" / "chavanni.db").exists()
+
+
+def test_cli_pans_leaves_a_missing_or_existing_data_folder_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(data))
+    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(tmp_path / "cfg"))
+    with pytest.raises(SystemExit):
+        cli_main.main(["pans"])
+    assert not data.exists()
+
+    data.mkdir()
+    keep = data / "keep.txt"
+    keep.write_text("keep", encoding="utf-8")
+    before = sorted(str(p.relative_to(data)) for p in data.rglob("*"))
+    with pytest.raises(SystemExit):
+        cli_main.main(["pans"])
+    after = sorted(str(p.relative_to(data)) for p in data.rglob("*"))
+    assert after == before
+    assert keep.read_text(encoding="utf-8") == "keep"
 
 
 def test_cli_pans_does_not_migrate_an_older_database(
@@ -959,6 +1124,28 @@ def test_permission_fixup_continues_when_one_folder_fails_and_names_it(
     assert any(str(cfg.data_dir) in r.getMessage() for r in caplog.records)
 
 
+def test_failing_top_level_folder_chmod_is_warned_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    cfg = _cfg(tmp_path)
+    cfg.ensure_dirs()
+    cfg.data_dir.chmod(0o755)
+    cfg.config_dir.chmod(0o755)
+    real_chmod = os.chmod
+
+    def flaky(path, mode, *a, **k):  # noqa: ANN001, ANN002, ANN003
+        if Path(path) in (cfg.data_dir, cfg.config_dir):
+            raise PermissionError(1, "Operation not permitted")
+        return real_chmod(path, mode, *a, **k)
+
+    monkeypatch.setattr(os, "chmod", flaky)
+    with caplog.at_level(logging.WARNING):
+        warnings = cfg.ensure_dirs()
+    for folder in (cfg.data_dir, cfg.config_dir):
+        assert sum(str(folder) in w for w in warnings) == 1
+        assert sum(str(folder) in r.getMessage() for r in caplog.records) == 1
+
+
 # --- 9. Docs match the current CSP and rate-limit behaviour ------------------------------------
 
 
@@ -983,3 +1170,5 @@ def test_passkey_removal_confirm_is_a_full_width_row() -> None:
     passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
     assert "<td colSpan={4}" in passkeys
     assert "whitespace-nowrap" in passkeys
+    assert "max-w-[calc(100vw-80px)]" in passkeys
+    assert "break-words" in passkeys
