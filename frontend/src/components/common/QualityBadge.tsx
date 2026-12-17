@@ -15,8 +15,10 @@ export interface QualityBadgeProps {
 }
 
 export function qualityLabel(reasons: readonly string[] | null | undefined): string | null {
+  const price = !!reasons?.includes("sale_price_unknown");
   const cost = !!reasons?.includes("cost_unknown");
   const when = !!reasons?.includes("purchase_date_unknown");
+  if (price) return "Sale price unknown";
   if (cost && when) return "Cost & date unknown";
   if (cost) return "Cost unknown";
   if (when) return "Purchase date unknown";
@@ -24,8 +26,20 @@ export function qualityLabel(reasons: readonly string[] | null | undefined): str
 }
 
 export function qualityExplanation(reasons: readonly string[] | null | undefined, note?: string | null): string {
+  const price = !!reasons?.includes("sale_price_unknown");
   const cost = !!reasons?.includes("cost_unknown");
   const when = !!reasons?.includes("purchase_date_unknown");
+  if (price) {
+    const also =
+      cost && when
+        ? " The units' cost and purchase date are unknown too."
+        : cost
+        ? " The units' cost is unknown too."
+        : when
+        ? " The units' purchase date is unknown too."
+        : "";
+    return `${note ? `${note} ` : "The statement lists no sale price. "}Gain and tax are left empty instead of guessed.${also}`;
+  }
   const missing = cost && when ? "what was paid and when" : cost ? "what was paid" : "when they were bought";
   const effect = cost
     ? "Gain, return and tax are left empty instead of guessed."

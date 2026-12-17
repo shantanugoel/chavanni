@@ -717,10 +717,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </h3>
           <p className="text-[12px] text-[var(--cv-ink-muted)]">
             These units came from a statement that listed what you held but not what you paid, when
-            you bought them, or both. Enter what is missing from your contract notes or broker
-            statement to add the sale to your gains. A sale your depository statement shows without a
-            price needs the broker&apos;s tradebook: import it and the sale is recorded with its real
-            price.
+            you bought them, or the sale price. Enter what is missing from your contract notes or
+            broker statement to add the sale to your gains. A sale your depository statement shows
+            without a price needs the broker&apos;s tradebook: import it and the sale is recorded with
+            its real price.
           </p>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto) => {

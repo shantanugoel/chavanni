@@ -233,17 +233,18 @@ def settles_entry(allocation: Allocation) -> dict[str, Any]:
 def lineage_ids(
     events: Iterable[tuple[int, Mapping[str, Any]]],
 ) -> set[int]:
-    """Ids that stand for a live event: its own id and every ancestor it was edited or restored from.
+    """Ids that stand for a live event: its own id and every ancestor it was edited, replaced or restored from.
 
-    A user edit appends a reversal and a new row (`edited_from_event_id`); undoing an import appends a
-    copy of a replaced row (`restored_from`). A settlement that points at the old id still has a live
-    trade behind it.
+    A user edit appends a reversal and a new row (`edited_from_event_id`); a conflict resolution with
+    `replace_existing` appends a new row (`replaces_event_id`); undoing an import appends a copy of a
+    replaced row (`restored_from`). A settlement that points at the old id still has a live trade
+    behind it.
     """
     parent: dict[int, int] = {}
     live: list[int] = []
     for ev_id, detail in events:
         live.append(ev_id)
-        for key in ("edited_from_event_id", "restored_from"):
+        for key in ("edited_from_event_id", "replaces_event_id", "restored_from"):
             p = detail.get(key)
             if isinstance(p, int):
                 parent[ev_id] = p

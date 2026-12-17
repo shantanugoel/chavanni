@@ -45,7 +45,13 @@ export interface InboxPageProps {
     conflictResolutions: Record<number, string>,
     accountOverrides: Record<string, number>,
     skipRefresh?: boolean
-  ) => Promise<{ inserted_events: number; skipped_duplicates: number; inserted_snapshots: number }>;
+  ) => Promise<{
+    inserted_events: number;
+    skipped_duplicates: number;
+    inserted_snapshots: number;
+    settled_events?: number;
+    settled_stored_rows?: number;
+  }>;
   onBatchComplete?: () => Promise<void>;
   onReverseImport: (importId: number) => Promise<void>;
   onRunJob: (jobName: string) => Promise<void>;
@@ -61,6 +67,8 @@ interface BatchItem {
     inserted_events: number;
     skipped_duplicates: number;
     inserted_snapshots: number;
+    settled_events?: number;
+    settled_stored_rows?: number;
   } | null;
   commitError: string | null;
 }
@@ -286,6 +294,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     let totalInserted = 0;
     let totalSkipped = 0;
     let totalSnapshots = 0;
+    let totalSettled = 0;
     let committedFiles = 0;
     let failedCommits = 0;
     const updated = [...batchItems];
@@ -314,6 +323,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           totalInserted += res.inserted_events;
           totalSkipped += res.skipped_duplicates;
           totalSnapshots += res.inserted_snapshots;
+          totalSettled += (res.settled_events ?? 0) + (res.settled_stored_rows ?? 0);
           committedFiles += 1;
         } catch (err) {
           failedCommits += 1;
@@ -333,6 +343,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
         setCommitResult(
           `Committed ${committedFiles} file${committedFiles === 1 ? "" : "s"}: ` +
             `${totalInserted} transaction${totalInserted === 1 ? "" : "s"} inserted, ` +
+            `${totalSettled} depository row${totalSettled === 1 ? "" : "s"} settled broker trades, ` +
             `${totalSkipped} duplicates skipped, ${totalSnapshots} snapshots saved.`
         );
       }
@@ -562,6 +573,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               Drop one or multiple statements (e.g. yearly Zerodha Console CSV/XLSX exports,
               CAMS/KFintech CAS PDFs, CDSL Easi DPC9/CSV, or Chavanni CSV). Preview computes{" "}
               <span className="font-semibold text-[var(--cv-gain)]">+ New</span>,{" "}
+              <span className="font-semibold text-[var(--cv-accent)]">≈ Settles broker trades</span>,{" "}
+              <span className="font-semibold text-[var(--cv-warning)]">? Needs answer</span>,{" "}
               <span className="font-semibold">= Duplicate</span>, and{" "}
               <span className="font-semibold text-[var(--cv-warning)]">! Conflict</span> before
               writing anything to your ledger.
@@ -771,7 +784,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   <p className="text-[var(--cv-ink-muted)] leading-relaxed">
                     Drop your monthly NSDL/CDSL consolidated demat CAS PDF or CDSL Easi{" "}
                     <span className="font-mono-code">DPC9</span> / Transaction-cum-Holding CSV to
-                    record closing balances for statement reconciliation.
+                    record closing balances for statement reconciliation. Credits and debits that
+                    match your broker&apos;s trades settle them instead of adding units; anything
+                    else is asked about before commit.
                   </p>
                 </div>
                 <div className="p-3 rounded-[6px] bg-[var(--cv-surface)] border border-[var(--cv-rule)] space-y-1">
@@ -1078,6 +1093,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] font-semibold">
                               <CheckCircle2 className="w-3 h-3" />
                               Committed +{item.commitResult.inserted_events}
+                              {(item.commitResult.settled_events ?? 0) +
+                                (item.commitResult.settled_stored_rows ?? 0) >
+                              0
+                                ? ` · settled ${(item.commitResult.settled_events ?? 0) + (item.commitResult.settled_stored_rows ?? 0)}`
+                                : ""}
                             </span>
                           )}
                           {prev?.already_imported && (

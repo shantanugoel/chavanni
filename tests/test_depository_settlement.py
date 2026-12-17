@@ -12,15 +12,23 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import ImportPreview, IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, load_ledger, replay_lots
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    load_ledger,
+    replay_lots,
+)
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.tax.gains import realized_gains
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "ZZZZZ9999Z"
@@ -678,3 +686,123 @@ def test_dates_in_settlement_use_ledger_dates_not_today(env) -> None:
 
     assert SETTLEMENT_WINDOW_DAYS == 5
     assert date(2026, 11, 24) > date(2026, 11, 23)
+
+
+# --------------------------------------------------------------------------------------
+# A replacement of a settled broker trade (issue #11) and the web API
+# --------------------------------------------------------------------------------------
+
+
+def test_replacing_a_settled_broker_trade_keeps_the_credit_settled_and_undo_restores_it(env) -> None:
+    """A `replace_existing` broker correction still stands for the trade that settled the credit."""
+    cfg, conn = env
+    do_import(env, zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2900.00", "T1")), "tb.csv")
+    do_import(env, CREDIT_10, "cdsl.csv")
+    assert units(conn, REL) == Decimal("10")
+    assert find_possible_double_counts(load_ledger(conn)) == []
+
+    corrected = zerodha(("RELIANCE", REL, "2026-11-23", "buy", "10", "2950.00", "T1"))
+    prev = preview_import(conn, corrected, "tb2.csv")
+    assert [d.status for d in prev.diff_events] == ["conflict"]
+    res = commit_import(
+        conn,
+        cfg,
+        prev,
+        corrected,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={prev.diff_events[0].row_index: "replace_existing"},
+    )
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_basis == Decimal("29500.00")
+    assert find_possible_double_counts(load_ledger(conn)) == []
+
+    reverse_import(conn, res.import_file_id)
+    assert units(conn, REL) == Decimal("10")
+    assert holding(conn, REL).cost_basis == Decimal("29000.00")
+    assert any(r.status == "match" for r in compute_reconcile(load_ledger(conn), pan=PAN))
+
+
+def _api_client(cfg: Config, conn) -> TestClient:
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    return client
+
+
+def test_api_reports_doubled_ledger_without_changing_it(env) -> None:
+    cfg, conn = env
+    imp = _legacy_doubled_db(env)
+    before = conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()
+    with _api_client(cfg, conn) as client:
+        doubles = client.get("/api/reconcile/possible-double-counts")
+        assert doubles.status_code == 200
+        body = doubles.json()
+        assert len(body) == 1
+        assert body[0]["isin"] == REL and body[0]["units"] == "10.0000"
+        assert body[0]["depository_import_ids"] == [imp]
+        assert body[0]["broker_accounts"] and body[0]["depository_accounts"]
+
+        rec = client.get("/api/reconcile").json()
+        assert len(rec) == 1
+        assert rec[0]["status"] == "mismatch" and rec[0]["scope"] == "pan"
+        assert rec[0]["reported_units"] == "10.0000" and rec[0]["computed_units"] == "20.0000"
+        assert len(rec[0]["breakdown"]) == 2
+
+        overview = client.get("/api/overview").json()
+        assert "reconcile:double_counts" in {n["note_key"] for n in overview["risk_notes"]}
+
+    assert tuple(conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()) == tuple(before)
+
+
+def test_api_unmatched_credit_needs_an_answer_and_can_be_added_or_skipped(env) -> None:
+    cfg, conn = env
+    do_import(env, FILLS, "tradebook.csv")
+    credit15 = cdsl([("24-11-2026", REL, "CR", "15.000", "Market Purchase")])
+    hdrs = {"Origin": "https://localhost"}
+    with _api_client(cfg, conn) as client:
+        r = client.post(
+            "/api/imports/preview",
+            files={"file": ("cdsl15.csv", credit15, "text/csv")},
+            headers=hdrs,
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["question_count"] == 1 and body["settles_count"] == 0
+        diff = body["diff_events"][0]
+        assert diff["status"] == "question" and diff["question_kind"] == "credit"
+        assert diff["settled_quantity"] == "10.0000"
+        assert "10 of 15 units settle existing broker trades" in diff["reason"]
+        confirmations = {u["account_key"]: PAN for u in body["unconfirmed_accounts"]}
+
+        # No answer: refused, nothing written.
+        refused = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": body["preview_token"],
+                "pan_confirmations": confirmations,
+                "conflict_resolutions": {},
+            },
+            headers=hdrs,
+        )
+        assert refused.status_code == 400
+        assert "unmatched" in refused.json()["detail"].lower()
+        assert units(conn, REL) == Decimal("10")
+
+        r2 = client.post(
+            "/api/imports/preview",
+            files={"file": ("cdsl15.csv", credit15, "text/csv")},
+            headers=hdrs,
+        )
+        body2 = r2.json()
+        commit = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": body2["preview_token"],
+                "pan_confirmations": {u["account_key"]: PAN for u in body2["unconfirmed_accounts"]},
+                "conflict_resolutions": {"0": "add"},
+            },
+            headers=hdrs,
+        )
+        assert commit.status_code == 200, commit.text
+        assert commit.json()["settled_events"] == 1
+        assert units(conn, REL) == Decimal("15")

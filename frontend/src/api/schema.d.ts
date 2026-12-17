@@ -1403,7 +1403,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -1624,7 +1624,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -1803,7 +1803,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2282,7 +2282,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or `purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */

@@ -735,6 +735,7 @@ export const App: React.FC = () => {
           setHarvest(null);
           setIncome(null);
           setReconcileRows([]);
+          setDoubleCounts([]);
           setLookThrough(null);
           setImports([]);
           setJobs([]);
@@ -907,6 +908,8 @@ export const App: React.FC = () => {
                   inserted_events: number;
                   skipped_duplicates: number;
                   inserted_snapshots: number;
+                  settled_events?: number;
+                  settled_stored_rows?: number;
                 }>("/api/imports/commit", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },

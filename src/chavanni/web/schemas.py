@@ -7,8 +7,9 @@ from typing import Any
 from pydantic import BaseModel, Field, StrictBool
 
 QUALITY_REASONS_DESC = (
-    "Why a figure is missing: `cost_unknown` (the statement gave no cost) and/or "
-    "`purchase_date_unknown` (no purchase date). Codes follow the planned data-quality model (#17)."
+    "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
+    "`purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market "
+    "sale lists no price). Codes follow the planned data-quality model (#17)."
 )
 
 
