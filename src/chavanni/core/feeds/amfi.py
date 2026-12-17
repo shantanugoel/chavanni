@@ -38,6 +38,8 @@ def _infer_plan_option(name: str) -> tuple[str, str]:
 
 
 def _classify_basis(category: str | None, sub_category: str | None, scheme_name: str) -> str:
+    # Decides a fund's tax class. See docs/tax-rules.md#equity-oriented-fund and
+    # docs/tax-rules.md#section-50aa-specified-mutual-fund (known differences: difference 11, #21).
     joined = f"{category or ''} {sub_category or ''} {scheme_name}".lower()
     if any(
         kw in joined

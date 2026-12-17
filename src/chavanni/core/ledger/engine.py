@@ -330,6 +330,8 @@ def _apply_corporate_action(
     if not lots:
         return
     if ca.action_kind == "SPLIT":
+        # Split lots keep their original date; the doc marks that Unverified and uses the split date
+        # for gains (docs/tax-rules.md#corporate-actions-and-transfers, difference 20, #68).
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
         factor = ca.ratio_num / ca.ratio_den

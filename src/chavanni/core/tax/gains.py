@@ -212,6 +212,8 @@ def ltcg_112a_headroom(
 ) -> Decimal:
     """Most new Section 112A gain that can be realized without raising the estimated tax.
 
+    See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#loss-set-off.
+
     It follows the set-off that `estimate_capital_gains_tax` applies, so it adds no rule of its own.
     With A = net 112A gain, B = net 112 gain, STCL = net short-term loss (111A + slab), and
     L112 = net 112 loss (B < 0):

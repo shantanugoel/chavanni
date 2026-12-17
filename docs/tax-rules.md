@@ -51,7 +51,7 @@ Gazette PDFs from egazette.gov.in carry a digital signature, which one researche
 | FAQ18 | CBDT FAQs on the new LTCG regime, F.No.370149/20/2018-TPL, 4 Feb 2018 (third-party copy; answers the Finance Bill 2018 as introduced) | https://itatonline.org/info/wp-content/uploads/2018/02/CBDT-FAQ-LTCG.pdf |
 | SEBI26 | SEBI circular on categorisation of mutual fund schemes, 26 Feb 2026 | https://www.sebi.gov.in/sebi_data/attachdocs/feb-2026/1772079826878.pdf |
 | RBI-SGB | RBI press release, Sovereign Gold Bond Scheme 2023-24, 8 Dec 2023 | https://rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=56906 |
-| SO2430 | Notification S.O. 2430, 2 Jul 1968, notifying the Public Provident Fund under s.10(11) (CBDT page; seen in search results, page not opened) | https://www.incometaxindia.gov.in/w/2430-notification-s.o.2430-date-of-issue-2/7/1968 |
+| SO2430 | Notification S.O. 2430, 2 Jul 1968, notifying the Public Provident Fund under s.10(11) (CBDT page, opened) | https://wm.incometaxindia.gov.in/w/2430-notification-s.o.2430-date-of-issue-2/7/1968 |
 
 ---
 
@@ -136,7 +136,7 @@ Boundaries from the text: under the old test exactly 35% domestic equity is spec
   - **non-taxable:** closing balance at 31 March 2021, plus contributions not in the taxable account, plus interest on both, less withdrawals;
   - **taxable:** each year's contribution above the threshold, plus interest accrued on it, less withdrawals.
 - **Taxable interest for a year is the interest accrued that year in the taxable account.** The taxable account keeps all earlier excess contributions and the interest on them, so the taxable interest grows year after year.
-- Employer contributions do not count toward this threshold. Voluntary contributions (VPF) are the person's own and do count. PPF interest stays exempt (outside these provisos).
+- Employer contributions do not count toward this threshold. Voluntary contributions (VPF) are the person's own and do count. PPF is also a provident fund notified under s.10(11), so these provisos cover it too, with the ₹5 L threshold (no employer contribution). Its yearly deposit cap is below that threshold, so PPF interest stays exempt in practice ([PPF](#dividends-and-interest)).
 
 **Dates.** FA21 provisos and Rule 9D apply from AY 2022-23 (FY 2021-22). From tax year 2026-27: 2025 Act Schedule II Sl. 3 (statutory PF) and Sl. 4 (recognised PF, i.e. EPF) with Rule 277 of the 2026 Rules. FA26 does not change these entries.
 
@@ -169,7 +169,7 @@ Boundaries from the text: under the old test exactly 35% domestic equity is spec
   - a bond bought on the exchange is taxable when redeemed, even at maturity;
   - early (premature) redemption is taxable, even for the original subscriber.
 - **Sale on the exchange** is a transfer and is always taxable.
-- **Taxable SGB gains:** SGBs are listed securities, so long-term after 12 months. For transfers before 23 July 2024, LTCG at 20% with indexation (s.48 allows indexation for SGBs) or 10% without, whichever is lower; from 23 July 2024, 12.5% without indexation. Short-term gains at slab rates. See [non-equity LTCG](#section-112-ltcg).
+- **Taxable SGB gains:** an SGB held in demat is a listed security, so long-term after 12 months. A bond held only as an RBI certificate is treated as not listed (Unverified, see [holding periods](#holding-periods)). For transfers before 23 July 2024: bonds issued under the Sovereign Gold Bond Scheme, 2015, LTCG at 20% with indexation (the s.48 proviso allows it for them) or 10% without, whichever is lower; bonds of later series, **no indexation** (Unverified, see [non-equity LTCG](#section-112-ltcg)), so 10% of the gain if the bond counts as listed. From 23 July 2024, 12.5% without indexation. Short-term gains at slab rates. See [non-equity LTCG](#section-112-ltcg).
 - Interest on SGBs is always taxable.
 
 **Dates.** s.47(viic) inserted by FA16 with effect from 1 April 2017. FA26 s.43 substituted 2025 Act s.70(1)(x) with effect from 1 April 2026, the day the 2025 Act started, so the unconditional 2025 Act wording never had effect. The redemption date decides which rule applies.
@@ -187,6 +187,7 @@ Boundaries from the text: under the old test exactly 35% domestic equity is spec
 **Evidence.**
 - **Verified:** exemption for redemption of 2015-Scheme bonds up to 31 March 2026, with no holding condition; from tax year 2026-27, exemption only for bonds held from original issue to maturity, so secondary-market holders and early redemptions are taxable.
 - **Unverified:** redemptions before 1 April 2026 of series notified after the 2015 Scheme (see decision).
+- **Unverified:** indexation, for transfers before 23 July 2024, of series notified after the 2015 Scheme. The s.48 proviso names only the 2015 Scheme, the same wording as s.47(viic). Use no indexation (see [non-equity LTCG](#section-112-ltcg), decision 2).
 - **Unverified:** whether inheritance, joint holding, or moving the bond between one's own RBI and demat holdings breaks "held by an individual from the date of original issue". Treat any change of holder as breaking it, which does not understate tax. A move between the same person's holdings does not change the holder.
 
 **Checked.** 2026-12-17.
@@ -226,8 +227,9 @@ Resident individuals and HUFs may first use any unused basic exemption limit aga
 | Transfer date | Rate | Exempt amount per year |
 |---|---|---|
 | Up to 31 Mar 2018 | Exempt under s.10(38). Long-term losses on these, including 1 Feb to 31 Mar 2018, cannot be set off or carried forward. | n/a |
-| 1 Apr 2018 to 22 Jul 2024 | 10% | first ₹1,00,000 |
-| 23 Jul 2024 to 31 Mar 2025 (rest of FY 2024-25) | 12.5% | ₹1,25,000 for the **whole of FY 2024-25**, applied to the total of gains before and after 23 Jul 2024 |
+| 1 Apr 2018 to 31 Mar 2024 (FY 2018-19 to FY 2023-24) | 10% | first ₹1,00,000 |
+| 1 Apr 2024 to 22 Jul 2024 (FY 2024-25) | 10% | ₹1,25,000 for the **whole of FY 2024-25**, applied once to the total of gains before and after 23 Jul 2024 |
+| 23 Jul 2024 to 31 Mar 2025 (FY 2024-25) | 12.5% | the same ₹1,25,000 (see the row above) |
 | FY 2025-26 | 12.5% | ₹1,25,000 |
 | Tax year 2026-27 onward | 12.5% (s.198) | ₹1,25,000 |
 
@@ -241,7 +243,7 @@ Resident individuals and HUFs may first use any unused basic exemption limit aga
 
 **Quoted text.**
 - FA18 s.33 (s.112A(2)(i)): "the amount of income-tax calculated on such long-term capital gains exceeding one lakh rupees at the rate of ten per cent."
-- FA24 s.31: "exceeding one lakh twenty-five thousand rupees–– (a) on long-term capital gains at the rate of ten per cent. for any transfer which takes place before the 23rd day of July, 2024; and (b) on long-term capital gains, at the rate of twelve and one-half per cent. for any transfer which takes place on or after the 23rd day of July, 2024: Provided that the limit of one lakh twenty-five thousand rupees shall apply on aggregate of the long-term capital gains under sub-clauses (a) and (b)".
+- FA24 s.31 (substituted s.112A(2)(i) "with effect from the 23rd day of July, 2024"; its sub-clause (a) covers transfers before 23 Jul 2024, and its proviso applies the limit to the aggregate of (a) and (b)): "exceeding one lakh twenty-five thousand rupees–– (a) on long-term capital gains at the rate of ten per cent. for any transfer which takes place before the 23rd day of July, 2024; and (b) on long-term capital gains, at the rate of twelve and one-half per cent. for any transfer which takes place on or after the 23rd day of July, 2024: Provided that the limit of one lakh twenty-five thousand rupees shall apply on aggregate of the long-term capital gains under sub-clauses (a) and (b)".
 - ITA25 s.198(2)(a): "income-tax calculated on such long-term capital gains exceeding ₹ 125000 at the rate of 12.5%".
 - s.10(38) proviso (ITD-61 s.10): "nothing contained in this clause shall apply to any income arising from the transfer of long-term capital asset, being an equity share in a company or a unit of an equity oriented fund or a unit of a business trust, made on or after the 1st day of April, 2018."
 - FAQ18 answer 23: "the long-term capital loss arising during this period will not be allowed to be set-off or carried forward."
@@ -288,7 +290,7 @@ Resident individuals and HUFs may first use any unused basic exemption limit aga
 
 **Decision (arbiter).**
 1. **Dual listing.** Both researchers found nothing official. Decided: **use the lower of the NSE and BSE highs** on 31 Jan 2018 (or the last earlier traded day on each). A lower value gives a lower or equal cost and so does not understate tax. Mark "not verified".
-2. **Split after 31 Jan 2018.** Decided: **divide the per-share value by the split ratio** (multiply for a consolidation), so the lot's total 31-Jan-2018 value is unchanged. Reason: s.55(2)(b)(v) / s.90(9)(d) make the cost of split shares "with reference to the cost of acquisition of the shares or stock from which such asset is derived", so the lot's grandfathered cost carries over and is spread across the new shares. Using the unadjusted per-share value would multiply the cost and understate tax. Dropping grandfathering for split shares has no support in any source. Mark "not verified".
+2. **Split after 31 Jan 2018.** Decided: **divide the per-share value by the split ratio** (multiply for a consolidation), so the lot's total 31-Jan-2018 value is unchanged. Reason: s.55(2)(b)(v) / s.90(9)(d) make the cost of split shares "with reference to the cost of acquisition of the shares or stock from which such asset is derived", so the lot's grandfathered cost carries over and is spread across the new shares. Using the unadjusted per-share value would multiply the cost and understate tax. Mark "not verified". This adjustment assumes split shares keep their original date, which is itself Unverified ([corporate actions](#corporate-actions-and-transfers), decision 1). Under that decision a **gain** on shares split after 31 Jan 2018 gets no 31-Jan-2018 value at all, and for a **loss** the value cannot change the result (cost is the higher of actual cost and a value no higher than the sale price). So the adjustment is kept as the rule to use if a source later settles decision 1 in favour of the original date. The code applies it today: difference 20, #68.
 
 ---
 
@@ -309,9 +311,10 @@ Resident individuals and HUFs may first use any unused basic exemption limit aga
 - s.43(5) (ITD-61 https://wm.incometaxindia.gov.in/w/section-43-64): '"speculative transaction" means a transaction in which a contract for the purchase or sale of any commodity, including stocks and shares, is periodically or ultimately settled otherwise than by the actual delivery or transfer of the commodity or scrips'.
 - s.73(1): "Any loss, computed in respect of a speculation business carried on by the assessee, shall not be set off except against profits and gains, if any, of another speculation business." s.73(4): "No loss shall be carried forward under this section for more than four assessment years".
 - ITA25 s.113(1): "Any loss, computed in respect of a speculation business carried on by the assessee shall be set off only against profits and gains of another speculation business."
+- C704 para 2 makes the broker's-note date the date of transfer "provided such transactions are followed up by delivery of shares and also the transfer deeds". Same-day trades without delivery fall outside that.
 - ITAT Ahmedabad, ITA 1254/AHD/2019, 20 Jul 2022 (persuasive only): "in intraday trading settlement transaction is done without actual delivery of securities therefore the income from the intraday activities can only be in the form of speculative in nature".
 
-**Links.** ITD-61 s.43 and s.73, ITA25, ITAT order https://itat.gov.in/public/files/upload/1658397093-ITA%20No.1254-Ahd-19-Sanjay%20C%20Mehta.pdf.
+**Links.** ITD-61 s.43 and s.73, C704, ITA25, ITAT order https://itat.gov.in/public/files/upload/1658397093-ITA%20No.1254-Ahd-19-Sanjay%20C%20Mehta.pdf.
 
 **Evidence.**
 - **Verified:** the definition and the loss rules.
@@ -381,7 +384,9 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 **Evidence.**
 - **Verified:** the periods and the date of change.
 - **Supported:** that listed mutual fund units are "securities" and so get 12 months from 23 Jul 2024 (the deliberate removal of "(other than a unit)", MEMO24's "all listed securities", and fund-house notes agree).
-- **Supported:** SGBs held as RBI certificates rather than in demat count as listed (the series are exchange-listed); no official statement found.
+- **Unverified:** whether an SGB held as an RBI Certificate of Holding, not in demat, is a "security listed in a recognised stock exchange". No Act, Rule, circular or commentary was found that says so either way. RBI-SGB says only that the bonds are "issued as Government of India Stock", that holders get "a Certificate of Holding", that they are "eligible for conversion into demat form" and "eligible for trading". The Act does not define "listed" or "unlisted" for these provisions.
+
+**Decision (arbiter).** Earlier versions of this page marked "certificates count as listed" Supported, with no source cited; both reviewers of #6 found none. Decided: **Unverified**, and for a bond held only as a certificate use the reading that does not understate tax: treat it as **not listed**. Then the holding period is 36 months (transfers before 23 Jul 2024) or 24 months (from 23 Jul 2024), and a taxable redemption on or after 23 July 2024 falls under the unlisted-bond limb of s.50AA / s.76(2)(b): always short-term, slab rate. Premature redemption is possible only "after 5th year" (RBI-SGB, item 5), so in practice the holding period does not change the term; the s.50AA limb does. A bond held in demat is treated as listed. If the form of holding is not known, treat the bond as a certificate. Mark both "not verified" until a source settles it.
 
 **Checked.** 2026-12-17.
 
@@ -391,7 +396,7 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 ## LTCG on other assets and indexation (s.112, s.48 / s.197, s.72)
 
 **Rule.** Long-term gains not covered by s.112A (gold ETFs and funds that are not specified, international funds, hybrids below 65%, listed bonds, SGB sales, and debt funds bought before April 2023):
-- **Transfers before 23 Jul 2024:** 20% after indexation. For listed securities other than units, and zero-coupon bonds, tax is capped at 10% of the gain before indexation. Bonds and debentures get no indexation, except capital-indexed bonds and SGBs.
+- **Transfers before 23 Jul 2024:** 20% after indexation. For listed securities other than units, and zero-coupon bonds, tax is capped at 10% of the gain before indexation. Bonds and debentures get no indexation, except capital-indexed bonds issued by the Government and SGBs issued under the Sovereign Gold Bond Scheme, 2015. SGBs of later series: no indexation (Unverified, decision 2).
 - **Transfers from 23 Jul 2024, and under the 2025 Act:** 12.5% without indexation.
 - Short-term gains on these assets: slab rates.
 
@@ -402,11 +407,19 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 - s.48 second proviso (ITD-61): indexation applies to a transfer "(which takes place before the 23rd day of July, 2024)". Fourth proviso: "nothing contained in the second proviso shall apply to the long-term capital gain arising from the transfer of a long-term capital asset, being a bond or debenture other than— (a) capital indexed bonds issued by the Government; or (b) Sovereign Gold Bond issued by the Reserve Bank of India under the Sovereign Gold Bond Scheme, 2015".
 - ITA25 s.197(1)(b): "income-tax calculated on such long-term capital gains at the rate of 12.5%".
 
-**Links.** FA24, ITD-61 s.48 (https://wm.incometaxindia.gov.in/w/section-48-64) and s.112 (https://wm.incometaxindia.gov.in/w/section-112-64), ITA25 s.197.
+- RBI-SGB, item 17 (scheme terms for the Sovereign Gold Bond Scheme 2023-24, not the Act): "The indexation benefits will be provided to long term capital gains arising to any person on transfer of the SGB."
 
-**Evidence.** **Verified.** **Checked.** 2026-12-17.
+**Links.** FA24, ITD-61 s.48 (https://wm.incometaxindia.gov.in/w/section-48-64) and s.112 (https://wm.incometaxindia.gov.in/w/section-112-64), ITA25 s.197, RBI-SGB.
 
-**Decision (arbiter).** The researchers numbered the SGB indexation proviso to s.48 differently (third and fourth). FA16 inserted it as the third proviso; the current consolidated text on the CBDT site shows it as the fourth, after FA18 inserted the s.112A proviso. This page uses the consolidated numbering.
+**Evidence.**
+- **Verified:** the rates, the 23 Jul 2024 split, the 10% cap for listed securities other than units and zero-coupon bonds, and indexation for capital-indexed bonds issued by the Government and for SGBs issued under the Sovereign Gold Bond Scheme, 2015.
+- **Unverified:** indexation for SGBs of series notified after the 2015 Scheme, for transfers before 23 Jul 2024 (decision 2).
+
+**Checked.** 2026-12-17.
+
+**Decision (arbiter).**
+1. **Proviso numbering.** The researchers numbered the SGB indexation proviso to s.48 differently (third and fourth). FA16 inserted it as the third proviso; the current consolidated text on the CBDT site shows it as the fourth, after FA18 inserted the s.112A proviso. This page uses the consolidated numbering.
+2. **Indexation for later SGB series.** The proviso names only bonds "issued by the Reserve Bank of India under the Sovereign Gold Bond Scheme, 2015". Later series were notified as separate schemes (RBI-SGB is titled "Sovereign Gold Bond Scheme 2023-24"; MEMO26 calls them "multiple series ... each constituting a separate issuance"). The scheme terms promise indexation, but they are not the Income-tax Act. This is the same question as s.47(viic), which this page marks Unverified ([SGB redemption](#sgb-redemption-exemption)). Decided: **Unverified**. Use the reading that does not understate tax: **no indexation** for series after the 2015 Scheme. A listed bond then pays 10% of the gain (the 10% cap applies to listed securities other than units); a bond treated as not listed ([holding periods](#holding-periods)) pays 20% of the gain. Mark it "not verified".
 
 ---
 
@@ -422,7 +435,7 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 | Physical shares dematerialised later | Original cost | Original date; they join the FIFO queue on the date credited | C768 para 5(c) | |
 | Bonus shares or units | **Nil**; original shares keep their cost | Date of allotment | s.55(2)(aa)(iiia), s.2(42A) Expl. 1(i)(f) | s.90(6)(d), s.2(101)(c)(C)(IV) |
 | Rights shares | Amount paid (renounced right: nil to the renouncer) | Date of allotment (renounced right: date of offer) | s.55(2)(aa) | s.90(6) |
-| Split, consolidation, conversion of class | Original lot's cost, spread over the new shares | Original date (see evidence) | s.55(2)(b)(v) | s.90(9)(d) |
+| Split, consolidation, conversion of class | Original lot's cost, spread over the new shares | **Unverified**: original date, or restarts at the split (decision 1) | s.55(2)(b)(v); Expl. 1(i)(f) argued | s.90(9)(d) |
 | Merger into an Indian company, paid in its shares | Cost of the old shares | Includes the time the old shares were held | s.47(vii), s.49(2), s.2(42A) Expl. 1(i)(c) | s.70(1)(f), s.73 Table Sl. 2, s.2(101)(c)(B)(II) |
 | Demerger, resulting-company shares | Old cost × (net book value of assets transferred ÷ net worth of the demerged company before demerger); the old shares' cost falls by the same amount | Includes the time the old shares were held | s.47(vid), s.49(2C)-(2D), Expl. 1(i)(g) | s.70(1)(k), s.73 Table Sl. 14-15, s.2(101)(c)(B)(III) |
 | Mutual fund scheme merger (or plan consolidation), paid in units of the merged scheme | Cost of the old units | Includes the time the old units were held | s.47(xviii), (xix) | s.70(1)(zj), (zk), s.73 Table Sl. 8, 10, s.2(101)(c)(B)(VII), (IX) |
@@ -431,26 +444,36 @@ s.50AA / s.76 overrides these for specified funds, MLDs and unlisted bonds: alwa
 | Move between one's own demat accounts | Unchanged | Unchanged; FIFO order in the receiving account by date credited | none | none |
 
 **Quoted text.**
-- C704 para 2: "it is the date of broker's note that should be treated as the date of transfer in cases of sale transactions of securities ... Similarly, in respect of the purchasers of the securities, the holding period shall be reckoned from the date of the broker's note for purchase".
+- C704 para 2: "it is the date of broker's note that should be treated as the date of transfer in cases of sale transactions of securities provided such transactions are followed up by delivery of shares and also the transfer deeds. Similarly, in respect of the purchasers of the securities, the holding period shall be reckoned from the date of the broker's note for purchase".
 - C768 para 5(b): "where an investor has more than one security account, FIFO method will be applied accountwise." Para 5(c): "If in an existing account of dematerialised stock, old physical stock is dematerialised and entered at a later date, under the FIFO method, the basis for determining the movement out of the account is the date of entry into the account."
 - ITA25 s.67(7)(c): "the cost of acquisition and the period of holding of any securities shall be determined on the basis of the first-in-first-out method."
 - s.55(2)(aa)(iiia): "in relation to the financial asset allotted to the assessee without any payment and on the basis of holding of any other financial asset, shall be taken to be nil".
 - s.55(2)(b)(v): for shares from "(d) the sub-division of any of the shares of the company into shares of smaller amount", cost "means the cost of acquisition of the asset calculated with reference to the cost of acquisition of the shares or stock from which such asset is derived".
 - s.49(2C): "The cost of acquisition of the shares in the resulting company shall be the amount which bears to the cost of acquisition of shares held by the assessee in the demerged company the same proportion as the net book value of the assets transferred in a demerger bears to the net worth of the demerged company immediately before such demerger."
+- s.2(42A) Explanation 1(i)(f) (ITD-61 https://wm.incometaxindia.gov.in/w/section-2-64): "in the case of a capital asset, being a financial asset, allotted without any payment and on the basis of holding of any other financial asset, the period shall be reckoned from the date of the allotment of such financial asset". It is written for bonus shares; one commentary argues it also covers split shares (decision 1).
 - s.47(vii): "(a) the transfer is made in consideration of the allotment to him of any share or shares in the amalgamated company except where the shareholder itself is the amalgamated company, and (b) the amalgamated company is an Indian company".
 
 **Links.** C704, C768, ITD-61 s.2, s.45, s.47, s.49, s.55 (https://wm.incometaxindia.gov.in/w/section-49-64, https://wm.incometaxindia.gov.in/w/section-55-64), ITA25.
 
 **Evidence.**
 - **Verified:** trade date, FIFO per account, bonus, rights, split cost, merger, demerger, mutual fund scheme merger, segregated portfolio (2025 Act text), gift.
-- **Supported:** holding period of split shares runs from the original date. No clause restarts it; commentary agrees (Taxmann, https://www.taxmann.com/post/blog/opinion-split-shares-and-capital-gains-clarifying-the-holding-period-dilemma; TaxGuru, https://taxguru.in/income-tax/share-split-amalgamation-analysis-capital-gains-perspective.html).
+- **Unverified:** when the holding period of split (or consolidated) shares starts. No Act, Rule or circular says; the two commentaries found disagree (decision 1).
 - **Unverified:** moves between one's own accounts (no official text). Keep the original cost and date; resetting them would invent a new acquisition.
 - **Unverified:** mergers with cash or other non-share consideration, or into a foreign company (outside s.47(vii)). The demerger ratio comes from the company's announcement.
 
 **Checked.** 2026-12-17.
 
 **Decision (arbiter).**
-1. **Split holding period.** One researcher noted that restarting the clock at the split date would be the strictest reading. Decided: **keep the original date**, Supported. The split shares' cost is derived from the original shares, no provision treats a split as a new acquisition, and two independent commentaries agree. The strictest-reading rule applies only when evidence does not settle a point.
+1. **Split holding period.** An earlier version of this page marked "original date" Supported and said two commentaries agreed. Reviewer A of #6 found that one of them argues the other way. The sources, as read on 2026-12-17:
+   - **TaxGuru** (https://taxguru.in/income-tax/share-split-amalgamation-analysis-capital-gains-perspective.html): the period "will be reckoned from" the original date; it notes "there is no specific provision" and that Rule 8AA "is silent on the treatment of stock splits".
+   - **Taxmann** (https://www.taxmann.com/post/blog/opinion-split-shares-and-capital-gains-clarifying-the-holding-period-dilemma): argues first that split shares "are distinct and identifiable capital assets that come into existence only upon their issue", then that Explanation 1(i)(f) may apply, so "the holding period of split shares also begins from the date of their allotment". Only at the end does it say "it may be possible to argue" for the original date, because s.55(2)(b)(v) derives the cost from the original shares. It notes that CBDT "has not specifically clarified" the point.
+   - **CBDT, the Act and the Rules:** silent. s.55(2)(b)(v) settles the cost, not the date.
+
+   Decided: **Unverified**. Use the reading that does not understate tax, which depends on the result:
+   - **Gain:** treat split shares as acquired on the split (allotment) date, or the ex-date if the allotment date is not recorded, which the app must say. A gain within 12 months of the split is short-term. A split after 31 Jan 2018 means the shares were not "acquired before the 1st day of February, 2018", so the 31-Jan-2018 value does not apply ([grandfathering](#grandfathering-31-jan-2018), decision 2).
+   - **Loss:** keep the original date. A long-term loss can be set off only against long-term gains ([loss set-off](#loss-set-off)), so it does not understate tax.
+
+   Cost is the original lot's cost either way (Verified). Mark each such result "not verified". The code always keeps the original date: difference 20, issue #68.
 2. **Own-account moves.** Both researchers agree: keep the original cost and date. Unverified.
 
 ---
@@ -529,24 +552,31 @@ then the **loss on the original ones is ignored**, and the ignored loss becomes 
 ## Dividends, SGB interest and PPF interest
 
 **Rule.**
-- **Dividends** from Indian companies and **income from mutual fund units** (IDCW) received **on or after 1 April 2020** are taxable in the hands of the investor at slab rates. Before that, dividends on which the company paid dividend distribution tax were exempt under s.10(34), and mutual fund income under s.10(35).
+- **Dividends** from Indian companies and **income from mutual fund units** (IDCW) received **on or after 1 April 2020** are taxable in the hands of the investor at slab rates. Before that, dividends from domestic companies (on which the company paid dividend distribution tax under s.115-O) were exempt under s.10(34), and mutual fund income under s.10(35), with two exceptions:
+  - **s.115BBDA** (inserted by FA16 with effect from 1 April 2017, so from AY 2017-18, i.e. FY 2016-17 income): a resident individual, HUF or firm whose such dividends exceed **₹10 lakh** in a year pays tax at **10%** on the excess, and s.10(34) does not exempt it;
+  - dividends from **foreign companies** were never exempt: s.10(34) covers only "dividends referred to in section 115-O", which is the tax on dividends declared by domestic companies.
 - **SGB interest** (2.5% a year on the issue price) is taxable. No exemption applies to it.
 - **PPF interest** is exempt. PPF is a provident fund notified under s.10(11). Its yearly deposit cap is below the ₹5 L threshold in the s.10(11) provisos ([EPF](#epf-taxable-interest)), so the taxable-interest rule does not bite.
 
 **Dates.** Dividend change: FA20 s.7, for amounts received on or after 1 April 2020 (FY 2020-21 onward).
 
-**Sections.** 1961: s.10(34), s.10(35) (exemptions withdrawn from 1 April 2020); s.10(11) (PPF). 2025: Schedule II Sl. 3 (notified provident funds). The 2025 Act section that charges dividends was not checked.
+**Sections.** 1961: s.10(34), s.10(35) (exemptions withdrawn from 1 April 2020); s.115BBDA; s.10(11) (PPF). 2025: Schedule II Sl. 3 (notified provident funds). The 2025 Act section that charges dividends was not checked.
 
 **Quoted text.**
 - FA20 s.7(e): "Provided further that nothing contained in this clause shall apply to any income by way of dividend received on or after the 1st day of April, 2020 other than the dividend on which tax under section 115-O and section 115BBDA, wherever applicable, has been paid". s.7(f), for s.10(35): "nothing contained in this clause shall apply to any income in respect of units received on or after the 1st day of April, 2020".
+- s.10(34) (ITD-61 https://wm.incometaxindia.gov.in/w/section-10-65): "any income by way of dividends referred to in section 115-O : Provided that nothing in this clause shall apply to any income by way of dividend chargeable to tax in accordance with the provisions of section 115BBDA".
+- s.115-O (ITD-61 https://wm.incometaxindia.gov.in/w/section-115-o-3), heading "Tax on distributed profits of domestic companies"; s.115-O(1) charges tax on "any amount declared, distributed or paid by" a domestic company by way of dividends.
+- s.115BBDA(1) (ITD-61 https://wm.incometaxindia.gov.in/w/section-115bbda, as inserted by FA16 "w.e.f. 1-4-2017"): "where the total income of an assessee, being an individual, Hindu undivided family or a firm, resident in India, includes any income in aggregate exceeding ten lakh rupees, by way of dividends declared, distributed or paid by a domestic company or companies, the income-tax payable shall be the aggregate of— (a) the amount of income-tax calculated on the income by way of such dividends in aggregate exceeding ten lakh rupees, at the rate of ten per cent".
 - RBI-SGB, item 17: "The interest on SGBs shall be taxable as per the provision of Income Tax Act, 1961 (43 of 1961)."
+- SO2430: "In pursuance of clause (11) of section 10 of the Income-tax Act, 1961 (43 of 1961), the Central Government hereby notifies the Public Provident Fund established under the Public Provident Fund Scheme, 1968, as a provident fund to which the said clause shall apply".
 - s.10(11) (ITD-61 s.10): "any payment from a provident fund to which the Provident Funds Act, 1925 (19 of 1925), applies or from any other provident fund set up by the Central Government and notified by it in this behalf in the Official Gazette".
 
-**Links.** FA20, RBI-SGB, ITD-61 s.10, SO2430.
+**Links.** FA20, RBI-SGB, ITD-61 s.10, s.115-O and s.115BBDA, SO2430.
 
 **Evidence.**
-- **Verified:** dividends and mutual fund income taxable from 1 April 2020; SGB interest taxable (RBI statement of the scheme terms; no exemption found in the Act).
-- **Supported:** PPF interest exempt. The 1968 notification (seen in search results, not opened) names the PPF Scheme, 1968; whether it carries over to the PPF Scheme, 2019 was not checked. Commentary agrees that PPF interest stays exempt (freefincal, https://freefincal.com/why-ppf-is-excluded-from-new-rule-on-taxable-pf-interest/).
+- **Verified:** dividends and mutual fund income taxable from 1 April 2020; the s.115BBDA exception (over ₹10 lakh, 10%) and the domestic-company limit of s.10(34) before then; SGB interest taxable (RBI statement of the scheme terms; no exemption found in the Act); PPF notified under s.10(11) (SO2430).
+- **Not checked:** later amendments to whom s.115BBDA applies; the CBDT page read shows the FA16 text, which covers resident individuals and HUFs.
+- **Supported:** PPF interest exempt under the PPF Scheme, 2019. SO2430 names the PPF Scheme, 1968; whether it carries over to the 2019 Scheme was not checked. Commentary agrees that PPF interest stays exempt (freefincal, https://freefincal.com/why-ppf-is-excluded-from-new-rule-on-taxable-pf-interest/).
 
 **Checked.** 2026-12-17.
 
@@ -557,7 +587,7 @@ then the **loss on the original ones is ignored**, and the ignored loss becomes 
 <a id="differences-with-the-code"></a>
 ## Differences with the code
 
-Found by comparing this page with the code at commit `cc52343` (2026-12-17). The code was not changed when this page was written; each difference is fixed in the issue named.
+Found by comparing this page with the code at commit `cc52343` (2026-12-17), and rechecked against `main` at `5cf2c1b` after #52 and #54 were merged: those changes make the totals, tax estimate and 112A headroom cover all of a PAN's assets and include fees in MCP unrealized gains, and change no rule below. The code was not changed when this page was written; each difference is fixed in the issue named.
 
 | # | Rule | What the code does | What this page says | Issue |
 |---|---|---|---|---|
@@ -566,19 +596,21 @@ Found by comparing this page with the code at commit `cc52343` (2026-12-17). The
 | 3 | [SGB redemption](#sgb-redemption-exemption) | Exempts pre-2026 redemptions of every series | Series after the 2015 Scheme: Unverified, show as taxable and "not verified" | #23 |
 | 4 | [SGB redemption](#sgb-redemption-exemption), [transfers](#corporate-actions-and-transfers) | A `TRANSFER_IN` lot loses `is_sgb_primary`, so a move between the owner's accounts loses the exemption | Same holder, so the exemption is kept | #24 |
 | 5 | [Holding periods](#holding-periods) | SGB sold on the exchange before 23 Jul 2024: 36 months; taxable SGB redemption: 24 months; listed units classed `specified_mf` bought before 1 Apr 2023: 24 months | 12 months in each case | #60 |
-| 6 | [Non-equity LTCG](#section-112-ltcg) | 20% on the unindexed gain before 23 Jul 2024 | 20% after indexation, or 10% without for listed non-units and SGBs; bonds get no indexation except SGBs | #23 (label as unsupported) |
+| 6 | [Non-equity LTCG](#section-112-ltcg) | 20% on the unindexed gain before 23 Jul 2024 | 20% after indexation, or 10% without for listed securities other than units (including listed SGBs); bonds and debentures get no indexation except capital-indexed bonds issued by the Government and 2015-Scheme SGBs; later SGB series: no indexation, "not verified" | #23 (label as unsupported) |
 | 7 | [112A](#section-112a-exemption) | FY 2017-18 long-term equity gains taxed at 10% above ₹1 L | Exempt under s.10(38); losses from 1 Feb to 31 Mar 2018 can't be set off | #23 |
-| 8 | [Loss set-off](#loss-set-off) | Fixed order: a slab-rate short-term loss reduces 111A gains first | Lowest-taxed gains first, labelled "not verified" | #61 |
+| 8 | [Loss set-off](#loss-set-off) | Fixed order: a slab-rate short-term loss reduces 111A gains first. The 112A headroom (`ltcg_112a_headroom`) follows the same set-off, so it changes with it | Lowest-taxed gains first, labelled "not verified" | #61 |
 | 9 | [Loss set-off](#loss-set-off) | Brought-forward capital and speculation losses not used | 8-year and 4-year carry-forward | #23 |
 | 10 | [Intraday](#intraday-speculative) | Same-day sales are matched to the oldest lot and reported as capital gains | Match same-day trades first, report as speculative, "not verified" | #16 |
-| 11 | [Specified funds](#section-50aa-specified-mutual-fund), [fund classes](#equity-oriented-fund) | Keyword fallback: gold and international funds never specified; international index funds and domestic equity fund-of-funds of ordinary schemes treated as equity-oriented | Old definition (FY 2023-24, 2024-25) makes gold, international and most fund-of-funds specified; neither is equity-oriented | #21 |
+| 11 | [Specified funds](#section-50aa-specified-mutual-fund), [fund classes](#equity-oriented-fund) | Keyword fallback: gold and international funds never specified; international index funds and domestic equity fund-of-funds of ordinary schemes treated as equity-oriented; an ETF whose name has debt, liquid, overnight, gilt, G-Sec, SDL or Bharat Bond is classed `other`, never `specified_mf` | Old definition (FY 2023-24, 2024-25) makes gold, international and most fund-of-funds specified; neither is equity-oriented. A debt ETF (gilt, SDL, liquid, Bharat Bond) bought on or after 1 Apr 2023 is specified under both definitions: always short-term at slab rate. The code gives it 12.5% LTCG after 12 months for sales from 23 Jul 2024 (understated) | #21 |
 | 12 | [Grandfathering](#grandfathering-31-jan-2018) | Value filled only for mutual funds; no exchange choice | Highest price on 31 Jan 2018; lower of NSE and BSE highs, "not verified" | #24 |
 | 13 | [Bonus](#corporate-actions-and-transfers) | Bonus lot dated at the ex-date | Holding period from the date of allotment | #25 |
 | 14 | [Demerger, merger](#corporate-actions-and-transfers) | Demerger lowers the parent's cost but creates no lots for the new company | New company's lots get the rest of the cost and the original dates | #26 |
 | 15 | [Bonus stripping](#bonus-stripping) | Not applied; the loss is allowed | Loss ignored and added to the bonus lots' cost (units always; shares from FY 2022-23) | #62 |
 | 16 | [EPF](#epf-taxable-interest) | Applies the ₹2.5 L limit to contributions before 1 Apr 2021; never uses ₹5 L; withdrawals split in proportion | Only contributions from 1 Apr 2021; ₹5 L where the employer contributes nothing; withdrawals from the non-taxable account first, "not verified" | #63 |
 | 17 | [EPF](#epf-taxable-interest) | Whole contribution counted as the employee's when the split is missing | Only the person's own contribution counts | #22 |
-| 18 | [Dividends](#dividends-and-interest) | All dividends and IDCW taxable | Exempt if received before 1 Apr 2020 | #64 |
+| 18 | [Dividends](#dividends-and-interest) | All dividends and IDCW taxable | Domestic-company dividends and mutual fund income exempt if received before 1 Apr 2020, except dividends above ₹10 L a year taxed at 10% under s.115BBDA; foreign-company dividends always taxable | #64 |
 | 19 | All entries | No evidence level shown; 111A/112A STT conditions, basic-exemption adjustment, surcharge and cess not applied or labelled | Show the evidence level, label what is left out | #23 |
+| 20 | [Split holding period](#corporate-actions-and-transfers), [grandfathering](#grandfathering-31-jan-2018) | Split and consolidated lots keep the original date, so a gain is long-term 12 months after the original purchase and shares split after 31 Jan 2018 keep the (split-adjusted) 31-Jan-2018 value; nothing is labelled | Unverified. Gain: held from the split date (short-term within 12 months of it; no 31-Jan-2018 value if split after 31 Jan 2018). Loss: original date. "Not verified" | #68 |
+| 21 | [Holding periods](#holding-periods) | SGBs are treated the same whether held in demat or as RBI certificates | Unverified. A certificate-only bond is treated as not listed: 36 / 24 months, and a taxable redemption from 23 Jul 2024 is always short-term (s.50AA / s.76(2)(b) unlisted bonds). "Not verified" | #60 |
 
-These match the code: the 15%/20% and 10%/12.5% rate split at 23 Jul 2024; the ₹1 L and ₹1.25 L exemptions by year; the FY 2024-25 exemption applied to the 10% part first; losses before the exemption; the 1 Apr 2023 cutoff of s.50AA; the 31-Jan-2018 formula and split adjustment; nil-cost bonus lots; demat FIFO per account; moves between own accounts and mutual fund scheme mergers treated as not taxable; SGB interest taxable; PPF interest exempt.
+These match the code: the 15%/20% and 10%/12.5% rate split at 23 Jul 2024; the ₹1 L and ₹1.25 L exemptions by year; the FY 2024-25 exemption applied to the 10% part first; losses before the exemption; the 1 Apr 2023 cutoff of s.50AA; the 31-Jan-2018 formula (but see difference 20 for split shares); nil-cost bonus lots; demat FIFO per account; moves between own accounts and mutual fund scheme mergers treated as not taxable; SGB interest taxable; PPF interest exempt.

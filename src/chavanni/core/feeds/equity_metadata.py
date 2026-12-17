@@ -129,6 +129,8 @@ def classify_etf_metadata(
 
 
 def _is_equity_oriented_etf(name: str, ticker: str | None, category: str | None, sub_category: str | None) -> bool:
+    # Keyword test for equity-oriented ETFs (used here for sector and market-cap enrichment). The tax
+    # rule is in docs/tax-rules.md#equity-oriented-fund (known differences: difference 11, #21).
     txt = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
     return not any(k in txt for k in _NON_EQUITY_ETF_KEYWORDS)
 
