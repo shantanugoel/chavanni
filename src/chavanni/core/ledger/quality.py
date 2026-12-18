@@ -240,10 +240,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         PRICE_MISSING,
         "Price missing",
         "No price is stored for these units, so their value and returns cannot be worked out. "
-        "Prices come with the next price refresh; a manual holding needs a price.",
+        "Run the price sync in Inbox; a manual holding needs a price.",
         UNKNOWN,
-        None,
-        None,
+        "/inbox?tab=jobs",
+        "Open Auto-sync & backups",
     ),
     UNMATCHED_DISPOSAL: ReasonSpec(
         UNMATCHED_DISPOSAL,
@@ -259,11 +259,11 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         FMV_2018_MISSING,
         "31 Jan 2018 value missing",
         "These units were bought on or before 31 January 2018, but no 31-Jan-2018 fair-market value "
-        "is stored, so the grandfathering step-up is left out. Import a pre-2018 statement or run "
-        "the historical backfill; there is no manual value entry.",
+        "is stored, so the grandfathering step-up is left out. Run the historical backfill in Inbox "
+        "(Bulk Historical MF NAVs + 2018 FMV); there is no manual value entry yet.",
         INCOMPLETE,
-        None,
-        None,
+        "/inbox?tab=jobs",
+        "Open Auto-sync & backups",
     ),
     UNITS_MISMATCH: ReasonSpec(
         UNITS_MISMATCH,
@@ -278,10 +278,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         PRICE_STALE,
         "Price is old",
         "The latest price is older than the limit for this kind of holding. The value is estimated "
-        "from that old price; prices come with the next price refresh.",
+        "from that old price; run the price sync in Inbox to refresh it.",
         ESTIMATED,
-        None,
-        None,
+        "/inbox?tab=jobs",
+        "Open Auto-sync & backups",
     ),
     CLASSIFICATION_GUESSED: ReasonSpec(
         CLASSIFICATION_GUESSED,

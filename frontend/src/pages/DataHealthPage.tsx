@@ -12,6 +12,7 @@ import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
 import {
   attentionCountLabel,
+  completeHoldingsLabel,
   formatHealthPct,
   groupHealthItems,
   healthItemValueUnknownText,
@@ -135,6 +136,254 @@ const ItemRow: React.FC<{
   </li>
 );
 
+/** Sources, feeds and backup stay visible even when there is nothing to check yet. */
+const HealthFacts: React.FC<{
+  data: DataHealthResponse;
+  privacy: boolean;
+  onNavigate: (path: string) => void;
+}> = ({ data, privacy, onNavigate }) => {
+  const backup = data.backup;
+  const damaged = backup.damaged_files ?? [];
+  const backupLink = data.pan_id
+    ? `/settings?tab=system&pan_id=${data.pan_id}`
+    : "/settings?tab=system";
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
+      {/* Statement sources */}
+      <section className="cv-card p-4 sm:p-5 space-y-3 xl:col-span-2">
+        <div className="space-y-0.5">
+          <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Statement sources</h2>
+          <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+            Last import, the dates each statement covers, gaps between covered periods and
+            whether a new one is due under the limits in Settings.
+          </p>
+        </div>
+        {(data.sources ?? []).length === 0 ? (
+          <div className="rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)]">
+            No statements imported yet.
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--cv-rule)]">
+            {(data.sources ?? []).map((source) => (
+              <div
+                key={`${source.source_kind}:${source.account_id}`}
+                className="py-3.5 first:pt-0 last:pb-0 space-y-1.5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-[var(--cv-ink)]">
+                      {source.source_label}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
+                      {source.account_label}
+                    </div>
+                  </div>
+                  {source.due ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>Due now</span>
+                    </span>
+                  ) : source.limit_days !== null ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[10.5px] font-semibold whitespace-nowrap">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Up to date</span>
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[10.5px] font-semibold text-[var(--cv-ink-muted)] whitespace-nowrap">
+                      No renewal limit
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[12px] text-[var(--cv-ink)]">
+                  <div>
+                    <span className="text-[var(--cv-ink-muted)]">Last import: </span>
+                    {source.last_import_date
+                      ? formatDayMonth(source.last_import_date)
+                      : "Never"}
+                    {source.days_since_import !== null && (
+                      <span className="text-[var(--cv-ink-muted)]">
+                        {" "}
+                        · {source.days_since_import} day
+                        {source.days_since_import === 1 ? "" : "s"} ago
+                      </span>
+                    )}
+                    {source.limit_days !== null && (
+                      <span className="text-[var(--cv-ink-muted)]">
+                        {" "}
+                        · {source.limit_days}-day limit
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <span className="text-[var(--cv-ink-muted)]">Covers: </span>
+                    {fmtCoverage(source)}
+                  </div>
+                </div>
+                {(source.gaps ?? []).length > 0 && (
+                  <div className="rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)]/60 px-2.5 py-1.5 text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
+                    <span className="font-semibold">Gap before the next statement: </span>
+                    {(source.gaps ?? [])
+                      .map(
+                        (g) =>
+                          `${fmtPeriod(g.start, g.end)} (${g.days} day${g.days === 1 ? "" : "s"})`
+                      )
+                      .join(", ")}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <div className="space-y-5">
+        {/* Feeds */}
+        <section className="cv-card p-4 sm:p-5 space-y-3">
+          <div className="space-y-0.5">
+            <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Feeds</h2>
+            <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+              The date of the data itself, the latest run and any error.
+            </p>
+          </div>
+          <div className="divide-y divide-[var(--cv-rule)]">
+            {(data.feeds ?? []).map((feed) => (
+              <div key={feed.job_name} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-semibold text-[var(--cv-ink)]">
+                    {feed.label}
+                  </span>
+                  {feed.stale ? (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>{feed.data_date ? "Old" : "No data"}</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[10.5px] font-semibold whitespace-nowrap">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Fresh</span>
+                    </span>
+                  )}
+                </div>
+                <div className="text-[12px] text-[var(--cv-ink)]">
+                  <span className="text-[var(--cv-ink-muted)]">Data date: </span>
+                  {feed.data_date ? formatDayMonth(feed.data_date) : "No data yet"}
+                  {feed.age_days !== null && (
+                    <span className="text-[var(--cv-ink-muted)]">
+                      {" "}
+                      · {feed.age_days} day{feed.age_days === 1 ? "" : "s"} old ·{" "}
+                      {feed.limit_days}-day limit
+                    </span>
+                  )}
+                </div>
+                <div className="text-[12px] text-[var(--cv-ink)]">
+                  <span className="text-[var(--cv-ink-muted)]">Last run: </span>
+                  <span
+                    className={
+                      feed.last_run_status === "failed"
+                        ? "font-semibold text-[var(--cv-error)]"
+                        : ""
+                    }
+                  >
+                    {runStatusLabel(feed.last_run_status)}
+                  </span>
+                  {feed.last_run_at && (
+                    <span className="text-[var(--cv-ink-muted)]"> · {formatIst(feed.last_run_at)}</span>
+                  )}
+                </div>
+                {feed.last_error && (
+                  <div className="rounded-[6px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-error)] break-words leading-relaxed">
+                    {maskText(feed.last_error, privacy)}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Backup */}
+        <section className="cv-card p-4 sm:p-5 space-y-3">
+          <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Last good backup</h2>
+          {backup.last_good_date ? (
+            <div
+              className={`rounded-[8px] border p-3.5 space-y-1 ${
+                backup.stale
+                  ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60"
+                  : "border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[15px] font-semibold text-[var(--cv-ink)]">
+                  {formatDayMonth(backup.last_good_date)}
+                </div>
+                {backup.stale && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
+                    <AlertTriangle className="w-3 h-3" />
+                    <span>Old</span>
+                  </span>
+                )}
+              </div>
+              {backup.stale && backup.limit_days !== null && backup.age_days !== null && (
+                <div className="text-[11.5px] text-[var(--cv-warning)]">
+                  {backup.age_days} days old; the limit is {backup.limit_days} days.
+                </div>
+              )}
+              <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
+                {backup.kind ? `${backup.kind} · ` : ""}
+                {backup.file}
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-[8px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60 p-3.5 space-y-2 text-[12px] text-[var(--cv-ink)]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-3.5 h-3.5 text-[var(--cv-warning)] shrink-0 mt-0.5" />
+                <span>No good backup yet. Run one in Settings so the database can be restored.</span>
+              </div>
+              <LinkButton path={backupLink} label="Open backup settings" onNavigate={onNavigate} />
+            </div>
+          )}
+          {damaged.length > 0 && (
+            <div className="rounded-[8px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-3 py-2 text-[11.5px] text-[var(--cv-error)] leading-relaxed break-words">
+              <span className="font-semibold">Damaged backup files skipped: </span>
+              {damaged.map((f) => f.name).join(", ")}
+            </div>
+          )}
+          {(backup.last_run_status || backup.last_run_at) && (
+            <div className="text-[12px] text-[var(--cv-ink)] space-y-1">
+              <div>
+                <span className="text-[var(--cv-ink-muted)]">Last backup run: </span>
+                <span
+                  className={
+                    backup.last_run_status === "failed"
+                      ? "font-semibold text-[var(--cv-error)]"
+                      : ""
+                  }
+                >
+                  {runStatusLabel(backup.last_run_status)}
+                </span>
+                {backup.last_run_at && (
+                  <span className="text-[var(--cv-ink-muted)]">
+                    {" "}
+                    · {formatIst(backup.last_run_at)}
+                  </span>
+                )}
+              </div>
+              {backup.last_error && (
+                <div className="rounded-[6px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-error)] break-words leading-relaxed">
+                  {maskText(backup.last_error, privacy)}
+                </div>
+              )}
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+            <RefreshCw className="w-3 h-3" />
+            <span>Backups are checked with the same restore check before they are shown.</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
+
 export const DataHealthPage: React.FC<DataHealthPageProps> = ({
   data,
   privacy,
@@ -153,7 +402,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
 
   if (data.empty) {
     return (
-      <div className="space-y-4 max-w-3xl">
+      <div className="space-y-5">
         <div>
           <h1 className="text-[22px] font-semibold tracking-tight text-[var(--cv-ink)]">
             Data Health
@@ -162,7 +411,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             Can you trust these numbers, and what should you fix first?
           </p>
         </div>
-        <div className="cv-card p-6 sm:p-8 space-y-3">
+        <div className="cv-card p-6 sm:p-8 space-y-3 max-w-3xl">
           <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-[var(--cv-accent-soft)] text-[var(--cv-accent)] text-[11px] font-semibold uppercase tracking-wider">
             {data.scope}
           </div>
@@ -170,8 +419,9 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             Nothing to check yet
           </h2>
           <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-xl">
-            Import a statement or add your first holding. Once there is portfolio data, this page
-            shows what can be trusted, what needs attention, and what to fix first.
+            There are no holdings or sales in this scope yet. Import a statement or add your first
+            holding; once there is portfolio data, this page shows what can be trusted, what needs
+            attention, and what to fix first.
           </p>
           <div className="pt-1">
             <a
@@ -187,6 +437,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             </a>
           </div>
         </div>
+        <HealthFacts data={data} privacy={privacy} onNavigate={onNavigate} />
       </div>
     );
   }
@@ -239,8 +490,11 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                 Complete value <Money value={data.summary.complete_value} privacy={privacy} /> of{" "}
                 <Money value={data.summary.priced_value} privacy={privacy} /> across{" "}
                 {data.summary.priced_holdings_count} priced holding
-                {sWord(data.summary.priced_holdings_count)} ·{" "}
-                {data.summary.complete_holdings_count} without a reason.
+                {sWord(data.summary.priced_holdings_count)}.{" "}
+                {completeHoldingsLabel(
+                  data.summary.complete_holdings_count,
+                  data.summary.priced_holdings_count
+                )}
               </p>
             )}
           </div>
@@ -358,210 +612,7 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
         </section>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5 items-start">
-        {/* Statement sources */}
-        <section className="cv-card p-4 sm:p-5 space-y-3 xl:col-span-2">
-          <div className="space-y-0.5">
-            <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Statement sources</h2>
-            <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-              Last import, the dates each statement covers, gaps between covered periods and
-              whether a new one is due under the limits in Settings.
-            </p>
-          </div>
-          {(data.sources ?? []).length === 0 ? (
-            <div className="rounded-[8px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-4 text-[12.5px] text-[var(--cv-ink-muted)]">
-              No statements imported yet.
-            </div>
-          ) : (
-            <div className="divide-y divide-[var(--cv-rule)]">
-              {(data.sources ?? []).map((source) => (
-                <div
-                  key={`${source.source_kind}:${source.account_id}`}
-                  className="py-3.5 first:pt-0 last:pb-0 space-y-1.5"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[13px] font-semibold text-[var(--cv-ink)]">
-                        {source.source_label}
-                      </div>
-                      <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
-                        {source.account_label}
-                      </div>
-                    </div>
-                    {source.due ? (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
-                        <AlertTriangle className="w-3 h-3" />
-                        <span>Due now</span>
-                      </span>
-                    ) : source.limit_days !== null ? (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[10.5px] font-semibold whitespace-nowrap">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>Up to date</span>
-                      </span>
-                    ) : (
-                      <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] text-[10.5px] font-semibold text-[var(--cv-ink-muted)] whitespace-nowrap">
-                        No renewal limit
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-[12px] text-[var(--cv-ink)]">
-                    <div>
-                      <span className="text-[var(--cv-ink-muted)]">Last import: </span>
-                      {source.last_import_date
-                        ? formatDayMonth(source.last_import_date)
-                        : "Never"}
-                      {source.days_since_import !== null && (
-                        <span className="text-[var(--cv-ink-muted)]">
-                          {" "}
-                          · {source.days_since_import} day
-                          {source.days_since_import === 1 ? "" : "s"} ago
-                        </span>
-                      )}
-                      {source.limit_days !== null && (
-                        <span className="text-[var(--cv-ink-muted)]">
-                          {" "}
-                          · {source.limit_days}-day limit
-                        </span>
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-[var(--cv-ink-muted)]">Covers: </span>
-                      {fmtCoverage(source)}
-                    </div>
-                  </div>
-                  {(source.gaps ?? []).length > 0 && (
-                    <div className="rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)]/60 px-2.5 py-1.5 text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
-                      <span className="font-semibold">Gap before the next statement: </span>
-                      {(source.gaps ?? [])
-                        .map(
-                          (g) =>
-                            `${fmtPeriod(g.start, g.end)} (${g.days} day${g.days === 1 ? "" : "s"})`
-                        )
-                        .join(", ")}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <div className="space-y-5">
-          {/* Feeds */}
-          <section className="cv-card p-4 sm:p-5 space-y-3">
-            <div className="space-y-0.5">
-              <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Feeds</h2>
-              <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-                The date of the data itself, the latest run and any error.
-              </p>
-            </div>
-            <div className="divide-y divide-[var(--cv-rule)]">
-              {(data.feeds ?? []).map((feed) => (
-                <div key={feed.job_name} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[13px] font-semibold text-[var(--cv-ink)]">
-                      {feed.label}
-                    </span>
-                    {feed.stale ? (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
-                        <AlertTriangle className="w-3 h-3" />
-                        <span>{feed.data_date ? "Old" : "No data"}</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/45 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[10.5px] font-semibold whitespace-nowrap">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>Fresh</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[12px] text-[var(--cv-ink)]">
-                    <span className="text-[var(--cv-ink-muted)]">Data date: </span>
-                    {feed.data_date ? formatDayMonth(feed.data_date) : "No data yet"}
-                    {feed.age_days !== null && (
-                      <span className="text-[var(--cv-ink-muted)]">
-                        {" "}
-                        · {feed.age_days} day{feed.age_days === 1 ? "" : "s"} old ·{" "}
-                        {feed.limit_days}-day limit
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[12px] text-[var(--cv-ink)]">
-                    <span className="text-[var(--cv-ink-muted)]">Last run: </span>
-                    <span
-                      className={
-                        feed.last_run_status === "failed"
-                          ? "font-semibold text-[var(--cv-error)]"
-                          : ""
-                      }
-                    >
-                      {runStatusLabel(feed.last_run_status)}
-                    </span>
-                    {feed.last_run_at && (
-                      <span className="text-[var(--cv-ink-muted)]"> · {formatIst(feed.last_run_at)}</span>
-                    )}
-                  </div>
-                  {feed.last_error && (
-                    <div className="rounded-[6px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-error)] break-words leading-relaxed">
-                      {maskText(feed.last_error, privacy)}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* Backup */}
-          <section className="cv-card p-4 sm:p-5 space-y-3">
-            <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Last good backup</h2>
-            {data.backup.last_good_date ? (
-              <div
-                className={`rounded-[8px] border p-3.5 space-y-1 ${
-                  data.backup.stale
-                    ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60"
-                    : "border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]"
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[15px] font-semibold text-[var(--cv-ink)]">
-                    {formatDayMonth(data.backup.last_good_date)}
-                  </div>
-                  {data.backup.stale && (
-                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
-                      <AlertTriangle className="w-3 h-3" />
-                      <span>Old</span>
-                    </span>
-                  )}
-                </div>
-                {data.backup.stale && data.backup.limit_days !== null && data.backup.age_days !== null && (
-                  <div className="text-[11.5px] text-[var(--cv-warning)]">
-                    {data.backup.age_days} days old; the limit is {data.backup.limit_days} days.
-                  </div>
-                )}
-                <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
-                  {data.backup.kind ? `${data.backup.kind} · ` : ""}
-                  {data.backup.file}
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-[8px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60 p-3.5 space-y-2 text-[12px] text-[var(--cv-ink)]">
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-3.5 h-3.5 text-[var(--cv-warning)] shrink-0 mt-0.5" />
-                  <span>No good backup yet. Run one in Settings so the database can be restored.</span>
-                </div>
-                <LinkButton
-                  path={data.pan_id ? `/settings?tab=system&pan_id=${data.pan_id}` : "/settings?tab=system"}
-                  label="Open backup settings"
-                  onNavigate={onNavigate}
-                />
-              </div>
-            )}
-            <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
-              <RefreshCw className="w-3 h-3" />
-              <span>Backups pass SQLite integrity_check before they are kept.</span>
-            </div>
-          </section>
-        </div>
-      </div>
+      <HealthFacts data={data} privacy={privacy} onNavigate={onNavigate} />
     </div>
   );
 };

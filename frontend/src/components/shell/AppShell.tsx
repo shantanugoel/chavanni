@@ -447,15 +447,15 @@ export const AppShell: React.FC<AppShellProps> = ({
                 active ? "text-[var(--cv-accent)] font-semibold" : "text-[var(--cv-ink-muted)]"
               }`}
             >
-              <span className="relative inline-flex">
-                <Icon className="w-4 h-4" />
+              <span className="inline-flex items-center justify-center gap-0.5">
+                <Icon className="w-4 h-4 shrink-0" />
                 {badge && badge.count > 0 && (
                   <span
                     aria-hidden="true"
-                    className={`absolute -top-1.5 -right-2.5 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full text-[9.5px] leading-none font-semibold ${
+                    className={`inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full text-[9px] leading-none font-semibold ${
                       badge.tone === "warning"
-                        ? "bg-[var(--cv-warning)] text-[var(--cv-warning-ink)] border border-[var(--cv-surface-raised)]"
-                        : "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] border border-[var(--cv-surface-raised)]"
+                        ? "bg-[var(--cv-warning)] text-[var(--cv-warning-ink)]"
+                        : "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)]"
                     }`}
                   >
                     {badge.count > 99 ? "99+" : badge.count}

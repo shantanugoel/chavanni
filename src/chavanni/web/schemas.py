@@ -746,7 +746,7 @@ class DataHealthItemDto(BaseModel):
     """One item in the Data Health to-do list: one per reason and instrument (or account)."""
 
     key: str
-    category: str = Field(description="holding | reconcile | source | feed | backup.")
+    category: str = Field(description="holding | tax | reconcile | source | feed | backup.")
     code: str = Field(description="Reason code (from core/ledger/quality.py) or source/feed/backup code.")
     label: str
     state: str = Field(description="exact | estimated | incomplete | unknown.")
@@ -831,16 +831,33 @@ class DataHealthFeedDto(BaseModel):
     last_success_at: str | None = Field(description="Latest successful check, UTC ISO timestamp.")
 
 
+class DataHealthDamagedBackupDto(BaseModel):
+    """A backup file newer than the last good one that restore's check refused."""
+
+    name: str
+    kind: str
+    date: str
+    size_bytes: int
+    modified_at: str
+
+
 class DataHealthBackupDto(BaseModel):
     last_good_date: str | None
     file: str | None
     kind: str | None
     size_bytes: int | None
     modified_at: str | None
-    limit_days: int | None = Field(description="Existing backup age limit, if any; null when the app has none.")
+    limit_days: int | None = Field(description="Backup age limit in days (7 days).")
     age_days: int | None
     stale: bool
     status: str = Field(description="ok | missing | old.")
+    damaged_files: list[DataHealthDamagedBackupDto] = Field(
+        default_factory=list,
+        description="Newer backup files that failed the same check restore uses.",
+    )
+    last_run_at: str | None = Field(default=None, description="Latest backup job run time, UTC ISO.")
+    last_run_status: str | None = None
+    last_error: str | None = None
 
 
 class DataHealthResponse(BaseModel):

@@ -21,6 +21,7 @@ import { TaxPage } from "./pages/TaxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
 import { currentFyIst } from "./lib/istDate";
+import { createLatestOnly, type LatestOnly } from "./lib/dataHealth";
 import { apiJson } from "./lib/api";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
@@ -197,6 +198,10 @@ export const App: React.FC = () => {
   const tabKeyRef = useRef<Partial<Record<NavTab, string>>>({});
   const inflightTabPromiseRef = useRef<Map<string, Promise<void>>>(new Map());
   const healthPromiseRef = useRef<Map<string, Promise<DataHealthResponse>>>(new Map());
+  const healthAbortRef = useRef<AbortController | null>(null);
+  const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(
+    createLatestOnly((data) => setDataHealth(data))
+  );
   const activeLoadCountRef = useRef(0);
   const gChordRef = useRef<number>(0);
 
@@ -358,22 +363,36 @@ export const App: React.FC = () => {
   }, [selectedPan, selectedBucket]);
 
   // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
-  // calls refreshData() updates both without a manual reload.
+  // calls refreshData() updates both without a manual reload. Only the newest request may update
+  // the page and badge; older in-flight ones are aborted and their late answers are ignored.
   const loadHealth = useCallback(
     async (epoch: number): Promise<DataHealthResponse> => {
       const qs = scopeQs();
       const key = `${epoch}|${qs}`;
       let p = healthPromiseRef.current.get(key);
       if (!p) {
-        const res = apiJson<DataHealthResponse>(`/api/data-health${qs ? `?${qs}` : ""}`).then(
-          (data) => {
-            setDataHealth(data);
-            return data;
-          }
+        healthAbortRef.current?.abort();
+        healthPromiseRef.current.clear();
+        const controller = new AbortController();
+        healthAbortRef.current = controller;
+        const accepted = healthLatestRef.current.accept(
+          apiJson<DataHealthResponse>(`/api/data-health${qs ? `?${qs}` : ""}`, {
+            signal: controller.signal,
+          })
         );
-        p = res.finally(() => {
-          healthPromiseRef.current.delete(key);
-        });
+        p = accepted
+          .then((data) => {
+            if (data === null) {
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              throw err;
+            }
+            return data;
+          })
+          .finally(() => {
+            healthPromiseRef.current.delete(key);
+            if (healthAbortRef.current === controller) healthAbortRef.current = null;
+          });
         healthPromiseRef.current.set(key, p);
       }
       return p;
@@ -387,6 +406,15 @@ export const App: React.FC = () => {
       // The page shows an inline error when Data Health is the active tab.
     });
   }, [auth, dataEpoch, loadHealth]);
+
+  useEffect(() => {
+    if (auth && (!auth.authenticated || auth.scope !== "full")) {
+      healthLatestRef.current.cancel();
+      healthAbortRef.current?.abort();
+      healthAbortRef.current = null;
+      healthPromiseRef.current.clear();
+    }
+  }, [auth]);
 
   const fetchForTab = useCallback(
     async (targetTab: NavTab, epoch: number, signal?: AbortSignal) => {
@@ -453,9 +481,8 @@ export const App: React.FC = () => {
               if (signal?.aborted) return;
               setOverview(ov);
             } else if (targetTab === "health") {
-              const healthRes = await loadHealth(epoch);
+              await loadHealth(epoch);
               if (signal?.aborted) return;
-              setDataHealth(healthRes);
             } else if (targetTab === "holdings") {
               const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
@@ -887,6 +914,9 @@ export const App: React.FC = () => {
           setMeta(null);
           setOverview(null);
           setDataHealth(null);
+          healthLatestRef.current.cancel();
+          healthAbortRef.current?.abort();
+          healthAbortRef.current = null;
           healthPromiseRef.current.clear();
           setSettingsSubTabRequest(null);
           setHoldings([]);

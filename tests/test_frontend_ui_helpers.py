@@ -31,6 +31,8 @@ import {
 } from "./frontend/src/lib/quality.ts";
 import {
   attentionCountLabel,
+  completeHoldingsLabel,
+  createLatestOnly,
   formatHealthPct,
   groupHealthItems,
   healthItemValueUnknownText,
@@ -185,9 +187,34 @@ assert.equal(formatHealthPct("87.7"), "87.7%");
 assert.equal(formatHealthPct(null), null);
 assert.equal(attentionCountLabel(1), "1 thing needs attention");
 assert.equal(attentionCountLabel(3), "3 things need attention");
-assert.equal(unpricedHoldingsLabel(0), "0 holdings have no price and are not counted in this percentage.");
+assert.equal(unpricedHoldingsLabel(0), "All holdings have a price and are included in this percentage.");
 assert.equal(unpricedHoldingsLabel(1), "1 holding has no price and is not counted in this percentage.");
 assert.equal(healthItemValueUnknownText(), "Value not known");
+assert.equal(completeHoldingsLabel(1, 3), "1 of 3 priced holdings has complete data.");
+assert.equal(completeHoldingsLabel(3, 3), "All 3 priced holdings have complete data.");
+assert.equal(completeHoldingsLabel(1, 1), "The 1 priced holding has complete data.");
+assert.equal(completeHoldingsLabel(0, 2), "None of the 2 priced holdings have complete data.");
+
+// Only the newest Data Health answer may be shown (two answers arriving out of order).
+const shown = [];
+const latest = createLatestOnly((v) => shown.push(v));
+let resolveFirst;
+let resolveSecond;
+const first = latest.accept(new Promise((r) => { resolveFirst = r; }));
+const second = latest.accept(new Promise((r) => { resolveSecond = r; }));
+resolveSecond("Person B");
+await second;
+resolveFirst("Family");
+await first;
+assert.deepEqual(shown, ["Person B"]);
+let resolveStale;
+const stale = latest.accept(new Promise((r) => { resolveStale = r; }));
+latest.cancel();
+resolveStale("Stale after cancel");
+assert.equal(await stale, null);
+assert.deepEqual(shown, ["Person B"]);
+assert.equal(await latest.accept(Promise.resolve("Newest")), "Newest");
+assert.deepEqual(shown, ["Person B", "Newest"]);
 """
 
 

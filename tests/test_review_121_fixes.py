@@ -836,12 +836,12 @@ def test_fix_links_only_where_the_app_can_fix_and_split_gets_no_2018_reason(tmp_
     with _client(cfg, conn) as client:
         hs = {h["ticker"]: h for h in client.get(f"/api/holdings?pan_id={_pid(conn)}").json()}
         p_reason = _reason(hs["NOP"]["quality"], "price_missing")
-        assert p_reason["link_path"] is None
-        assert p_reason["link_label"] is None
+        assert p_reason["link_path"] == "/inbox?tab=jobs"
+        assert p_reason["link_label"]
         assert "price" in p_reason["note"].lower()
         fmv = _reason(hs["OLD"]["quality"], "fmv_2018_missing")
-        assert fmv["link_path"] is None
-        assert fmv["link_label"] is None
+        assert fmv["link_path"] == "/inbox?tab=jobs"
+        assert fmv["link_label"]
         assert "Add 2018 value" not in fmv["note"]
         assert "fmv_2018_missing" not in _reason_codes(hs["SPL"]["quality"])
         assert "holding_period_unverified" in _reason_codes(hs["SPL"]["quality"])

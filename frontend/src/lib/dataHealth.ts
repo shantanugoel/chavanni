@@ -63,8 +63,49 @@ export function attentionCountLabel(count: number): string {
 }
 
 export function unpricedHoldingsLabel(count: number): string {
+  if (count === 0) return "All holdings have a price and are included in this percentage.";
   if (count === 1) return "1 holding has no price and is not counted in this percentage.";
   return `${count} holdings have no price and are not counted in this percentage.`;
+}
+
+export function completeHoldingsLabel(complete: number, priced: number): string {
+  if (priced === 0) return "";
+  if (complete === priced) {
+    if (priced === 1) return "The 1 priced holding has complete data.";
+    return `All ${priced} priced holdings have complete data.`;
+  }
+  if (complete === 0) {
+    return `None of the ${priced} priced holdings have complete data.`;
+  }
+  return `${complete} of ${priced} priced holdings ${complete === 1 ? "has" : "have"} complete data.`;
+}
+
+export interface LatestOnly<T> {
+  /** Accept a request's promise; resolves to its value only when it is still the newest. */
+  accept(promise: Promise<T>): Promise<T | null>;
+  /** Invalidate every request in flight (for example on logout). */
+  cancel(): void;
+}
+
+/**
+ * Gate responses so only the newest request may call `onValue`. Late answers resolve to null and
+ * never overwrite what the current scope or edit already showed.
+ */
+export function createLatestOnly<T>(onValue: (value: T) => void): LatestOnly<T> {
+  let newest = 0;
+  return {
+    accept(promise: Promise<T>): Promise<T | null> {
+      const id = ++newest;
+      return promise.then((value) => {
+        if (id !== newest) return null;
+        onValue(value);
+        return value;
+      });
+    },
+    cancel() {
+      newest += 1;
+    },
+  };
 }
 
 export function healthItemValueUnknownText(): string {

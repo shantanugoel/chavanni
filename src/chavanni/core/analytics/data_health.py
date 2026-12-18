@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -23,26 +24,36 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
+from chavanni.core.db import restore as restore_mod
 from chavanni.core.jobs import latest_feed_check, latest_feed_data_date, latest_feed_run
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
+    fy_bounds,
     has_scope_events,
+    indian_fy,
     replay_lots,
 )
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
+    BONUS_STRIPPING,
+    CLASSIFICATION_GUESSED,
+    FMV_2018_MISSING,
+    HOLDING_PERIOD_UNVERIFIED,
     REASON_ORDER,
     QualityReason,
     event_reason_breakdowns,
     holding_quality,
+    incomplete_row_quality,
     mismatch_reasons,
+    realized_row_quality,
     reason_spec,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import get_app_settings
+from chavanni.core.tax.gains import realized_gains
 
 __all__ = [
     "SOURCE_LABELS",
@@ -78,10 +89,18 @@ _ITEM_RANK.update(
         "feed_stale": len(REASON_ORDER) + 4,
         "backup_missing": len(REASON_ORDER) + 5,
         "backup_old": len(REASON_ORDER) + 6,
+        "backup_damaged": len(REASON_ORDER) + 7,
+        "backup_failed": len(REASON_ORDER) + 8,
     }
 )
 
 BACKUP_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
+BACKUP_MAX_AGE_DAYS = 7
+_TAX_SUM_REASONS = frozenset(
+    {CLASSIFICATION_GUESSED, HOLDING_PERIOD_UNVERIFIED, FMV_2018_MISSING, BONUS_STRIPPING}
+)
+_BACKUP_CACHE_LOCK = threading.Lock()
+_BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
 
 def _s(value: Decimal | None, places: int = 2) -> str | None:
@@ -95,6 +114,41 @@ def _source_label(source_kind: str) -> str:
     if label:
         return label
     return source_kind.replace("_", " ").strip().title() or source_kind
+
+
+def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
+    if not pan:
+        return None
+    info = ledger.pans.get(pan)
+    return info.pan_id if info and info.pan_id else None
+
+
+def _people_key(ledger: Ledger, pans: Iterable[str | None]) -> str:
+    """Opaque person id(s) for item keys; never a raw PAN."""
+    ids = sorted({pid for p in pans if (pid := _pan_id_for(ledger, p))})
+    return "+".join(ids) if ids else "family"
+
+
+def _instrument_people_key(
+    ledger: Ledger,
+    instrument_id: int,
+    pan: str | None,
+    scope_pan_id: str | None,
+) -> str:
+    if pan:
+        return scope_pan_id or _people_key(ledger, [pan])
+    owners: set[str] = set()
+    for ev in ledger.events:
+        if ev.instrument_id == instrument_id:
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is not None and acc.owner_pan:
+                owners.add(acc.owner_pan)
+    for snap in ledger.snapshots:
+        if snap.instrument_id == instrument_id:
+            acc = ledger.accounts.get(snap.account_id)
+            if acc is not None and acc.owner_pan:
+                owners.add(acc.owner_pan)
+    return _people_key(ledger, owners)
 
 
 def statement_source_limit_days(
@@ -306,6 +360,7 @@ def _statement_sources(
         periods, gaps = _merge_coverage(covs)
         account_label = redact_pans(f"{acc.institution} · {acc.external_id}")
         source_label = _source_label(kind)
+        owner_key = _pan_id_for(ledger, acc.owner_pan) or "family"
         sources.append(
             {
                 "source_kind": kind,
@@ -328,7 +383,7 @@ def _statement_sources(
             )
             items.append(
                 _item(
-                    key=f"source_due:{kind}:{account_id}",
+                    key=f"source_due:{kind}:{owner_key}:{account_id}",
                     category="source",
                     code="source_due",
                     label="Statement due",
@@ -352,7 +407,7 @@ def _statement_sources(
             )
             items.append(
                 _item(
-                    key=f"source_gap:{kind}:{account_id}",
+                    key=f"source_gap:{kind}:{owner_key}:{account_id}",
                     category="source",
                     code="source_gap",
                     label="Coverage gap",
@@ -398,6 +453,7 @@ def _feed_facts(
         stale = age is None or age > limit
         run = latest_feed_run(conn, job_name)
         success = latest_feed_check(conn, job_name)
+        run_error = redact_pans(run.error) if run.error else None
         feeds.append(
             {
                 "job_name": job_name,
@@ -408,7 +464,7 @@ def _feed_facts(
                 "stale": stale,
                 "last_run_at": run.last_run_at,
                 "last_run_status": run.status,
-                "last_error": run.error,
+                "last_error": run_error,
                 "last_success_at": success.last_checked_at,
             }
         )
@@ -426,7 +482,7 @@ def _feed_facts(
                         "The latest sync run for this feed failed. Open Inbox & Sync to read the "
                         "error and run it again."
                     ),
-                    detail=run.error,
+                    detail=run_error,
                     link_path=_link("/inbox", pan_id=pan_id, tab="jobs"),
                     link_label="Open sync jobs",
                 )
@@ -458,10 +514,9 @@ def _feed_facts(
     return feeds, items
 
 
-def latest_good_backup(backups_dir: Path) -> dict[str, Any] | None:
-    """The newest complete backup file kept by the backup job (daily or monthly)."""
-    best: dict[str, Any] | None = None
-    best_key: tuple[str, int] | None = None
+def _backup_candidates(backups_dir: Path) -> list[dict[str, Any]]:
+    """Every backup file with its date, size and modification time, newest first."""
+    out: list[dict[str, Any]] = []
     for kind in ("daily", "monthly"):
         folder = backups_dir / kind
         if not folder.is_dir():
@@ -480,29 +535,83 @@ def latest_good_backup(backups_dir: Path) -> dict[str, Any] | None:
                     backup_date = to_ist_date(modified)
             else:
                 backup_date = to_ist_date(modified)
-            key = (backup_date.isoformat(), int(st.st_mtime))
-            if best_key is not None and key <= best_key:
-                continue
-            best_key = key
-            best = {
-                "name": path.name,
-                "kind": kind,
-                "date": backup_date.isoformat(),
-                "size_bytes": st.st_size,
-                "modified_at": modified.isoformat(),
-            }
-    return best
+            out.append(
+                {
+                    "path": path,
+                    "name": path.name,
+                    "kind": kind,
+                    "date": backup_date.isoformat(),
+                    "size_bytes": st.st_size,
+                    "modified_at": modified.isoformat(),
+                    "mtime_ns": st.st_mtime_ns,
+                }
+            )
+    out.sort(key=lambda c: (c["date"], c["mtime_ns"], c["name"]), reverse=True)
+    return out
+
+
+def _public_backup(candidate: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": candidate["name"],
+        "kind": candidate["kind"],
+        "date": candidate["date"],
+        "size_bytes": candidate["size_bytes"],
+        "modified_at": candidate["modified_at"],
+    }
+
+
+def _backup_file_is_good(path: Path) -> bool:
+    """Whether restore would accept this file; cached by path, size and modified time."""
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    key = (str(path), int(st.st_size), int(st.st_mtime_ns))
+    with _BACKUP_CACHE_LOCK:
+        cached = _BACKUP_CHECK_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        restore_mod.check_backup_file(path)
+        ok = True
+    except Exception:
+        ok = False
+    with _BACKUP_CACHE_LOCK:
+        _BACKUP_CHECK_CACHE[key] = ok
+        if len(_BACKUP_CHECK_CACHE) > 512:
+            for old_key in list(_BACKUP_CHECK_CACHE)[:256]:
+                _BACKUP_CHECK_CACHE.pop(old_key, None)
+    return ok
+
+
+def _scan_backups(backups_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """The newest file restore accepts, and newer files that fail the restore check."""
+    latest: dict[str, Any] | None = None
+    damaged: list[dict[str, Any]] = []
+    for candidate in _backup_candidates(backups_dir):
+        if _backup_file_is_good(candidate["path"]):
+            latest = candidate
+            break
+        damaged.append(_public_backup(candidate))
+    return latest, damaged
+
+
+def latest_good_backup(backups_dir: Path) -> dict[str, Any] | None:
+    """The newest backup file that restore would accept (opens and passes its check)."""
+    latest, _damaged = _scan_backups(backups_dir)
+    return _public_backup(latest) if latest is not None else None
 
 
 def _backup_facts(
+    conn: sqlite3.Connection,
     cfg: Config,
     *,
     today: date,
     pan_id: str | None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    latest = latest_good_backup(cfg.backups_dir)
-    limit = cfg.staleness_days.get("backup")
-    limit_days = int(limit) if limit is not None else None
+    latest_candidate, damaged = _scan_backups(cfg.backups_dir)
+    latest = _public_backup(latest_candidate) if latest_candidate is not None else None
+    limit_days = BACKUP_MAX_AGE_DAYS
     last_date: date | None = None
     if latest is not None:
         try:
@@ -510,8 +619,25 @@ def _backup_facts(
         except ValueError:
             last_date = None
     age = (today - last_date).days if last_date is not None else None
-    stale = bool(limit_days is not None and age is not None and age > limit_days)
+    stale = bool(latest is not None and age is not None and age > limit_days)
     status = "missing" if latest is None else ("old" if stale else "ok")
+
+    run_row = conn.execute(
+        """
+        SELECT status, started_at, finished_at, error FROM job_runs
+        WHERE job_name = 'backup'
+        ORDER BY id DESC LIMIT 1
+        """
+    ).fetchone()
+    last_run_at = (
+        str(run_row["finished_at"] or run_row["started_at"]) if run_row is not None else None
+    )
+    last_run_status = str(run_row["status"]) if run_row is not None else None
+    last_error = (
+        redact_pans(str(run_row["error"]))
+        if run_row is not None and run_row["error"]
+        else None
+    )
     backup = {
         "last_good_date": latest["date"] if latest is not None else None,
         "file": latest["name"] if latest is not None else None,
@@ -522,8 +648,13 @@ def _backup_facts(
         "age_days": age,
         "stale": stale,
         "status": status,
+        "damaged_files": damaged,
+        "last_run_at": last_run_at,
+        "last_run_status": last_run_status,
+        "last_error": last_error,
     }
     items: list[dict[str, Any]] = []
+    backup_link = _link("/settings", pan_id=pan_id, tab="system")
     if latest is None:
         items.append(
             _item(
@@ -538,7 +669,7 @@ def _backup_facts(
                     "No good backup has been made yet. Run a backup in Settings so the database "
                     "can be restored if it is lost or damaged."
                 ),
-                link_path=_link("/settings", pan_id=pan_id, tab="system"),
+                link_path=backup_link,
                 link_label="Open backup settings",
             )
         )
@@ -553,20 +684,58 @@ def _backup_facts(
                 subject="Backup",
                 subject_kind="backup",
                 explanation=(
-                    "The last good backup is older than the backup age limit. Run a new backup "
-                    "in Settings."
+                    "The last good backup is more than 7 days old. Run a new backup in Settings "
+                    "so recent changes are protected."
                 ),
                 detail=(
-                    f"Last backup {latest['date']} ({age} days old); limit {limit_days} days."
-                    if age is not None
-                    else f"Last backup {latest['date']}."
+                    f"Last good backup {latest['date']} ({age} days old); backups should be at "
+                    f"most {limit_days} days old."
                 ),
-                link_path=_link("/settings", pan_id=pan_id, tab="system"),
+                link_path=backup_link,
+                link_label="Open backup settings",
+            )
+        )
+    if damaged:
+        names = ", ".join(str(f["name"]) for f in damaged)
+        items.append(
+            _item(
+                key="backup_damaged",
+                category="backup",
+                code="backup_damaged",
+                label="Backup file damaged",
+                state="unknown",
+                subject="Backup",
+                subject_kind="backup",
+                count=len(damaged),
+                explanation=(
+                    "These backup files could not be opened and passed the same check restore "
+                    "uses, so they are skipped. Run a new backup in Settings."
+                ),
+                detail=f"Damaged and skipped: {names}.",
+                link_path=backup_link,
+                link_label="Open backup settings",
+            )
+        )
+    if last_run_status == "failed":
+        items.append(
+            _item(
+                key="backup_failed",
+                category="backup",
+                code="backup_failed",
+                label="Latest backup run failed",
+                state="unknown",
+                subject="Backup",
+                subject_kind="backup",
+                explanation=(
+                    "The latest backup run failed, so the newest good backup may be missing it. "
+                    "Open Settings to read the error and run a backup again."
+                ),
+                detail=last_error or "The backup job failed.",
+                link_path=backup_link,
                 link_label="Open backup settings",
             )
         )
     return backup, items
-
 
 def _sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     def key(it: dict[str, Any]) -> tuple[int, Decimal, int, str, str]:
@@ -590,7 +759,6 @@ def build_data_health(
     family_scope: str = "Family",
     limits: Mapping[str, int] | None = None,
     today: date | None = None,
-    backup_limit_days: int | None = None,
 ) -> dict[str, Any]:
     """Build the complete Data Health payload shared by the Web API and MCP."""
     today = today or today_ist()
@@ -610,45 +778,67 @@ def build_data_health(
         ledger, pan=pan, limits=limits, today=today, pan_id=pan_id
     )
     feeds, feed_items = _feed_facts(conn, limits=limits, today=today, pan_id=pan_id)
-    backup, backup_items = _backup_facts(cfg, today=today, pan_id=pan_id)
-    if backup_limit_days is not None:
-        # Used only by tests or a future explicit setting; no such limit exists in the app today.
-        if backup["last_good_date"] and backup["age_days"] is not None:
-            backup["limit_days"] = int(backup_limit_days)
-            backup["stale"] = backup["age_days"] > int(backup_limit_days)
-            backup["status"] = "old" if backup["stale"] else "ok"
-            if backup["stale"] and not any(i["code"] == "backup_old" for i in backup_items):
-                backup_items.append(
-                    _item(
-                        key="backup_old",
-                        category="backup",
-                        code="backup_old",
-                        label="Backup is old",
-                        state="unknown",
-                        subject="Backup",
-                        subject_kind="backup",
-                        explanation=(
-                            "The last good backup is older than the backup age limit. Run a new "
-                            "backup in Settings."
-                        ),
-                        detail=(
-                            f"Last backup {backup['last_good_date']} ({backup['age_days']} days "
-                            f"old); limit {backup_limit_days} days."
-                        ),
-                        link_path=_link("/settings", pan_id=pan_id, tab="system"),
-                        link_label="Open backup settings",
-                    )
-                )
+    backup, backup_items = _backup_facts(conn, cfg, today=today, pan_id=pan_id)
 
     mismatch_rows = [r for r in reconcile_rows if r.status == "mismatch"]
     empty = (
         not holdings
         and not has_scope_events(ledger, pan=pan, bucket=bucket)
         and not mismatch_rows
-        and not sources
     )
 
     items: list[dict[str, Any]] = []
+    reason_buckets: dict[tuple[str, int], dict[str, Any]] = {}
+    holding_person_by_inst: dict[int, str] = {}
+
+    def add_reason(
+        reason: QualityReason,
+        *,
+        subject: str,
+        instrument_id: int,
+        person_key: str,
+        category: str,
+        from_tax: bool = False,
+    ) -> None:
+        identity = (reason.code, instrument_id)
+        bucket = reason_buckets.get(identity)
+        persons = {p for p in person_key.split("+") if p} or {"family"}
+        if bucket is None:
+            reason_buckets[identity] = {
+                "code": reason.code,
+                "count": max(1, int(reason.count)),
+                "value": reason.value,
+                "detail": reason.detail,
+                "subject": subject,
+                "instrument_id": instrument_id,
+                "persons": persons,
+                "category": category,
+            }
+            return
+        bucket["persons"].update(persons)
+        code = reason.code
+        if from_tax:
+            if code in _TAX_SUM_REASONS:
+                bucket["count"] = int(bucket["count"]) + max(1, int(reason.count))
+                current = bucket["value"]
+                incoming = reason.value
+                if current is None:
+                    bucket["value"] = incoming
+                elif incoming is not None:
+                    bucket["value"] = current + incoming
+            else:
+                bucket["count"] = max(int(bucket["count"]), max(1, int(reason.count)))
+                if bucket["value"] is None and reason.value is not None:
+                    bucket["value"] = reason.value
+        else:
+            bucket["count"] = int(bucket["count"]) + max(1, int(reason.count))
+            if bucket["value"] is None:
+                bucket["value"] = reason.value
+            elif reason.value is not None:
+                bucket["value"] = bucket["value"] + reason.value
+        if not bucket["detail"] and reason.detail:
+            bucket["detail"] = reason.detail
+
     priced_holdings = [h for h in holdings if h.market_value is not None]
     priced_value = sum((h.market_value for h in priced_holdings if h.market_value is not None), ZERO)
     complete_value = ZERO
@@ -657,6 +847,8 @@ def build_data_health(
 
     for h in holdings:
         holding_ids.add(h.instrument_id)
+        holding_person = _people_key(ledger, h.owner_pans) or pan_id or "family"
+        holding_person_by_inst[h.instrument_id] = holding_person
         q = holding_quality(
             ledger,
             h,
@@ -675,19 +867,17 @@ def build_data_health(
         if empty:
             continue
         for reason in q.reasons:
-            items.append(
-                _reason_item(
-                    reason,
-                    subject=h.name,
-                    instrument_id=h.instrument_id,
-                    pan_id=pan_id,
-                    category="holding",
-                )
+            add_reason(
+                reason,
+                subject=h.name,
+                instrument_id=h.instrument_id,
+                person_key=holding_person,
+                category="holding",
             )
 
     if not empty:
         # Sold-out instruments are not rows of compute_holdings, but their disposal reasons still
-        # affect returns and tax; one item per reason and instrument.
+        # affect returns; tax-row reasons from current and previous FY are added below.
         for inst_id, codes in left.reasons.items():
             if inst_id in holding_ids or not codes:
                 continue
@@ -695,21 +885,68 @@ def build_data_health(
             if inst is None or not inst.matches_bucket(bucket):
                 continue
             details = breakdowns.get(inst_id, {})
+            person_key = _instrument_people_key(ledger, inst_id, pan, pan_id)
             for code in codes:
                 reason = details.get(code)
                 if reason is None:
                     from chavanni.core.ledger.quality import make_reason
 
                     reason = make_reason(code, count=1, value=None)
-                items.append(
-                    _reason_item(
-                        reason,
-                        subject=inst.name,
-                        instrument_id=inst_id,
-                        pan_id=pan_id,
-                        category="holding",
-                    )
+                add_reason(
+                    reason,
+                    subject=inst.name,
+                    instrument_id=inst_id,
+                    person_key=person_key,
+                    category="holding",
                 )
+
+        # Tax-row reasons for every PAN in scope, current and previous FY, from the same quality
+        # objects the Tax page uses (realized rows and left-out sales).
+        current_fy = indian_fy(ledger.as_of)
+        previous_fy = indian_fy(fy_bounds(current_fy)[0] - timedelta(days=1))
+        target_pans = [pan] if pan else sorted(ledger.pans.keys())
+        for target_pan in target_pans:
+            tax_person = _pan_id_for(ledger, target_pan) or _people_key(ledger, [target_pan])
+            for fy in (current_fy, previous_fy):
+                report = realized_gains(ledger, fy, target_pan, replay=rep)
+                for row in report.rows:
+                    inst = ledger.instruments.get(row.instrument_id)
+                    if inst is None or not inst.matches_bucket(bucket):
+                        continue
+                    qrow = realized_row_quality(ledger, row, pan_id=tax_person)
+                    person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
+                    for reason in qrow.reasons:
+                        add_reason(
+                            reason,
+                            subject=inst.name,
+                            instrument_id=row.instrument_id,
+                            person_key=person_key,
+                            category=(
+                                "holding"
+                                if row.instrument_id in holding_ids
+                                else "tax"
+                            ),
+                            from_tax=True,
+                        )
+                for row in report.incomplete_rows:
+                    inst = ledger.instruments.get(row.instrument_id)
+                    if inst is None or not inst.matches_bucket(bucket):
+                        continue
+                    qrow = incomplete_row_quality(row, pan_id=tax_person)
+                    person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
+                    for reason in qrow.reasons:
+                        add_reason(
+                            reason,
+                            subject=inst.name,
+                            instrument_id=row.instrument_id,
+                            person_key=person_key,
+                            category=(
+                                "holding"
+                                if row.instrument_id in holding_ids
+                                else "tax"
+                            ),
+                            from_tax=True,
+                        )
 
         # Reconcile mismatches for instruments that are not in holdings (sold-out or statement-only).
         mismatch_by_inst = {r.instrument_id for r in mismatch_rows} - holding_ids
@@ -717,18 +954,47 @@ def build_data_health(
             inst = ledger.instruments.get(inst_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
+            person_key = _instrument_people_key(ledger, inst_id, pan, pan_id)
             for reason in mismatch_reasons(
                 ledger, reconcile_rows, instrument_id=inst_id, pan=pan
             ):
-                items.append(
-                    _reason_item(
-                        reason,
-                        subject=inst.name,
-                        instrument_id=inst_id,
-                        pan_id=pan_id,
-                        category="reconcile",
-                    )
+                add_reason(
+                    reason,
+                    subject=inst.name,
+                    instrument_id=inst_id,
+                    person_key=person_key,
+                    category="reconcile",
                 )
+
+        for bucket_data in reason_buckets.values():
+            code = str(bucket_data["code"])
+            inst_id = int(bucket_data["instrument_id"])
+            person_part = "+".join(sorted(bucket_data["persons"])) or "family"
+            spec = reason_spec(code)
+            link_path = _link(
+                spec.link_path,
+                pan_id=pan_id,
+                instrument_id=inst_id,
+            )
+            category = str(bucket_data["category"])
+            items.append(
+                _item(
+                    key=f"{category}:{code}:{person_part}:{inst_id}",
+                    category=category,
+                    code=code,
+                    label=spec.label,
+                    state=spec.state,
+                    subject=str(bucket_data["subject"]),
+                    subject_kind="instrument",
+                    count=int(bucket_data["count"]),
+                    value=bucket_data["value"],
+                    explanation=spec.explanation,
+                    detail=bucket_data["detail"],
+                    instrument_id=inst_id,
+                    link_path=link_path,
+                    link_label=spec.link_label if link_path else None,
+                )
+            )
 
         # Reconcile report-only double counts.
         for d in find_possible_double_counts(ledger):
@@ -737,9 +1003,10 @@ def build_data_health(
             inst = ledger.instruments.get(d.instrument_id)
             if inst is None or not inst.matches_bucket(bucket):
                 continue
+            person_key = _pan_id_for(ledger, d.pan) or _people_key(ledger, [d.pan])
             items.append(
                 _item(
-                    key=f"double_count:{d.instrument_id}",
+                    key=f"double_count:{person_key}:{d.instrument_id}",
                     category="reconcile",
                     code="double_count",
                     label="May be counted twice",

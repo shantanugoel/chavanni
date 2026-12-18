@@ -1658,7 +1658,7 @@ export interface components {
             modified_at: string | null;
             /**
              * Limit Days
-             * @description Existing backup age limit, if any; null when the app has none.
+             * @description Backup age limit in days (7 days).
              */
             limit_days: number | null;
             /** Age Days */
@@ -1670,6 +1670,20 @@ export interface components {
              * @description ok | missing | old.
              */
             status: string;
+            /**
+             * Damaged Files
+             * @description Newer backup files that failed the same check restore uses.
+             */
+            damaged_files?: components["schemas"]["DataHealthDamagedBackupDto"][];
+            /**
+             * Last Run At
+             * @description Latest backup job run time, UTC ISO.
+             */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: string | null;
+            /** Last Error */
+            last_error?: string | null;
         };
         /**
          * DataHealthCheckedDto
@@ -1686,6 +1700,22 @@ export interface components {
             feeds: number;
             /** Backup */
             backup: boolean;
+        };
+        /**
+         * DataHealthDamagedBackupDto
+         * @description A backup file newer than the last good one that restore's check refused.
+         */
+        DataHealthDamagedBackupDto: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Date */
+            date: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
         };
         /** DataHealthFeedDto */
         DataHealthFeedDto: {
@@ -1737,7 +1767,7 @@ export interface components {
             key: string;
             /**
              * Category
-             * @description holding | reconcile | source | feed | backup.
+             * @description holding | tax | reconcile | source | feed | backup.
              */
             category: string;
             /**
