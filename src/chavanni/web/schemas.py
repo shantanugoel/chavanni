@@ -2,11 +2,39 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool
 
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
+
+SQLITE_INT_MIN = -(1 << 63)
+SQLITE_INT_MAX = (1 << 63) - 1
+
+
+def _check_sqlite_id(value: object) -> int:
+    """One shared id validator: reject booleans and values SQLite's 64-bit INTEGER cannot hold."""
+    if isinstance(value, bool):
+        raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str):
+        text = value.strip()
+        digits = text[1:] if text[:1] in ("+", "-") else text
+        if not text.isascii() or not digits.isascii() or not digits.isdigit():
+            raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+        number = int(text)
+    else:
+        raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+    if not SQLITE_INT_MIN <= number <= SQLITE_INT_MAX:
+        raise ValueError("ID is outside SQLite's signed 64-bit range.")
+    return number
+
+
+SqliteId = Annotated[int, BeforeValidator(_check_sqlite_id)]
+# The parser in core.ledger.corporate_actions also refuses booleans with HTTP 400, so keep bool in
+# the input union instead of letting Pydantic coerce JSON true/false to 1/0.
+ActionNumber = str | int | float | bool
 
 QUALITY_REASONS_DESC = (
     "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
@@ -87,6 +115,9 @@ class MetaResponse(BaseModel):
     available_fys: list[str]
     current_fy: str
     as_of: str
+    corporate_action_allotment_lead_days: int = Field(
+        description="How many days after today a bonus's allotment date may be (from the backend)."
+    )
 
 
 class TaxLabelsResponse(BaseModel):
@@ -224,6 +255,9 @@ class OverviewHoldingDto(BaseModel):
     unrealized_gain_pct: str | None = None
     day_change: str | None = None
     day_change_pct: str | None = None
+    pending_bonus_note: str | None = Field(
+        default=None, description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'"
+    )
 
 
 class MonthlyCashflowDto(BaseModel):
@@ -346,6 +380,10 @@ class OverviewResponse(BaseModel):
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."
     )
+    pending_bonus_note: str | None = Field(
+        default=None,
+        description="Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'",
+    )
 
 
 class UnmatchedSaleDto(BaseModel):
@@ -425,6 +463,15 @@ class HoldingDto(BaseModel):
         default_factory=list,
         description="Sales/disposals of this instrument not covered by an earlier purchase on record.",
     )
+    pending_bonus_units: str = Field(
+        default="0",
+        description="Bonus shares entitled at the ex-date but not yet credited; valued, not in units/lots/tax.",
+    )
+    pending_bonus_due_on: str | None = Field(default=None, description="Allotment date of pending bonus shares.")
+    pending_bonus_note: str | None = Field(
+        default=None,
+        description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
+    )
 
 
 class LotDto(BaseModel):
@@ -481,13 +528,58 @@ class PricePointDto(BaseModel):
     source: str
 
 
+class CorporateActionEffectDto(BaseModel):
+    """What a bonus did to one account, with the fraction of a share that was left out."""
+
+    account_label: str
+    units_held: str
+    exact_units: str
+    credited_units: str
+    dropped_units: str
+    credited_on: str
+    credited_on_is_allotment_date: bool
+    note: str | None = Field(
+        default=None,
+        description="Says that a fraction of a share was left out and that its cash is not counted.",
+    )
+
+
+class PendingBonusDto(BaseModel):
+    """Bonus shares an account is entitled to but that are not credited on the date shown."""
+
+    account_label: str
+    action_id: int
+    units: str
+    due_on: str
+    note: str = Field(
+        description="For example '100 bonus shares are due on 10 Jan 2026.' The price has already "
+        "fallen for them, so the holding can look worse than it is; the valuation is not changed."
+    )
+
+
 class CorporateActionDto(BaseModel):
     id: int
+    instrument_id: int
     action_kind: str
+    description: str = Field(description="The action in words, as the form words it.")
     ex_date: str
+    allotment_date: str | None
     ratio_num: str
     ratio_den: str
+    retained_cost_pct: str | None
     source: str
+    source_label: str = Field(description="Where the action came from, in words.")
+    created_at: str
+    status: str = Field(description="live, edited (replaced by a newer version) or deleted.")
+    retired_at: str | None
+    replaces_id: int | None = Field(description="The earlier version this one replaced, if any.")
+    date_used: str | None = Field(
+        description="For a bonus: allotment_date or ex_date, the date its shares are counted from."
+    )
+    date_used_note: str | None
+    effects: list[CorporateActionEffectDto] = Field(
+        description="Per account, in the scope asked for. Empty for a retired version."
+    )
 
 
 class HoldingDetailResponse(BaseModel):
@@ -496,6 +588,7 @@ class HoldingDetailResponse(BaseModel):
     events: list[RecentEventDto]
     price_history: list[PricePointDto]
     corporate_actions: list[CorporateActionDto]
+    pending_bonus: list[PendingBonusDto]
     fmv_2018_01_31: str | None
 
 
@@ -1030,6 +1123,24 @@ class ImportFileDto(BaseModel):
     event_count: int
 
 
+class UndoDecisionDto(BaseModel):
+    """Something an undo had to decide that nobody was asked about (in plain words)."""
+
+    import_file_id: int
+    filename: str
+    instrument: str
+    kind: str
+    what_was_done: str
+    if_wrong: str
+
+
+class ReverseImportDto(BaseModel):
+    import_file_id: int
+    reversed_events: int
+    restored_events: int
+    decisions: list[UndoDecisionDto]
+
+
 class ManualEventRequest(BaseModel):
     pan: str
     account_institution: str = "Manual"
@@ -1055,12 +1166,68 @@ class ManualEventRequest(BaseModel):
 
 
 class CorporateActionRequest(BaseModel):
-    instrument_id: int
-    action_kind: str  # SPLIT | BONUS | DEMERGER
+    instrument_id: SqliteId
+    action_kind: str = Field(description="SPLIT, BONUS or DEMERGER.")
+    ex_date: str = Field(description="YYYY-MM-DD, after 1989 and not in the future.")
+    allotment_date: str | None = Field(
+        default=None,
+        description="Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.",
+    )
+    ratio_num: ActionNumber = Field(
+        description="Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal."
+    )
+    ratio_den: ActionNumber = Field(
+        description="Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal."
+    )
+    retained_cost_pct: ActionNumber | None = Field(
+        default=None,
+        description="Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.",
+    )
+
+
+class CorporateActionPreviewRequest(CorporateActionRequest):
+    replaces_id: SqliteId | None = Field(
+        default=None, description="Preview an edit of this saved action instead of a new one."
+    )
+
+
+class CorporateActionUpdateRequest(BaseModel):
+    """The editable values of a saved action. The kind and the instrument cannot change."""
+
     ex_date: str
-    ratio_num: str = "1"
-    ratio_den: str = "1"
-    retained_cost_pct: str = "100"
+    allotment_date: str | None = None
+    ratio_num: ActionNumber
+    ratio_den: ActionNumber
+    retained_cost_pct: ActionNumber | None = None
+
+
+class CorporateActionSavedResponse(BaseModel):
+    id: int
+    status: str
+
+
+class CorporateActionPreviewAccountDto(BaseModel):
+    account_label: str
+    units_before: str
+    units_after: str
+    avg_cost_before: str | None = Field(description="Null when any lot's cost is unknown.")
+    avg_cost_after: str | None
+    bonus_credited: str | None = Field(description="Whole bonus shares credited to the account.")
+    fraction_dropped: str | None
+    fraction_note: str | None
+
+
+class CorporateActionPreviewResponse(BaseModel):
+    description: str
+    units_before: str
+    units_after: str
+    multiple: str | None = Field(
+        description="Units after divided by units before for the accounts shown, 2 places."
+    )
+    accounts: list[CorporateActionPreviewAccountDto]
+    warnings: list[str]
+    date_used: str | None
+    date_used_note: str | None
 
 
 class JobRunDto(BaseModel):

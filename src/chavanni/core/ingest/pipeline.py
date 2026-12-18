@@ -7,13 +7,17 @@ import hashlib
 import json
 import re
 import sqlite3
-from collections import defaultdict
-from collections.abc import Mapping
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
+from typing import Any
 
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
+from chavanni.core.db import migrate as migrations
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
@@ -29,6 +33,7 @@ from chavanni.core.ingest.depository import (
     group_question_kind,
     group_reason,
     load_accounts,
+    question_kind_for,
     select_settled_rows,
     snapshot_without_rows,
     stored_settlements_from_states,
@@ -50,18 +55,41 @@ from chavanni.core.ingest.models import (
     ReverseImportResult,
     SettledDepositoryRow,
     UnconfirmedAccount,
+    UndoDecision,
+    statement_from_json,
+    statement_to_json,
 )
 from chavanni.core.ingest.parsers.cas_pdf import normalize_folio, parse_cas_pdf
 from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_csv, parse_cdsl_dpc9
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
 from chavanni.core.ledger.models import Account
-from chavanni.core.ledger.mutations import list_ignored_instruments, match_ignored_instrument
+from chavanni.core.ledger.mutations import (
+    _save_ignored_instruments,
+    delete_events,
+    edit_event,
+    list_ignored_instruments,
+    match_ignored_instrument,
+    remove_instrument_events,
+)
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
     USER_ADDED_KEY,
     is_depository_row,
+)
+from chavanni.core.ledger.user_actions import (
+    account_states,
+    action_checksum,
+    commit_checksum,
+    commits_scope,
+    content_checksum,
+    detail_of_row,
+    forget_saved,
+    next_seq,
+    note_saved,
+    row_values,
+    saved_sets_off,
 )
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
@@ -251,19 +279,26 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
     return None
 
 
-def _has_active_history(conn: sqlite3.Connection, account_id: int, instrument_id: int) -> bool:
+def _has_active_history(
+    conn: sqlite3.Connection,
+    account_id: int,
+    instrument_id: int,
+    *,
+    exclude_openings_of: int | None = None,
+) -> bool:
     row = conn.execute(
         """
         SELECT 1 FROM ledger_events le
         WHERE le.account_id = ? AND le.instrument_id = ?
           AND le.event_type != 'REVERSAL'
+          AND (? IS NULL OR le.event_type != 'OPENING_LOT' OR le.import_file_id IS NOT ?)
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         LIMIT 1
         """,
-        (account_id, instrument_id),
+        (account_id, instrument_id, exclude_openings_of, exclude_openings_of),
     ).fetchone()
     return row is not None
 
@@ -311,7 +346,7 @@ def _active_events_for_dedup(
 ) -> list[sqlite3.Row]:
     return conn.execute(
         """
-        SELECT le.id, le.trade_date, le.quantity, le.amount, le.price
+        SELECT le.id, le.import_file_id, le.trade_date, le.quantity, le.amount, le.price
         FROM ledger_events le
         WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
           AND le.event_type != 'REVERSAL'
@@ -325,18 +360,27 @@ def _active_events_for_dedup(
     ).fetchall()
 
 
-def _user_suppressed_count_for_dedup(
+def _user_suppressed_events_for_dedup(
     conn: sqlite3.Connection,
     source_kind: str,
     account_id: int,
     dedup_key: str,
-) -> int:
-    """Count imported events reversed explicitly by user edit/deletion (not batch import reversal)."""
-    row = conn.execute(
+) -> list[sqlite3.Row]:
+    """Original events edited or deleted during their import's current commit.
+
+    Not those an undo released (`ledger_released` of the file's summary): the file's rows without
+    them are what a fresh import of the remaining files would have made.
+    """
+    return conn.execute(
         """
-        SELECT count(*) FROM ledger_events le
+        SELECT le.id, le.import_file_id FROM ledger_events le
+        JOIN import_files f ON f.id = le.import_file_id
         WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
-          AND le.event_type != 'REVERSAL'
+          AND le.event_type != 'REVERSAL' AND f.status = 'committed'
+          AND le.id > json_extract(f.summary, '$.ledger_id_floor')
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(f.summary, '$.ledger_released') j WHERE j.value = le.id
+          )
           AND EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL'
@@ -346,22 +390,31 @@ def _user_suppressed_count_for_dedup(
                     OR json_extract(rev.detail, '$.user_edited') = 1
                 )
           )
+        ORDER BY le.occurrence_index ASC, le.id ASC
         """,
         (source_kind, account_id, dedup_key),
-    ).fetchone()
-    return int(row[0]) if row is not None else 0
+    ).fetchall()
 
 
-def _find_same_day_conflict(
+def _user_suppressed_count_for_dedup(
+    conn: sqlite3.Connection, source_kind: str, account_id: int, dedup_key: str
+) -> int:
+    return len(_user_suppressed_events_for_dedup(conn, source_kind, account_id, dedup_key))
+
+
+def _same_day_conflicts(
     conn: sqlite3.Connection,
     account_id: int,
     instrument_id: int,
-    ev,
-) -> sqlite3.Row | None:
+    ev: ParsedEvent,
+) -> list[sqlite3.Row]:
+    """Active same-day rows of the same type in the account under another dedup key."""
     incoming_trade_id = str(ev.detail.get("trade_id") or "").strip()
-    same_day_rows = conn.execute(
+    found = []
+    for srow in conn.execute(
         """
-        SELECT le.id, le.quantity, le.amount, le.detail FROM ledger_events le
+        SELECT le.id, le.account_id, le.dedup_key, le.quantity, le.amount, le.detail
+        FROM ledger_events le
         WHERE le.account_id = ? AND le.instrument_id = ?
           AND le.trade_date = ? AND le.event_type = ?
           AND le.dedup_key != ?
@@ -371,11 +424,10 @@ def _find_same_day_conflict(
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
-        ORDER BY COALESCE(json_extract(le.detail, '$.restored_root'), le.id) ASC, le.id ASC
+        ORDER BY le.id
         """,
         (account_id, instrument_id, ev.trade_date.isoformat(), ev.event_type, ev.dedup_key),
-    ).fetchall()
-    for srow in same_day_rows:
+    ):
         try:
             sdetail = json.loads(srow["detail"] or "{}")
         except json.JSONDecodeError:
@@ -383,8 +435,79 @@ def _find_same_day_conflict(
         existing_trade_id = str(sdetail.get("trade_id") or "").strip()
         if incoming_trade_id and existing_trade_id and incoming_trade_id != existing_trade_id:
             continue
-        return srow
-    return None
+        found.append(srow)
+    return found
+
+
+def _cross_source_conflicts(
+    conn: sqlite3.Connection,
+    pan: str,
+    instrument_id: int,
+    account_id: int | None,
+    ev: ParsedEvent,
+) -> list[sqlite3.Row]:
+    """Active rows of the PAN's other accounts within two days with the same units and amount.
+
+    Nearest day first: which of two candidates comes first must not depend on which of them an
+    earlier undo appended later.
+    """
+    target_types = ACQUISITION_TYPES if ev.event_type in ACQUISITION_TYPES else DISPOSAL_TYPES
+    if ev.event_type not in ACQUISITION_TYPES and ev.event_type not in DISPOSAL_TYPES:
+        return []
+    placeholders = ",".join("?" for _ in target_types)
+    params: list[object] = [
+        pan,
+        instrument_id,
+        (ev.trade_date - timedelta(days=2)).isoformat(),
+        (ev.trade_date + timedelta(days=2)).isoformat(),
+        *sorted(target_types),
+    ]
+    if account_id is not None:
+        params.append(account_id)
+    params.append(ev.trade_date.isoformat())
+    found = []
+    for crow in conn.execute(
+        f"""
+        SELECT le.id, le.account_id, le.dedup_key, le.trade_date, le.event_type, le.quantity,
+               le.amount, a.institution, a.external_id,
+               json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE a.owner_pan = ? AND a.status = 'active'
+          AND le.instrument_id = ?
+          AND le.trade_date BETWEEN ? AND ?
+          AND le.event_type IN ({placeholders})
+          {"AND le.account_id != ?" if account_id is not None else ""}
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY ABS(julianday(le.trade_date) - julianday(?)), le.id
+        """,
+        tuple(params),
+    ):
+        if crow["depository_txn"]:
+            continue  # settled by the depository rule, not a row-by-row conflict
+        if abs(Decimal(crow["quantity"])) != abs(ev.quantity):
+            continue
+        camt = abs(Decimal(crow["amount"]))
+        if abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0:
+            found.append(crow)
+    return found
+
+
+def _clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str, str]:
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_FORMAT_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
+            )
+    return confirmations
 
 
 def preview_import(
@@ -398,18 +521,34 @@ def preview_import(
     pan_confirmations: Mapping[str, str] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
-    confirmations = {
-        str(k): str(v).strip().upper()
-        for k, v in (pan_confirmations or {}).items()
-        if str(v).strip()
-    }
-    for acc_k, pan_val in confirmations.items():
-        if not PAN_FORMAT_RE.match(pan_val):
-            raise IngestionError(
-                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
-            )
-    file_sha = hashlib.sha256(raw_bytes).hexdigest()
+    confirmations = _clean_confirmations(pan_confirmations)
     parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
+    return preview_statement(
+        conn,
+        parsed,
+        hashlib.sha256(raw_bytes).hexdigest(),
+        filename,
+        force_reparse=force_reparse,
+        pan_confirmations=confirmations,
+    )
+
+
+def preview_statement(
+    conn: sqlite3.Connection,
+    parsed: ParsedStatement,
+    file_sha: str,
+    filename: str,
+    *,
+    force_reparse: bool = False,
+    pan_confirmations: Mapping[str, str] | None = None,
+    ask_depository: bool = True,
+) -> ImportPreview:
+    """Preview an already parsed statement. Undo replays stored statements through this.
+
+    `ask_depository=False` skips the trial runs that work out depository questions when the file
+    has no depository rows; it never changes the answer for a file that has some.
+    """
+    confirmations = _clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
 
     existing_file = conn.execute(
@@ -431,7 +570,7 @@ def preview_import(
     secondary_joint_keys: set[str] = set()
 
     for acc in parsed.accounts:
-        row = _find_existing_account(conn, acc)
+        row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
@@ -450,20 +589,9 @@ def preview_import(
         if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
             needs_conf = True
 
-        confirmed_pan = confirmations.get(acc.account_key)
-        if (
-            existing_pan is not None
-            and not (
-                acc.external_id == "ZERODHA-PRIMARY"
-                and confirmed_pan is not None
-                and confirmed_pan != existing_pan
-            )
-        ):
-            effective_pan_by_key[acc.account_key] = existing_pan
-        else:
-            effective_pan_by_key[acc.account_key] = (
-                confirmed_pan or acc.detected_pan or existing_pan
-            )
+        effective_pan_by_key[acc.account_key] = (
+            existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
+        )
         unconfirmed.append(
             UnconfirmedAccount(
                 account_key=acc.account_key,
@@ -553,6 +681,7 @@ def preview_import(
         status = "new"
         reason = "New transaction"
         conflicting_id: int | None = None
+        held_id: int | None = None
         inst_row = _find_existing_instrument(conn, inst)
 
         ignored_hit = match_ignored_instrument(
@@ -599,7 +728,8 @@ def preview_import(
             active_matches = dedup_cache[ckey]
             if ev.occurrence_index < len(active_matches):
                 status = "duplicate"
-                reason = f"Matches existing ledger event #{active_matches[ev.occurrence_index]['id']}"
+                held_id = int(active_matches[ev.occurrence_index]["id"])
+                reason = f"Matches existing ledger event #{held_id}"
             else:
                 if ckey not in suppressed_cache:
                     suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
@@ -629,15 +759,18 @@ def preview_import(
                         "(closing balance saved for Reconcile only)"
                     )
 
+        clashing: list[int] = []
         if (
             status == "new"
             and acc_id is not None
             and inst_row is not None
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            srow = _find_same_day_conflict(conn, acc_id, int(inst_row["id"]), ev)
-            if srow is not None:
+            srows = _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev)
+            if srows:
+                srow = srows[0]
                 status = "conflict"
+                clashing = [int(r["id"]) for r in srows]
                 conflicting_id = int(srow["id"])
                 reason = (
                     f"Same-day {ev.event_type} exists (#{srow['id']}: "
@@ -647,71 +780,23 @@ def preview_import(
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
         if (
-            status == "new"
+            status in ("new", "conflict")
             and eff_pan
             and inst_row is not None
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
-            ev_is_acq = ev.event_type in ACQUISITION_TYPES
-            ev_is_disp = ev.event_type in DISPOSAL_TYPES
-            if ev_is_acq or ev_is_disp:
-                d_lo = (ev.trade_date - timedelta(days=2)).isoformat()
-                d_hi = (ev.trade_date + timedelta(days=2)).isoformat()
-                target_types = ACQUISITION_TYPES if ev_is_acq else DISPOSAL_TYPES
-                placeholders = ",".join("?" for _ in target_types)
-                excl_sql = "AND le.account_id != ?" if acc_id is not None else ""
-                params: list[object] = [
-                    eff_pan,
-                    int(inst_row["id"]),
-                    d_lo,
-                    d_hi,
-                    *sorted(target_types),
-                ]
-                if acc_id is not None:
-                    params.append(acc_id)
-                cross_rows = conn.execute(
-                    f"""
-                    SELECT le.id, le.trade_date, le.event_type, le.quantity, le.amount,
-                           a.institution, a.external_id,
-                           json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
-                    FROM ledger_events le
-                    JOIN accounts a ON a.id = le.account_id
-                    WHERE a.owner_pan = ? AND a.status = 'active'
-                      AND le.instrument_id = ?
-                      AND le.trade_date BETWEEN ? AND ?
-                      AND le.event_type IN ({placeholders})
-                      {excl_sql}
-                      AND NOT EXISTS (
-                          SELECT 1 FROM ledger_events rev
-                          WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                      )
-                    ORDER BY COALESCE(json_extract(le.detail, '$.restored_root'), le.id) ASC, le.id ASC
-                    """,
-                    tuple(params),
-                ).fetchall()
-                for crow in cross_rows:
-                    if crow["depository_txn"]:
-                        continue  # settled by the depository rule, not a row-by-row conflict
-                    cqty = abs(Decimal(crow["quantity"]))
-                    camt = abs(Decimal(crow["amount"]))
-                    if cqty != abs(ev.quantity):
-                        continue
-                    amt_close = (
-                        abs(camt - abs(ev.amount)) <= Decimal("1.00")
-                        or camt == Decimal("0")
-                        or abs(ev.amount) == Decimal("0")
-                    )
-                    if not amt_close:
-                        continue
-                    status = "conflict"
-                    conflicting_id = int(crow["id"])
-                    other_lbl = f"{crow['institution']} · {crow['external_id']}"
-                    reason = (
-                        f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
-                        f"{crow['quantity']} units, ₹{crow['amount']})"
-                    )
-                    break
+            crows = _cross_source_conflicts(conn, eff_pan, int(inst_row["id"]), acc_id, ev)
+            clashing += [int(r["id"]) for r in crows]
+            if crows and status == "new":
+                crow = crows[0]
+                status = "conflict"
+                conflicting_id = int(crow["id"])
+                other_lbl = f"{crow['institution']} · {crow['external_id']}"
+                reason = (
+                    f"Cross-source match in {other_lbl} (#{crow['id']} on {crow['trade_date']}: "
+                    f"{crow['quantity']} units, ₹{crow['amount']})"
+                )
 
         diff_events.append(
             DiffEvent(
@@ -733,6 +818,9 @@ def preview_import(
                 event=ev,
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
+                clashing_event_ids=tuple(clashing),
+                held_duplicate=status == "duplicate",
+                held_event_id=held_id,
             )
         )
         if status == "new":
@@ -787,7 +875,6 @@ def preview_import(
 
     settled_depository, depository_groups, diff_events = _preview_depository_groups(
         conn,
-        raw_bytes,
         parsed=parsed,
         file_sha256=file_sha,
         filename=filename,
@@ -801,6 +888,7 @@ def preview_import(
         effective_pan_by_key=effective_pan_by_key,
         assumed_pan=assumed_pan,
         force_reparse=force_reparse,
+        ask_depository=ask_depository,
     )
 
     safe_diff_events = [
@@ -880,7 +968,6 @@ def _is_depository_event(ev: ParsedEvent) -> bool:
 def _dry_run_import(
     conn: sqlite3.Connection,
     preview_stub: ImportPreview,
-    raw_bytes: bytes,
     *,
     answer: str,
     pan_confirmations: Mapping[str, str],
@@ -894,7 +981,6 @@ def _dry_run_import(
         outcome = _import_transaction(
             conn,
             preview_stub,
-            raw_bytes,
             now=datetime.now(UTC).isoformat(),
             pan_confirmations=pan_confirmations,
             include_conflicts=False,
@@ -938,7 +1024,6 @@ def _outcome_row_state(
 
 def _preview_depository_groups(
     conn: sqlite3.Connection,
-    raw_bytes: bytes,
     *,
     parsed: ParsedStatement,
     file_sha256: str,
@@ -953,8 +1038,11 @@ def _preview_depository_groups(
     effective_pan_by_key: Mapping[str, str | None],
     assumed_pan: str | None,
     force_reparse: bool,
+    ask_depository: bool = True,
 ) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview], list[DiffEvent]]:
     """Run the real import transaction (add, then skip) inside savepoints and roll back."""
+    if not ask_depository and not any(_is_depository_event(r.event) for r in incoming_rows):
+        return [], [], list(diff_events)
     stub = ImportPreview(
         file_sha256=file_sha256,
         filename=filename,
@@ -1009,7 +1097,6 @@ def _preview_depository_groups(
         add_out = _dry_run_import(
             conn,
             stub,
-            raw_bytes,
             answer="add",
             pan_confirmations=dry_confirmations,
             force_reparse=force_reparse,
@@ -1020,7 +1107,6 @@ def _preview_depository_groups(
             skip_out = _dry_run_import(
                 conn,
                 stub,
-                raw_bytes,
                 answer="skip",
                 pan_confirmations=dry_confirmations,
                 force_reparse=force_reparse,
@@ -1236,22 +1322,27 @@ def _upsert_pan(conn: sqlite3.Connection, pan: str, now: str) -> None:
         )
 
 
-def _upsert_account(
-    conn: sqlite3.Connection,
-    acc: ParsedAccount,
-    confirmed_pan: str | None,
-    now: str,
-) -> int:
+def _resolve_account(
+    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
+) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    """The account a statement account is filed under, and its row if it exists yet.
+
+    The one place that chooses: the preview shows the rows of this account and the commit
+    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
+    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    """
     row = _find_existing_account(conn, acc)
-    if row is not None:
-        if (
-            acc.external_id == "ZERODHA-PRIMARY"
-            and confirmed_pan
-            and row["owner_pan"]
-            and row["owner_pan"] != confirmed_pan
-        ):
-            disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
-            disambig_acc = ParsedAccount(
+    if (
+        row is not None
+        and acc.external_id == "ZERODHA-PRIMARY"
+        and confirmed_pan
+        and row["owner_pan"]
+        and row["owner_pan"] != confirmed_pan
+    ):
+        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
+        return _resolve_account(
+            conn,
+            ParsedAccount(
                 account_key=f"demat:Zerodha:{disambig_ext}",
                 kind=acc.kind,
                 institution=acc.institution,
@@ -1261,9 +1352,20 @@ def _upsert_account(
                 holder_names=acc.holder_names,
                 coverage_start=acc.coverage_start,
                 coverage_end=acc.coverage_end,
-            )
-            return _upsert_account(conn, disambig_acc, confirmed_pan, now)
+            ),
+            confirmed_pan,
+        )
+    return acc, row
 
+
+def _upsert_account(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    confirmed_pan: str | None,
+    now: str,
+) -> int:
+    acc, row = _resolve_account(conn, acc, confirmed_pan)
+    if row is not None:
         acc_id = int(row["id"])
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
@@ -1321,24 +1423,73 @@ def _upsert_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> int:
     return int(cur.lastrowid)
 
 
-def _ledger_id_floor(conn: sqlite3.Connection, existing_imp: sqlite3.Row | None) -> int | None:
-    """Floor for a commit's ledger ids; None for a file committed before floors existed."""
+def _ledger_id_floor(existing_imp: sqlite3.Row | None, ledger_end: int) -> int:
+    """Last ledger id before the current commit of a file."""
     if existing_imp is not None and existing_imp["status"] == "committed":
-        try:
-            prior_summary = json.loads(existing_imp["summary"] or "{}")
-        except json.JSONDecodeError:
-            prior_summary = {}
-        if isinstance(prior_summary, dict) and "ledger_id_floor" in prior_summary:
-            return int(prior_summary["ledger_id_floor"])
-        return None
-    return int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0])
+        return int(json.loads(existing_imp["summary"])["ledger_id_floor"])
+    return ledger_end
 
 
-def _link_replacement(detail: Mapping[str, object], replaced_event_id: int | None) -> dict[str, object]:
-    """Detail for an inserted row; records which event it replaced via `replace_existing`."""
-    if replaced_event_id is None:
-        return dict(detail)
-    return {**detail, "replaces_event_id": replaced_event_id}
+def _import_event_values(ev: ParsedEvent, detail: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "event_type": ev.event_type,
+        "trade_date": ev.trade_date.isoformat(),
+        "settle_date": ev.settle_date.isoformat() if ev.settle_date else None,
+        "quantity": str(ev.quantity),
+        "price": str(ev.price),
+        "amount": str(ev.amount),
+        "fees": str(ev.fees),
+        "currency": ev.currency,
+        "detail": dict(detail),
+    }
+
+
+def _append_import_event(
+    conn: sqlite3.Connection,
+    import_file_id: int,
+    source_kind: str,
+    account_id: int,
+    instrument_id: int,
+    dedup_key: str,
+    occurrence_index: int,
+    values: dict[str, object],
+    now: str,
+    origin: str | None,
+) -> int:
+    while conn.execute(
+        """
+        SELECT 1 FROM ledger_events
+        WHERE source_kind = ? AND account_id = ? AND dedup_key = ? AND occurrence_index = ?
+        """,
+        (source_kind, account_id, dedup_key, occurrence_index),
+    ).fetchone() is not None:
+        occurrence_index += 1
+    cur = conn.execute(
+        """
+        INSERT INTO ledger_events (
+            event_type, account_id, instrument_id, trade_date, settle_date,
+            quantity, price, amount, fees, currency, source_kind,
+            import_file_id, dedup_key, occurrence_index, detail, created_at, origin
+        ) VALUES (
+            :event_type, :account_id, :instrument_id, :trade_date, :settle_date,
+            :quantity, :price, :amount, :fees, :currency, :source_kind,
+            :import_file_id, :dedup_key, :occurrence_index, :detail, :created_at, :origin
+        )
+        """,
+        {
+            **values,
+            "account_id": account_id,
+            "instrument_id": instrument_id,
+            "source_kind": source_kind,
+            "import_file_id": import_file_id,
+            "dedup_key": dedup_key,
+            "occurrence_index": occurrence_index,
+            "detail": json.dumps(values["detail"]),
+            "created_at": now,
+            "origin": origin,
+        },
+    )
+    return int(cur.lastrowid)
 
 
 def _append_reversal_for_event(
@@ -1493,7 +1644,6 @@ def commit_import(
         outcome = _import_transaction(
             conn,
             preview,
-            raw_bytes,
             now=now,
             pan_confirmations=confirmations,
             include_conflicts=include_conflicts,
@@ -1514,7 +1664,6 @@ def commit_import(
 def _import_transaction(
     conn: sqlite3.Connection,
     preview: ImportPreview,
-    raw_bytes: bytes,
     *,
     now: str,
     pan_confirmations: Mapping[str, str],
@@ -1527,8 +1676,25 @@ def _import_transaction(
     dry_run_answer: str | None = None,
     pre_live_override: LiveState | None = None,
     snapshot_as_of: date | None = None,
+    record: bool = True,
+    asked: frozenset[str] | None = None,
+    capture_live: bool = True,
+    origin_of: Callable[[int], str] | None = None,
 ) -> _RunOutcome:
-    """Write one import inside the caller's transaction and run group snapshot validation."""
+    """Write one import inside the caller's transaction and run group snapshot validation.
+
+    A real commit (`record`) also stores what it contained, so undo can replay it. Undo replays
+    with `record=False`. `asked` names the depository groups the user answered; `None` means
+    the groups the preview asked about. An "add" is marked `user_added` only for those, so a
+    group that was never asked keeps its rows as they were first imported. `capture_live=False`
+    (undo) skips loading and matching the live rows when the file has no depository rows, since
+    only the depository questions and the settled-rows count use them. Every row written gets its
+    origin from `origin_of(row_index)`: a real commit's rows are `c<number of the commit it saves>:<row>`;
+    an undo gives the origin each row had in the commit it replays.
+    """
+    commit_seq = next_seq(conn, "import_commits")
+    if origin_of is None and record:
+        origin_of = partial("c{}:{}".format, commit_seq)
     inserted_events = 0
     skipped_dups = preview.duplicate_count
     inserted_snaps = 0
@@ -1560,13 +1726,14 @@ def _import_transaction(
             stored_settlements=[],
         )
 
-    # Ledger rows of this file's current commit all have ids above `ledger_id_floor`, so
-    # undo can tell them from rows of an earlier, already undone commit of the same file.
+    # Ledger rows of this file's current commit all have ids above `ledger_id_floor`, so a user
+    # change to a row of an earlier, undone commit of the same file can be told apart (#89).
     # A forced re-parse of a still-committed file continues that commit and keeps it.
-    summary: dict[str, object] = {"warnings": preview.warnings}
-    floor = _ledger_id_floor(conn, existing_imp)
-    if floor is not None:
-        summary["ledger_id_floor"] = floor
+    ledger_end = int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0])
+    summary: dict[str, object] = {
+        "warnings": preview.warnings,
+        "ledger_id_floor": _ledger_id_floor(existing_imp, ledger_end),
+    }
 
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
@@ -1656,52 +1823,23 @@ def _import_transaction(
             )
         return active_count_cache[ckey]
 
-    def _append_event(
-        ev: ParsedEvent,
-        acc_id: int,
-        inst_id: int,
-        detail: Mapping[str, object],
-    ) -> int:
-        occ = ev.occurrence_index
-        while (
-            conn.execute(
-                """
-                SELECT 1 FROM ledger_events
-                WHERE source_kind = ? AND account_id = ? AND dedup_key = ? AND occurrence_index = ?
-                """,
-                (preview.source_kind, acc_id, ev.dedup_key, occ),
-            ).fetchone()
-            is not None
+    def _check_duplicate_is_held(diff: DiffEvent, acc_id: int, inst_id: int) -> None:
+        """Refuse a commit whose preview called a row a duplicate of a row that is gone now."""
+        ev = diff.event
+        if ev.occurrence_index < _occurrences_held(acc_id, ev):
+            return
+        pan = account_pans[ev.account_key]
+        if _is_opening_only(ev.detail) and (
+            _has_active_history(conn, acc_id, inst_id)
+            or (
+                pan
+                and _find_other_pan_history_account(
+                    conn, pan, inst_id, acc_id, preview.instruments[ev.instrument_key].kind
+                )
+            )
         ):
-            occ += 1
-        cur = conn.execute(
-            """
-            INSERT INTO ledger_events (
-                event_type, account_id, instrument_id, trade_date, settle_date,
-                quantity, price, amount, fees, currency, source_kind,
-                import_file_id, dedup_key, occurrence_index, detail, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ev.event_type,
-                acc_id,
-                inst_id,
-                ev.trade_date.isoformat(),
-                ev.settle_date.isoformat() if ev.settle_date else None,
-                str(ev.quantity),
-                str(ev.price),
-                str(ev.amount),
-                str(ev.fees),
-                ev.currency,
-                preview.source_kind,
-                import_file_id,
-                ev.dedup_key,
-                occ,
-                json.dumps(detail),
-                now,
-            ),
-        )
-        return int(cur.lastrowid)
+            return
+        raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
 
     def _supersede_opening_balances(acc_id: int, inst_id: int) -> None:
         if (acc_id, inst_id) in reversed_demat_pairs:
@@ -1731,6 +1869,14 @@ def _import_transaction(
                 now,
                 {"reason": "superseded_opening_balance"},
             )
+
+    if not dry_run:
+        for diff in preview.diff_events:
+            if diff.held_duplicate:
+                ev = diff.event
+                _check_duplicate_is_held(
+                    diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
+                )
 
     incoming_rows: list[IncomingRow] = []
     conflict_actions = {
@@ -1786,7 +1932,11 @@ def _import_transaction(
         {int(row.instrument_id) for row in incoming_rows if row.instrument_id is not None}
     )
     as_of = snapshot_as_of or today_ist()
-    if pre_live_override is not None:
+    skip_live = not capture_live and not any(_is_depository_event(r.event) for r in incoming_rows)
+    if skip_live:
+        accounts_now = load_accounts(conn)
+        pre_live = LiveState(events_by_id={}, accounts=accounts_now, matches={}, labels={})
+    elif pre_live_override is not None:
         # The preview baseline state already loaded and matched these source rows; refresh the
         # account map because this transaction may have just upserted new accounts.
         fresh_accounts = load_accounts(conn)
@@ -1955,7 +2105,6 @@ def _import_transaction(
         if diff.status == "duplicate":
             continue
         action = "insert"
-        replaced_event_id: int | None = None
         if diff.status == "conflict":
             action = conflict_actions[diff.row_index]
             if action == "add":
@@ -1965,11 +2114,32 @@ def _import_transaction(
             if action == "skip":
                 skipped_dups += 1
                 continue
+            if action == "keep_both" and diff.event.occurrence_index < _user_suppressed_count_for_dedup(
+                conn, preview.source_kind, account_ids[diff.event.account_key], diff.event.dedup_key
+            ):
+                # The user deleted or edited this row: keeping it beside another does not bring it back.
+                skipped_dups += 1
+                continue
             if action == "replace_existing":
                 if diff.conflicting_event_id is None:
                     raise IngestionError(
                         f"Conflict row #{diff.row_index} has no conflicting_event_id to replace."
                     )
+                # A row this commit would skip (it is held, or the user deleted or edited it, in the
+                # account it is filed to; the preview may have seen another) replaces nothing.
+                replacing = diff.event
+                others = [
+                    r
+                    for r in _active_events_for_dedup(
+                        conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
+                    )
+                    if int(r["id"]) != int(diff.conflicting_event_id)
+                ]
+                if replacing.occurrence_index < len(others) + _user_suppressed_count_for_dedup(
+                    conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
+                ):
+                    skipped_dups += 1
+                    continue
                 if _append_reversal_for_event(
                     conn,
                     diff.conflicting_event_id,
@@ -1978,7 +2148,6 @@ def _import_transaction(
                     {"reason": "replace_existing"},
                 ):
                     active_count_cache.clear()
-                replaced_event_id = int(diff.conflicting_event_id)
 
         ev = diff.event
         acc_id = account_ids[ev.account_key]
@@ -2002,18 +2171,23 @@ def _import_transaction(
         ):
             skipped_dups += 1
             continue
-        detail = _link_replacement(ev.detail, replaced_event_id)
+        detail = dict(ev.detail)
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (
                 pg is not None
                 and pg.question_kind is not None
+                and (asked is None or gkey in asked)
                 and chosen_answers.get(gkey) == "add"
             ):
                 detail[USER_ADDED_KEY] = True
         if not is_opening_only:
             _supersede_opening_balances(acc_id, inst_id)
-        eid = _append_event(ev, acc_id, inst_id, detail)
+        eid = _append_import_event(
+            conn, import_file_id, preview.source_kind, acc_id, inst_id,
+            ev.dedup_key, ev.occurrence_index, _import_event_values(ev, detail), now,
+            origin_of(diff.row_index) if origin_of is not None else None,
+        )
         inserted_event_ids[diff.row_index] = eid
         active_count_cache[ckey] += 1
 
@@ -2097,6 +2271,8 @@ def _import_transaction(
         post_state = capture_state(
             conn, group_specs, instrument_id_list, as_of=post_as_of
         )
+    elif skip_live:
+        post_state = CapturedState(snapshots={}, live=pre_live)
     else:
         post_state = CapturedState(
             snapshots={},
@@ -2145,6 +2321,25 @@ def _import_transaction(
         if match is not None and match.settled > Decimal("0"):
             settled_events += 1
 
+    if record and not dry_run:
+        _store_commit(
+            conn,
+            preview,
+            seq=commit_seq,
+            import_file_id=import_file_id,
+            account_ids=account_ids,
+            instrument_ids=instrument_ids,
+            account_pans=account_pans,
+            confirmations=confirmations,
+            conflict_actions=conflict_actions,
+            answers={
+                gkey: ans
+                for gkey, ans in chosen_answers.items()
+                if expected_by_current[gkey].question_kind is not None
+            },
+            force_reparse=force_reparse,
+        )
+
     return _RunOutcome(
         result=ImportResult(
             import_file_id=import_file_id,
@@ -2169,575 +2364,1206 @@ def _is_opening_only(detail: Mapping[str, object]) -> bool:
     return bool(detail.get("opening_balance_only") or detail.get("demat_opening_balance"))
 
 
-def _detail_of(row: sqlite3.Row) -> dict[str, object]:
+
+# --------------------------------------------------------------------------------------
+# What each import contained, and undo by replay
+# --------------------------------------------------------------------------------------
+
+
+def _store_commit(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    seq: int,
+    import_file_id: int,
+    account_ids: Mapping[str, int],
+    instrument_ids: Mapping[str, int],
+    account_pans: Mapping[str, str | None],
+    confirmations: Mapping[str, str],
+    conflict_actions: Mapping[int, str],
+    answers: Mapping[str, str],
+    force_reparse: bool,
+) -> None:
+    """Save the parsed statement and every choice needed to commit it again (`import_commits`).
+
+    A replay sees what the commit ended with: the account of every statement account, the PAN the
+    user gave for each (the preview a replay makes is the one made with it), the answers, the
+    ignore list, and the PAN and status of every account. `beside` lists, for each row the commit
+    kept without a conflict answer (new or duplicate), the same-day and cross-source rows that
+    were active next to it when the commit finished. A replay in which that row is a conflict (no one was asked then)
+    keeps both when its partner is one of them, since it was never in the way, and replaces the
+    partner otherwise. `held` says, for every row that was already held (a duplicate), the origin of
+    the row that held it: that row is the same row, so a change made on it is a change to this
+    file's row once the file that made it is gone.
+    """
+    events = [d.event for d in sorted(preview.diff_events, key=lambda d: d.row_index)]
+    held: dict[str, str] = {}
+    for d in preview.diff_events:
+        if d.held_event_id is None:
+            continue
+        origin = conn.execute(
+            "SELECT origin FROM ledger_events WHERE id = ?", (d.held_event_id,)
+        ).fetchone()[0]
+        if origin is not None:
+            held[str(d.row_index)] = origin
+    # For each conflict row, the origin of the row its answer was about.
+    partners: dict[str, str] = {}
+    for d in preview.diff_events:
+        if d.status == "conflict" and d.conflicting_event_id is not None:
+            origin = conn.execute(
+                "SELECT origin FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)
+            ).fetchone()[0]
+            if origin is not None:
+                partners[str(d.row_index)] = origin
+    beside: dict[str, list[str]] = {}
+    for d in preview.diff_events:
+        ev = d.event
+        # A row that was answered replace or keep both is in the ledger, beside the rows it left.
+        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in ("keep_both", "replace_existing")
+        if not (d.held_duplicate or d.status == "new" or kept) or ev.detail.get("cdsl_depository_txn"):
+            continue
+        acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
+        pan = account_pans[ev.account_key]
+        # Every account of the PAN, whichever account a replay's preview looks at.
+        same_pan = [
+            int(r[0])
+            for r in conn.execute("SELECT id FROM accounts WHERE owner_pan = ? AND id != ?", (pan, acc_id))
+        ] if pan else []
+        found = [r for a in (acc_id, *same_pan) for r in _same_day_conflicts(conn, a, inst_id, ev)]
+        if pan and not _is_opening_only(ev.detail):
+            found += _cross_source_conflicts(conn, pan, inst_id, None, ev)
+        if found:
+            origins = {
+                o
+                for r in found
+                if (o := conn.execute("SELECT origin FROM ledger_events WHERE id = ?", (r["id"],)).fetchone()[0])
+            }
+            if origins:
+                beside[str(d.row_index)] = sorted(origins)
+    content = {
+        "statement": statement_to_json(
+            preview.accounts, preview.instruments, events, preview.snapshots
+        ),
+        "account_ids": dict(account_ids),
+        "confirmations": dict(confirmations),
+        "account_states": account_states(conn),
+        "instrument_ids": dict(instrument_ids),
+        "resolutions": {str(i): act for i, act in conflict_actions.items()},
+        "answers": dict(answers),
+        "beside": beside,
+        "partners": partners,
+        "held": held,
+        "ignored": list_ignored_instruments(conn),
+        "force_reparse": force_reparse,
+    }
+    assert seq == next_seq(conn, "import_commits")
+    instruments = json.dumps(sorted(set(instrument_ids.values())))
+    text = json.dumps(content)
+    sha = content_checksum(text)
+    conn.execute(
+        "INSERT INTO import_commits (seq, import_file_id, instruments, content, content_sha, checksum) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (seq, import_file_id, instruments, text, sha, commit_checksum(seq, import_file_id, instruments, sha)),
+    )
+    note_saved(conn, commits_scope(import_file_id), seq)
+
+
+def _chunks(ids: list[int], size: int = 500) -> Iterator[list[int]]:
+    for i in range(0, len(ids), size):
+        yield ids[i : i + size]
+
+
+def _copy_rows(
+    src: sqlite3.Connection, dst: sqlite3.Connection, select: str, table: str, params=()
+) -> None:
+    cur = src.execute(select, params)
+    cols = [c[0] for c in cur.description]
+    dst.executemany(
+        f"INSERT OR REPLACE INTO {table} ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+        (tuple(r) for r in cur),
+    )
+
+
+def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connection:
+    """An empty in-memory ledger with the real schema and the rows the import code reads.
+
+    PANs, accounts, instruments and settings come over with their ids, and so do the reference
+    rows of the instruments being replayed. Every file starts out undone: the replay commits the
+    surviving ones again. No ledger rows, snapshots or stored content are copied.
+    """
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    for sql_file in sorted(migrations.MIGRATIONS_DIR.glob("*.sql")):
+        for stmt in migrations.split_statements(sql_file.read_text(encoding="utf-8")):
+            db.execute(stmt)
+    for table in ("pans", "accounts", "instruments", "app_settings"):
+        _copy_rows(conn, db, f"SELECT * FROM {table}", table)
+    _copy_rows(
+        conn,
+        db,
+        "SELECT id, sha256, filename, parser_version, source_kind, imported_at, "
+        "'reversed' AS status FROM import_files",
+        "import_files",
+    )
+    for table in ("corporate_actions", "prices", "scheme_classification", "nav_2018_01_31"):
+        for part in _chunks(scope):
+            marks = ",".join("?" * len(part))
+            _copy_rows(
+                conn, db, f"SELECT * FROM {table} WHERE instrument_id IN ({marks})", table, part
+            )
+    return db
+
+
+def _detail_dict(text: object) -> dict[str, Any]:
     try:
-        detail = json.loads(row["detail"] or "{}")
+        detail = json.loads(str(text or "{}"))
     except json.JSONDecodeError:
         return {}
     return detail if isinstance(detail, dict) else {}
 
 
-class _UndoLookups:
-    """Per-undo caches, so restoring thousands of events stays linear.
+def _user_flags(reversal: sqlite3.Row) -> tuple[bool, bool] | None:
+    detail = _detail_dict(reversal["detail"])
+    flags = (bool(detail.get("user_deleted")), bool(detail.get("user_edited")))
+    return flags if any(flags) else None
 
-    Valid for one undo transaction: import statuses do not change until the restore is
-    done, and the rows read here are never modified (copies and reversals are new rows).
+
+def _kept_rows(rows: Iterable[sqlite3.Row]) -> list[tuple[sqlite3.Row, sqlite3.Row | None]]:
+    """Rows that are active, or reversed by the user (`(row, user reversal)`), in id order.
+
+    Other reversed rows are gone: nothing later reads them. A reversal by the user stays, because
+    it makes the row count as "deleted or edited" when its file is imported again (#89).
     """
-
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self.conn = conn
-        self._committed: dict[int, bool] = {}
-        self._links: dict[int, dict[int, list[sqlite3.Row]]] = {}
-        self._owner_pan: dict[int, str | None] = {}
-        self.opening_pairs: set[tuple[int, int]] = {
-            (int(r[0]), int(r[1]))
-            for r in conn.execute(
-                """
-                SELECT DISTINCT account_id, instrument_id FROM ledger_events
-                WHERE event_type = 'OPENING_LOT'
-                  AND (
-                      json_extract(detail, '$.demat_opening_balance') = 1
-                      OR json_extract(detail, '$.opening_balance_only') = 1
-                  )
-                """
-            )
-        }
-
-    def committed(self, import_file_id: object) -> bool:
-        key = int(import_file_id)  # type: ignore[arg-type]
-        if key not in self._committed:
-            row = self.conn.execute("SELECT status FROM import_files WHERE id = ?", (key,)).fetchone()
-            self._committed[key] = row is not None and row["status"] == "committed"
-        return self._committed[key]
-
-    def linked(self, import_file_id: object, target_id: int) -> list[sqlite3.Row]:
-        """Rows of the import that record `replaces_event_id = target_id`."""
-        key = int(import_file_id)  # type: ignore[arg-type]
-        if key not in self._links:
-            links: dict[int, list[sqlite3.Row]] = {}
-            for r in self.conn.execute(
-                """
-                SELECT *, json_extract(detail, '$.replaces_event_id') AS replaces_id
-                FROM ledger_events
-                WHERE import_file_id = ? AND event_type != 'REVERSAL'
-                  AND json_extract(detail, '$.replaces_event_id') IS NOT NULL
-                ORDER BY id ASC
-                """,
-                (key,),
-            ):
-                links.setdefault(int(r["replaces_id"]), []).append(r)
-            self._links[key] = links
-        return self._links[key].get(target_id, [])
-
-    def owner_pan(self, account_id: int) -> str | None:
-        if account_id not in self._owner_pan:
-            row = self.conn.execute(
-                "SELECT owner_pan FROM accounts WHERE id = ?", (account_id,)
-            ).fetchone()
-            self._owner_pan[account_id] = row["owner_pan"] if row is not None else None
-        return self._owner_pan[account_id]
-
-
-def _replacing_rows(
-    lookups: _UndoLookups, target: sqlite3.Row, replacing_reversal: sqlite3.Row
-) -> list[sqlite3.Row]:
-    """Rows of the replacing import that took `target`'s place when it was reversed."""
-    conn = lookups.conn
-    rev_detail = _detail_of(replacing_reversal)
-    repl_id = rev_detail.get("replacement_event_id")
-    if repl_id is not None:
-        return conn.execute("SELECT * FROM ledger_events WHERE id = ?", (repl_id,)).fetchall()
-    by_import = replacing_reversal["import_file_id"]
-    linked = lookups.linked(by_import, int(target["id"]))
-    if linked or "reason" in rev_detail or _is_opening_only(_detail_of(target)):
-        return linked
-    # A replacement committed before links were recorded: `commit_import` appends the
-    # conflict's REVERSAL right before inserting the row that replaces it.
-    return conn.execute(
-        """
-        SELECT * FROM ledger_events
-        WHERE import_file_id = ? AND event_type != 'REVERSAL' AND id > ?
-        ORDER BY id ASC LIMIT 1
-        """,
-        (by_import, int(replacing_reversal["id"])),
-    ).fetchall()
-
-
-def _would_conflict(lookups: _UndoLookups, incoming: sqlite3.Row, existing: sqlite3.Row) -> bool:
-    """Whether preview would match `incoming` against `existing` (duplicate or conflict)."""
-    if (
-        incoming["source_kind"] == existing["source_kind"]
-        and incoming["account_id"] == existing["account_id"]
-        and incoming["dedup_key"] == existing["dedup_key"]
-    ):
-        return True
-    if incoming["instrument_id"] != existing["instrument_id"]:
-        return False
-    if incoming["account_id"] == existing["account_id"]:
-        if (
-            incoming["trade_date"] != existing["trade_date"]
-            or incoming["event_type"] != existing["event_type"]
-        ):
-            return False
-        in_tid = str(_detail_of(incoming).get("trade_id") or "").strip()
-        ex_tid = str(_detail_of(existing).get("trade_id") or "").strip()
-        return not (in_tid and ex_tid and in_tid != ex_tid)
-    # Cross-source match: same owner, same quantity, close amount, within two days.
-    in_pan = lookups.owner_pan(int(incoming["account_id"]))
-    if not in_pan or in_pan != lookups.owner_pan(int(existing["account_id"])):
-        return False
-    if _is_opening_only(_detail_of(incoming)):
-        return False
-    if _detail_of(incoming).get("cdsl_depository_txn") or _detail_of(existing).get("cdsl_depository_txn"):
-        return False  # depository rows are settled against trades, not matched row by row
-    for types in (ACQUISITION_TYPES, DISPOSAL_TYPES):
-        if incoming["event_type"] in types:
-            if existing["event_type"] not in types:
-                return False
-            break
-    else:
-        return False
-    in_d = datetime.fromisoformat(incoming["trade_date"]).date()
-    ex_d = datetime.fromisoformat(existing["trade_date"]).date()
-    if abs((in_d - ex_d).days) > 2:
-        return False
-    if abs(Decimal(incoming["quantity"])) != abs(Decimal(existing["quantity"])):
-        return False
-    in_amt = abs(Decimal(incoming["amount"]))
-    ex_amt = abs(Decimal(existing["amount"]))
-    return abs(in_amt - ex_amt) <= Decimal("1.00") or in_amt == 0 or ex_amt == 0
-
-
-def _still_replaced_by(
-    lookups: _UndoLookups, row: sqlite3.Row, undone_import_id: int, target: sqlite3.Row
-) -> tuple[int, int] | None:
-    """Follow `row` (a replacement made by the import being undone) to its current form.
-
-    The walk follows user edits and copies restored by earlier undos. If the current form
-    was replaced by a later, still-committed import Y whose replacing row would also have
-    matched `target` on import, return (Y, that row's id). Otherwise nothing live stands in
-    for `target`: return None.
-    """
-    conn = lookups.conn
-    seen: set[int] = set()
-    current: sqlite3.Row | None = row
-    while current is not None and int(current["id"]) not in seen:
-        seen.add(int(current["id"]))
-        rev = conn.execute(
-            """
-            SELECT * FROM ledger_events
-            WHERE event_type = 'REVERSAL' AND related_event_id = ?
-            ORDER BY id ASC LIMIT 1
-            """,
-            (int(current["id"]),),
-        ).fetchone()
+    rows = list(rows)
+    reversal_of: dict[int, sqlite3.Row] = {}
+    for r in rows:
+        if r["event_type"] == "REVERSAL" and r["related_event_id"] is not None:
+            reversal_of.setdefault(int(r["related_event_id"]), r)
+    kept: list[tuple[sqlite3.Row, sqlite3.Row | None]] = []
+    for r in rows:
+        if r["event_type"] == "REVERSAL":
+            continue
+        rev = reversal_of.get(int(r["id"]))
         if rev is None:
-            return None
-        # A copy restored by an earlier undo is the event's current form.
-        restored_copy = conn.execute(
-            """
-            SELECT * FROM ledger_events
-            WHERE source_kind = ? AND account_id = ? AND dedup_key = ?
-              AND json_extract(detail, '$.restored_from') = ?
-            ORDER BY id ASC LIMIT 1
-            """,
-            (current["source_kind"], current["account_id"], current["dedup_key"], int(current["id"])),
-        ).fetchone()
-        if restored_copy is not None:
-            current = restored_copy
-            continue
-        rev_detail = _detail_of(rev)
-        if rev_detail.get("user_edited"):
-            current = conn.execute(
-                """
-                SELECT * FROM ledger_events
-                WHERE related_event_id = ? AND event_type != 'REVERSAL'
-                  AND source_kind = 'manual_edit'
-                ORDER BY id ASC LIMIT 1
-                """,
-                (int(current["id"]),),
-            ).fetchone()
-            continue
-        by_import = rev_detail.get("replaced_by_import_file_id")
-        if by_import is None or int(by_import) == undone_import_id:
-            return None
-        if not lookups.committed(by_import):
-            return None
-        repl = _replacing_rows(lookups, current, rev)
-        if not repl:
-            return int(by_import), 0
-        for y_row in repl:
-            if _would_conflict(lookups, y_row, target):
-                return int(by_import), int(y_row["id"])
-        return None
-    return None
+            kept.append((r, None))
+        elif _user_flags(rev) is not None:
+            kept.append((r, rev))
+    return kept
 
 
-def _same_trade_in_other_import(
-    lookups: _UndoLookups, target: sqlite3.Row, undone_import_id: int, replaced_at: int
-) -> tuple[int, int] | None:
-    """A live row of another committed import carrying `target`'s trade id, if any.
+def _signature(row: sqlite3.Row, user_reversal: sqlite3.Row | None) -> tuple[object, ...]:
+    """What makes a live row and a replayed row one row, whatever their ids are.
 
-    Same account, instrument, trade date and event type, and the same broker trade id,
-    added with `replace_existing` after `target` was replaced (row id above
-    `replaced_at`): that row is the same trade, and its import chose to replace whatever
-    stood for it, so restoring `target` next to it would count it twice. Rows the user
-    kept next to an existing one (keep_both), or that sat next to `target` before, are the
-    user's choice and do not count.
+    The origin names the row. The rest says it is still the row it was: the file that holds it, its
+    values, its settle date, its own detail and whether the user deleted or edited it. A live row
+    whose origin is in the replay with other contents is reversed and the replay's appended.
     """
-    trade_id = str(_detail_of(target).get("trade_id") or "").strip()
-    if not trade_id:
-        return None
-    excluded = {undone_import_id}
-    if target["import_file_id"] is not None:
-        excluded.add(int(target["import_file_id"]))
-    rows = lookups.conn.execute(
+    return (
+        row["origin"],
+        row["import_file_id"],
+        row_values(row),
+        row["settle_date"],
+        json.dumps(detail_of_row(row["detail"]), sort_keys=True),
+        _user_flags(user_reversal) if user_reversal is not None else None,
+    )
+
+
+_OWN_FILE = object()  # `_insert_row_copy`: keep the file the row has
+
+
+def _insert_row_copy(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    related_event_id: int | None,
+    detail: Mapping[str, object],
+    created_at: str | None = None,
+    import_file_id: int | None | object = _OWN_FILE,
+) -> int:
+    """Append a copy of a ledger row, on the next free `occurrence_index` of its identity."""
+    file_id = row["import_file_id"] if import_file_id is _OWN_FILE else import_file_id
+    dedup_key = row["dedup_key"]
+    if row["event_type"] == "REVERSAL":
+        # A reversal's key is made from the id of the row it reverses, which is another row here.
+        dedup_key = hashlib.sha256(f"REVERSAL|{related_event_id}".encode()).hexdigest()[:32]
+    occurrence = int(row["occurrence_index"])
+    while conn.execute(
+        "SELECT 1 FROM ledger_events WHERE source_kind = ? AND account_id = ? "
+        "AND dedup_key = ? AND occurrence_index = ?",
+        (row["source_kind"], row["account_id"], dedup_key, occurrence),
+    ).fetchone():
+        occurrence += 1
+    cur = conn.execute(
         """
-        SELECT * FROM ledger_events le
-        WHERE le.account_id = ? AND le.instrument_id = ? AND le.trade_date = ?
-          AND le.event_type = ? AND le.import_file_id IS NOT NULL AND le.id > ?
-          AND json_extract(le.detail, '$.replaces_event_id') IS NOT NULL
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
-        ORDER BY le.id ASC
+        INSERT INTO ledger_events (
+            event_type, account_id, instrument_id, trade_date, settle_date, quantity, price,
+            amount, fees, currency, related_event_id, source_kind, import_file_id, dedup_key,
+            occurrence_index, detail, created_at, origin
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
-            target["account_id"],
-            target["instrument_id"],
-            target["trade_date"],
-            target["event_type"],
-            replaced_at,
+            row["event_type"], row["account_id"], row["instrument_id"], row["trade_date"],
+            row["settle_date"], row["quantity"], row["price"], row["amount"], row["fees"],
+            row["currency"], related_event_id, row["source_kind"], file_id,
+            dedup_key, occurrence, json.dumps(detail), created_at or row["created_at"],
+            row["origin"],
         ),
-    ).fetchall()
-    for r in rows:
-        by_import = int(r["import_file_id"])
-        if by_import in excluded or not lookups.committed(by_import):
-            continue
-        if str(_detail_of(r).get("trade_id") or "").strip() == trade_id:
-            return by_import, int(r["id"])
-    return None
+    )
+    return int(cur.lastrowid)
 
 
-def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now: str) -> int:
-    """Re-append the events that `import_file_id` reversed when it was last committed.
-
-    `commit_import` reverses older events in two cases: a conflict resolved with
-    `replace_existing`, and demat opening balances superseded by real transactions. Those
-    REVERSAL rows carry this import's id and `replaced_by_import_file_id` in `detail`.
-    The ledger is append-only, so a replaced event cannot be "un-reversed"; instead a copy
-    is appended with the original `import_file_id`, `source_kind` and `dedup_key`, the next
-    free `occurrence_index`, and `restored_from` in `detail`. Must run inside a write
-    transaction, after this import's own events have been reversed.
-
-    The copy also records `restored_root` (the first row's id) so the engine and conflict
-    detection keep its original position among same-day events.
-
-    Only reversals made by the import's latest commit count: their ids are above the
-    `ledger_id_floor` stored in `import_files.summary` when the file was (re)committed
-    after being undone (a forced re-parse of a still-committed file keeps the floor).
-    An event is not restored when:
-    - it was already restored once (so undoing twice is a no-op, and a restored copy the
-      user later deleted stays deleted);
-    - its own import has since been undone (undo A, then undo B, must not bring A back);
-    - an event with the same dedup identity, other than a restored copy or a row of this
-      import, was added after the replacement and is still active, was deleted/edited by
-      the user, or was itself replaced by this import (e.g. its file was imported again
-      meanwhile, or an earlier, already undone commit of a file without a floor).
-
-    The result must equal never having imported this batch, so a restored event that
-    another committed import still replaces stays replaced: it is appended and immediately
-    reversed on behalf of that import, so undoing that import later brings it back. This
-    covers (a) a later import Y that replaced this import's replacement row (followed
-    through user edits and earlier restored copies), when Y's row would also have matched
-    the restored event on import (same identity, or a same-day / cross-source conflict
-    with compatible trade ids); and (b) an opening balance whose account and instrument
-    still have real transactions from another committed import. Conversely, a restored
-    real trade supersedes opening balances active on its account and instrument, as
-    `commit_import` does. A restored event with a broker trade id also stays replaced when
-    another committed import has a live same-day row with that trade id. Otherwise later
-    imports are not re-run: a restored event is not re-matched against rows that later
-    imports added, whether as new rows or as replacements of other events.
-
-    Returns the number of events that are active again (restore-then-reverse rows are not
-    counted).
-    """
-    replaced = conn.execute(
-        """
-        SELECT rev.id AS replacing_reversal_id, le.*
-        FROM ledger_events rev
-        JOIN ledger_events le ON le.id = rev.related_event_id
-        JOIN import_files f ON f.id = rev.import_file_id
-        WHERE rev.event_type = 'REVERSAL' AND rev.import_file_id = ?
-          AND json_extract(rev.detail, '$.replaced_by_import_file_id') = ?
-          AND rev.id > IFNULL(json_extract(f.summary, '$.ledger_id_floor'), 0)
-          AND le.event_type != 'REVERSAL'
-        ORDER BY rev.id ASC
-        """,
-        (import_file_id, import_file_id),
-    ).fetchall()
-
-    lookups = _UndoLookups(conn)
-    restored = 0
-    for t in replaced:
-        target_id = int(t["id"])
-        replacing_rev_id = int(t["replacing_reversal_id"])
-        if conn.execute(
-            """
-            SELECT 1 FROM ledger_events
-            WHERE source_kind = ? AND account_id = ? AND dedup_key = ?
-              AND json_extract(detail, '$.restored_from') = ?
-            LIMIT 1
-            """,
-            (t["source_kind"], t["account_id"], t["dedup_key"], target_id),
-        ).fetchone() is not None:
-            continue
-
-        origin_import_id = t["import_file_id"]
-        if origin_import_id is not None:
-            if int(origin_import_id) == import_file_id:
-                continue
-            if not lookups.committed(origin_import_id):
-                continue
-
-        if conn.execute(
-            """
-            SELECT 1 FROM ledger_events le
-            WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
-              AND le.id > ? AND le.event_type != 'REVERSAL'
-              AND json_extract(le.detail, '$.restored_from') IS NULL
-              AND IFNULL(le.import_file_id, -1) != ?
-              AND (
-                  NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                  OR EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                        AND (
-                            json_extract(rev.detail, '$.user_deleted') = 1
-                            OR json_extract(rev.detail, '$.user_edited') = 1
-                            OR (
-                                rev.import_file_id = ?
-                                AND json_extract(rev.detail, '$.replaced_by_import_file_id') = ?
-                            )
-                        )
-                  )
-              )
-            LIMIT 1
-            """,
-            (
-                t["source_kind"],
-                t["account_id"],
-                t["dedup_key"],
-                replacing_rev_id,
-                import_file_id,
-                import_file_id,
-                import_file_id,
-            ),
-        ).fetchone() is not None:
-            continue
-
-        replacing_rev = conn.execute(
-            "SELECT * FROM ledger_events WHERE id = ?", (replacing_rev_id,)
+def _is_active(conn: sqlite3.Connection, event_id: int) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM ledger_events le WHERE le.id = ? AND NOT EXISTS ("
+            "SELECT 1 FROM ledger_events r "
+            "WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)",
+            (event_id,),
         ).fetchone()
-        still_replaced: tuple[int, int] | None = None
-        for repl in _replacing_rows(lookups, t, replacing_rev):
-            still_replaced = _still_replaced_by(lookups, repl, import_file_id, t)
-            if still_replaced is not None:
-                break
-        if still_replaced is None:
-            still_replaced = _same_trade_in_other_import(lookups, t, import_file_id, replacing_rev_id)
+        is not None
+    )
 
-        detail = _detail_of(t)
-        new_detail = {
-            **detail,
-            "restored_from": target_id,
-            "restored_by_undo_of_import_file_id": import_file_id,
-            # Original position among same-day events, kept through copies of copies.
-            "restored_root": detail.get("restored_root", target_id),
+
+def _stands(conn: sqlite3.Connection, event_id: int) -> bool:
+    """The row is active, or the user edited it and the row the edit made (or its edits) is."""
+    if _is_active(conn, event_id):
+        return True
+    if conn.execute(
+        "SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = ? "
+        "AND json_extract(r.detail, '$.user_edited') = 1",
+        (event_id,),
+    ).fetchone() is None:
+        return False
+    return any(
+        _stands(conn, int(r[0]))
+        for r in conn.execute(
+            "SELECT id FROM ledger_events WHERE json_extract(detail, '$.edited_from_event_id') = ?",
+            (event_id,),
+        )
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _StoredCommit:
+    """One row of `import_commits`, read: everything a replay needs to commit it again."""
+
+    seq: int
+    import_file_id: int
+    instruments: frozenset[int]
+    statement: ParsedStatement
+    instrument_ids: dict[str, int]
+    account_ids: dict[str, int]
+    confirmations: dict[str, str]  # the PAN given for each statement account when it was committed
+    account_states: dict[int, tuple[str | None, str, int | None]]  # account -> PAN, status, superseded_by when it finished
+    resolutions: dict[str, str]
+    answers: dict[str, str]
+    beside: dict[str, frozenset[str]]  # statement row -> origins of the rows beside it
+    partners: dict[str, str]  # conflict row -> origin of the row its answer was about
+    held: dict[int, str]  # statement row -> origin of the row that already held it
+    ignored: list[dict[str, Any]]
+    force_reparse: bool
+
+
+def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
+    return {
+        int(k): (None if v[0] is None else str(v[0]), str(v[1]), None if v[2] is None else int(v[2]))
+        for k, v in saved.items()
+    }
+
+
+@dataclasses.dataclass(frozen=True)
+class _StoredAction:
+    """One row of `user_actions`, read."""
+
+    seq: int
+    after_commit: int
+    kind: str
+    instrument_id: int
+    origin: str | None  # of the row it was made on (edit, delete) or made (add)
+    row: dict[str, Any]  # an added row, whole
+    args: dict[str, Any]
+    account_states: dict[int, tuple[str | None, str, int | None]]  # the accounts as they were then
+
+
+def _damaged_commit(import_file_id: int) -> IngestionError:
+    return IngestionError(
+        f"The saved copy of what import #{import_file_id} contained is damaged, so an undo that "
+        "needs it can't be done safely. Nothing was changed."
+    )
+
+
+def _damaged_action() -> IngestionError:
+    return IngestionError(
+        "A saved record of a change made to the ledger is damaged, so an undo can't be done "
+        "safely. Nothing was changed."
+    )
+
+
+def _check_saved_records(conn: sqlite3.Connection) -> None:
+    """Check the checksum of every saved import and user action, before any is used or skipped.
+
+    An undo decides from `instruments`, the order and the file which records it reads and which
+    it leaves out, so a damaged one anywhere refuses the undo, whatever it is for.
+    """
+    for r in conn.execute(
+        "SELECT seq, import_file_id, instruments, content_sha, checksum FROM import_commits"
+    ):
+        if r["checksum"] != commit_checksum(
+            r["seq"], r["import_file_id"], r["instruments"], r["content_sha"]
+        ):
+            raise _damaged_commit(int(r["import_file_id"]))
+    for r in conn.execute(
+        "SELECT seq, after_commit, kind, instrument_id, content_sha, checksum FROM user_actions"
+    ):
+        if r["checksum"] != action_checksum(
+            r["seq"], r["after_commit"], r["kind"], r["instrument_id"], r["content_sha"]
+        ):
+            raise _damaged_action()
+    # Every saved set adds up with its count (see `saved_records`): none has lost a record, in the
+    # middle or at the end, or has one that came from elsewhere.
+    for scope in saved_sets_off(conn):
+        if scope.startswith("commits:"):
+            raise _damaged_commit(int(scope.split(":")[1]))
+        raise _damaged_action()
+
+
+def _stored_instruments(row: sqlite3.Row) -> frozenset[int]:
+    """The instruments a stored commit touches (its checksum has been checked)."""
+    return frozenset(json.loads(row["instruments"]))
+
+
+def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
+    """Read the content of a commit; one that does not match its checksum is refused.
+
+    The one place the stored JSON is parsed. Its own commit is never read.
+    """
+    file_id = int(row["import_file_id"])
+    file_row = conn.execute(
+        "SELECT source_kind, parser_version FROM import_files WHERE id = ?", (file_id,)
+    ).fetchone()
+    content_text = conn.execute(
+        "SELECT content FROM import_commits WHERE seq = ?", (row["seq"],)
+    ).fetchone()[0]
+    if content_checksum(content_text) != row["content_sha"]:
+        raise _damaged_commit(file_id)
+    try:
+        content = json.loads(content_text)
+        statement = statement_from_json(
+            content["statement"],
+            source_kind=file_row["source_kind"],
+            parser_version=file_row["parser_version"],
+        )
+        loaded = _StoredCommit(
+            seq=int(row["seq"]),
+            import_file_id=file_id,
+            instruments=_stored_instruments(row),
+            statement=statement,
+            instrument_ids=content["instrument_ids"],
+            account_ids=content["account_ids"],
+            confirmations=content["confirmations"],
+            account_states=_parse_states(content["account_states"]),
+            resolutions=content["resolutions"],
+            answers=content["answers"],
+            beside={str(k): frozenset(str(o) for o in v) for k, v in content["beside"].items()},
+            partners={str(k): str(v) for k, v in content["partners"].items()},
+            held={int(k): str(v) for k, v in content["held"].items()},
+            ignored=content["ignored"],
+            force_reparse=content["force_reparse"],
+        )
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+        raise _damaged_commit(file_id) from None
+    # The accounts and instruments it names may be gone from this database since.
+    for table, ids in (
+        ("instruments", loaded.instrument_ids.values()),
+        ("accounts", loaded.account_ids.values()),
+    ):
+        wanted = set(ids)
+        found = {
+            int(r[0])
+            for part in _chunks(sorted(wanted))
+            for r in conn.execute(
+                f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(part))})", part
+            )
         }
-        new_detail.pop("replaces_event_id", None)
-        next_occ = conn.execute(
-            """
-            SELECT COALESCE(MAX(occurrence_index), -1) + 1 FROM ledger_events
-            WHERE source_kind = ? AND account_id = ? AND dedup_key = ?
-            """,
-            (t["source_kind"], t["account_id"], t["dedup_key"]),
-        ).fetchone()[0]
-        cur = conn.execute(
+        if found != wanted:
+            raise IngestionError(
+                f"Import #{file_id} names an account or instrument that no longer exists, so this "
+                "undo can't be done safely. Nothing was changed."
+            )
+    return loaded
+
+
+def _load_actions(conn: sqlite3.Connection, scope: list[int]) -> list[_StoredAction]:
+    """The user actions on these instruments, read (their checksums have been checked)."""
+    found: list[_StoredAction] = []
+    for part in _chunks(scope):
+        for r in conn.execute(
+            f"SELECT * FROM user_actions WHERE instrument_id IN ({','.join('?' * len(part))}) "
+            "ORDER BY seq",
+            part,
+        ):
+            if content_checksum(r["content"]) != r["content_sha"]:
+                raise _damaged_action()
+            try:
+                content = json.loads(r["content"])
+                states = _parse_states(content.pop("states"))
+                found.append(
+                    _StoredAction(
+                        seq=int(r["seq"]),
+                        after_commit=int(r["after_commit"]),
+                        kind=str(r["kind"]),
+                        instrument_id=int(r["instrument_id"]),
+                        origin=content.get("origin"),
+                        row=dict(content["row"]) if "row" in content else {},
+                        args=dict(content["args"]) if "args" in content else dict(content),
+                        account_states=states,
+                    )
+                )
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise _damaged_action() from None
+    return found
+
+
+def _sentence(exc: BaseException) -> str:
+    text = str(exc).strip() or type(exc).__name__
+    return text if text[-1] in ".!?" else text + "."
+
+
+def _plain(value: object) -> str:
+    """A number as a person writes it: no trailing zeros."""
+    text = format(Decimal(str(value)), "f")
+    return text.rstrip("0").rstrip(".") if "." in text else text
+
+
+_NOT_ASKED = "Nothing in your other files explains them now, so you were not asked."
+
+# What an undo says about a depository group that now needs an answer nobody gave, by what the
+# file asked about: (decision kind, what was done, what to do if it is wrong). Every way out is
+# one the app has: edit or delete a row in Holdings -> Ledger events.
+_GROUP_DECISIONS: dict[str, tuple[str, str, str]] = {
+    "credit": (
+        "units_added",
+        "{units} units of {name} were added with the cost unknown. " + _NOT_ASKED,
+        "If you don't hold these units, delete the row in Holdings → Ledger events. If you do, "
+        "edit it there to enter their cost and purchase date.",
+    ),
+    "bonus": (
+        "bonus_added",
+        "{units} bonus units of {name} were added at zero cost. " + _NOT_ASKED,
+        "If they are not bonus units, edit the row in Holdings → Ledger events to enter their "
+        "cost and purchase date, or delete it if you don't hold them.",
+    ),
+    "debit": (
+        "units_removed",
+        "{units} units of {name} were taken out of your holding by a debit in the statement. "
+        + _NOT_ASKED,
+        "If you still hold these units, delete the row in Holdings → Ledger events.",
+    ),
+    "market_sale": (
+        "sale_price_unknown",
+        "{units} units of {name} were recorded as sold on the exchange with the sale price "
+        "unknown, so the sale is left out of capital gains. " + _NOT_ASKED,
+        "To count the sale, edit the row in Holdings → Ledger events: change its type to SELL and "
+        "enter the sale price (or import the broker's tradebook that has it). If you did not "
+        "sell these units, delete the row there.",
+    ),
+}
+
+
+def _group_decision(
+    c: _StoredCommit, filename: str, instrument: str, units: Decimal, question_kind: str
+) -> UndoDecision:
+    kind, what, wrong = _GROUP_DECISIONS[question_kind]
+    return UndoDecision(
+        import_file_id=c.import_file_id,
+        filename=filename,
+        instrument=instrument,
+        kind=kind,
+        what_was_done=f"{filename}: " + what.format(units=_plain(units), name=instrument),
+        if_wrong=wrong,
+    )
+
+
+def _conflict_decision(
+    c: _StoredCommit,
+    filename: str,
+    parsed: ParsedStatement,
+    event: ParsedEvent,
+    partner: sqlite3.Row,
+    *,
+    kept_both: bool,
+) -> UndoDecision:
+    name = parsed.instruments[event.instrument_key].name
+    other = partner["filename"] or "an entry made by hand"
+    mine = f"{filename}'s {event.event_type.lower()} of {_plain(event.quantity)} on {event.trade_date}"
+    theirs = f"{other}'s {partner['event_type'].lower()} of {_plain(partner['quantity'])} on {partner['trade_date']}"
+    if kept_both:
+        what = f"Kept both {name} rows: {mine} and {theirs}. They look like one trade; you were not asked."
+        wrong = "If they are one trade, delete one of the two rows in Holdings → Ledger events."
+    else:
+        what = (
+            f"{name}: {mine} replaced {theirs}. The two clash and you were not asked which to keep."
+        )
+        wrong = (
+            f"If both are real, undo {filename} and import it again, choosing to keep both rows."
+        )
+    return UndoDecision(
+        import_file_id=c.import_file_id,
+        filename=filename,
+        instrument=name,
+        kind="kept_both" if kept_both else "replaced",
+        what_was_done=what,
+        if_wrong=wrong,
+    )
+
+
+class _Replay:
+    """The imports and user actions of some instruments, run again on a scratch ledger."""
+
+    def __init__(self, conn: sqlite3.Connection, target: int, scope: list[int], now: str) -> None:
+        self.conn = conn
+        self.target = target
+        self.scope = set(scope)
+        self.now = now
+        self.db = _scratch_db(conn, scope)
+        # What was decided where nobody was ever asked, until the replay is over and it is known
+        # whether the result still stands: (file, row or group, what it was, the rows it is about).
+        self._decided: list[tuple[int, str, Callable[[Decimal], UndoDecision], list[int], list[int]]] = []
+        self.unasked: list[tuple[int, str]] = []  # (file, row or group) of each decision that stands
+        # (commit, row or group, answer) of everything answered where nobody was asked, told or not
+        self.defaults: list[tuple[int, str, str]] = []
+        # (commit, statement row, answer, origin of the row it is about) of each answer made here: it
+        # is saved with the commit, so that the next undo answers the same
+        self.revised: list[tuple[int, str, str, str]] = []
+        self.decisions: list[UndoDecision] = []  # what was done about each, in words
+        self._same: dict[str, list[str]] = {}  # origin -> the origins that are the same row
+        self._edited_from: dict[int, str | None] = {}  # edit number -> origin of the row it was made on
+
+    def run(self, commits: list[_StoredCommit], actions: list[_StoredAction]) -> None:
+        """Replay the commits and user actions in the order they happened.
+
+        An action comes after every commit up to the one it was made after, and after the
+        actions made before it. A row that a commit found already held by another file's row is
+        the same row as that one: when the file that made it is gone, a change made on it goes to
+        the row of the file that is left.
+        """
+        parent: dict[str, str] = {}
+
+        def root(origin: str) -> str:
+            while parent.setdefault(origin, origin) != origin:
+                parent[origin] = parent[parent[origin]]
+                origin = parent[origin]
+            return origin
+
+        for c in commits:
+            for row, held in c.held.items():
+                parent[root(f"c{c.seq}:{row}")] = root(held)
+        group: dict[str, list[str]] = defaultdict(list)
+        for origin in list(parent):
+            group[root(origin)].append(origin)
+        self._same = {origin: members for members in group.values() for origin in members}
+        self._edited_from = {a.seq: a.origin for a in actions if a.kind == "edit"}
+        timeline: list[tuple[tuple[int, int, int], _StoredCommit | _StoredAction]] = [
+            ((c.seq, 0, 0), c) for c in commits
+        ]
+        timeline += [((a.after_commit, 1, a.seq), a) for a in actions]
+        for _, item in sorted(timeline, key=lambda t: t[0]):
+            if isinstance(item, _StoredCommit):
+                self._commit(item)
+            else:
+                self._act(item)
+        self.finish()
+
+    def _commit(self, c: _StoredCommit) -> None:
+        full = c.statement
+        ids = c.instrument_ids
+        keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
+        snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
+        if not keep and not snapshots:
+            return
+        parsed = dataclasses.replace(
+            full, events=[full.events[i] for i in keep], snapshots=snapshots
+        )
+        file_row = self.db.execute(
+            "SELECT sha256, filename FROM import_files WHERE id = ?", (c.import_file_id,)
+        ).fetchone()
+        _save_ignored_instruments(self.db, c.ignored, now=self.now)
+        # Each instrument is found again by what the statement says of it; if that is now another
+        # instrument (or none), the rows would be filed to the wrong one.
+        for key, inst in parsed.instruments.items():
+            if ids[key] in self.scope:
+                found = _find_existing_instrument(self.db, inst)
+                if found is None or int(found["id"]) != int(ids[key]):
+                    raise IngestionError(
+                        f"Import #{c.import_file_id} would have to be imported again for this undo, "
+                        f"and {inst.name} is no longer the same instrument it was filed to. "
+                        "Nothing was changed."
+                    )
+        self._restore_accounts(c.account_states)
+        preview = preview_statement(
+            self.db,
+            parsed,
+            file_row["sha256"],
+            file_row["filename"],
+            force_reparse=c.force_reparse,
+            pan_confirmations=c.confirmations,
+            ask_depository=False,
+        )
+        resolutions: dict[int, str] = {}
+        # (row or group, what was done given the units still added, its preview rows, other rows of
+        # the replay it is about)
+        pending: list[tuple[str, str, Callable[[Decimal], UndoDecision], tuple[int, ...], list[int]]] = []
+        for n, diff in enumerate(preview.diff_events):
+            if diff.status != "conflict":
+                continue
+            original = str(keep[diff.row_index])
+            action = c.resolutions.get(original)
+            # An answer was about one row: it applies to that row (or one that is the same row), also
+            # when another clashing row comes before it now, and to nothing else.
+            about = self._answered_row(c.partners.get(original), diff.clashing_event_ids)
+            if action is not None and about is not None:
+                preview.diff_events[n] = dataclasses.replace(diff, conflicting_event_id=about)
+                resolutions[diff.row_index] = action
+                continue
+            # Against another row nobody was asked.
+            partner = self.db.execute(
+                "SELECT le.origin, le.event_type, le.trade_date, le.quantity, "
+                "f.filename FROM ledger_events le LEFT JOIN import_files f ON f.id = le.import_file_id "
+                "WHERE le.id = ?",
+                (diff.conflicting_event_id,),
+            ).fetchone()
+            # A duplicate then, a conflict now (or a conflict with another row): it only replaces a row
+            # that was not beside it when the import finished, and never when the user had chosen to
+            # keep both. The partner is beside the row if it is, or is the same row as, one that was.
+            kept = action == "keep_both" or bool(
+                c.beside.get(original, frozenset())
+                & {partner["origin"], *self._same.get(partner["origin"], ())}
+            )
+            action = "keep_both" if kept else "replace_existing"
+            self.revised.append((c.seq, original, action, partner["origin"]))
+            pending.append(
+                (
+                    original,
+                    action,
+                    lambda _left, event=diff.event, partner=partner, kept=kept: _conflict_decision(
+                        c, file_row["filename"], parsed, event, partner, kept_both=kept
+                    ),
+                    (diff.row_index,),
+                    [int(diff.conflicting_event_id)] if kept else [],
+                )
+            )
+            resolutions[diff.row_index] = action
+        # A group that was never asked, or no longer needs an answer, keeps its rows ("add"). What was
+        # done is told for each kind of row (credits and sales are not one number of units).
+        for g in preview.depository_groups:
+            if g.needs_answer and g.group_key not in c.answers:
+                by_kind: dict[str, list[int]] = defaultdict(list)
+                for i in g.row_indices:
+                    by_kind[question_kind_for(parsed.events[i])].append(i)
+                for kind, rows in sorted(by_kind.items()):
+                    pending.append(
+                        (
+                            g.group_key,
+                            "add",
+                            lambda left, name=g.instrument_name, kind=kind: _group_decision(
+                                c, file_row["filename"], name, left, kind
+                            ),
+                            tuple(rows),
+                            [],
+                        )
+                    )
+        answers = {g.group_key: c.answers.get(g.group_key, "add") for g in preview.depository_groups}
+        try:
+            with write_tx(self.db):
+                outcome = _import_transaction(
+                    self.db,
+                    preview,
+                    now=self.now,
+                    pan_confirmations=c.confirmations,
+                    include_conflicts=False,
+                    resolutions=resolutions,
+                    group_answers=answers,
+                    account_overrides=c.account_ids,
+                    force_reparse=c.force_reparse,
+                    record=False,
+                    capture_live=False,
+                    asked=frozenset(c.answers),
+                    origin_of=lambda row: f"c{c.seq}:{keep[row]}",
+                )
+        except IngestionError as exc:
+            # A file filed to an account chosen after its preview: the preview cannot see that
+            # account, so with the other imports gone it can disagree with the commit.
+            raise IngestionError(
+                f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
+                f"can no longer be imported the way it was: {_sentence(exc)} Nothing was changed."
+            ) from exc
+        for key, answer, decision, rows, others in pending:
+            made = [outcome.inserted_event_ids[i] for i in rows if i in outcome.inserted_event_ids]
+            self._decided.append((c.import_file_id, key, decision, made, others))
+            self.defaults.append((c.seq, key, answer))
+
+    def finish(self) -> None:
+        """Keep the decisions that still stand once every commit and action has been replayed.
+
+        Units added for a credit can be explained by trades of a later file, or deleted by the user,
+        and a row kept beside another can be gone: then there is nothing to say about it.
+        """
+        pending = [d for d in self._decided if d[3] or d[4]]
+        if not pending:
+            return
+        matches = capture_live_state(self.db, sorted(self.scope), as_of=today_ist()).matches
+        for file_id, key, make, made, beside in pending:
+            active = [e for e in made if _is_active(self.db, e)]
+            left = sum(
+                (
+                    abs(Decimal(self.db.execute("SELECT quantity FROM ledger_events WHERE id = ?", (e,)).fetchone()[0]))
+                    - (matches[e].settled if e in matches else Decimal("0"))
+                    for e in active
+                ),
+                Decimal("0"),
+            )
+            decision = make(left)
+            # A row kept beside another stands while that one is held (or is the row the user made of
+            # it by an edit); it is held only because of the choice, even if the user has deleted the
+            # new row since.
+            if (decision.kind not in ("kept_both", "replaced") and left <= 0) or not all(
+                _stands(self.db, e) for e in beside
+            ):
+                continue
+            self.unasked.append((file_id, key))
+            self.decisions.append(decision)
+
+    def _act(self, a: _StoredAction) -> None:
+        """Do again what the user did, on the row that is the same row here. Without one: nothing."""
+        self._restore_accounts(a.account_states)
+        try:
+            if a.kind == "remove":
+                # The ignore list is the commits' to set (each carries the list it saw).
+                remove_instrument_events(
+                    self.db,
+                    a.instrument_id,
+                    pan=a.args["pan"],
+                    ignore_future_imports=False,
+                    clear_snapshots=bool(a.args["clear_snapshots"]),
+                    record=False,
+                )
+            elif a.kind == "add":
+                _insert_row_copy(
+                    self.db,
+                    {**a.row, "origin": a.origin},
+                    related_event_id=None,
+                    detail=_detail_dict(a.row["detail"]),
+                    import_file_id=None,
+                )
+            elif (found := self._resolve(a.origin)) is not None:
+                if a.kind == "delete":
+                    delete_events(
+                        self.db, [found], reason=a.args["reason"], confirm_shortfall=True, record=False
+                    )
+                else:
+                    edit_event(
+                        self.db, found, **a.args, confirm_shortfall=True, origin=f"e{a.seq}"
+                    )
+        except (ValueError, KeyError, TypeError) as exc:
+            raise IngestionError(
+                "A change made to the ledger earlier can't be made again for this undo: "
+                f"{_sentence(exc)} Nothing was changed."
+            ) from exc
+
+    def _restore_accounts(self, states: dict[int, tuple[str | None, str, int | None]]) -> None:
+        """The accounts as they were when a file was imported or the user did something (PAN, active
+        or superseded): which rows are beside which was decided then, and a PAN the user has moved an
+        account to since, or an account retired, is no reason for another answer."""
+        for account_id, (pan, status, superseded_by) in states.items():
+            self.db.execute(
+                "UPDATE accounts SET owner_pan = ?, status = ?, superseded_by = ? WHERE id = ?",
+                (pan, status, superseded_by, account_id),
+            )
+
+    def _answered_row(self, saved: str | None, clashing: tuple[int, ...]) -> int | None:
+        """Which of the clashing rows an answer was about: the row itself, else one that is the same."""
+        if saved is None:
+            return None
+        origins = {
+            e: self.db.execute("SELECT origin FROM ledger_events WHERE id = ?", (e,)).fetchone()[0]
+            for e in clashing
+        }
+        for wanted in ({saved}, set(self._same.get(saved, ()))):
+            for e, origin in origins.items():
+                if origin in wanted:
+                    return e
+        return None
+
+    def _resolve(self, origin: str | None) -> int | None:
+        """The active row of the replay that has this origin, or is recorded as the same row.
+
+        A row made by an edit that was not done again here (its own row was not there) is looked
+        for as the row the edit started from, and so on back. A row that replaced another file's
+        row is not that row: a change made on it goes with its file, and nothing is found.
+        """
+        seen: set[str] = set()
+        while origin is not None and origin not in seen:
+            seen.add(origin)
+            for same in (origin, *(o for o in self._same.get(origin, ()) if o != origin)):
+                row = self.db.execute(
+                    "SELECT le.id FROM ledger_events le WHERE le.origin = ? AND NOT EXISTS ("
+                    "SELECT 1 FROM ledger_events r "
+                    "WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id) ORDER BY le.id",
+                    (same,),
+                ).fetchone()
+                if row is not None:
+                    return int(row[0])
+            if not origin.startswith("e") or self.db.execute(
+                "SELECT 1 FROM ledger_events WHERE origin = ?", (origin,)
+            ).fetchone():
+                return None  # not an edit, or an edit that was done here and is not active now
+            origin = self._edited_from.get(int(origin[1:]))
+        return None
+
+
+def _save_answers(conn: sqlite3.Connection, revised: list[tuple[int, str, str, str]]) -> None:
+    """Keep what an undo answered where nobody was asked, with the commit it is about.
+
+    The user was told; a later undo must not answer the same row another way because the rows it
+    clashes with are others by then. The commit's checksums are made again.
+    """
+    for seq in sorted({r[0] for r in revised}):
+        row = conn.execute(
+            "SELECT import_file_id, instruments, content FROM import_commits WHERE seq = ?", (seq,)
+        ).fetchone()
+        content = json.loads(row["content"])
+        for _, original, action, partner in (r for r in revised if r[0] == seq):
+            content["resolutions"][original] = action
+            content["partners"][original] = partner
+        text = json.dumps(content)
+        sha = content_checksum(text)
+        conn.execute(
+            "UPDATE import_commits SET content = ?, content_sha = ?, checksum = ? WHERE seq = ?",
+            (text, sha, commit_checksum(seq, int(row["import_file_id"]), row["instruments"], sha), seq),
+        )
+
+
+def _apply_replay(
+    conn: sqlite3.Connection, replay: _Replay, scope: list[int], now: str
+) -> tuple[int, int]:
+    """Make the live ledger hold what the replay holds, by appending. Returns (reversed, restored).
+
+    Rows that are the same (same file and values) stay untouched. A live row the replay does not
+    have is reversed; a replay row the ledger does not have is appended under the file that owns
+    it. Id order decides the order of same-day rows, so a day whose rows would end up in a
+    different order is reversed and appended again from its first row that is out of place.
+    """
+    target = replay.target
+    rows = sorted(
+        (
+            r
+            for part in _chunks(scope)
+            for r in conn.execute(
+                f"SELECT * FROM ledger_events WHERE instrument_id IN ({','.join('?' * len(part))})",
+                part,
+            )
+        ),
+        key=lambda r: r["id"],
+    )
+    by_id = {int(r["id"]): r for r in rows}
+    # A delete or edit made before its file was last committed no longer suppresses that file's row
+    # (see `_user_suppressed_events_for_dedup`), so it cannot stand in for the replay's own.
+    floors: dict[int, int] = {}
+    released: dict[int, set[int]] = {}
+    for f in conn.execute("SELECT id, summary FROM import_files"):
+        summary = _detail_dict(f["summary"])
+        floors[int(f["id"])] = int(summary.get("ledger_id_floor") or 0)
+        released[int(f["id"])] = {int(i) for i in summary.get("ledger_released", ())}
+    live = [
+        (r, rev)
+        for r, rev in _kept_rows(rows)
+        if rev is None
+        or (
+            int(r["id"]) > floors.get(r["import_file_id"], 0)
+            and int(r["id"]) not in released.get(r["import_file_id"], ())
+        )
+    ]
+    wanted = _kept_rows(replay.db.execute("SELECT * FROM ledger_events ORDER BY id"))
+
+    spare: dict[tuple[object, ...], deque[tuple[sqlite3.Row, sqlite3.Row | None]]] = defaultdict(deque)
+    for r, rev in live:
+        spare[_signature(r, rev)].append((r, rev))
+    same: dict[int, int] = {}  # replay row id -> live row id
+    for r, rev in wanted:
+        queue = spare.get(_signature(r, rev))
+        if queue:
+            same[int(r["id"])] = int(queue.popleft()[0]["id"])
+
+    # A row the user deleted or edited, of a file that stays, that the replay does not have: the
+    # file is not importing that row any more, so what the user did to it is about nothing.
+    for queue in spare.values():
+        for r, rev in queue:
+            if rev is not None and r["import_file_id"] not in (None, target):
+                file_id = int(r["import_file_id"])
+                released[file_id].add(int(r["id"]))
+                summary = _detail_dict(
+                    conn.execute("SELECT summary FROM import_files WHERE id = ?", (file_id,)).fetchone()[0]
+                )
+                summary["ledger_released"] = sorted(released[file_id])
+                conn.execute(
+                    "UPDATE import_files SET summary = ? WHERE id = ?", (json.dumps(summary), file_id)
+                )
+
+    by_day: dict[tuple[int, str], list[int]] = defaultdict(list)
+    for r, rev in wanted:
+        if rev is None:
+            by_day[(int(r["instrument_id"]), r["trade_date"])].append(int(r["id"]))
+    moved: set[int] = set()  # replay rows whose live twin is in the wrong place
+    for ids in by_day.values():
+        last, in_place = 0, True
+        for sid in ids:
+            lid = same.get(sid)
+            if in_place and lid is not None and lid > last:
+                last = lid
+                continue
+            in_place = False
+            if lid is not None:
+                moved.add(sid)
+    stale = [(r, "import_undone") for queue in spare.values() for r, rev in queue if rev is None]
+    stale += [(by_id[same[sid]], "reordered") for sid in moved]
+
+    reversed_count = 0
+    for r, reason in stale:
+        key = hashlib.sha256(f"REVERSAL|{r['id']}|UNDO|{target}".encode()).hexdigest()[:32]
+        conn.execute(
             """
             INSERT INTO ledger_events (
-                event_type, account_id, instrument_id, trade_date, settle_date,
-                quantity, price, amount, fees, currency, related_event_id,
-                source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                event_type, account_id, instrument_id, trade_date, settle_date, quantity, price,
+                amount, fees, currency, related_event_id, source_kind, import_file_id, dedup_key,
+                occurrence_index, detail, created_at
+            ) VALUES ('REVERSAL', ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, 'reversal', ?, ?, 0, ?, ?)
             """,
             (
-                t["event_type"],
-                t["account_id"],
-                t["instrument_id"],
-                t["trade_date"],
-                t["settle_date"],
-                t["quantity"],
-                t["price"],
-                t["amount"],
-                t["fees"],
-                t["currency"],
-                t["related_event_id"],
-                t["source_kind"],
-                origin_import_id,
-                t["dedup_key"],
-                int(next_occ),
-                json.dumps(new_detail),
+                r["account_id"], r["instrument_id"], r["trade_date"], r["settle_date"],
+                r["quantity"], r["price"], r["amount"], r["currency"], r["id"],
+                r["import_file_id"], key,
+                json.dumps(
+                    {
+                        "reversed_event_id": r["id"],
+                        "reason": reason,
+                        "undone_import_file_id": target,
+                    }
+                ),
                 now,
             ),
         )
-        new_id = int(cur.lastrowid)
+        reversed_count += r["import_file_id"] == target
 
-        if still_replaced is not None:
-            by_import, by_event = still_replaced
-            extra: dict[str, object] = {"reason": "still_replaced_after_undo"}
-            if by_event:
-                extra["replacement_event_id"] = by_event
-            _append_reversal_for_event(conn, new_id, by_import, now, extra)
+    restored = 0
+    live_id = {sid: lid for sid, lid in same.items() if sid not in moved}
+    for r, rev in wanted:
+        sid = int(r["id"])
+        if sid in live_id:
             continue
+        detail = _detail_dict(r["detail"])
+        if "edited_from_event_id" in detail:
+            detail["edited_from_event_id"] = live_id[detail["edited_from_event_id"]]
+        related = live_id.get(r["related_event_id"]) if r["related_event_id"] is not None else None
+        live_id[sid] = new_id = _insert_row_copy(
+            conn, r, related_event_id=related, detail=detail, created_at=now
+        )
+        if rev is not None:
+            _insert_row_copy(
+                conn,
+                rev,
+                related_event_id=new_id,
+                detail={**_detail_dict(rev["detail"]), "reversed_event_id": new_id},
+                created_at=now,
+            )
+        elif sid not in moved:
+            restored += 1
 
-        opening_only = t["event_type"] == "OPENING_LOT" and _is_opening_only(detail)
-        pair = (int(t["account_id"]), int(t["instrument_id"]))
-        if opening_only:
-            lookups.opening_pairs.add(pair)
-            excluded = [import_file_id] + ([int(origin_import_id)] if origin_import_id is not None else [])
-            placeholders = ",".join("?" for _ in excluded)
-            still_superseded_by = conn.execute(
-                f"""
-                SELECT MIN(le.import_file_id) FROM ledger_events le
-                JOIN import_files f ON f.id = le.import_file_id
-                WHERE le.account_id = ? AND le.instrument_id = ?
-                  AND le.event_type != 'REVERSAL'
-                  AND f.status = 'committed'
-                  AND le.import_file_id NOT IN ({placeholders})
-                  AND IFNULL(json_extract(le.detail, '$.opening_balance_only'), 0) = 0
-                  AND IFNULL(json_extract(le.detail, '$.demat_opening_balance'), 0) = 0
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                """,
-                (t["account_id"], t["instrument_id"], *excluded),
-            ).fetchone()[0]
-            if still_superseded_by is not None:
-                _append_reversal_for_event(
-                    conn,
-                    new_id,
-                    int(still_superseded_by),
-                    now,
-                    {"reason": "still_superseded_after_undo"},
-                )
-                continue
-        elif origin_import_id is not None and pair in lookups.opening_pairs:
-            # A real trade supersedes opening balances on its account and instrument, as on commit.
-            superseded = conn.execute(
-                """
-                SELECT le.id FROM ledger_events le
-                WHERE le.account_id = ? AND le.instrument_id = ?
-                  AND le.event_type = 'OPENING_LOT'
-                  AND (
-                      json_extract(le.detail, '$.demat_opening_balance') = 1
-                      OR json_extract(le.detail, '$.opening_balance_only') = 1
-                  )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                """,
-                (t["account_id"], t["instrument_id"]),
-            ).fetchall()
-            for lot in superseded:
-                _append_reversal_for_event(
-                    conn,
-                    int(lot["id"]),
-                    int(origin_import_id),
-                    now,
-                    {"reason": "superseded_by_restored_event", "replacement_event_id": new_id},
-                )
+    for part in _chunks(scope):
+        conn.execute(
+            f"DELETE FROM statement_snapshots WHERE instrument_id IN ({','.join('?' * len(part))})",
+            part,
+        )
+    for s in replay.db.execute("SELECT * FROM statement_snapshots ORDER BY id"):
+        conn.execute(
+            """
+            INSERT INTO statement_snapshots (
+                import_file_id, account_id, instrument_id, as_of, reported_units, reported_value,
+                source_kind
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                s["import_file_id"], s["account_id"], s["instrument_id"], s["as_of"],
+                s["reported_units"], s["reported_value"], s["source_kind"],
+            ),
+        )
+    return reversed_count, restored
 
-        restored += 1
-    return restored
+
+def _no_copy_message(conn: sqlite3.Connection, file_id: int, *, shared_with: int | None = None) -> str:
+    """Why an import with no saved copy of what it contained blocks an undo."""
+    summary = conn.execute("SELECT summary FROM import_files WHERE id = ?", (file_id,)).fetchone()[0]
+    demo = bool(_detail_dict(summary).get("demo"))
+    if shared_with is None:
+        if demo:
+            return "Demo data can't be undone. Nothing was changed."
+        return (
+            "This import was saved before Chavanni kept a copy of what each import contained, "
+            "so it can't be undone safely. Nothing was changed."
+        )
+    if demo:
+        return (
+            "This import shares an instrument with demo data, and demo data can't be undone, so "
+            "this undo can't be done safely. Nothing was changed."
+        )
+    return (
+        "Another import that shares an instrument with this one was saved before "
+        "Chavanni kept a copy of what each import contained, so this undo can't be "
+        "done safely. Nothing was changed."
+    )
+
+
+class _SnapshotMoved(Exception):
+    """The ledger changed while an undo was replayed on a read snapshot: it must be done again."""
+
+
+@contextmanager
+def _read_then_write_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+    """A transaction that reads first and takes the write lock at its first write.
+
+    The replay of an undo can take seconds and needs no lock: it only reads. If another writer
+    committed meanwhile, the first write of the undo is refused (SQLite will not move a read
+    snapshot to a newer ledger) and the undo is done again under `write_tx`.
+    """
+    conn.execute("BEGIN")
+    try:
+        yield conn
+    except sqlite3.OperationalError as exc:
+        conn.execute("ROLLBACK")
+        if "locked" in str(exc) or "busy" in str(exc).lower():
+            raise _SnapshotMoved from exc
+        raise
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute("COMMIT")
 
 
 def reverse_import(conn: sqlite3.Connection, import_file_id: int) -> ReverseImportResult:
-    """Undo an import batch in one transaction (append-only; never deletes ledger rows).
+    """Undo an import: the ledger ends up as if the file had never been imported.
 
-    Appends REVERSAL events for every active event of the batch, then restores the older
-    events the batch replaced or superseded (see `_restore_replaced_events`), drops the
-    batch's statement snapshots and marks it reversed. Undoing a batch that is already
-    reversed writes nothing.
+    The replay (seconds, for a big instrument) runs on a read snapshot, so other writers are not
+    held up by it; the write lock is taken only to append the result. If the ledger changed
+    meanwhile, the whole undo is done again under the write lock.
+    """
+    try:
+        return _reverse_import(conn, import_file_id, _read_then_write_tx)
+    except _SnapshotMoved:
+        return _reverse_import(conn, import_file_id, write_tx)
+
+
+def _reverse_import(
+    conn: sqlite3.Connection, import_file_id: int, tx: Any
+) -> ReverseImportResult:
+    """Undo an import in one transaction: the ledger ends up as if the file had never been imported.
+
+    The imports that are still committed, and the user's manual entries, edits and deletes, are
+    run again on a scratch copy for the instruments the file touches, and the live ledger is
+    brought to that result by appending reversals and rows (it is never updated or deleted from).
+    An import saved before Chavanni kept what each import contained is refused. Undoing an undone
+    import writes nothing.
     """
     now = datetime.now(UTC).isoformat()
-    reversed_count = 0
-    with write_tx(conn):
-        status = conn.execute(
+    with tx(conn):
+        file_row = conn.execute(
             "SELECT status FROM import_files WHERE id = ?", (import_file_id,)
         ).fetchone()
-        if status is not None and status["status"] == "reversed":
-            return ReverseImportResult(
-                import_file_id=import_file_id, reversed_events=0, restored_events=0
-            )
-        rows = conn.execute(
+        if file_row is None or file_row["status"] == "reversed":
+            return ReverseImportResult(import_file_id=import_file_id, reversed_events=0, restored_events=0)
+        _check_saved_records(conn)
+        commits = conn.execute(
             """
-            SELECT le.* FROM ledger_events le
-            WHERE le.import_file_id = ? AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events r
-                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-              )
-            """,
-            (import_file_id,),
+            SELECT c.seq, c.import_file_id, c.instruments, c.content_sha
+            FROM import_commits c JOIN import_files f ON f.id = c.import_file_id
+            WHERE f.status = 'committed' ORDER BY c.seq
+            """
         ).fetchall()
-
-        for r in rows:
-            dkey = hashlib.sha256(f"REVERSAL|{r['id']}".encode()).hexdigest()[:32]
-            conn.execute(
-                """
-                INSERT INTO ledger_events (
-                    event_type, account_id, instrument_id, trade_date, settle_date,
-                    quantity, price, amount, fees, currency, related_event_id,
-                    source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at
-                ) VALUES ('REVERSAL', ?, ?, ?, ?, ?, ?, ?, '0', ?, ?, 'reversal', ?, ?, 0, ?, ?)
-                """,
-                (
-                    r["account_id"],
-                    r["instrument_id"],
-                    r["trade_date"],
-                    r["settle_date"],
-                    r["quantity"],
-                    r["price"],
-                    r["amount"],
-                    r["currency"],
-                    r["id"],
-                    import_file_id,
-                    dkey,
-                    json.dumps({"reversed_event_id": r["id"]}),
-                    now,
-                ),
+        own = [c for c in commits if c["import_file_id"] == import_file_id]
+        if not own:
+            raise IngestionError(_no_copy_message(conn, import_file_id))
+        touches = {int(c["seq"]): _stored_instruments(c) for c in commits}
+        scope = {i for c in own for i in touches[int(c["seq"])]}
+        scope |= {
+            int(r[0])
+            for q in (
+                "SELECT DISTINCT instrument_id FROM ledger_events WHERE import_file_id = ?",
+                "SELECT DISTINCT instrument_id FROM statement_snapshots WHERE import_file_id = ?",
             )
-            reversed_count += 1
-
-        restored_count = _restore_replaced_events(conn, import_file_id, now)
-
-        conn.execute(
-            "DELETE FROM statement_snapshots WHERE import_file_id = ?",
-            (import_file_id,),
-        )
-        conn.execute(
-            "UPDATE import_files SET status = 'reversed' WHERE id = ?",
-            (import_file_id,),
-        )
+            for r in conn.execute(q, (import_file_id,))
+        }
+        ids = sorted(scope)
+        saved = {int(c["import_file_id"]) for c in commits}
+        # A file with no rows at all (every row was a duplicate) is on no instrument to look at,
+        # so one that has lost its saved copy is found here.
+        for r in conn.execute(
+            """
+            SELECT f.id FROM import_files f
+            WHERE f.status = 'committed'
+              AND NOT EXISTS (SELECT 1 FROM import_commits c WHERE c.import_file_id = f.id)
+              AND NOT EXISTS (SELECT 1 FROM ledger_events e WHERE e.import_file_id = f.id)
+              AND NOT EXISTS (SELECT 1 FROM statement_snapshots s WHERE s.import_file_id = f.id)
+              AND COALESCE(json_extract(f.summary, '$.demo'), 0) = 0
+            """
+        ):
+            raise IngestionError(
+                f"Import #{r[0]} has no saved copy of what it contained, so no undo can be done "
+                "safely. Nothing was changed."
+            )
+        for part in _chunks(ids):
+            marks = ",".join("?" * len(part))
+            for r in conn.execute(
+                f"""
+                SELECT DISTINCT x.import_file_id FROM (
+                    SELECT import_file_id, instrument_id FROM ledger_events
+                    UNION ALL SELECT import_file_id, instrument_id FROM statement_snapshots
+                ) x JOIN import_files f ON f.id = x.import_file_id
+                WHERE x.instrument_id IN ({marks}) AND f.status = 'committed'
+                """,
+                part,
+            ):
+                if int(r[0]) not in saved:
+                    raise IngestionError(_no_copy_message(conn, int(r[0]), shared_with=import_file_id))
+        others = [
+            _load_commit(conn, c)
+            for c in commits
+            if c["import_file_id"] != import_file_id and scope & touches[int(c["seq"])]
+        ]
+        actions = _load_actions(conn, ids)
+        # A row with no origin was written before Chavanni kept where rows came from.
+        for part in _chunks(ids):
+            if conn.execute(
+                "SELECT 1 FROM ledger_events WHERE origin IS NULL AND event_type != 'REVERSAL' "
+                f"AND instrument_id IN ({','.join('?' * len(part))}) LIMIT 1",
+                part,
+            ).fetchone():
+                raise IngestionError(
+                    "A row on one of this import's instruments was entered before Chavanni kept a "
+                    "copy of what you did, so this undo can't be done safely. Nothing was changed."
+                )
+        replay = _Replay(conn, import_file_id, ids, now)
+        try:
+            replay.run(others, actions)
+            reversed_count, restored = _apply_replay(conn, replay, ids, now)
+            _save_answers(conn, replay.revised)
+        finally:
+            replay.db.close()
+        conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
+        forget_saved(conn, commits_scope(import_file_id))
+        conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
     return ReverseImportResult(
         import_file_id=import_file_id,
         reversed_events=reversed_count,
-        restored_events=restored_count,
+        restored_events=restored,
+        decisions=tuple(replay.decisions),
     )

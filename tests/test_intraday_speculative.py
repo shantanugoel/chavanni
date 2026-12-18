@@ -1458,7 +1458,6 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
     def fill_sort_key(ev: LedgerEvent) -> tuple[Any, ...]:
         return (
             str(ev.detail.get("order_execution_time") or ""),
-            int(ev.detail.get("restored_root") or ev.id),
             ev.id,
         )
 
@@ -1467,7 +1466,7 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
     unmatched: list[tuple[Any, ...]] = []
     open_lots: list[OpenLot] = []
     units_by_key: dict[tuple[int, int], Decimal] = {}
-    cp_out: dict[tuple[int, int], list[tuple[Decimal, Decimal, None, Decimal]]] = {}
+    cp_out: dict[tuple[int, int], list[tuple[Decimal, Decimal, None, Decimal, Decimal]]] = {}
 
     for key, evs in sorted(by_key.items()):
         aid, iid = key
@@ -1478,7 +1477,7 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
             by_day.setdefault(ev.trade_date, []).append(ev)
 
         lots: list[OpenLot] = []
-        cp_list: list[tuple[Decimal, Decimal, None, Decimal]] = []
+        cp_list: list[tuple[Decimal, Decimal, None, Decimal, Decimal]] = []
         for day in all_dates:
             day_evs = by_day.get(day, [])
             buys = sorted((e for e in day_evs if e.event_type == "BUY"), key=fill_sort_key)
@@ -1614,7 +1613,7 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
             units = sum((lot.remaining_units for lot in lots), ZERO)
             cost = sum((lot.remaining_cost + lot.remaining_fees for lot in lots), ZERO)
             known = sum((lot.remaining_cost + lot.remaining_fees for lot in lots if lot.cost_known), ZERO)
-            cp_list.append((units, cost, None, known))
+            cp_list.append((units, cost, None, known, ZERO))
 
         open_lots.extend(lot for lot in lots if lot.remaining_units > ZERO)
         units_by_key[key] = sum((lot.remaining_units for lot in lots), ZERO)

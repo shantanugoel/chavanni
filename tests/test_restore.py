@@ -221,11 +221,11 @@ def test_non_chavanni_database_is_refused(tmp_path: Path) -> None:
 
 def test_older_schema_backup_is_upgraded_during_restore(tmp_path: Path, next_migration) -> None:
     cfg = _setup(tmp_path)
-    old = tmp_path / "v1.db"
+    old = tmp_path / "older.db"
     next_migration.make_older_db(old)
     conn = sqlite3.connect(str(old), isolation_level=None)
     conn.execute(
-        "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('OLDPN1234A', 'From v1', 1, '2025-01-01')"
+        "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('OLDPN1234A', 'From older', 1, '2025-01-01')"
     )
     conn.close()
     old_bytes = old.read_bytes()
@@ -238,9 +238,12 @@ def test_older_schema_backup_is_upgraded_during_restore(tmp_path: Path, next_mig
     try:
         assert [r[0] for r in conn.execute("SELECT pan FROM pans")] == ["OLDPN1234A"]
         assert conn.execute("SELECT count(*) FROM app_settings").fetchone()[0] > 0
-        assert conn.execute(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'migration_002_test'"
-        ).fetchone()[0] == 1
+        assert (
+            conn.execute(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'migration_next_test'"
+            ).fetchone()[0]
+            == 1
+        )
     finally:
         conn.close()
     # The user's backup file itself was not modified.
@@ -418,7 +421,7 @@ def test_orphan_warning_during_restore_names_the_live_database(
     cfg = Config.load(data_dir=tmp_path / "my data", config_dir=tmp_path / "cfg")
     cfg.ensure_dirs()
     migrate(cfg.db_path)
-    old = tmp_path / "v1.db"
+    old = tmp_path / "older.db"
     next_migration.make_older_db(old)
     conn = sqlite3.connect(str(old), isolation_level=None)
     conn.execute("PRAGMA foreign_keys = OFF")

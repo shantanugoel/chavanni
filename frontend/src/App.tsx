@@ -23,6 +23,7 @@ import { apiJson } from "./lib/api";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
+type ReverseImportDto = components["schemas"]["ReverseImportDto"];
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -691,6 +692,7 @@ export const App: React.FC = () => {
         detail={holdingDetail}
         selectedPan={selectedPan}
         privacy={privacy}
+        allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
         onClose={() => setSelectedInstrumentId(null)}
         onQuickAddTransaction={(holding) => {
@@ -704,14 +706,7 @@ export const App: React.FC = () => {
           });
           setManualPanelOpen(true);
         }}
-        onAddCorporateAction={async (payload) => {
-          await apiJson("/api/corporate-actions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          await refreshData();
-        }}
+        onCorporateActionsChanged={refreshData}
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}
@@ -984,9 +979,12 @@ export const App: React.FC = () => {
                 void fetchForTab("overview", epochRef.current);
               }}
               onReverseImport={async (id) => {
-                await apiJson(`/api/imports/${id}/reverse`, { method: "POST" });
+                const res = await apiJson<ReverseImportDto>(`/api/imports/${id}/reverse`, {
+                  method: "POST",
+                });
                 await refreshData();
                 void fetchForTab("overview", epochRef.current);
+                return res.decisions;
               }}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });

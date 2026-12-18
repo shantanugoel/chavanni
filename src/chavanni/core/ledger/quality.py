@@ -8,8 +8,7 @@ store some amount and date on the event, so this module says which of those are 
 - `acquired_known`: the acquisition date (`original_acq_date` in the detail, else the trade date)
   is the real purchase date.
 
-New imports write both flags into the event `detail`. Older rows can't be updated (the ledger is
-append-only), so their state is inferred from the markers they already carry. The user supplies the
+Statement importers write both flags into the event `detail` when a fact may be unknown. The user supplies the
 real cost and date through the event edit (`PATCH /api/events/{id}`), which appends a reversal and a
 corrected row with `cost_known` / `acquired_known` set.
 
@@ -108,55 +107,27 @@ def is_bonus_credit(detail: Mapping[str, object]) -> bool:
     return bool(_BONUS_RE.search(normalized))
 
 
-def _explicit(detail: Mapping[str, object], key: str) -> bool | None:
-    val = detail.get(key)
-    return val if isinstance(val, bool) else None
-
-
 def acquisition_facts(
     event_type: str,
     detail: Mapping[str, object],
     amount: Decimal,
     fees: Decimal,
-    *,
-    statement_values: Collection[Decimal] = (),
-    instrument_kind: str | None = None,
 ) -> AcquisitionFacts:
-    """Return whether an acquisition event's cost and purchase date are known.
-
-    `statement_values` are the market values the same statement reported for this account,
-    instrument and date, and `instrument_kind` is the instrument's kind. Both are only used for
-    opening balances imported before the flags existed. Then the importer used the market value as
-    the cost unless a mutual fund row gave a real total cost; shares and bonds never had one, while
-    an ETF listed under mutual funds may report one too and keeps it as a known cost.
-    """
-    explicit_cost = _explicit(detail, COST_KNOWN_KEY)
-    explicit_date = _explicit(detail, ACQUIRED_KNOWN_KEY)
-    has_acq_date = bool(detail.get(ACQUIRED_ON_KEY))
-
-    inferred_cost = True
-    inferred_date = True
-    note: str | None = None
-    if event_type == "OPENING_LOT" and is_opening_balance(detail):
-        note = OPENING_BALANCE_NOTE
-        inferred_date = has_acq_date
-        # Rows from before the flags: only a mutual_fund-kind row is inferred to carry a real total
-        # cost, and only when it differs from every market value the statement reported for it. No
-        # value to compare with means unknown.
-        inferred_cost = (
-            instrument_kind == "mutual_fund"
-            and bool(statement_values)
-            and amount > Decimal("0")
-            and all(amount != v for v in statement_values)
-        )
-    elif event_type == "TRANSFER_IN" and not is_bonus_credit(detail):
-        if detail.get("cdsl_depository_txn") or (amount + fees) == Decimal("0"):
-            note = TRANSFER_NOTE
-            inferred_cost = False
-            inferred_date = has_acq_date
-
-    cost_known = explicit_cost if explicit_cost is not None else inferred_cost
-    acquired_known = explicit_date if explicit_date is not None else inferred_date
+    """Read acquisition flags, with unknown cost as the default for zero-cost non-bonus credits."""
+    zero_cost_transfer = (
+        event_type == "TRANSFER_IN" and amount + fees == 0 and not is_bonus_credit(detail)
+    )
+    cost_known = detail.get(COST_KNOWN_KEY, not zero_cost_transfer) is not False
+    acquired_known = detail.get(
+        ACQUIRED_KNOWN_KEY, not zero_cost_transfer or bool(detail.get(ACQUIRED_ON_KEY))
+    ) is not False
     if cost_known and acquired_known:
         return KNOWN
+    note = None
+    if event_type == "OPENING_LOT" and is_opening_balance(detail):
+        note = OPENING_BALANCE_NOTE
+    elif event_type == "TRANSFER_IN" and (
+        zero_cost_transfer or detail.get("cdsl_depository_txn") or detail.get("transfer_reason")
+    ):
+        note = TRANSFER_NOTE
     return AcquisitionFacts(cost_known=cost_known, acquired_known=acquired_known, note=note)

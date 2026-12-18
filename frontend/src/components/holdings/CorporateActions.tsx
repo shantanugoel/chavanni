@@ -1,0 +1,714 @@
+import { AlertTriangle, Pencil, Plus, Trash2 } from "lucide-react";
+import React, { useEffect, useId, useState } from "react";
+import type { components } from "../../api/schema";
+import { apiJson } from "../../lib/api";
+import {
+  actionKindWord,
+  corporateActionBody,
+  corporateActionUpdateBody,
+  EARLIEST_ACTION_DATE,
+  emptyCorporateActionForm,
+  formatUnits,
+  formFromSaved,
+  isEditableActionKind,
+  maxAllotmentDate,
+  readyForPreview,
+  unitWord,
+  type CorporateActionFormValues,
+} from "../../lib/corporateAction";
+import { formatDayMonth, formatIstDate, todayIst } from "../../lib/istDate";
+import { Money } from "../money/Money";
+
+type CorporateActionDto = components["schemas"]["CorporateActionDto"];
+type PreviewResponse = components["schemas"]["CorporateActionPreviewResponse"];
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const FIELD =
+  "px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] font-mono-code text-center";
+
+interface CorporateActionsProps {
+  instrumentId: number;
+  /** The saved, live actions of this holding (from the holding detail). */
+  actions: CorporateActionDto[];
+  canAdd: boolean;
+  /** True for shares/ETFs (whole units, called shares); false for mutual fund units. */
+  wholeUnits: boolean;
+  /** The backend's max days after today for a bonus's allotment date. */
+  allotmentLeadDays: number;
+  /** Opaque PAN id of the scope bar, or undefined for the whole family. */
+  selectedPan?: string;
+  privacy: boolean;
+  /** Reload holdings after a change. */
+  onChanged: () => Promise<void>;
+}
+
+function errorText(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
+
+const UnitsChange: React.FC<{ before: string; after: string }> = ({ before, after }) => (
+  <span className="inline-flex flex-wrap items-center justify-end gap-x-1 font-mono-code">
+    <span>{formatUnits(before)}</span>
+    <span aria-label="becomes">→</span>
+    <strong>{formatUnits(after)}</strong>
+  </span>
+);
+
+const CostChange: React.FC<{ before: string | null; after: string | null; privacy: boolean }> = ({
+  before,
+  after,
+  privacy,
+}) => {
+  const unknown = (
+    <span className="text-[var(--cv-ink-muted)]" title="At least one lot has no known cost">
+      cost unknown
+    </span>
+  );
+  return (
+    <span className="inline-flex flex-wrap items-center justify-end gap-x-1">
+      {before === null ? unknown : <Money value={before} privacy={privacy} decimals={2} />}
+      <span aria-label="becomes">→</span>
+      {after === null ? unknown : <Money value={after} privacy={privacy} decimals={2} className="font-semibold" />}
+    </span>
+  );
+};
+
+/** What the action does to each account, worked out by the same code that saving uses. */
+export const PreviewTable: React.FC<{
+  preview: PreviewResponse;
+  privacy: boolean;
+  heading: string;
+  wholeUnits?: boolean;
+}> = ({ preview, privacy, heading, wholeUnits = true }) => (
+  <div className="space-y-2" aria-live="polite">
+    <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">{heading}</div>
+    {preview.accounts.length > 0 && (
+      <div className="text-[13px]">
+        Units held: <UnitsChange before={preview.units_before} after={preview.units_after} />
+        {preview.multiple !== null && preview.units_before !== preview.units_after && (
+          <span className="text-[var(--cv-ink-muted)]"> ({preview.multiple}×)</span>
+        )}
+      </div>
+    )}
+    {preview.warnings.map((w) => (
+      <div
+        key={w}
+        role="note"
+        className="flex gap-1.5 p-2 rounded-[5px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[12px]"
+      >
+        <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-[var(--cv-warning)]" aria-hidden />
+        <span>{w}</span>
+      </div>
+    ))}
+    {preview.accounts.length > 0 && (
+      <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+        <table className="cv-ledger-table cv-ledger-table-compact">
+          <thead>
+            <tr>
+              <th>Account</th>
+              <th className="num">Units</th>
+              <th className="num">Average cost</th>
+            </tr>
+          </thead>
+          <tbody>
+            {preview.accounts.map((a) => (
+              <React.Fragment key={a.account_label}>
+                <tr>
+                  <td className="whitespace-normal break-all">{a.account_label}</td>
+                  <td className="num">
+                    <UnitsChange before={a.units_before} after={a.units_after} />
+                  </td>
+                  <td className="num">
+                    <CostChange before={a.avg_cost_before} after={a.avg_cost_after} privacy={privacy} />
+                  </td>
+                </tr>
+                {a.fraction_note && (
+                  <tr>
+                    <td colSpan={3} className="whitespace-normal text-[11.5px] text-[var(--cv-ink-muted)]">
+                      {formatUnits(a.bonus_credited ?? "")} new{" "}
+                      {unitWord(a.bonus_credited ?? "", wholeUnits)} credited. {a.fraction_note}
+                    </td>
+                  </tr>
+                )}
+              </React.Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )}
+    {preview.date_used_note && (
+      <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{preview.date_used_note}</p>
+    )}
+  </div>
+);
+
+interface FormProps {
+  instrumentId: number;
+  editing: CorporateActionDto | null;
+  selectedPan?: string;
+  privacy: boolean;
+  wholeUnits: boolean;
+  allotmentLeadDays: number;
+  onSaved: () => Promise<void>;
+  onCancel: () => void;
+}
+
+const ActionForm: React.FC<FormProps> = ({
+  instrumentId,
+  editing,
+  selectedPan,
+  privacy,
+  wholeUnits,
+  allotmentLeadDays,
+  onSaved,
+  onCancel,
+}) => {
+  const today = todayIst();
+  const maxAllotment = maxAllotmentDate(today, allotmentLeadDays);
+  const [form, setForm] = useState<CorporateActionFormValues>(() =>
+    editing ? formFromSaved(editing) : emptyCorporateActionForm(today)
+  );
+  const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const uid = useId();
+
+  const bonus = form.kind === "BONUS";
+  const ratio = Number(form.received) / Number(form.held);
+  // A bonus of 2 new for 1 held triples the holding: ask for a tick before it can be saved.
+  const needsTick = bonus && Number.isFinite(ratio) && ratio >= 2;
+
+  const set = (patch: Partial<CorporateActionFormValues>) => {
+    setConfirmed(false);
+    setSaveError(null);
+    setForm((f) => ({ ...f, ...patch }));
+  };
+
+  useEffect(() => {
+    if (!readyForPreview(form)) {
+      setPreview(null);
+      setPreviewError(null);
+      return;
+    }
+    const ac = new AbortController();
+    setPreviewing(true);
+    const timer = window.setTimeout(async () => {
+      const qs = selectedPan ? `?pan_id=${encodeURIComponent(selectedPan)}` : "";
+      try {
+        const res = await apiJson<PreviewResponse>(`/api/corporate-actions/preview${qs}`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ ...corporateActionBody(form, instrumentId), replaces_id: editing?.id ?? null }),
+          signal: ac.signal,
+        });
+        setPreview(res);
+        setPreviewError(null);
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        setPreview(null);
+        setPreviewError(errorText(err, "Could not work out the effect."));
+      } finally {
+        if (!ac.signal.aborted) setPreviewing(false);
+      }
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [form, instrumentId, editing?.id, selectedPan]);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setSaveError(null);
+    try {
+      if (editing) {
+        await apiJson(`/api/corporate-actions/${editing.id}`, {
+          method: "PUT",
+          headers: JSON_HEADERS,
+          body: JSON.stringify(corporateActionUpdateBody(form)),
+        });
+      } else {
+        await apiJson("/api/corporate-actions", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify(corporateActionBody(form, instrumentId)),
+        });
+      }
+      await onSaved();
+    } catch (err) {
+      setSaveError(errorText(err, "Failed to save corporate action"));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const canSave = preview !== null && !previewing && !saving && (!needsTick || confirmed);
+
+  return (
+    <form
+      onSubmit={save}
+      aria-label={editing ? "Edit corporate action" : "Add corporate action"}
+      className="p-3 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] space-y-3 text-[12.5px]"
+    >
+      <div className="font-semibold text-[13px]">{editing ? "Edit corporate action" : "Add a split or bonus"}</div>
+      {saveError && (
+        <div
+          role="alert"
+          className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+        >
+          {saveError}
+        </div>
+      )}
+      <label className="block space-y-0.5">
+        <span className="block text-[11px] text-[var(--cv-ink-muted)]">What happened</span>
+        <select
+          value={form.kind === "SPLIT" ? "SPLIT" : "BONUS"}
+          disabled={editing !== null}
+          onChange={(e) => set({ kind: e.target.value === "SPLIT" ? "SPLIT" : "BONUS", received: form.kind === "BONUS" ? "5" : "1", held: "1" })}
+          className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+        >
+          <option value="BONUS">{wholeUnits ? "Bonus shares" : "Bonus units"}</option>
+          <option value="SPLIT">{wholeUnits ? "Share split" : "Unit split"}</option>
+        </select>
+      </label>
+
+      {bonus ? (
+        <fieldset className="space-y-1">
+          <legend className="sr-only">Bonus ratio</legend>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px]">
+            <span>You received</span>
+            <input
+              id={`${uid}-received`}
+              aria-label={wholeUnits ? "New shares received" : "New units received"}
+              type="text"
+              inputMode="decimal"
+              value={form.received}
+              onChange={(e) => set({ received: e.target.value })}
+              className={`${FIELD} w-16`}
+            />
+            <span>new {unitWord(form.received, wholeUnits)} for every</span>
+            <input
+              id={`${uid}-held`}
+              aria-label={wholeUnits ? "Shares held for each bonus" : "Units held for each bonus"}
+              type="text"
+              inputMode="decimal"
+              value={form.held}
+              onChange={(e) => set({ held: e.target.value })}
+              className={`${FIELD} w-16`}
+            />
+            <span>held</span>
+          </div>
+          <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
+            A 1-for-1 bonus doubles your holding: 100 {wholeUnits ? "shares become 200" : "units become 200"}.
+          </p>
+        </fieldset>
+      ) : (
+        <fieldset className="space-y-1">
+          <legend className="sr-only">Split ratio</legend>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[13px]">
+            <span>Each</span>
+            <input
+              id={`${uid}-held`}
+              aria-label={wholeUnits ? "Old shares" : "Old units"}
+              type="text"
+              inputMode="decimal"
+              value={form.held}
+              onChange={(e) => set({ held: e.target.value })}
+              className={`${FIELD} w-16`}
+            />
+            <span>old {unitWord(form.held, wholeUnits)} became</span>
+            <input
+              id={`${uid}-received`}
+              aria-label={wholeUnits ? "New shares" : "New units"}
+              type="text"
+              inputMode="decimal"
+              value={form.received}
+              onChange={(e) => set({ received: e.target.value })}
+              className={`${FIELD} w-16`}
+            />
+            <span>new {unitWord(form.received, wholeUnits)}</span>
+          </div>
+          <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
+            A 10 to 1 face-value split: each 1 old {wholeUnits ? "share" : "unit"} became 10 new {wholeUnits ? "shares" : "units"}.
+          </p>
+        </fieldset>
+      )}
+
+      <div className={`grid gap-2 ${bonus ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+        <label className="space-y-0.5">
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Ex-date</span>
+          <input
+            type="date"
+            value={form.exDate}
+            min={EARLIEST_ACTION_DATE}
+            max={today}
+            onChange={(e) => set({ exDate: e.target.value })}
+            className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+          />
+        </label>
+        {bonus && (
+          <label className="space-y-0.5">
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Allotment date (optional)</span>
+            <input
+              type="date"
+              value={form.allotmentDate}
+              min={form.exDate || EARLIEST_ACTION_DATE}
+              max={maxAllotment}
+              onChange={(e) => set({ allotmentDate: e.target.value })}
+              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            />
+          </label>
+        )}
+      </div>
+      {bonus && (
+        <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+          The new shares count from the allotment date, which starts their holding period. Without it the
+          ex-date is used. Whole shares are credited; a fraction is left out.
+        </p>
+      )}
+
+      {previewError && (
+        <div
+          role="alert"
+          className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+        >
+          {previewError}
+        </div>
+      )}
+      {preview && (
+        <PreviewTable preview={preview} privacy={privacy} heading="What this will do" wholeUnits={wholeUnits} />
+      )}
+      {previewing && !preview && <p className="text-[11.5px] text-[var(--cv-ink-muted)]">Working out the effect…</p>}
+
+      {needsTick && preview && (
+        <label className="flex items-start gap-2 p-2 rounded-[5px] border border-[var(--cv-warning)]/60 text-[12px]">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => setConfirmed(e.target.checked)}
+            className="mt-0.5"
+          />
+          <span>
+            Yes, {form.received} new for every {form.held} held is what the company announced.
+          </span>
+        </label>
+      )}
+
+      <div className="flex items-center gap-2">
+        <button
+          type="submit"
+          disabled={!canSave}
+          className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+        >
+          {saving ? "Saving…" : editing ? "Save changes" : "Save corporate action"}
+        </button>
+        <button type="button" onClick={onCancel} className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]">
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+};
+
+const SavedAction: React.FC<{
+  action: CorporateActionDto;
+  busy: boolean;
+  wholeUnits: boolean;
+  onEdit: () => void;
+  onDelete: () => void;
+}> = ({ action, busy, wholeUnits, onEdit, onDelete }) => {
+  const today = todayIst();
+  return (
+    <li className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-1.5 text-[12px]">
+      <div className="flex items-start justify-between gap-2">
+        <div className="font-semibold text-[13px]">{action.description}</div>
+        <div className="flex items-center gap-1 shrink-0">
+          {isEditableActionKind(action.action_kind) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              aria-label={`Edit ${action.description}`}
+              className="inline-flex items-center justify-center p-1.5 min-w-6 min-h-6 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] disabled:opacity-50"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDelete}
+            aria-label={`Delete ${action.description}`}
+            className="inline-flex items-center justify-center p-1.5 min-w-6 min-h-6 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-error)] disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+      <div className="text-[var(--cv-ink-muted)]">
+        Ex-date <span className="font-mono-code">{action.ex_date}</span>
+        {action.action_kind === "BONUS" &&
+          (action.allotment_date ? (
+            <>
+              {" "}
+              · Allotted <span className="font-mono-code">{action.allotment_date}</span>
+            </>
+          ) : (
+            <> · No allotment date</>
+          ))}
+        {" · "}
+        {action.source_label}
+      </div>
+      {action.date_used_note && (
+        <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{action.date_used_note}</p>
+      )}
+      {action.effects.length > 0 && (
+        <ul className="space-y-1 text-[11.5px]">
+          {action.effects.map((e) => {
+            const pending = e.credited_on > today;
+            return (
+              <li key={e.account_label}>
+                <span className="font-medium">{e.account_label}:</span> held {formatUnits(e.units_held)},{" "}
+                {pending ? "will get" : "got"}{" "}
+                <strong>
+                  {formatUnits(e.credited_units)} new {unitWord(e.credited_units, wholeUnits)}
+                </strong>
+                {pending ? ` on ${formatDayMonth(e.credited_on)}` : ""}
+                {e.note && <span className="block text-[var(--cv-ink-muted)]">{e.note}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </li>
+  );
+};
+
+const HistoryList: React.FC<{ instrumentId: number; selectedPan?: string; version: number }> = ({
+  instrumentId,
+  selectedPan,
+  version,
+}) => {
+  const [rows, setRows] = useState<CorporateActionDto[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const ac = new AbortController();
+    const pan = selectedPan ? `&pan_id=${encodeURIComponent(selectedPan)}` : "";
+    apiJson<CorporateActionDto[]>(
+      `/api/corporate-actions?instrument_id=${instrumentId}&include_history=true${pan}`,
+      { signal: ac.signal }
+    )
+      .then((res) => setRows(res.filter((r) => r.status !== "live")))
+      .catch((err) => {
+        if ((err as { name?: string })?.name !== "AbortError") setError(errorText(err, "Could not load the history."));
+      });
+    return () => ac.abort();
+  }, [instrumentId, selectedPan, version]);
+  if (error) return <p className="text-[12px] text-[var(--cv-error)]">{error}</p>;
+  if (rows === null) return <p className="text-[12px] text-[var(--cv-ink-muted)]">Loading…</p>;
+  if (rows.length === 0) return <p className="text-[12px] text-[var(--cv-ink-muted)]">Nothing was changed or deleted.</p>;
+  return (
+    <ul className="space-y-1.5 text-[12px]">
+      {[...rows]
+        .sort((a, b) => (b.retired_at ?? "").localeCompare(a.retired_at ?? ""))
+        .map((r) => (
+          <li key={r.id} className="p-2 rounded-[5px] border border-dashed border-[var(--cv-rule)]">
+            <span className="font-semibold">{r.status === "deleted" ? "Deleted" : "Changed"}</span>{" "}
+            {r.retired_at ? formatIstDate(r.retired_at) : ""}: {r.description}, ex-date{" "}
+            <span className="font-mono-code">{r.ex_date}</span>
+            {r.allotment_date && (
+              <>
+                , allotted <span className="font-mono-code">{r.allotment_date}</span>
+              </>
+            )}
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+              {r.source_label}, saved {formatIstDate(r.created_at)}
+            </span>
+          </li>
+        ))}
+    </ul>
+  );
+};
+
+/** Corporate actions of one holding: list, add, edit, delete, and the history of changes. */
+export const CorporateActions: React.FC<CorporateActionsProps> = ({
+  instrumentId,
+  actions,
+  canAdd,
+  wholeUnits,
+  allotmentLeadDays,
+  selectedPan,
+  privacy,
+  onChanged,
+}) => {
+  const [formFor, setFormFor] = useState<"new" | number | null>(null);
+  const [deleting, setDeleting] = useState<CorporateActionDto | null>(null);
+  const [deletePreview, setDeletePreview] = useState<PreviewResponse | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    setFormFor(null);
+    setDeleting(null);
+    setHistoryOpen(false);
+  }, [instrumentId]);
+
+  const startDelete = async (action: CorporateActionDto) => {
+    setFormFor(null);
+    setDeleting(action);
+    setDeletePreview(null);
+    setDeleteError(null);
+    const qs = selectedPan ? `?pan_id=${encodeURIComponent(selectedPan)}` : "";
+    try {
+      setDeletePreview(
+        await apiJson<PreviewResponse>(`/api/corporate-actions/${action.id}/delete-preview${qs}`)
+      );
+    } catch (err) {
+      setDeleteError(errorText(err, "Could not work out the effect."));
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    try {
+      await apiJson(`/api/corporate-actions/${deleting.id}`, { method: "DELETE" });
+      setDeleting(null);
+      setVersion((v) => v + 1);
+      await onChanged();
+    } catch (err) {
+      setDeleteError(errorText(err, "Failed to delete the corporate action."));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
+  const editing = typeof formFor === "number" ? (actions.find((a) => a.id === formFor) ?? null) : null;
+
+  return (
+    <section className="space-y-2" aria-label="Corporate actions">
+      <div className="flex items-center justify-between">
+        <h4 className="font-semibold text-[13px]">Corporate actions ({actions.length})</h4>
+        {canAdd && formFor === null && (
+          <button
+            type="button"
+            onClick={() => {
+              setDeleting(null);
+              setFormFor("new");
+            }}
+            className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
+          >
+            <Plus className="w-3 h-3" aria-hidden />
+            Add split / bonus
+          </button>
+        )}
+      </div>
+
+      {formFor !== null && (editing !== null || formFor === "new") && (
+        <ActionForm
+          key={formFor === "new" ? "new" : formFor}
+          instrumentId={instrumentId}
+          editing={editing}
+          selectedPan={selectedPan}
+          privacy={privacy}
+          wholeUnits={wholeUnits}
+          allotmentLeadDays={allotmentLeadDays}
+          onSaved={async () => {
+            setFormFor(null);
+            setVersion((v) => v + 1);
+            await onChanged();
+          }}
+          onCancel={() => setFormFor(null)}
+        />
+      )}
+
+      {actions.length === 0 && formFor === null && (
+        <p className="text-[12px] text-[var(--cv-ink-muted)]">No corporate action is saved for this holding.</p>
+      )}
+      <ul className="space-y-2">
+        {actions.map((a) => (
+          <React.Fragment key={a.id}>
+            <SavedAction
+              action={a}
+              busy={deleteBusy}
+              wholeUnits={wholeUnits}
+              onEdit={() => {
+                setDeleting(null);
+                setFormFor(a.id);
+              }}
+              onDelete={() => void startDelete(a)}
+            />
+            {deleting?.id === a.id && (
+              <li
+                role="group"
+                aria-label="Confirm delete"
+                className="p-2.5 rounded-[6px] border border-[var(--cv-error)]/60 bg-[var(--cv-surface)] space-y-2 text-[12px]"
+              >
+                <div className="font-semibold">Delete this {actionKindWord(a.action_kind)}?</div>
+                {deleteError && (
+                  <div role="alert" className="text-[var(--cv-error)]">
+                    {deleteError}
+                  </div>
+                )}
+                {deletePreview ? (
+                  <PreviewTable
+                    preview={deletePreview}
+                    privacy={privacy}
+                    heading="After deleting"
+                    wholeUnits={wholeUnits}
+                  />
+                ) : (
+                  !deleteError && <p className="text-[var(--cv-ink-muted)]">Working out the effect…</p>
+                )}
+                <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+                  The lots go back to what they were before this action. It stays in the history below, and no
+                  import will bring it back.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void confirmDelete()}
+                    disabled={deleteBusy || deletePreview === null}
+                    className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-error)] text-[var(--cv-error-ink)] font-semibold disabled:opacity-50"
+                  >
+                    {deleteBusy ? "Deleting…" : "Delete"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleting(null)}
+                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
+                  >
+                    Keep it
+                  </button>
+                </div>
+              </li>
+            )}
+          </React.Fragment>
+        ))}
+      </ul>
+
+      <div>
+        <button
+          type="button"
+          aria-expanded={historyOpen}
+          onClick={() => setHistoryOpen((v) => !v)}
+          className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
+        >
+          {historyOpen ? "Hide earlier versions and deleted actions" : "Show earlier versions and deleted actions"}
+        </button>
+        {historyOpen && (
+          <div className="mt-1.5">
+            <HistoryList instrumentId={instrumentId} selectedPan={selectedPan} version={version} />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};
