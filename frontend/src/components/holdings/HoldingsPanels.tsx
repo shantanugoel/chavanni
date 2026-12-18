@@ -447,7 +447,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setMutErr(null);
     setEditShortfall(null);
     setDeleteShortfall(null);
-    setFmvEditSignal(0);
   }, [detail?.holding.instrument_id]);
 
   useEffect(() => {

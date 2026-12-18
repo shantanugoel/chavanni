@@ -454,7 +454,7 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose 31-Jan-2018 value uses "
                 "the lower of the NSE and BSE highs (each sale has its own note). With the other "
-                "exchange's value the tax could be higher, and any tax-free room smaller. "
+                "exchange's value the tax would be the same or lower. "
                 "(docs/tax-rules.md#grandfathering-31-jan-2018)"
             )
         elif not guessed and not split and not dual:

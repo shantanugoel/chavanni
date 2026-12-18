@@ -285,6 +285,9 @@ def test_dual_listed_value_marks_tax_row_total_csv_harvest_and_mcp_not_verified(
             for r in gains["tax_quality"]["reasons"]
         )
         assert "not verified" in (gains["estimate_note"] or "").lower()
+        # The lower of the two highs is used, so the other exchange can never mean more tax.
+        assert "same or lower" in gains["estimate_note"]
+        assert "could be higher" not in gains["estimate_note"]
 
         csv_resp = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={pid}")
         assert csv_resp.status_code == 200

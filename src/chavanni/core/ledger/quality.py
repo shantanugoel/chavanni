@@ -313,9 +313,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     ),
     HOLDING_PERIOD_UNVERIFIED: ReasonSpec(
         HOLDING_PERIOD_UNVERIFIED,
-        "Holding period not verified",
-        "The holding period rests on a reading the docs mark not verified (for example split "
-        "shares). Treat the term and tax as an estimate; the app cannot change this reading.",
+        "Tax reading not verified",
+        "The holding period or the 31-Jan-2018 value rests on a reading the docs mark not verified "
+        "(for example split shares, or a share listed on both exchanges). Treat the tax as an "
+        "estimate; the app cannot change this reading.",
         ESTIMATED,
         None,
         None,

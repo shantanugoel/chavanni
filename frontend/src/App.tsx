@@ -902,7 +902,10 @@ export const App: React.FC = () => {
         onSgbDetailsChanged={handleSgbDetailsChanged}
         editEventId={pendingEditEventId}
         onEditEventHandled={() => setPendingEditEventId(null)}
-        openFmv={pendingFmvOpen}
+        // While the linked holding loads, the panel still shows the previous one.
+        openFmv={
+          pendingFmvOpen && holdingDetail.holding.instrument_id === selectedInstrumentId
+        }
         onFmvOpenHandled={() => setPendingFmvOpen(false)}
         onFmvChanged={refreshData}
         pans={pans}

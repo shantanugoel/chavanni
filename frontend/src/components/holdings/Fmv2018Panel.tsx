@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
 import { InfoTip } from "../common/InfoTip";
@@ -37,7 +37,9 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   const [focusActionTick, setFocusActionTick] = useState(0);
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const handledEditSignalRef = useRef(0);
+  const hintId = useId();
+  // A signal sent before this panel existed was for another holding.
+  const handledEditSignalRef = useRef(editSignal);
 
   useEffect(() => {
     setEditing(false);
@@ -46,10 +48,6 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   }, [instrumentId, fmv, privacy]);
 
   useEffect(() => {
-    if (editSignal === 0) {
-      handledEditSignalRef.current = 0;
-      return;
-    }
     if (editSignal <= handledEditSignalRef.current) return;
     handledEditSignalRef.current = editSignal;
     setValue(privacy ? "" : fmv ?? "");
@@ -168,7 +166,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       {fmv === null && !editing && canEnter && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            Enter the value per share as you hold it today (or per unit for ETFs/funds); it is kept as entered by you.
+            Enter the value per share as you hold it today; it is kept as entered by you.
           </span>
           <button
             ref={actionRef}
@@ -202,12 +200,18 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           }}
           className="space-y-2"
         >
+          <p id={hintId} className="text-[11.5px] text-[var(--cv-ink)]">
+            Enter the value per share <strong>as you hold it today</strong>. If the share was split
+            after January 2018, divide the old price by the split: after a 1:10 split, ₹1,500.00
+            becomes ₹150.00.
+          </p>
           <label className="block space-y-0.5">
             <span className="block text-[11px] text-[var(--cv-ink-muted)]">
-              Fair-market value per share or unit on 31 Jan 2018 (₹)
+              Value on 31 Jan 2018 per share or unit as held today (₹)
             </span>
             <input
               ref={inputRef}
+              aria-describedby={hintId}
               type="text"
               inputMode="decimal"
               autoComplete="off"
