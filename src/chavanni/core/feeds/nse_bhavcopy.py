@@ -110,43 +110,8 @@ def _extract_csv_from_zip(zip_bytes: bytes) -> str:
         return b"".join(chunks).decode("utf-8-sig", errors="replace")
 
 
-def _sgb_clean_price(inst_row: sqlite3.Row | None, r: BhavcopyRow) -> Decimal:
-    """Close price, minus the accrued 2.5% SGB coupon when issue date and face value are known."""
-    price = r.close_price
-    # If SGB row has issue_date & face_value metadata, strip accrued 2.5% coupon since last semi-annual coupon date
-    if inst_row is not None and inst_row["kind"] == "sgb" and inst_row["metadata"]:
-        try:
-            meta = json.loads(inst_row["metadata"])
-            if isinstance(meta, dict) and meta.get("issue_date") and meta.get("face_value"):
-                issue_d = date.fromisoformat(str(meta["issue_date"])[:10])
-                fv = Decimal(str(meta["face_value"]))
-                if fv > Decimal("0") and r.trade_date > issue_d:
-                    # Semi-annual coupon dates are at 6-month intervals from issue_date
-                    m = issue_d.month
-                    d_day = issue_d.day
-                    c_month1 = m
-                    c_month2 = ((m - 1 + 6) % 12) + 1
-                    candidates = []
-                    for yr in (r.trade_date.year - 1, r.trade_date.year):
-                        for cm in (c_month1, c_month2):
-                            try:
-                                cd = date(yr, cm, d_day)
-                            except ValueError:
-                                cd = date(yr, cm, 28)
-                            if cd <= r.trade_date:
-                                candidates.append(cd)
-                    last_coupon = max(candidates) if candidates else issue_d
-                    accrued_days = (r.trade_date - last_coupon).days
-                    if accrued_days > 0:
-                        accrued = (fv * Decimal("0.025") * Decimal(accrued_days) / Decimal("365")).quantize(Decimal("0.01"))
-                        if price > accrued:
-                            price = price - accrued
-        except (ValueError, TypeError, InvalidOperation):
-            pass
-    return price
-
-
-def _upsert_price(conn: sqlite3.Connection, inst_id: int, inst_row: sqlite3.Row | None, r: BhavcopyRow) -> None:
+def _upsert_price(conn: sqlite3.Connection, inst_id: int, r: BhavcopyRow) -> None:
+    """Store the NSE close and previous close exactly as published; cleaning happens on load."""
     conn.execute(
         """
         INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
@@ -158,7 +123,7 @@ def _upsert_price(conn: sqlite3.Connection, inst_id: int, inst_row: sqlite3.Row 
         (
             inst_id,
             r.trade_date.isoformat(),
-            str(_sgb_clean_price(inst_row, r)),
+            str(r.close_price),
             str(r.prev_close) if r.prev_close is not None else None,
         ),
     )
@@ -356,7 +321,7 @@ def fill_bhavcopy_gaps(
                 inst_row = held[r.isin]
                 if inst_row["kind"] in ("equity", "etf") and r.series not in ("EQ", "BE", "SM", "ST", "BZ"):
                     continue
-                _upsert_price(conn, int(inst_row["id"]), inst_row, r)
+                _upsert_price(conn, int(inst_row["id"]), r)
         out["gaps_filled"].append(key)
 
     # Keep only days still inside the window so the state does not grow forever.
@@ -487,6 +452,6 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 )
 
             if inst_id in matter:
-                _upsert_price(conn, inst_id, inst_row, r)
+                _upsert_price(conn, inst_id, r)
                 prices_upserted += 1
     return prices_upserted

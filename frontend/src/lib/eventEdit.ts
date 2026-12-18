@@ -21,6 +21,12 @@ export interface EventEditPayload {
   cost_known?: boolean;
   /** Real purchase date of an opening balance or transfer in; "" clears it. */
   acquired_on?: string;
+  /** Employee share of an EPF CONTRIBUTION; "" clears it. */
+  employee_amount?: string;
+  /** Employer share of an EPF CONTRIBUTION; "" clears it. */
+  employer_amount?: string;
+  /** Part of an EPF OPENING_LOT balance in the taxable account; "" clears it (unknown). */
+  taxable_corpus?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
 }
@@ -33,10 +39,37 @@ export interface EventFormValues {
   price: string;
   amount: string;
   fees: string;
+  employee_amount: string;
+  employer_amount: string;
+  taxable_corpus: string;
+}
+
+/** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
+export interface EventFormSource {
+  event_type: string;
+  trade_date: string;
+  quantity: string;
+  price: string;
+  amount: string;
+  fees: string;
+  employee_amount?: string | null;
+  employer_amount?: string | null;
+  taxable_corpus?: string | null;
+}
+
+
+/** Whether an ISO date is before 1 April 2021, when EPF opening balances become split. */
+export function beforeEpfTaxableStart(dateText: string): boolean {
+  if (!dateText) return false;
+  const year = Number(dateText.slice(0, 4));
+  const month = Number(dateText.slice(5, 7));
+  const day = Number(dateText.slice(8, 10));
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return false;
+  return year < 2021 || (year === 2021 && (month < 4 || (month === 4 && day < 1)));
 }
 
 /** Snapshot the editable fields of an event for change detection. */
-export function eventFormValues(ev: EventFormValues): EventFormValues {
+export function eventFormValues(ev: EventFormSource): EventFormValues {
   return {
     event_type: ev.event_type,
     trade_date: ev.trade_date,
@@ -44,6 +77,9 @@ export function eventFormValues(ev: EventFormValues): EventFormValues {
     price: ev.price,
     amount: ev.amount,
     fees: ev.fees,
+    employee_amount: ev.employee_amount ?? "",
+    employer_amount: ev.employer_amount ?? "",
+    taxable_corpus: ev.taxable_corpus ?? "",
   };
 }
 

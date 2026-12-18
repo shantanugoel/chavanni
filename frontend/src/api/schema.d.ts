@@ -245,6 +245,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/{instrument_id}/sgb-details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Sgb Details */
+        patch: operations["patch_sgb_details_api_instruments__instrument_id__sgb_details_patch"];
+        trace?: never;
+    };
     "/api/lots": {
         parameters: {
             query?: never;
@@ -1815,6 +1832,21 @@ export interface components {
              */
             fees?: string | null;
             /**
+             * Employee Amount
+             * @description Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employer_amount it must add up to the event's total amount.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Employer share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employee_amount it must add up to the event's total amount.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Part of an EPF OPENING_LOT balance in the taxable account. Left out: unchanged; empty string clears it (composition unknown). Refused on other events.
+             */
+            taxable_corpus?: string | null;
+            /**
              * Cost Known
              * @description true: the amount and fees are what was paid (send the amount too when the cost was unknown). Left out: unchanged. Only JSON true/false.
              */
@@ -2204,7 +2236,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2231,6 +2263,8 @@ export interface components {
              * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
              */
             pending_bonus_note?: string | null;
+            /** @description For an SGB: issue date, maturity, nominal issue price and coupon from the built-in table by ISIN. */
+            sgb_details?: components["schemas"]["SgbDetailsDto"] | null;
             /**
              * Bonus Stripping Adjustment
              * @description Bonus-stripping loss added to open lots' tax cost; paid cost stays in cost_basis.
@@ -2405,16 +2439,23 @@ export interface components {
             owner_pan: string | null;
             /** Amount */
             amount: string;
-            /** Taxable Amount */
-            taxable_amount: string;
-            /** Exempt Amount */
-            exempt_amount: string;
+            /**
+             * Taxable Amount
+             * @description None when the EPF tax-year split is not recorded.
+             */
+            taxable_amount: string | null;
+            /**
+             * Exempt Amount
+             * @description None when the EPF tax-year split is not recorded.
+             */
+            exempt_amount: string | null;
             /** Tax Bucket */
             tax_bucket: string;
             /** Rule Section */
             rule_section: string | null;
             /** Rule Status */
             rule_status: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** IncomeResponse */
         IncomeResponse: {
@@ -2429,12 +2470,12 @@ export interface components {
             /** Exempt Dividend */
             exempt_dividend: string;
             /** Taxable Interest */
-            taxable_interest: string;
+            taxable_interest: string | null;
             /** Exempt Interest */
-            exempt_interest: string;
+            exempt_interest: string | null;
             /**
              * Not Verified
-             * @description True when any figure rests on a rule_notes entry with status not_verified: the s.115BBDA excess, or a pre-April-2020 dividend whose payer is unknown.
+             * @description True when any figure rests on a rule_notes entry with status not_verified: the s.115BBDA excess, a pre-April-2020 dividend whose payer is unknown, or the EPF interest split.
              */
             not_verified: boolean;
             /**
@@ -2450,6 +2491,13 @@ export interface components {
             by_instrument: components["schemas"]["InstrumentIncomeDto"][];
             /** Events */
             events: components["schemas"]["IncomeEventDto"][];
+            quality: components["schemas"]["QualityDto"];
+            /**
+             * Unknown Interest
+             * @description EPF interest left out of taxable_interest/exempt_interest because its split is unknown.
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** IncomeRuleNoteDto */
         IncomeRuleNoteDto: {
@@ -2528,7 +2576,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2581,9 +2629,16 @@ export interface components {
             /** Total Amount */
             total_amount: string;
             /** Taxable Amount */
-            taxable_amount: string;
+            taxable_amount: string | null;
             /** Exempt Amount */
-            exempt_amount: string;
+            exempt_amount: string | null;
+            quality: components["schemas"]["QualityDto"];
+            /**
+             * Unknown Interest
+             * @description Interest left out of the taxable/exempt totals because the split is unknown.
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** InstrumentSearchDto */
         InstrumentSearchDto: {
@@ -2775,7 +2830,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2839,6 +2894,21 @@ export interface components {
              * @default 0
              */
             fees: string;
+            /**
+             * Employee Amount
+             * @description Optional employee share of an EPF CONTRIBUTION; with employer_amount it must add up to amount.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Optional employer share of an EPF CONTRIBUTION; with employee_amount it must add up to amount.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Optional part of an EPF OPENING_LOT balance in the taxable account; blank leaves it unknown.
+             */
+            taxable_corpus?: string | null;
             /**
              * Confirm Shortfall
              * @description True records the entry even when it creates unmatched sale units (a shortfall). Without it the API refuses with HTTP 409 and a structured shortfall body. Only JSON true/false.
@@ -2946,11 +3016,16 @@ export interface components {
             /** Exempt Dividend */
             exempt_dividend: string;
             /** Taxable Interest */
-            taxable_interest: string;
+            taxable_interest: string | null;
             /** Exempt Interest */
-            exempt_interest: string;
+            exempt_interest: string | null;
             /** Total */
             total: string;
+            /**
+             * Unknown Interest
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** NoteActionRequest */
         NoteActionRequest: {
@@ -3296,6 +3371,12 @@ export interface components {
             price: string;
             /** Source */
             source: string;
+            /**
+             * Sgb Price Estimated
+             * @description True when an exchange SGB price could not be cleaned because details/coupon are missing.
+             * @default false
+             */
+            sgb_price_estimated: boolean;
         };
         /**
          * QualityDto
@@ -3481,6 +3562,11 @@ export interface components {
             instrument_id: number;
             /** Instrument Name */
             instrument_name: string;
+            /**
+             * Instrument Kind
+             * @description Instrument kind, so edit forms know when to show EPF amounts.
+             */
+            instrument_kind?: string | null;
             /** Account Label */
             account_label: string;
             /** Owner Pan */
@@ -3493,6 +3579,21 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Employee Amount
+             * @description Employee share of an EPF contribution, when recorded.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Employer share of an EPF contribution, when recorded.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Part of an EPF OPENING_LOT balance in the taxable account, if entered.
+             */
+            taxable_corpus?: string | null;
             /** Source Kind */
             source_kind: string;
             /**
@@ -3512,7 +3613,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -3804,6 +3905,76 @@ export interface components {
             remainder: string;
             /** Reason */
             reason: string;
+        };
+        /**
+         * SgbDetailsDto
+         * @description Issue details of a Sovereign Gold Bond, taken from the built-in table by ISIN or, for an
+         *     unknown ISIN, from what the user entered. The nominal issue price is never a purchase cost.
+         */
+        SgbDetailsDto: {
+            /** Isin */
+            isin: string | null;
+            /** Nse Symbol */
+            nse_symbol?: string | null;
+            /** Series Name */
+            series_name?: string | null;
+            /** Issue Date */
+            issue_date?: string | null;
+            /** Maturity Date */
+            maturity_date?: string | null;
+            /**
+             * Face Value
+             * @description Nominal issue price per gram (face value), before online discount.
+             */
+            face_value?: string | null;
+            /** Coupon Pct */
+            coupon_pct?: string | null;
+            /** Source Issue */
+            source_issue?: string | null;
+            /** Source Isin */
+            source_isin?: string | null;
+            /**
+             * From Builtin Table
+             * @description True when the details come from the shipped RBI/NSE/BSE tranche table.
+             */
+            from_builtin_table: boolean;
+            /**
+             * Can Edit
+             * @description True only when the built-in table has no row for this ISIN and the user may enter details.
+             */
+            can_edit: boolean;
+            /**
+             * Has User Details
+             * @description True only when the user has saved at least one detail for this SGB.
+             * @default false
+             */
+            has_user_details: boolean;
+        };
+        /**
+         * SgbDetailsUpdateRequest
+         * @description User-entered issue details for an SGB whose ISIN is not in the built-in table.
+         */
+        SgbDetailsUpdateRequest: {
+            /**
+             * Issue Date
+             * @description YYYY-MM-DD, or empty string to clear.
+             */
+            issue_date?: string | null;
+            /**
+             * Maturity Date
+             * @description YYYY-MM-DD, or empty string to clear.
+             */
+            maturity_date?: string | null;
+            /**
+             * Face Value
+             * @description Nominal issue price per gram, plain decimal; empty string clears.
+             */
+            face_value?: string | null;
+            /**
+             * Coupon Pct
+             * @description Coupon percent per year from 0 to 20, plain decimal; empty string clears.
+             */
+            coupon_pct?: string | null;
         };
         /** SignOutOthersResponse */
         SignOutOthersResponse: {
@@ -4539,6 +4710,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HoldingDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_sgb_details_api_instruments__instrument_id__sgb_details_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SgbDetailsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SgbDetailsDto"];
                 };
             };
             /** @description Validation Error */
