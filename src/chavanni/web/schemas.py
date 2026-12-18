@@ -178,9 +178,10 @@ class AllocationRowDto(BaseModel):
         )
     )
     unrealized_gain: str | None = Field(
-        description="Over priced holdings whose cost is known."
+        description="Over priced holdings whose cost is known (includes bonus-stripping adjustment)."
     )
     unrealized_gain_pct: str | None
+    bonus_stripping_adjustment: str = Field(default="0.00")
     cost_unknown_count: int = Field(
         default=0,
         description=(
@@ -288,6 +289,10 @@ class OverviewResponse(BaseModel):
         )
     )
     total_gain_pct: str | None
+    bonus_stripping_adjustment: str = Field(
+        default="0.00",
+        description="Bonus-stripping loss added to tax cost across holdings; invested stays what was paid.",
+    )
     day_change: str | None = Field(
         description=(
             "Sum of day changes of holdings with both a latest and previous price; for funds the "
@@ -460,6 +465,24 @@ class HoldingDto(BaseModel):
         default=None,
         description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
     )
+    bonus_stripping_adjustment: str = Field(
+        default="0.00",
+        description="Bonus-stripping loss added to open lots' tax cost; paid cost stays in cost_basis.",
+    )
+    tax_cost_basis: str | None = Field(
+        default=None,
+        description="Paid cost plus the bonus-stripping adjustment (None when any cost is unknown).",
+    )
+    paid_avg_cost: str | None = Field(
+        default=None, description="Average of what was paid per unit, without the tax adjustment."
+    )
+    paid_unrealized_gain: str | None = Field(
+        default=None, description="Market value minus paid cost (no tax adjustment)."
+    )
+    paid_unrealized_gain_pct: str | None = Field(default=None)
+    bonus_stripping_note: str | None = Field(
+        default=None, description="'Not verified' note when open lots carry a bonus-stripping adjustment."
+    )
 
 
 class LotDto(BaseModel):
@@ -508,6 +531,15 @@ class LotDto(BaseModel):
     acquired_known: bool = True
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    bonus_stripping_adjustment: str = Field(
+        default="0.00", description="Bonus-stripping loss added to this lot's cost (#62)."
+    )
+    bonus_stripping_note: str | None = Field(default=None)
+    paid_remaining_cost: str | None = Field(
+        default=None, description="What was paid for the remaining units, without the adjustment."
+    )
+    paid_unit_cost: str | None = Field(default=None)
+    paid_unrealized_gain: str | None = Field(default=None)
 
 
 class PricePointDto(BaseModel):
@@ -543,6 +575,8 @@ class PendingBonusDto(BaseModel):
         description="For example '100 bonus shares are due on 10 Jan 2026.' The price has already "
         "fallen for them, so the holding can look worse than it is; the valuation is not changed."
     )
+    bonus_stripping_adjustment: str = Field(default="0.00")
+    bonus_stripping_note: str | None = None
 
 
 class CorporateActionDto(BaseModel):
@@ -551,6 +585,13 @@ class CorporateActionDto(BaseModel):
     action_kind: str
     description: str = Field(description="The action in words, as the form words it.")
     ex_date: str
+    record_date: str | None = Field(
+        default=None, description="Record date; the bonus-stripping limits count from it."
+    )
+    record_date_note: str | None = Field(
+        default=None,
+        description="Says whether the record date or the ex-date (fallback) is used for bonus stripping.",
+    )
     allotment_date: str | None
     ratio_num: str
     ratio_den: str
@@ -655,8 +696,14 @@ class RealizedGainRowDto(BaseModel):
     rule_version: str
     rule_note: str | None = Field(
         default=None,
-        description="Set when the term rests on a reading marked not verified (an SGB treated as not "
-        "listed, or shares that went through a split).",
+        description="Set when the term or cost rests on a reading marked not verified (an SGB, a split, "
+        "or bonus stripping).",
+    )
+    bonus_stripping_loss_ignored: str = Field(
+        default="0.00", description="Loss on this sale ignored under bonus stripping (#62)."
+    )
+    bonus_stripping_cost_adjustment: str = Field(
+        default="0.00", description="Bonus-stripping adjustment included in this row's cost."
     )
 
 
@@ -836,8 +883,9 @@ class HarvestCandidateDto(BaseModel):
     holding_days: int
     holding_from: str
     rule_note: str | None = Field(
-        default=None, description="Set when the term rests on a reading marked not verified (a split lot)."
+        default=None, description="Set when the term or cost rests on a reading marked not verified."
     )
+    bonus_stripping_adjustment: str = Field(default="0.00")
     units: str
     cost_basis: str
     market_value: str
@@ -1131,6 +1179,10 @@ class CorporateActionRequest(BaseModel):
     instrument_id: SqliteId
     action_kind: str = Field(description="SPLIT, BONUS or DEMERGER.")
     ex_date: str = Field(description="YYYY-MM-DD, after 1989 and not in the future.")
+    record_date: str | None = Field(
+        default=None,
+        description="Optional YYYY-MM-DD record date. Bonus-stripping limits count from it; without it the ex-date is used and said so.",
+    )
     allotment_date: str | None = Field(
         default=None,
         description="Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.",
@@ -1157,6 +1209,7 @@ class CorporateActionUpdateRequest(BaseModel):
     """The editable values of a saved action. The kind and the instrument cannot change."""
 
     ex_date: str
+    record_date: str | None = None
     allotment_date: str | None = None
     ratio_num: ActionNumber
     ratio_den: ActionNumber
@@ -1190,6 +1243,8 @@ class CorporateActionPreviewResponse(BaseModel):
     warnings: list[str]
     date_used: str | None
     date_used_note: str | None
+    record_date: str | None = Field(default=None)
+    record_date_note: str | None = Field(default=None)
 
 
 class JobRunDto(BaseModel):

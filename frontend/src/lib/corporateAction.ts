@@ -5,6 +5,7 @@ export type CorporateActionKind = "BONUS" | "SPLIT" | "DEMERGER";
 export interface CorporateActionFormValues {
   kind: CorporateActionKind;
   exDate: string;
+  recordDate: string;
   allotmentDate: string;
   /** Bonus: shares held. Split: old shares. */
   held: string;
@@ -14,7 +15,7 @@ export interface CorporateActionFormValues {
 
 /** The form's defaults: a 1-for-1 bonus, the most common one. */
 export function emptyCorporateActionForm(today: string): CorporateActionFormValues {
-  return { kind: "BONUS", exDate: today, allotmentDate: "", held: "1", received: "1" };
+  return { kind: "BONUS", exDate: today, recordDate: "", allotmentDate: "", held: "1", received: "1" };
 }
 
 /**
@@ -29,6 +30,7 @@ export function corporateActionBody(
   const body: Record<string, string | number | null> = {
     action_kind: form.kind,
     ex_date: form.exDate.trim(),
+    record_date: form.recordDate.trim() || null,
     allotment_date: form.kind === "BONUS" && form.allotmentDate.trim() ? form.allotmentDate.trim() : null,
     ratio_num: form.received.trim(),
     ratio_den: form.held.trim(),
@@ -43,6 +45,7 @@ export function corporateActionUpdateBody(
 ): Record<string, string | null> {
   return {
     ex_date: form.exDate.trim(),
+    record_date: form.recordDate.trim() || null,
     allotment_date: form.kind === "BONUS" && form.allotmentDate.trim() ? form.allotmentDate.trim() : null,
     ratio_num: form.received.trim(),
     ratio_den: form.held.trim(),
@@ -76,6 +79,7 @@ export function formatUnits(units: string): string {
 export function formFromSaved(saved: {
   action_kind: string;
   ex_date: string;
+  record_date?: string | null;
   allotment_date: string | null;
   ratio_num: string;
   ratio_den: string;
@@ -86,13 +90,18 @@ export function formFromSaved(saved: {
       : saved.action_kind === "DEMERGER"
         ? "DEMERGER"
         : "BONUS";
-  return {
+  const base = {
     kind,
     exDate: saved.ex_date,
     allotmentDate: saved.allotment_date ?? "",
     held: saved.ratio_den,
     received: saved.ratio_num,
   };
+  // Older callers that do not pass record_date keep the existing object shape; the API always
+  // sends record_date, so the form prefills it for saved actions.
+  return saved.record_date === undefined
+    ? (base as CorporateActionFormValues)
+    : { ...base, recordDate: saved.record_date ?? "" };
 }
 
 /** Kinds this form can add or edit (demergers are entered in #26). */

@@ -177,6 +177,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
                 {r.rule_note && <NotVerifiedChip note={r.rule_note} />}
+                {r.bonus_stripping_loss_ignored !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored{" "}
+                    <Money value={r.bonus_stripping_loss_ignored} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_cost_adjustment !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Bonus cost +{" "}
+                    <Money value={r.bonus_stripping_cost_adjustment} privacy={privacy} decimals={2} />
+                  </span>
+                )}
                 {r.grandfathered && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
                     2018 Grandfathered

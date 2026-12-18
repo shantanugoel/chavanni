@@ -6,6 +6,8 @@
 export interface HoldingTotalsInput {
   cost_basis: string | null;
   market_value: string | null;
+  /** Tax unrealized gain (includes bonus-stripping cost adjustments) when the API supplies it. */
+  unrealized_gain?: string | null;
 }
 
 export interface HoldingsTotals {
@@ -35,9 +37,14 @@ export function holdingTotals(rows: ReadonlyArray<HoldingTotalsInput>): Holdings
       ? eligible.reduce((sum, h) => sum + Number(h.cost_basis), 0)
       : null;
   const eligibleValue = eligible.reduce((sum, h) => sum + Number(h.market_value), 0);
+  const useTaxGain =
+    eligible.length > 0 &&
+    eligible.every((h) => h.unrealized_gain !== undefined && h.unrealized_gain !== null);
   const gain =
     netWorth !== null && invested !== null && eligible.length > 0
-      ? eligibleValue - invested
+      ? useTaxGain
+        ? eligible.reduce((sum, h) => sum + Number(h.unrealized_gain), 0)
+        : eligibleValue - invested
       : null;
   const gainPct = gain !== null && invested !== null && invested > 0 ? (gain / invested) * 100 : null;
   const costUnknownValue =

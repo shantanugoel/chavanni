@@ -42,6 +42,7 @@ All monetary figures and return rates render through `<Money>` and `<ReturnBadge
 | Change / delta | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` using true minus `−` |
 | Returns | Always labeled `TWR · portfolio` or `XIRR · your money` to 1 decimal place (`p.a.` when annualised) |
 | Unavailable data | `—`, never `₹0` |
+| Bonus-stripping tax adjustment | Shown separately from paid cost/invested: "Bonus-stripping adjustment" with the "Not verified" note on the holding, lot and Tax rows; paid cost stays "Invested" / cost basis, tax cost and average cost include the adjustment |
 | Cost, purchase date or sale price unknown | `<QualityBadge>` (`components/common/QualityBadge.tsx`): a warning-tone "Cost unknown", "Purchase date unknown", "Cost & date unknown" or "Sale price unknown" pill whose tip says why. Never a statement value or date shown as a cost or purchase date; totals that leave such holdings out say so ("Leaves out 2 holdings with unknown cost"). A CDSL market-sale debit with no price shows "Proceeds unknown" and points to the broker tradebook |
 | Feed freshness | `Prices as of 16 Dec · Last checked 23:30` (IST; the time alone when it is today). Staleness follows the data date, not the run time |
 | Privacy mask active | Fixed-width `₹ •••••` (percentages stay visible) |

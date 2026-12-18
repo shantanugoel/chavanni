@@ -219,6 +219,11 @@ def _headroom(value: Decimal, complete: bool) -> str | None:
     return f"{value:.2f}" if complete else None
 
 
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
+
+
 def _format_gains_report(
     rep: GainsReport,
     *,
@@ -284,6 +289,8 @@ def _format_gains_report(
                 "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
                 "grandfathered": r.grandfathered,
                 "rule_note": r.rule_note,
+                "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
+                "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
             }
             for r in rep.rows[:limit]
         ]
@@ -352,6 +359,7 @@ def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dic
         "unrealized_gain": f"{c.unrealized_gain:.2f}",
         "term": c.term,
         "rule_note": c.rule_note,
+        "bonus_stripping_adjustment": f"{c.bonus_stripping_adjustment:.2f}",
     }
 
 
@@ -467,6 +475,7 @@ def create_mcp_server(
             "total_invested": f"{invested:.2f}" if invested is not None else None,
             "net_worth": f"{net_worth:.2f}" if net_worth is not None else None,
             "unrealized_gain": f"{gain:.2f}" if gain is not None else None,
+            "bonus_stripping_adjustment": f"{totals.bonus_stripping_adjustment:.2f}",
             # Invested and gain leave out holdings with an unknown cost (priced only) and holdings
             # with no price (counted only as unpriced, whatever their cost). XIRR leaves out ones
             # with an unknown cost or purchase date (net worth includes the priced ones).
@@ -554,6 +563,18 @@ def create_mcp_server(
                     h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
                 ),
                 "pending_bonus_note": h.pending_bonus_note,
+                "bonus_stripping_adjustment": f"{h.bonus_stripping_adjustment:.2f}",
+                "tax_cost_basis": f"{h.tax_cost_basis:.2f}" if h.tax_cost_basis is not None else None,
+                "paid_avg_cost": f"{h.paid_avg_cost:.4f}" if h.paid_avg_cost is not None else None,
+                "paid_unrealized_gain": (
+                    f"{h.paid_unrealized_gain:.2f}" if h.paid_unrealized_gain is not None else None
+                ),
+                "paid_unrealized_gain_pct": (
+                    str(h.paid_unrealized_gain_pct)
+                    if h.paid_unrealized_gain_pct is not None
+                    else None
+                ),
+                "bonus_stripping_note": h.bonus_stripping_note,
                 "unmatched_sales": [
                     {
                         "event_id": s.event_id,
@@ -679,19 +700,33 @@ def create_mcp_server(
                     "remaining_units": f"{lot.remaining_units:.4f}",
                     "unit_cost": f"{lot.unit_cost:.4f}" if lot.cost_known else None,
                     "remaining_cost": f"{lot.remaining_cost:.2f}" if lot.cost_known else None,
+                    "paid_unit_cost": f"{lot.paid_unit_cost:.4f}" if lot.cost_known else None,
+                    "paid_remaining_cost": (
+                        f"{lot.paid_remaining_cost:.2f}" if lot.cost_known else None
+                    ),
+                    "bonus_stripping_adjustment": f"{lot.bonus_stripping_adjustment:.2f}",
+                    "bonus_stripping_note": lot.bonus_stripping_note,
+                    "paid_unrealized_gain": (
+                        f"{pug:.2f}"
+                        if (pug := lot.paid_unrealized_gain(mv)) is not None
+                        else None
+                    ),
                     "latest_price": f"{px.price:.2f}" if px is not None else None,
                     "market_value": f"{mv:.2f}" if mv is not None else None,
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
                     "holding_from": decision.holding_from.isoformat() if decision else None,
-                    "rule_note": (
-                        decision.not_verified_note
-                        if decision
-                        else (
-                            split_term_unknown_note(lot.split_date)
-                            if lot.split_date is not None and lot.acquired_known
-                            else None
-                        )
+                    "rule_note": _join_notes(
+                        (
+                            decision.not_verified_note
+                            if decision
+                            else (
+                                split_term_unknown_note(lot.split_date)
+                                if lot.split_date is not None and lot.acquired_known
+                                else None
+                            )
+                        ),
+                        lot.bonus_stripping_note,
                     ),
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,

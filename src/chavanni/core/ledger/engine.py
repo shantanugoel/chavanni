@@ -45,6 +45,7 @@ from chavanni.core.ledger.models import (
     StatementSnapshot,
     UnmatchedDisposal,
     UnmatchedSale,
+    bonus_lot_id,
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
@@ -66,6 +67,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.tax.bonus_stripping import apply_bonus_stripping
 
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
@@ -583,7 +585,7 @@ def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | No
         return
     lots.append(
         OpenLot(
-            lot_id=-(effect.action_id * 1_000_000 + effect.account_id),
+            lot_id=bonus_lot_id(effect.action_id, effect.account_id),
             account_id=effect.account_id,
             instrument_id=effect.instrument_id,
             owner_pan=owner_pan,
@@ -595,6 +597,7 @@ def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | No
             remaining_cost=ZERO,
             remaining_fees=ZERO,
             fifo_key=(effect.credited_on, -1, effect.action_id),
+            bonus_action_id=effect.action_id,
         )
     )
 
@@ -977,6 +980,11 @@ def _pending_units_for(
     return pending_bonus_units(
         pending.effect for (_, aid), pending in awaiting_credit.items() if aid == account_id
     )
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _plain_decimal_text(value: Decimal) -> str:
@@ -1443,6 +1451,8 @@ def _replay(
                                     quality_note=lot.quality_note,
                                     sale_price_known=sale_price_known,
                                     split_date=lot.split_date,
+                                    bonus_action_id=lot.bonus_action_id,
+                                    lot_account_id=lot.account_id,
                                 )
                             )
                             qty_to_close -= take
@@ -1502,19 +1512,25 @@ def _replay(
                 cp_out[key] = lot_cps[aid]
             open_lots.extend(lots)
 
-    return (
-        ReplayResult(
-            open_lots=open_lots,
-            closed_matches=closed_matches,
-            cash_balances=cash_balances,
-            units_by_acc_inst=units_by_acc_inst,
-            unmatched_disposals=unmatched_disposals,
-            speculative_matches=speculative_matches,
-            corporate_action_effects=corporate_action_effects,
-            pending_bonus_credits=pending_bonus_credits,
-        ),
-        cp_out,
+    result = ReplayResult(
+        open_lots=open_lots,
+        closed_matches=closed_matches,
+        cash_balances=cash_balances,
+        units_by_acc_inst=units_by_acc_inst,
+        unmatched_disposals=unmatched_disposals,
+        speculative_matches=speculative_matches,
+        corporate_action_effects=corporate_action_effects,
+        pending_bonus_credits=pending_bonus_credits,
     )
+    # See docs/tax-rules.md#bonus-stripping (issue #62): the one shared rule adjusts bonus lot
+    # costs and ignores qualifying losses for every later consumer of this replay.
+    apply_bonus_stripping(
+        ledger,
+        result,
+        cutoff,
+        scheme_basis_fn=scheme_basis_on,
+    )
+    return result, cp_out
 
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
@@ -1866,9 +1882,23 @@ def compute_holdings(
         if unmatched and quality_note is None:
             quality_note = UNMATCHED_SALE_NOTE
         cost_basis: Decimal | None = (
-            sum((lot.remaining_cost + lot.remaining_fees for lot in inst_lots), ZERO) if cost_known else None
+            sum((lot.paid_cost_with_fees for lot in inst_lots), ZERO) if cost_known else None
         )
-        avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
+        bonus_adjustment = sum(
+            (lot.bonus_stripping_adjustment for lot in inst_lots), ZERO
+        )
+        tax_cost_basis: Decimal | None = (
+            sum((lot.cost_with_fees for lot in inst_lots), ZERO) if cost_known else None
+        )
+        paid_avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
+        avg_cost = (
+            tax_cost_basis / units
+            if tax_cost_basis is not None and units > ZERO
+            else None
+        )
+        bonus_note = _join_notes(
+            *(lot.bonus_stripping_note for lot in inst_lots if lot.bonus_stripping_note)
+        )
 
         pt = latest_price(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
@@ -1894,11 +1924,25 @@ def compute_holdings(
                 day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
-            (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
+            (market_val - tax_cost_basis)
+            if market_val is not None and tax_cost_basis is not None
+            else None
         )
         unrealized_pct = (
-            (unrealized / cost_basis * HUNDRED)
-            if unrealized is not None and cost_basis is not None and cost_basis > ZERO
+            (unrealized / tax_cost_basis * HUNDRED)
+            if unrealized is not None
+            and tax_cost_basis is not None
+            and tax_cost_basis > ZERO
+            else None
+        )
+        paid_unrealized = (
+            (market_val - cost_basis)
+            if market_val is not None and cost_basis is not None
+            else None
+        )
+        paid_unrealized_pct = (
+            (paid_unrealized / cost_basis * HUNDRED)
+            if paid_unrealized is not None and cost_basis is not None and cost_basis > ZERO
             else None
         )
         # XIRR needs every amount and date the money went in, including lots already sold, and a
@@ -1964,6 +2008,12 @@ def compute_holdings(
                 pending_bonus_due_on=pending_due_on,
                 pending_bonus_note=pending_note,
                 xirr_left_out_reasons=left_out.get(inst_id, ()),
+                bonus_stripping_adjustment=bonus_adjustment,
+                tax_cost_basis=tax_cost_basis,
+                paid_avg_cost=paid_avg_cost,
+                paid_unrealized_gain=paid_unrealized,
+                paid_unrealized_gain_pct=paid_unrealized_pct,
+                bonus_stripping_note=bonus_note,
             )
         )
 

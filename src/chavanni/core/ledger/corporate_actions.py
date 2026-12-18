@@ -99,6 +99,9 @@ class ActionDraft:
     ratio_num: Decimal
     ratio_den: Decimal
     retained_cost_pct: Decimal | None
+    # Optional record date (issue #62): the bonus-stripping limits count from it; when absent
+    # the ex-date is used and the app says so.
+    record_date: date | None = None
 
 
 def plain(value: Decimal) -> str:
@@ -244,6 +247,7 @@ def parse_draft(
     instrument_id: int,
     action_kind: str,
     ex_date: object,
+    record_date: object = None,
     allotment_date: object = None,
     ratio_num: object,
     ratio_den: object,
@@ -263,6 +267,17 @@ def parse_draft(
         )
     if ex > today:
         raise CorporateActionError("The ex-date cannot be in the future.")
+    record: date | None = None
+    if record_date not in (None, ""):
+        record = _parse_date(record_date, "record date")
+        if record < EARLIEST_DATE:
+            raise CorporateActionError(
+                f"The record date cannot be before {EARLIEST_DATE.isoformat()}."
+            )
+        if record > today + timedelta(days=MAX_ALLOTMENT_LEAD_DAYS):
+            raise CorporateActionError(
+                f"The record date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
+            )
     allot: date | None = None
     if allotment_date not in (None, ""):
         if kind != "BONUS":
@@ -292,7 +307,7 @@ def parse_draft(
         retained = HUNDRED
     if isinstance(instrument_id, bool) or not isinstance(instrument_id, int):
         raise CorporateActionError("The instrument id must be a whole number.")
-    return ActionDraft(kind, instrument_id, ex, allot, num, den, retained)
+    return ActionDraft(kind, instrument_id, ex, allot, num, den, retained, record)
 
 
 def _shares(count: Decimal) -> str:
@@ -351,14 +366,15 @@ def _insert(
         conn.execute(
             """
             INSERT INTO corporate_actions (
-                instrument_id, action_kind, ex_date, allotment_date, ratio_num, ratio_den, detail,
-                source, created_at, replaces_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                instrument_id, action_kind, ex_date, record_date, allotment_date, ratio_num,
+                ratio_den, detail, source, created_at, replaces_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 draft.instrument_id,
                 draft.action_kind,
                 draft.ex_date.isoformat(),
+                draft.record_date.isoformat() if draft.record_date else None,
                 draft.allotment_date.isoformat() if draft.allotment_date else None,
                 plain(draft.ratio_num),
                 plain(draft.ratio_den),
@@ -410,6 +426,19 @@ def bonus_date_note(ex_date: date, allotment_date: date | None) -> str:
     )
 
 
+def record_date_note(ex_date: date, record_date: date | None) -> str:
+    """Says which date the bonus-stripping rule's three- and nine-month limits count from."""
+    if record_date is not None:
+        return (
+            "Bonus-stripping limits count from the record date, "
+            f"{record_date.isoformat()}."
+        )
+    return (
+        "No record date was entered, so the bonus-stripping limits use the ex-date, "
+        f"{ex_date.isoformat()}."
+    )
+
+
 def _action_from_draft(
     draft: ActionDraft, action_id: int, instrument_id: int | None = None
 ) -> CorporateAction:
@@ -418,7 +447,7 @@ def _action_from_draft(
         instrument_id=instrument_id if instrument_id is not None else draft.instrument_id,
         action_kind=draft.action_kind,
         ex_date=draft.ex_date,
-        record_date=None,
+        record_date=draft.record_date,
         ratio_num=draft.ratio_num,
         ratio_den=draft.ratio_den,
         detail=(
@@ -559,6 +588,7 @@ def draft_of_row(row: sqlite3.Row | dict[str, Any]) -> ActionDraft:
         ratio_num=Decimal(row["ratio_num"]),
         ratio_den=Decimal(row["ratio_den"]),
         retained_cost_pct=Decimal(str(retained)) if retained not in (None, "") else None,
+        record_date=date.fromisoformat(row["record_date"]) if row["record_date"] else None,
     )
 
 
@@ -634,6 +664,9 @@ class ActionPreview:
     # "allotment_date" | "ex_date" | None (None: not a bonus)
     date_used: str | None
     date_used_note: str | None
+    # Bonus-stripping record date (issue #62) and which date the rule's limits use.
+    record_date: date | None
+    record_date_note: str | None
     warnings: list[str]
 
 
@@ -743,6 +776,8 @@ def preview_action(
     warnings: list[str] = []
     date_used: str | None = None
     date_used_note: str | None = None
+    preview_record_date: date | None = None
+    preview_record_date_note: str | None = None
     if draft is None:
         description = "Delete the action"
         # A delete can leave a later sale with no matching purchase: say so before confirming.
@@ -779,6 +814,8 @@ def preview_action(
         if draft.action_kind == "BONUS":
             date_used = "allotment_date" if draft.allotment_date else "ex_date"
             date_used_note = bonus_date_note(draft.ex_date, draft.allotment_date)
+            preview_record_date = draft.record_date
+            preview_record_date_note = record_date_note(draft.ex_date, draft.record_date)
             becomes = draft.ratio_den + draft.ratio_num
             if draft.ratio_num / draft.ratio_den >= UNUSUAL_BONUS_RATIO:
                 with localcontext() as ctx:
@@ -855,5 +892,7 @@ def preview_action(
         units_after=total_after,
         date_used=date_used,
         date_used_note=date_used_note,
+        record_date=preview_record_date,
+        record_date_note=preview_record_date_note,
         warnings=warnings,
     )

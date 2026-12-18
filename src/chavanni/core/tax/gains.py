@@ -24,6 +24,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
 )
+from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
     classify_disposal,
@@ -65,8 +66,11 @@ class RealizedGainRow:
     tax_rate_pct: Decimal | None
     rule_version: str
     # Set when the term rests on a reading the docs mark "not verified" (an SGB treated as not
-    # listed, or shares that went through a split).
+    # listed, or shares that went through a split), or when bonus stripping applies (#62).
     rule_note: str | None = None
+    # Bonus-stripping loss ignored on this row, and adjustment carried into its cost (#62).
+    bonus_stripping_loss_ignored: Decimal = ZERO
+    bonus_stripping_cost_adjustment: Decimal = ZERO
 
 
 SALE_PRICE_NOTE = (
@@ -229,6 +233,7 @@ class HarvestCandidate:
     # "not verified" line for such a lot.
     holding_from: date
     rule_note: str | None = None
+    bonus_stripping_adjustment: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,20 +265,49 @@ class TaxHarvestReport:
 
 
 def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
-    """Say so when the totals count sales whose holding period is not verified: every row with a
-    `rule_note` (split shares, gold bonds) that isn't exempt. The row's own note gives the reason."""
-    n = len({r.sell_event_id for r in rows if r.rule_note and r.term != "EXEMPT"})
-    if not n:
-        return None
-    return (
-        f"Not verified: the estimated tax counts {n} sale{'' if n == 1 else 's'} whose holding period no "
-        "official source settles (each sale has its own note). With another reading the tax could be "
-        "higher, and any tax-free room smaller."
-    )
+    """Say so when the totals rest on a reading marked not verified.
+
+    Existing holding-period wording is kept for split shares and gold bonds; bonus-stripping rows
+    get their own line. The row's own note gives the reason.
+    """
+    bonus_rows = [
+        r
+        for r in rows
+        if r.term != "EXEMPT"
+        and (r.bonus_stripping_loss_ignored != ZERO or r.bonus_stripping_cost_adjustment != ZERO)
+    ]
+    period_rows = [
+        r
+        for r in rows
+        if r.term != "EXEMPT"
+        and r.rule_note
+        and r not in bonus_rows
+    ]
+    parts: list[str] = []
+    n = len({r.sell_event_id for r in period_rows})
+    if n:
+        parts.append(
+            f"Not verified: the estimated tax counts {n} sale{'' if n == 1 else 's'} whose holding period no "
+            "official source settles (each sale has its own note). With another reading the tax could be "
+            "higher, and any tax-free room smaller."
+        )
+    m = len({r.sell_event_id for r in bonus_rows})
+    if m:
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
+            "bonus stripping, whose spreading method no official source settles "
+            "(docs/tax-rules.md#bonus-stripping)."
+        )
+    return " ".join(parts) if parts else None
 
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _csv_safe(val: object) -> str:
@@ -677,6 +711,8 @@ def realized_gains(
         sell_fee_q = _q2(m.allocated_sell_fees)
         cost_q = _q2(cost_of_acq)
         gain_q = sale_q - sell_fee_q - cost_q
+        if m.bonus_stripping_loss_ignored > ZERO:
+            gain_q = ZERO
         rows.append(
             RealizedGainRow(
                 sell_event_id=m.sell_event_id,
@@ -705,7 +741,9 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
-                rule_note=decision.not_verified_note,
+                rule_note=_join_notes(decision.not_verified_note, m.bonus_stripping_note),
+                bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
+                bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
             )
         )
 
@@ -848,6 +886,8 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             "Expenditure Wholly & Exclusively",
             "Total Deductions",
             "Balance (Capital Gain)",
+            "Bonus Stripping Cost Adjustment",
+            "Bonus Stripping Loss Ignored",
             "Lot ID",
             "Sell Event ID",
             "Rule Version",
@@ -883,6 +923,8 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.transfer_expenses:.2f}",
                 f"{total_deductions:.2f}",
                 f"{r.gain:.2f}",
+                f"{r.bonus_stripping_cost_adjustment:.2f}",
+                f"{r.bonus_stripping_loss_ignored:.2f}",
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
@@ -921,6 +963,8 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 ir.acq_date.isoformat() if ir.acq_date else "",
                 ir.sell_date.isoformat(),
                 f"{ir.transfer_expenses:.2f}",
+                "",
+                "",
                 "",
                 "",
                 ir.lot_id if ir.lot_id is not None else "",
@@ -1008,7 +1052,8 @@ def tax_harvesting(
             term=term,
             eligible_for="LTCG_EXEMPTION" if unrealized > ZERO else "LOSS_OFFSET",
             holding_from=decision.holding_from,
-            rule_note=decision.not_verified_note,
+            rule_note=_join_notes(decision.not_verified_note, lot.bonus_stripping_note),
+            bonus_stripping_adjustment=lot.bonus_stripping_adjustment,
         )
         if (
             unrealized > HUNDRED
@@ -1018,7 +1063,16 @@ def tax_harvesting(
         ):
             gain_candidates.append(cand)
         elif unrealized < -HUNDRED:
-            loss_candidates.append(cand)
+            ignored_note = harvest_loss_ignored_note(
+                ledger,
+                rep,
+                lot,
+                on_date=eval_date,
+                market_value=mkt_val,
+                cost=cost,
+            )
+            if ignored_note is None:
+                loss_candidates.append(cand)
 
     gain_candidates.sort(key=lambda c: c.unrealized_gain, reverse=True)
     loss_candidates.sort(key=lambda c: c.unrealized_gain)

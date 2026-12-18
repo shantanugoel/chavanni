@@ -300,6 +300,15 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           ) : (
             <span className="inline-flex flex-col items-end">
               <Money value={h.cost_basis} privacy={privacy} />
+              {Number(h.bonus_stripping_adjustment ?? "0") > 0 && (
+                <span
+                  className="text-[10px] text-[var(--cv-ink-muted)]"
+                  title={h.bonus_stripping_note ?? "Bonus-stripping adjustment added to tax cost"}
+                >
+                  +<Money value={h.bonus_stripping_adjustment} privacy={privacy} decimals={2} /> tax
+                  adjustment
+                </span>
+              )}
               {!h.acquired_known && (
                 <QualityBadge reasons={quality.reasons} note={quality.note} />
               )}

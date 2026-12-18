@@ -586,6 +586,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   price
                 </div>
               )}
+              {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
+                <div title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid.">
+                  Includes bonus-stripping tax adjustment of{" "}
+                  <Money value={data.bonus_stripping_adjustment} privacy={privacy} compact />
+                </div>
+              )}
               {data.cost_unknown_count === 0 && data.unpriced_count === 0 && (
                 <div>Mark-to-market above cost</div>
               )}
@@ -1400,6 +1406,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       />
                     </td>
                   </tr>
+                  {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-ink-muted)]">
+                        Unrealized gain includes a bonus-stripping tax adjustment of{" "}
+                        <Money value={data.bonus_stripping_adjustment} privacy={privacy} /> added to
+                        bonus units' cost; invested stays what was paid.
+                      </td>
+                    </tr>
+                  )}
                   {data.cost_unknown_count > 0 && (
                     <tr>
                       <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">

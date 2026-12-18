@@ -314,6 +314,9 @@ def _canonical_lot(ledger: Ledger, lot) -> tuple[object, ...]:
         lot.quality_note or "",
         lot.recorded_on.isoformat() if lot.recorded_on else "",
         lot.split_date.isoformat() if lot.split_date else "",
+        lot.bonus_action_id if lot.bonus_action_id is not None else "",
+        dec_text(lot.bonus_stripping_adjustment),
+        lot.bonus_stripping_note or "",
     )
 
 
@@ -340,6 +343,9 @@ def _canonical_realized_row(row) -> tuple[object, ...]:
         row.section,
         opt_dec_text(row.tax_rate_pct),
         row.rule_version,
+        row.rule_note or "",
+        dec_text(row.bonus_stripping_loss_ignored),
+        dec_text(row.bonus_stripping_cost_adjustment),
     )
 
 
