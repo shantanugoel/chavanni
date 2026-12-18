@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from chavanni.core.analytics.income import compute_income
+from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
@@ -39,14 +40,20 @@ from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
     BONUS_STRIPPING,
     CLASSIFICATION_GUESSED,
+    DISCLOSURE_INVALID,
+    DISCLOSURE_STALE,
     FMV_2018_MISSING,
     HOLDING_PERIOD_UNVERIFIED,
+    NO_DISCLOSURE,
+    PARTIAL_DISCLOSURE,
     REASON_ORDER,
+    UNKNOWN_CLASS,
     QualityReason,
     event_quality,
     event_reason_breakdowns,
     holding_quality,
     incomplete_row_quality,
+    make_reason,
     mismatch_reasons,
     realized_row_quality,
     reason_spec,
@@ -80,6 +87,18 @@ FEED_LABELS: dict[str, str] = {
     "sync-bhavcopy": "NSE Bhavcopy",
     "sync-benchmark": "Nifty 50 TRI",
 }
+
+# Look-through coverage reasons shown on Data Health. `not_equity` is deliberately omitted: a
+# gold/debt fund or REIT not being a company share is normal, not a problem to fix.
+_LOOKTHROUGH_REASON_CODES = frozenset(
+    {
+        NO_DISCLOSURE,
+        DISCLOSURE_STALE,
+        DISCLOSURE_INVALID,
+        UNKNOWN_CLASS,
+        PARTIAL_DISCLOSURE,
+    }
+)
 
 _ITEM_RANK: dict[str, int] = {code: i for i, code in enumerate(REASON_ORDER)}
 _ITEM_RANK.update(
@@ -858,8 +877,6 @@ def build_data_health(
             for code in codes:
                 reason = details.get(code)
                 if reason is None:
-                    from chavanni.core.ledger.quality import make_reason
-
                     reason = make_reason(code, count=1, value=None)
                 add_reason(
                     reason,
@@ -973,6 +990,40 @@ def build_data_health(
                             ),
                             from_tax=True,
                         )
+
+        # Look-through coverage reasons (missing/stale/invalid/partial disclosures and unknown fund
+        # class) in the same shape as the Overlap & Risk screen. `not_equity` is not a problem.
+        look_through = compute_look_through(
+            ledger,
+            pan=pan,
+            bucket=bucket,
+            holdings_list=holdings,
+            staleness_days=limits,
+            replay=rep,
+        )
+        for uncovered in look_through.uncovered_holdings:
+            if uncovered.reason_code not in _LOOKTHROUGH_REASON_CODES:
+                continue
+            inst = ledger.instruments.get(uncovered.instrument_id)
+            if inst is None or not inst.matches_bucket(bucket):
+                continue
+            person_key = holding_person_by_inst.get(
+                uncovered.instrument_id,
+                _instrument_people_key(ledger, uncovered.instrument_id, pan, pan_id),
+            )
+            add_reason(
+                make_reason(
+                    uncovered.reason_code,
+                    value=uncovered.value,
+                    detail=uncovered.reason_detail,
+                ),
+                subject=inst.name,
+                instrument_id=uncovered.instrument_id,
+                person_key=person_key,
+                category=(
+                    "holding" if uncovered.instrument_id in holding_ids else "look_through"
+                ),
+            )
 
         # Reconcile mismatches for instruments that are not in holdings (sold-out or statement-only).
         mismatch_by_inst = {r.instrument_id for r in mismatch_rows} - holding_ids

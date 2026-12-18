@@ -1280,3 +1280,98 @@ def test_new_epf_and_sgb_reasons_appear_with_working_links(tmp_path: Path) -> No
         assert f"instrument={sgb}" in sgb_item["link_path"]
         assert _mcp(cfg, "get_data_health", {"pan": PAN_A}) == d
     conn.close()
+
+
+def test_lookthrough_disclosure_and_unknown_class_reasons_but_not_not_equity(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, "DEMAT-LT", kind="demat")
+    hdfc = "INE001A01036"
+    infy = "INE009A01021"
+
+    def fund(kind: str, isin: str, name: str, category: str | None,
+             sub_category: str | None) -> int:
+        inst = _inst(
+            conn, kind=kind, isin=isin, ticker=None, name=name,
+            category=category, sub_category=sub_category,
+        )
+        _event(conn, acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+        _price(conn, inst, TODAY.isoformat(), "100")
+        return inst
+
+    no_disc = fund(
+        "etf", "INF000A05001", "Nifty BeES", "Exchange Traded Funds (ETFs)", "Equity ETF"
+    )
+    stale = fund(
+        "mutual_fund", "INF000A05002", "Old Fund", "Equity Scheme", "Large Cap Fund"
+    )
+    invalid = fund(
+        "mutual_fund", "INF000A05003", "Bad Weights Fund", "Equity Scheme", "Mid Cap Fund"
+    )
+    unknown = fund("mutual_fund", "INF000A05004", "Mystery Fund", None, None)
+    partial = fund(
+        "mutual_fund", "INF000A05005", "Partial Fund", "Equity Scheme", "Flexi Cap Fund"
+    )
+    gold = fund(
+        "etf", "INF000A05006", "Gold ETF", "Exchange Traded Funds (ETFs)", "Gold ETF"
+    )
+
+    def disclosure(scheme: int, rows: list[tuple[str, str, str]], month: str) -> None:
+        with write_tx(conn):
+            for isin, name, weight in rows:
+                conn.execute(
+                    "INSERT INTO mf_portfolio_holdings "
+                    "(scheme_id, month, holding_isin, holding_name, weight, asset_type, "
+                    "sector, market_cap, is_hedged, source) "
+                    "VALUES (?, ?, ?, ?, ?, 'equity', NULL, NULL, 0, 'test')",
+                    (scheme, month, isin, name, weight),
+                )
+
+    disclosure(stale, [(hdfc, "HDFC Bank Ltd", "80")], "2026-09")
+    disclosure(
+        invalid,
+        [(hdfc, "HDFC Bank Ltd", "90"), (infy, "Infosys Ltd", "30")],
+        "2026-12",
+    )
+    disclosure(partial, [(hdfc, "HDFC Bank Ltd", "80")], "2026-12")
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        pid = _pid(conn)
+        by_code: dict[str, list[dict[str, Any]]] = {}
+        for item in d["items"]:
+            by_code.setdefault(item["code"], []).append(item)
+
+        assert "not_equity" not in by_code
+        assert "cost_unknown" not in by_code
+        for code, inst in (
+            ("no_disclosure", no_disc),
+            ("disclosure_stale", stale),
+            ("disclosure_invalid", invalid),
+            ("unknown_class", unknown),
+            ("partial_disclosure", partial),
+        ):
+            item = by_code[code][0]
+            assert item["instrument_id"] == inst
+            assert item["label"]
+
+        for code in ("no_disclosure", "disclosure_stale", "partial_disclosure"):
+            item = by_code[code][0]
+            assert item["link_path"].startswith("/inbox?")
+            assert f"pan_id={pid}" in item["link_path"]
+            assert item["link_label"] == "Sync MF holdings"
+        invalid_item = by_code["disclosure_invalid"][0]
+        assert invalid_item["link_path"] is None
+        assert invalid_item["value"] == "1000.00"
+        partial_item = by_code["partial_disclosure"][0]
+        assert partial_item["value"] == "200.00"
+        unknown_item = by_code["unknown_class"][0]
+        assert unknown_item["link_path"].startswith("/holdings?")
+        assert f"instrument={unknown}" in unknown_item["link_path"]
+        assert f"pan_id={pid}" in unknown_item["link_path"]
+        assert unknown_item["link_label"] == "Set fund class"
+        # The gold ETF is not listed as a problem at all.
+        gold_items = [i for i in d["items"] if i["instrument_id"] == gold]
+        assert gold_items == []
+        assert _mcp(cfg, "get_data_health", {"pan": PAN_A}) == d
+    conn.close()
