@@ -50,7 +50,6 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
 )
-from chavanni.core.ledger.quality import effective_fmv_2018_per_unit
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -175,18 +174,12 @@ def match_tax_outcome(
     cost_of_acq = actual_cost
     fmv_total: Decimal | None = None
     grandfathered = False
-    fmv_unit = effective_fmv_2018_per_unit(
-        ledger,
-        match.instrument_id,
-        fmv_2018_per_unit=getattr(match, "fmv_2018_per_unit", None),
-        fmv_2018_carried=getattr(match, "fmv_2018_carried", False),
-    )
     if (
         decision.section == "112A"
         and grandfathering_applies(match.acq_date, match.split_date)
-        and fmv_unit is not None
+        and match.instrument_id in ledger.nav_2018
     ):
-        fmv_total = fmv_unit * match.units
+        fmv_total = ledger.nav_2018[match.instrument_id] * match.units
         deemed = max(actual_cost, min(fmv_total, match.sale_amount))
         if deemed > actual_cost:
             grandfathered = True
@@ -422,13 +415,11 @@ def apply_bonus_stripping_day(
     account_ids: list[int],
     pending_effects: list[BonusEffect],
     tracker: BonusTransferTracker,
-    transfer_in_events: list[tuple[int, date, int, Decimal]],
-    matched_transfer_in_ids: Iterable[int] = (),
-    scheme_class_fn=None,
+    transfer_in_events: list[tuple[date, int, Decimal]],
+    scheme_class_fn,
 ) -> list[PendingBonusUpdate]:
     """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62)."""
     _ = owner_pan
-    matched_set = set(matched_transfer_in_ids)
     inst = ledger.instruments.get(instrument_id)
 
     # Record outgoing bonus-unit transfers whatever the transfer date; whether the instrument is
@@ -521,24 +512,12 @@ def apply_bonus_stripping_day(
         if left <= ZERO:
             return tracked, ZERO, ZERO
         rec, _used = effective_record_date(ca)
-        all_incoming = [
-            (d, aid, units)
-            for _ev_id, d, aid, units in transfer_in_events
-            if rec <= d <= day and units > ZERO
-        ]
-        all_incoming_units = _units_as_on(
-            ((d, units) for d, _aid, units in all_incoming), day, actions
-        )
-        # A matched own-account transfer already moved its lots; those bonus units are in
-        # `tracked` now, so only unmatched incoming rows can cover bonus units that left by an
-        # unmatched transfer. `all_incoming_units` still tells the note whether any incoming
-        # transfer exists.
         incoming = [
             (d, aid, units)
-            for ev_id, d, aid, units in transfer_in_events
-            if ev_id not in matched_set and rec <= d <= day and units > ZERO
+            for d, aid, units in transfer_in_events
+            if rec <= d <= day and units > ZERO
         ]
-        incoming_units = _units_as_on(((d, units) for d, aid, units in incoming), day, actions)
+        incoming_units = _units_as_on(((d, units) for d, _aid, units in incoming), day, actions)
         incoming_accounts = {aid for _d, aid, _units in incoming}
         held_in_incoming_accounts = sum(
             (
@@ -551,7 +530,7 @@ def apply_bonus_stripping_day(
             ZERO,
         )
         moved = min(left, incoming_units, held_in_incoming_accounts)
-        return tracked, moved, all_incoming_units
+        return tracked, moved, incoming_units
 
     loss_by_action: dict[int, Decimal] = defaultdict(lambda: ZERO)
     unknown_by_action: dict[int, tuple[date, date, bool, str]] = {}
@@ -854,9 +833,6 @@ def harvest_loss_ignored_note(
     if lot_owner is None:
         return None
     pan_accounts = {a.id for a in ledger.accounts.values() if a.owner_pan == lot_owner}
-    from chavanni.core.ledger.engine import match_own_transfers
-
-    matched_in = set(match_own_transfers(ledger, ledger.as_of).in_to_out)
     for ca in actions:
         rec, used_ex = effective_record_date(ca)
         if not _in_sale_window(on_date, rec):
@@ -902,7 +878,6 @@ def harvest_loss_ignored_note(
             for ev in ledger.events
             if ev.instrument_id == lot.instrument_id
             and ev.event_type == "TRANSFER_IN"
-            and ev.id not in matched_in
             and ev.account_id in pan_accounts
             and rec <= ev.trade_date <= on_date
             and abs(ev.quantity) > ZERO

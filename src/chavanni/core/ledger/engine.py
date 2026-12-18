@@ -55,16 +55,13 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
-    MERGER_NOTE,
     OPENING_PARTIAL_NOTE,
-    TRANSFER_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
     entered_units_mismatch_note,
     folio_covers,
     folio_exactness,
-    is_bonus_credit,
     is_opening_balance,
     is_unnumbered_folio,
 )
@@ -756,17 +753,9 @@ def statement_balance_adds_nothing(ev: LedgerEvent) -> bool:
     )
 
 
-def event_facts(
-    _ledger: Ledger, ev: LedgerEvent, *, cutoff: date | None = None
-) -> AcquisitionFacts:
+def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known."""
     if ev.event_type not in ACQUISITION_EVENTS:
-        return KNOWN
-    cut = cutoff or _ledger.as_of
-    if ev.id in match_own_transfers(_ledger, cut).in_to_out or ev.id in (
-        match_fund_mergers(_ledger, cut).in_to_out
-    ):
-        # Its lots are the matched outgoing row's original lots, whose own events carry the facts.
         return KNOWN
     if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
         added = abs(ev.quantity)
@@ -1596,454 +1585,6 @@ def _units_in_lots(lots: Iterable[OpenLot]) -> Decimal:
     return sum((lot.remaining_units for lot in lots), ZERO)
 
 
-OWN_TRANSFER_MATCH_DAYS = 3
-FUND_MERGER_MATCH_DAYS = 3
-_MERGER_TEXT_RE = re.compile(
-    r"\b(?:merger|mergers|amalgamation|amalgamated|scheme\s+merger|corporate\s+action\s*[-:]\s*merger)\b",
-    re.IGNORECASE,
-)
-
-
-@dataclass(frozen=True, slots=True)
-class EventPairMatches:
-    """Outgoing -> incoming event ids matched between accounts/folios (one-to-one)."""
-
-    out_to_in: dict[int, int] = field(default_factory=dict)
-    in_to_out: dict[int, int] = field(default_factory=dict)
-
-    @property
-    def matched_event_ids(self) -> set[int]:
-        return set(self.out_to_in) | set(self.in_to_out)
-
-
-def _matching_events(ledger: Ledger, cutoff: date) -> list[tuple[LedgerEvent, Account]]:
-    out: list[tuple[LedgerEvent, Account]] = []
-    for ev in ledger.events:
-        if ev.trade_date > cutoff:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        out.append((ev, acc))
-    return out
-
-
-def _matched_quantity(ev: LedgerEvent) -> Decimal:
-    """Units a matching row carries; a statement opening balance keeps its stated Q."""
-    if ev.event_type == "OPENING_LOT":
-        return _opening_q(ev)
-    return abs(ev.quantity)
-
-
-def _snapshot_replay_event(snap: StatementSnapshot) -> LedgerEvent:
-    """The in-memory statement balance event replay builds for a detailed CAS snapshot."""
-    q = abs(snap.reported_units)
-    amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
-    return LedgerEvent(
-        id=-(1_000_000_000 + snap.id),
-        event_type="OPENING_LOT",
-        account_id=snap.account_id,
-        instrument_id=snap.instrument_id,
-        trade_date=snap.as_of,
-        settle_date=None,
-        quantity=q,
-        price=(amt / q if q > ZERO else ZERO),
-        amount=amt,
-        fees=ZERO,
-        currency="INR",
-        related_event_id=None,
-        source_kind=snap.source_kind,
-        import_file_id=snap.import_file_id,
-        dedup_key=f"replay_snapshot:{snap.id}",
-        occurrence_index=0,
-        detail={
-            "opening_balance_only": True,
-            "replay_snapshot_balance": True,
-        },
-        statement_units=q,
-    )
-
-
-def _detail_merger_text(ev: LedgerEvent) -> bool:
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    text = f"{detail.get('description') or ''} {detail.get('narration') or ''}"
-    return bool(_MERGER_TEXT_RE.search(text))
-
-
-def _is_merger_credit(ev: LedgerEvent) -> bool:
-    """Whether an acquisition row can be the incoming leg of a fund/scheme merger."""
-    if ev.event_type == "SWITCH_IN_MERGER":
-        return True
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    if ev.event_type == "TRANSFER_IN":
-        if is_bonus_credit(detail) or detail.get("transfer_reason"):
-            return False
-        if detail.get("merger") or _detail_merger_text(ev):
-            return True
-        # A CDSL credit (or a summary statement) may be the only record of the new scheme's units.
-        return bool(detail.get("cdsl_depository_txn"))
-    if ev.event_type == "OPENING_LOT":
-        return is_opening_balance(detail)
-    return False
-
-
-def _is_merger_debit(ev: LedgerEvent) -> bool:
-    if ev.event_type == "SWITCH_OUT_MERGER":
-        return True
-    if ev.event_type != "TRANSFER_OUT":
-        return False
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    return bool(detail.get("merger")) or _detail_merger_text(ev)
-
-
-def _merger_in_units(ev: LedgerEvent) -> Decimal:
-    return _matched_quantity(ev)
-
-
-def _mutual_nearest(
-    left: list[tuple[LedgerEvent, Account]],
-    right: list[tuple[LedgerEvent, Account]],
-    accepts,
-) -> EventPairMatches:
-    """Pair rows that are each other's unique nearest match; a tie or no match stays unmatched."""
-    left_to_right: dict[int, int] = {}
-    right_to_left: dict[int, int] = {}
-    for lev, lacc in left:
-        candidates: list[tuple[object, LedgerEvent]] = []
-        for rev, racc in right:
-            score = accepts(lev, lacc, rev, racc)
-            if score is not None:
-                candidates.append((score, rev))
-        if not candidates:
-            continue
-        best_score = min(score for score, _ in candidates)
-        best = [rev for score, rev in candidates if score == best_score]
-        if len(best) == 1:
-            left_to_right[lev.id] = best[0].id
-    for rev, racc in right:
-        candidates = []
-        for lev, lacc in left:
-            score = accepts(lev, lacc, rev, racc)
-            if score is not None:
-                candidates.append((score, lev))
-        if not candidates:
-            continue
-        best_score = min(score for score, _ in candidates)
-        best = [lev for score, lev in candidates if score == best_score]
-        if len(best) == 1:
-            right_to_left[rev.id] = best[0].id
-    pairs = EventPairMatches()
-    for left_id, right_id in left_to_right.items():
-        if right_to_left.get(right_id) == left_id:
-            pairs.out_to_in[left_id] = right_id
-            pairs.in_to_out[right_id] = left_id
-    return pairs
-
-
-def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPairMatches:
-    """Match a transfer out and a transfer in between two accounts of the same person (PAN).
-
-    Same instrument, same absolute units, dates within a few days, different accounts, owner PAN
-    present and equal. The nearest date is used; a tie, more than one equally near candidate, or
-    a candidate with no reciprocal match leaves the row unmatched. Only live events up to cutoff
-    are considered. Cached in ledger.memo for the read-only replay.
-    """
-    cut = cutoff or ledger.as_of
-    key = ("own_transfer_matches", cut)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    outs: list[tuple[LedgerEvent, Account]] = []
-    ins: list[tuple[LedgerEvent, Account]] = []
-    for ev, acc in _matching_events(ledger, cut):
-        qty = _matched_quantity(ev)
-        if qty <= ZERO:
-            continue
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
-        if ev.event_type == "TRANSFER_OUT":
-            if (
-                is_market_sale(ev.event_type, detail)
-                or detail.get("merger")
-                or detail.get("transfer_reason")
-                or _detail_merger_text(ev)
-                or ev.source_kind == "reversal"
-            ):
-                continue
-            outs.append((ev, acc))
-        elif ev.event_type == "TRANSFER_IN":
-            if (
-                is_bonus_credit(detail)
-                or detail.get("merger")
-                or detail.get("transfer_reason")
-                or _detail_merger_text(ev)
-                or ev.source_kind == "reversal"
-            ):
-                continue
-            ins.append((ev, acc))
-
-    def accepts(lev, lacc, rev, racc):
-        if not lacc.owner_pan or lacc.owner_pan != racc.owner_pan:
-            return None
-        if lev.account_id == rev.account_id:
-            return None
-        if lev.instrument_id != rev.instrument_id:
-            return None
-        if _matched_quantity(lev) != _matched_quantity(rev):
-            return None
-        days = abs((lev.trade_date - rev.trade_date).days)
-        if days > OWN_TRANSFER_MATCH_DAYS:
-            return None
-        return days
-
-    result = _mutual_nearest(outs, ins, accepts)
-    ledger.memo[key] = result
-    return result
-
-
-def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairMatches:
-    """Match a merger's outgoing and incoming rows (same account/PAN, dates close, schemes differ).
-
-    The incoming row may be a CAS SWITCH_IN_MERGER, a merger-marked or CDSL TRANSFER_IN credit, or
-    a summary/statement opening balance for the new scheme. The nearest date is used; a tie is no
-    match. Unmatched merger incoming rows stay unknown.
-    """
-    cut = cutoff or ledger.as_of
-    key = ("fund_merger_matches", cut)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    own_matches = match_own_transfers(ledger, cut)
-    outs: list[tuple[LedgerEvent, Account]] = []
-    ins: list[tuple[LedgerEvent, Account]] = []
-    for ev, acc in _matching_events(ledger, cut):
-        qty = _matched_quantity(ev)
-        if qty <= ZERO or ev.source_kind == "reversal":
-            continue
-        if _is_merger_debit(ev):
-            outs.append((ev, acc))
-        elif ev.id not in own_matches.in_to_out and _is_merger_credit(ev):
-            ins.append((ev, acc))
-    # A detailed fund CAS closing balance is a statement opening balance replay creates in memory;
-    # it can be the incoming side of a merger when no transaction row carries the new units.
-    existing_openings = {
-        (ev.account_id, ev.instrument_id, ev.trade_date)
-        for ev in ledger.events
-        if _is_statement_opening(ev)
-    }
-    seen_snapshots: set[tuple[int, int, date]] = set()
-    for snap in ledger.snapshots:
-        if snap.as_of > cut:
-            continue
-        acc = ledger.accounts.get(snap.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if _account_role(acc) not in ("numbered_folio", "unnumbered_folio"):
-            continue
-        key = (snap.account_id, snap.instrument_id, snap.as_of)
-        if key in existing_openings or key in seen_snapshots:
-            continue
-        seen_snapshots.add(key)
-        pev = _snapshot_replay_event(snap)
-        if _matched_quantity(pev) > ZERO:
-            ins.append((pev, acc))
-
-    def accepts(lev, lacc, rev, racc):
-        same_holder = lev.account_id == rev.account_id or (
-            bool(lacc.owner_pan) and lacc.owner_pan == racc.owner_pan
-        )
-        if not same_holder:
-            return None
-        if lev.instrument_id == rev.instrument_id:
-            return None
-        days = abs((lev.trade_date - rev.trade_date).days)
-        if days > FUND_MERGER_MATCH_DAYS:
-            return None
-        return (days, 0 if lev.account_id == rev.account_id else 1)
-
-    result = _mutual_nearest(outs, ins, accepts)
-    ledger.memo[key] = result
-    return result
-
-
-def move_lots_fifo(
-    lots_by_acc: dict[int, deque[OpenLot]],
-    source_account_id: int,
-    dest_account_id: int,
-    units: Decimal,
-    *,
-    target_units: Decimal | None = None,
-    target_instrument_id: int | None = None,
-    target_owner_pan: str | None = None,
-    insert: bool = True,
-    next_lot_id: list[int] | None = None,
-    transfer_rule_ids: tuple[str, ...] = (),
-) -> tuple[list[OpenLot], Decimal]:
-    """Move up to `units` FIFO from one account's lots to another, preserving every lot fact.
-
-    Cost, fees and any bonus-stripping adjustment follow the fraction of each lot moved; the last
-    slice takes any rounding remainder, so the moved and remaining cost add up to the source in
-    every paisa. When `target_units` differs from `units` (a fund merger ratio), destination
-    units are allocated across the slices with the last slice taking the remainder. Returns
-    `(moved_lots, source_units_moved)`. `insert=False` lets a merger carry the lots into another
-    instrument's replay. The original sale/acquisition dates, split facts, 31-Jan-2018 value facts,
-    SGB primary flag, bonus origin, adjustment and notes are kept.
-    """
-    if units <= ZERO or (
-        source_account_id == dest_account_id and target_instrument_id is None
-    ):
-        return [], ZERO
-    source = lots_by_acc.get(source_account_id)
-    if not source:
-        return [], ZERO
-    want = target_units if target_units is not None else units
-    if want < ZERO:
-        return [], ZERO
-    plan: list[tuple[OpenLot, Decimal]] = []
-    remaining = units
-    for lot in source:
-        take = min(remaining, lot.remaining_units)
-        if take > ZERO:
-            plan.append((lot, take))
-        remaining -= take
-        if remaining <= ZERO:
-            break
-    moved_source = sum((take for _lot, take in plan), ZERO)
-    if moved_source <= ZERO:
-        return [], ZERO
-    with localcontext() as ctx:
-        ctx.prec = 60
-        moved_target = want if moved_source == units else want * moved_source / units
-    allocations: list[Decimal] = []
-    target_rem = moved_target
-    for idx, (_lot, take) in enumerate(plan):
-        if idx == len(plan) - 1:
-            allocated = target_rem
-        else:
-            with localcontext() as ctx:
-                ctx.prec = 60
-                allocated = moved_target * take / moved_source
-            target_rem -= allocated
-        allocations.append(allocated)
-    if next_lot_id is None:
-        next_lot_id = [-1]
-    moved_lots: list[OpenLot] = []
-    for (lot, take), dest_units in zip(plan, allocations, strict=True):
-        full = take == lot.remaining_units
-        if full:
-            cost = lot.remaining_cost
-            acq_fee = lot.remaining_fees
-            adj = lot.bonus_stripping_adjustment
-            source.popleft()
-            moved_id = lot.lot_id
-        else:
-            frac = take / lot.remaining_units
-            cost = min(
-                lot.remaining_cost, (lot.remaining_cost * frac).quantize(PAISE)
-            )
-            acq_fee = min(
-                lot.remaining_fees, (lot.remaining_fees * frac).quantize(PAISE)
-            )
-            adj = min(
-                lot.bonus_stripping_adjustment,
-                (lot.bonus_stripping_adjustment * frac).quantize(PAISE),
-            )
-            lot.remaining_units -= take
-            lot.remaining_cost -= cost
-            lot.remaining_fees -= acq_fee
-            lot.bonus_stripping_adjustment -= adj
-            lot.unit_cost = (
-                lot.remaining_cost / lot.remaining_units
-                if lot.remaining_units > ZERO
-                else ZERO
-            )
-            if adj > ZERO and lot.cost_known and lot.bonus_stripping_note:
-                lot.bonus_stripping_note = bonus_cost_adjustment_note(
-                    lot.bonus_stripping_adjustment
-                )
-            moved_id = next_lot_id[0]
-            next_lot_id[0] -= 1
-        if dest_units <= ZERO:
-            continue
-        moved_note = lot.bonus_stripping_note
-        if not full and adj > ZERO and lot.cost_known and moved_note:
-            moved_note = bonus_cost_adjustment_note(adj)
-        rules = tuple(dict.fromkeys((*lot.transfer_rule_ids, *transfer_rule_ids)))
-        moved_lots.append(
-            replace(
-                lot,
-                lot_id=moved_id,
-                account_id=dest_account_id,
-                instrument_id=(
-                    target_instrument_id if target_instrument_id is not None else lot.instrument_id
-                ),
-                owner_pan=target_owner_pan if target_owner_pan is not None else lot.owner_pan,
-                original_units=dest_units,
-                remaining_units=dest_units,
-                unit_cost=(cost / dest_units if dest_units > ZERO else ZERO),
-                remaining_cost=cost,
-                remaining_fees=acq_fee,
-                bonus_stripping_adjustment=adj,
-                bonus_stripping_note=moved_note,
-                origin_event_id=(lot.origin_event_id if lot.origin_event_id is not None else lot.lot_id),
-                transfer_rule_ids=rules,
-            )
-        )
-    if insert and moved_lots:
-        dest = lots_by_acc.setdefault(dest_account_id, deque())
-        combined = list(dest) + moved_lots
-        combined.sort(key=lambda lot: lot.acq_date)
-        lots_by_acc[dest_account_id] = deque(combined)
-    return moved_lots, moved_source
-
-
-def _unknown_incoming_lot(
-    ev: LedgerEvent,
-    *,
-    account_id: int,
-    instrument_id: int,
-    owner_pan: str | None,
-    qty: Decimal,
-    note: str,
-    acq_date: date | None = None,
-    transfer_rule_ids: tuple[str, ...] = (),
-) -> OpenLot:
-    """A transfer-in or merger remainder whose original cost and date are not known (#13, #24)."""
-    return OpenLot(
-        lot_id=ev.id,
-        account_id=account_id,
-        instrument_id=instrument_id,
-        owner_pan=owner_pan,
-        acq_date=acq_date or ev.trade_date,
-        event_type=ev.event_type,
-        original_units=qty,
-        remaining_units=qty,
-        unit_cost=ZERO,
-        remaining_cost=ev.amount if ev.amount > ZERO else ZERO,
-        remaining_fees=ev.fees,
-        cost_known=False,
-        acquired_known=False,
-        quality_note=note,
-        recorded_on=ev.trade_date,
-        origin_event_id=ev.id,
-        transfer_rule_ids=transfer_rule_ids,
-    )
-
-
-def _acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
-    """Tax rules that explain how an acquisition row's units arrived."""
-    detail = ev.detail if isinstance(ev.detail, dict) else {}
-    reason = detail.get("transfer_reason")
-    if reason in ("gift", "transmission"):
-        return ("gift_or_inheritance",)
-    if ev.event_type == "SWITCH_IN_MERGER" or (ev.event_type == "TRANSFER_IN" and (
-        detail.get("merger") or _detail_merger_text(ev)
-    )):
-        return ("fund_scheme_merger",)
-    if ev.event_type == "TRANSFER_IN":
-        return ("own_account_transfer",)
-    return ()
-
-
 def _account_role(acc: Account) -> str:
     """Demat statement account, broker, numbered folio or folio without a number."""
     if acc.kind == "mf_folio":
@@ -2223,8 +1764,6 @@ def _solve_demat_balances(
     broker_assigned: dict[int, Decimal],
     account_rank: dict[int, int],
     next_lot_id: list[int],
-    *,
-    pending_units: Mapping[int, Decimal] | None = None,
 ) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
     """Work out every demat statement balance on one day together (fix122c rule 2)."""
     decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
@@ -2253,10 +1792,7 @@ def _solve_demat_balances(
     s_aids = sorted(primary, key=lambda aid: _account_order_key(ledger, aid))
     qmap = {aid: primary[aid][1] for aid in s_aids}
     own = {aid: _units_in_lots(lots_by_acc[aid]) for aid in s_aids}
-    pending = pending_units or {}
-    needs = {
-        aid: max(ZERO, qmap[aid] - own[aid] - pending.get(aid, ZERO)) for aid in s_aids
-    }
+    needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
     surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
     demat_ids = {
         aid for aid in all_account_ids if _account_role(ledger.accounts[aid]) == "demat"
@@ -2300,8 +1836,6 @@ def _folio_balance_decision(
     all_account_ids: list[int],
     account_rank: dict[int, int],
     next_lot_id: list[int],
-    *,
-    pending_units: Decimal = ZERO,
 ) -> tuple[Decimal, Decimal, Decimal]:
     aid = ev.account_id
     acc = ledger.accounts[aid]
@@ -2330,7 +1864,7 @@ def _folio_balance_decision(
             ):
                 covered_ids.append(oid)
     covered = sum((_units_in_lots(lots_by_acc[oid]) for oid in covered_ids), ZERO)
-    need = max(ZERO, q - own - pending_units - covered)
+    need = max(ZERO, q - own - covered)
     moved = ZERO
     if need > ZERO and exact > 0:
         donors = [
@@ -2787,34 +2321,6 @@ def _replay_core(
     n_cps = len(cps)
     cps_set = set(cps)
     cp_out: dict[tuple[int, int], list[Checkpoint]] = {}
-    transfer_matches = match_own_transfers(ledger, cutoff)
-    merger_matches = match_fund_mergers(ledger, cutoff)
-    matched_transfer_in_ids = set(transfer_matches.in_to_out)
-    matched_transfer_out_ids = set(transfer_matches.out_to_in)
-    matched_merger_in_ids = set(merger_matches.in_to_out)
-    matched_merger_out_ids = set(merger_matches.out_to_in)
-    events_by_id = {ev.id: ev for ev in ledger.events if ev.trade_date <= cutoff}
-    existing_opening_keys = {
-        (ev.account_id, ev.instrument_id, ev.trade_date)
-        for ev in ledger.events
-        if _is_statement_opening(ev)
-    }
-    seen_snapshot_keys: set[tuple[int, int, date]] = set()
-    for snap in ledger.snapshots:
-        if snap.as_of > cutoff:
-            continue
-        acc = ledger.accounts.get(snap.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if _account_role(acc) not in ("numbered_folio", "unnumbered_folio"):
-            continue
-        key = (snap.account_id, snap.instrument_id, snap.as_of)
-        if key in existing_opening_keys or key in seen_snapshot_keys:
-            continue
-        seen_snapshot_keys.add(key)
-        pev = _snapshot_replay_event(snap)
-        events_by_id[pev.id] = pev
-    merger_carry: dict[int, list[OpenLot]] = defaultdict(list)
     grouped_events: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
         if ev.trade_date > cutoff:
@@ -3029,49 +2535,7 @@ def _replay_core(
         gkey = (instrument_id, owner) if owner else (instrument_id, f"account:{keys[0][0]}")
         pool_groups[gkey].append((pkey, keys))
 
-    gkey_for_pair: dict[tuple[int, int], tuple] = {}
-    for _gkey, _pool_entries in pool_groups.items():
-        for _pkey, _keys in _pool_entries:
-            for _aid, _iid in _keys:
-                gkey_for_pair[(_aid, _iid)] = _gkey
-    # Replay a fund merger's old scheme before the new one so the lots it carries are ready.
-    deps: dict[tuple, set[tuple]] = defaultdict(set)
-    for out_id, in_id in merger_matches.out_to_in.items():
-        out_ev = events_by_id.get(out_id)
-        in_ev = events_by_id.get(in_id)
-        if out_ev is None or in_ev is None:
-            continue
-        src_g = gkey_for_pair.get((out_ev.account_id, out_ev.instrument_id))
-        dst_g = gkey_for_pair.get((in_ev.account_id, in_ev.instrument_id))
-        if src_g is not None and dst_g is not None and src_g != dst_g:
-            deps[src_g].add(dst_g)
-    group_order = list(pool_groups.keys())
-    order_pos = {g: i for i, g in enumerate(group_order)}
-    indeg = {g: 0 for g in group_order}
-    for src_g, targets in deps.items():
-        if src_g in indeg:
-            for tgt in targets:
-                if tgt in indeg:
-                    indeg[tgt] += 1
-    ready = [g for g in group_order if indeg[g] == 0]
-    ordered_gkeys: list[tuple] = []
-    while ready:
-        ready.sort(key=lambda g: order_pos[g])
-        g = ready.pop(0)
-        ordered_gkeys.append(g)
-        for tgt in sorted(deps.get(g, ()), key=lambda x: order_pos.get(x, 0)):
-            if tgt in indeg:
-                indeg[tgt] -= 1
-                if indeg[tgt] == 0:
-                    ready.append(tgt)
-    for g in group_order:
-        if g not in ordered_gkeys:
-            ordered_gkeys.append(g)
-    completed_transfer_outs: set[int] = set()
-    merger_preapplied: set[int] = set()
-
-    for gkey in ordered_gkeys:
-        pool_entries = pool_groups[gkey]
+    for gkey, pool_entries in pool_groups.items():
         instrument_id = gkey[0]
         inst = ledger.instruments[instrument_id]
         instrument_kind = inst.effective_kind
@@ -3159,7 +2623,33 @@ def _replay_core(
             if key in seen_replay_balances:
                 continue
             seen_replay_balances.add(key)
-            events_all.append(_snapshot_replay_event(snap))
+            q = abs(snap.reported_units)
+            amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
+            events_all.append(
+                LedgerEvent(
+                    id=-(1_000_000_000 + snap.id),
+                    event_type="OPENING_LOT",
+                    account_id=snap.account_id,
+                    instrument_id=instrument_id,
+                    trade_date=snap.as_of,
+                    settle_date=None,
+                    quantity=q,
+                    price=(amt / q if q > ZERO else ZERO),
+                    amount=amt,
+                    fees=ZERO,
+                    currency="INR",
+                    related_event_id=None,
+                    source_kind=snap.source_kind,
+                    import_file_id=snap.import_file_id,
+                    dedup_key=f"replay_snapshot:{snap.id}",
+                    occurrence_index=0,
+                    detail={
+                        "opening_balance_only": True,
+                        "replay_snapshot_balance": True,
+                    },
+                    statement_units=q,
+                )
+            )
         # A complete depository CAS lists every share of every demat account in it; an account in
         # the list without this share has a balance of 0 on that date (fix122d point 1). The zero
         # participates in the same-day solve and never removes units by itself.
@@ -3244,82 +2734,14 @@ def _replay_core(
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
         transfer_in_events = [
-            (ev.id, ev.trade_date, ev.account_id, abs(ev.quantity))
+            (ev.trade_date, ev.account_id, abs(ev.quantity))
             for ev in events_all
             if ev.event_type == "TRANSFER_IN" and abs(ev.quantity) > ZERO
         ]
-        transfer_pairs_in_group: list[tuple[int, LedgerEvent, Decimal]] = []
-        for out_id, in_id in transfer_matches.out_to_in.items():
-            out_ev = events_by_id.get(out_id)
-            in_ev = events_by_id.get(in_id)
-            if out_ev is None or in_ev is None:
-                continue
-            if (
-                out_ev.instrument_id == instrument_id
-                and in_ev.instrument_id == instrument_id
-                and out_ev.account_id in all_account_ids
-                and in_ev.account_id in all_account_ids
-            ):
-                transfer_pairs_in_group.append(
-                    (out_id, in_ev, _matched_quantity(in_ev))
-                )
 
         ca_idx = 0
         lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
         lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
-
-        def pending_transfer_units(
-            day: date,
-            _pairs: list[tuple[int, LedgerEvent, Decimal]] = transfer_pairs_in_group,
-            _completed: set[int] = completed_transfer_outs,
-        ) -> dict[int, Decimal]:
-            pending: dict[int, Decimal] = defaultdict(Decimal)
-            for out_id, in_ev, units in _pairs:
-                if out_id in _completed:
-                    continue
-                if in_ev.trade_date <= day:
-                    pending[in_ev.account_id] += units
-            return pending
-
-        def receive_merger_incoming(
-            ev: LedgerEvent,
-            _lots: dict[int, deque[OpenLot]] = lots_by_acc,
-            _instrument_id: int = instrument_id,
-        ) -> None:
-            carried = merger_carry.pop(ev.id, [])
-            dest_aid = ev.account_id
-            dest_owner = (
-                ledger.accounts[dest_aid].owner_pan if dest_aid in ledger.accounts else None
-            )
-            target_units = _merger_in_units(ev)
-            if carried:
-                for lot in carried:
-                    if "fund_scheme_merger" not in lot.transfer_rule_ids:
-                        lot.transfer_rule_ids = tuple(
-                            dict.fromkeys((*lot.transfer_rule_ids, "fund_scheme_merger"))
-                        )
-                combined = list(_lots[dest_aid]) + carried
-                combined.sort(key=lambda lot: lot.acq_date)
-                _lots[dest_aid] = deque(combined)
-            carried_units = sum((lot.remaining_units for lot in carried), ZERO)
-            remainder = target_units - carried_units
-            if remainder > ZERO:
-                _lots[dest_aid].append(
-                    _unknown_incoming_lot(
-                        ev,
-                        account_id=dest_aid,
-                        instrument_id=_instrument_id,
-                        owner_pan=dest_owner,
-                        qty=remainder,
-                        note=MERGER_NOTE,
-                        transfer_rule_ids=("fund_scheme_merger",),
-                    )
-                )
-                combined = list(_lots[dest_aid])
-                combined.sort(key=lambda lot: lot.acq_date)
-                _lots[dest_aid] = deque(combined)
-
-
         timeline_dates = sorted(
             {ev.trade_date for ev in events_all}
             | (cps_set if n_cps else set())
@@ -3364,14 +2786,6 @@ def _replay_core(
                     corporate_action_effects,
                 )
                 ca_idx += 1
-            for _merge_ev in day_events:
-                if (
-                    _merge_ev.id in matched_merger_in_ids
-                    and _merge_ev.id not in merger_preapplied
-                    and _is_statement_opening(_merge_ev)
-                ):
-                    receive_merger_incoming(_merge_ev)
-                    merger_preapplied.add(_merge_ev.id)
             match_start = len(closed_matches)
             pre_taken = False
             post_taken = False
@@ -3379,90 +2793,6 @@ def _replay_core(
                 ev = events_all[ev_idx]
                 ev_idx += 1
                 aid = ev.account_id
-                if ev.id in matched_transfer_in_ids:
-                    continue
-                if ev.id in matched_merger_in_ids and not _is_statement_opening(ev):
-                    if ev.id not in merger_preapplied:
-                        receive_merger_incoming(ev)
-                        merger_preapplied.add(ev.id)
-                    continue
-                if ev.id in matched_transfer_out_ids or ev.id in matched_merger_out_ids:
-                    is_merger = ev.id in matched_merger_out_ids
-                    in_id = (
-                        merger_matches.out_to_in[ev.id]
-                        if is_merger
-                        else transfer_matches.out_to_in[ev.id]
-                    )
-                    in_ev = events_by_id[in_id]
-                    dest_aid = in_ev.account_id
-                    dest_owner = (
-                        ledger.accounts[dest_aid].owner_pan
-                        if dest_aid in ledger.accounts
-                        else None
-                    )
-                    requested = abs(ev.quantity)
-                    if is_merger:
-                        target_total = _merger_in_units(in_ev)
-                        moved_lots, _moved_units = move_lots_fifo(
-                            lots_by_acc,
-                            aid,
-                            dest_aid,
-                            requested,
-                            target_units=target_total,
-                            target_instrument_id=in_ev.instrument_id,
-                            target_owner_pan=dest_owner,
-                            insert=False,
-                            next_lot_id=next_lot_id,
-                            transfer_rule_ids=("fund_scheme_merger",),
-                        )
-                        if requested > ZERO and target_total > ZERO:
-                            old_inst = ev.instrument_id
-                            for lot in moved_lots:
-                                old_fmv = (
-                                    lot.fmv_2018_per_unit
-                                    if lot.fmv_2018_carried
-                                    else ledger.nav_2018.get(old_inst)
-                                )
-                                if old_fmv is None:
-                                    lot.fmv_2018_carried = True
-                                    lot.fmv_2018_per_unit = None
-                                else:
-                                    with localcontext() as ctx:
-                                        ctx.prec = 60
-                                        lot.fmv_2018_per_unit = (
-                                            old_fmv * requested / target_total
-                                        )
-                                    lot.fmv_2018_carried = True
-                        merger_carry[in_id].extend(moved_lots)
-                    else:
-                        completed_transfer_outs.add(ev.id)
-                        _moved_lots, moved_units = move_lots_fifo(
-                            lots_by_acc,
-                            aid,
-                            dest_aid,
-                            requested,
-                            target_owner_pan=dest_owner,
-                            insert=True,
-                            next_lot_id=next_lot_id,
-                            transfer_rule_ids=("own_account_transfer",),
-                        )
-                        remainder = _matched_quantity(in_ev) - moved_units
-                        if remainder > ZERO:
-                            lots_by_acc[dest_aid].append(
-                                _unknown_incoming_lot(
-                                    in_ev,
-                                    account_id=dest_aid,
-                                    instrument_id=instrument_id,
-                                    owner_pan=dest_owner,
-                                    qty=remainder,
-                                    note=TRANSFER_NOTE,
-                                    transfer_rule_ids=("own_account_transfer",),
-                                )
-                            )
-                            combined = list(lots_by_acc[dest_aid])
-                            combined.sort(key=lambda lot: lot.acq_date)
-                            lots_by_acc[dest_aid] = deque(combined)
-                    continue
                 ev_cat = _event_day_category(ledger, ev)
                 if not pre_taken and ev_cat >= 1:
                     if day in capture_dates and pre_boundary_sink is not None:
@@ -3482,7 +2812,6 @@ def _replay_core(
                             broker_assigned,
                             account_rank,
                             next_lot_id,
-                            pending_units=pending_transfer_units(day),
                         )
                     )
                     demat_solved = True
@@ -3500,7 +2829,6 @@ def _replay_core(
                                 all_account_ids,
                                 account_rank,
                                 next_lot_id,
-                                pending_units=pending_transfer_units(day).get(aid, ZERO),
                             )
                         else:
                             q_bal = _opening_q(ev)
@@ -3511,8 +2839,6 @@ def _replay_core(
                     if opening_adjustments is not None and ev.id > 0:
                         opening_adjustments[ev.id] = (opening_added, opening_explained)
                 if ev.event_type in ACQUISITION_EVENTS:
-                    if ev.id in matched_merger_in_ids:
-                        continue
                     lots = lots_by_acc[aid]
                     remainder = remainders.get(ev.id) if ev.event_type == "BUY" else None
                     if opening_added is not None:
@@ -3540,7 +2866,7 @@ def _replay_core(
                             statement_explained=opening_explained or ZERO,
                         )
                     acq_date = acquisition_date(facts_event)
-                    facts = event_facts(ledger, facts_event, cutoff=cutoff)
+                    facts = event_facts(ledger, facts_event)
                     statement_original_date: date | None = None
                     if opening_added is not None:
                         raw_statement_date = ev.detail.get("_statement_date")
@@ -3587,8 +2913,6 @@ def _replay_core(
                         quality_note=facts.note,
                         recorded_on=statement_original_date or ev.trade_date,
                         split_date=split_date,
-                        origin_event_id=ev.id,
-                        transfer_rule_ids=_acquisition_transfer_rules(ev),
                     )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     if lots and new_lot.acq_date < lots[-1].acq_date:
@@ -3742,14 +3066,6 @@ def _replay_core(
                                     bonus_action_id=lot.bonus_action_id,
                                     lot_account_id=lot.account_id,
                                     bonus_stripping_adjustment=adj_amt,
-                                    fmv_2018_per_unit=lot.fmv_2018_per_unit,
-                                    fmv_2018_carried=lot.fmv_2018_carried,
-                                    origin_event_id=(
-                                        lot.origin_event_id
-                                        if lot.origin_event_id is not None
-                                        else lot.lot_id
-                                    ),
-                                    transfer_rule_ids=lot.transfer_rule_ids,
                                 )
                             )
                             qty_to_close -= take
@@ -3802,7 +3118,6 @@ def _replay_core(
                 pending_effects=pending_effects,
                 tracker=transfer_tracker,
                 transfer_in_events=transfer_in_events,
-                matched_transfer_in_ids=matched_transfer_in_ids,
                 scheme_class_fn=scheme_class_on,
             )
             if updates:
