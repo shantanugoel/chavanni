@@ -100,7 +100,14 @@ def is_market_sale(event_type: str, detail: Mapping[str, Any]) -> bool:
     The statement gives no price for it, so it is not a transfer between own accounts: the sale is
     taxable and its proceeds are unknown (see core/tax/gains.py).
     """
-    if event_type != "TRANSFER_OUT" or not detail.get(DEPOSITORY_TXN_KEY):
+    if event_type != "TRANSFER_OUT":
+        return False
+    return _narration_says_market_sale(detail)
+
+
+def _narration_says_market_sale(detail: Mapping[str, Any]) -> bool:
+    """A depository row's narration says it was a sale on the exchange (any event type)."""
+    if not detail.get(DEPOSITORY_TXN_KEY):
         return False
     if classify_narration(detail) != KIND_MARKET:
         return False
@@ -215,10 +222,31 @@ def match_settlements(
 # --------------------------------------------------------------------------------------
 
 
+# A depository row keeps its marker when the user prices it: a Market Sale debit becomes a SELL
+# and a credit can become a BUY (see `edit_event`). It is still the depository's row, so it is
+# settled against the broker's own trades whatever its event type is.
+_DEPOSITORY_IN_TYPES = ("TRANSFER_IN", "BUY")
+_DEPOSITORY_OUT_TYPES = ("TRANSFER_OUT", "SELL")
+
+
 def is_depository_row(ev: LedgerEvent) -> bool:
-    return ev.event_type in ("TRANSFER_IN", "TRANSFER_OUT") and bool(
-        ev.detail.get(DEPOSITORY_TXN_KEY)
+    return bool(ev.detail.get(DEPOSITORY_TXN_KEY)) and (
+        ev.event_type in _DEPOSITORY_IN_TYPES or ev.event_type in _DEPOSITORY_OUT_TYPES
     )
+
+
+def depository_side(ev: LedgerEvent) -> str:
+    """"in" for a credit (TRANSFER_IN, or a BUY the user priced), else "out"."""
+    return "in" if ev.event_type in _DEPOSITORY_IN_TYPES else "out"
+
+
+def depository_says_market_sale(ev: LedgerEvent) -> bool:
+    """A depository debit whose narration says market sale, priced by the user or not.
+
+    Same-day ordering uses this and not `is_market_sale`, so entering the price (which turns the
+    row into a SELL) does not move the row in the order.
+    """
+    return depository_side(ev) == "out" and _narration_says_market_sale(ev.detail)
 
 
 def _eligible_account(acc: Account | None) -> bool:
@@ -298,13 +326,11 @@ def depository_order_key(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
     stable hash of the row's content. Never by CSV position or `ev.id`, so row order inside a
     file and file import order do not change settlement, FIFO lots or tax.
     """
-    direction = "in" if ev.event_type == "TRANSFER_IN" else "out"
     narration = _normalize_narration(narration_of(ev.detail)).casefold()
     return (
         ev.trade_date,
-        1 if is_market_sale(ev.event_type, ev.detail) else 0,
-        ev.event_type,
-        direction,
+        1 if depository_says_market_sale(ev) else 0,
+        depository_side(ev),
         abs(ev.quantity),
         narration,
         # Keep the unsupported cost/date visible in the remainder when equally plausible rows
@@ -429,7 +455,7 @@ def depository_row_of(ev: LedgerEvent, order: int = 0) -> DepositoryRow:
         key=ev.id,
         trade_date=ev.trade_date,
         quantity=abs(ev.quantity),
-        side="in" if ev.event_type == "TRANSFER_IN" else "out",
+        side=depository_side(ev),
         kind=classify_narration(ev.detail),
         order=order,
     )
@@ -506,10 +532,10 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
         inst = ledger.instruments[inst_id]
         broker_ids = sorted({ref for m in hit for a in m.allocations for ref in a.refs})
         dep_ids = sorted(m.row.key for m in hit)
-        dep_types = {dep_by_id[i].event_type for i in dep_ids}
-        if dep_types == {"TRANSFER_OUT"}:
+        dep_sides = {depository_side(dep_by_id[i]) for i in dep_ids}
+        if dep_sides == {"out"}:
             dep_noun = "depository debit"
-        elif dep_types == {"TRANSFER_IN"}:
+        elif dep_sides == {"in"}:
             dep_noun = "depository credit"
         else:
             dep_noun = "depository row"

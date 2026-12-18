@@ -325,8 +325,8 @@ def _market_sale_without_price(env: Env) -> int:
         f'"BO ID","1208160012345678"\n"PAN","{PAN1}"\n"Period","01-11-2026 to 30-11-2026"\n\n'
         '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit","Quantity",'
         '"Current Balance","Counter Party BO ID","Description"\n'
-        f'"13-01-2025","2025001","{REL}","SECURITY {REL}","CR","10.000","0","1208160000000000","Market Purchase"\n'
-        f'"24-03-2026","2026002","{REL}","SECURITY {REL}","DR","4.000","0","1208160000000000","Market Sale"\n'
+        f'"13-01-2025","2025001","{REL}","RELIANCE","CR","10.000","0","1208160000000000","Market Purchase"\n'
+        f'"24-03-2026","2026002","{REL}","RELIANCE","DR","4.000","0","1208160000000000","Market Sale"\n'
         "\n"
         '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
         '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
@@ -698,3 +698,392 @@ def test_when_everything_is_left_out_the_chart_still_has_value_and_invested(tmp_
         last = ov["twr_series"][-1]
         assert Decimal(last["portfolio_value"]) == Decimal(ov["net_worth"]) == Decimal("340.00")
         assert Decimal(last["invested"]) == Decimal("320.00")
+
+
+# --------------------------------------------------------------------------------------
+# A priced depository row is still the depository's row (issue #84 review).
+#
+# Entering a price turns a CDSL "Market Sale" debit into a SELL (and a credit can be turned into a
+# BUY). The row keeps its depository marker, so the broker's own trades for the same shares still
+# settle against it. Every case is checked against the same portfolio imported in another order.
+# --------------------------------------------------------------------------------------
+
+BROKER_BUY = ("2025-01-10", "buy", "10", "1000.00")
+
+
+def _tradebook(*rows: tuple[str, str, str, str]) -> bytes:
+    lines = [
+        f"RELIANCE,{REL},{day},NSE,EQ,EQ,{side},false,{qty},{px},T{i}-{day},9T{i}-{day},{day}T10:00:00"
+        for i, (day, side, qty, px) in enumerate(rows)
+    ]
+    return (ZERODHA_HEADER + "\n".join(lines) + "\n").encode()
+
+
+def _cdsl_file(*debits: tuple[str, str], credit: str | None = "10") -> bytes:
+    """A CDSL file with a credit of `credit` units (2025-01-13) and "Market Sale" debits (dd-mm-yyyy, qty)."""
+    held = Decimal(credit or "0") - sum((Decimal(q) for _d, q in debits), Decimal("0"))
+    rows = []
+    if credit is not None:
+        rows.append(
+            f'"13-01-2025","2025001","{REL}","RELIANCE","CR","{credit}.000","0","1208160000000000","Market Purchase"'
+        )
+    for i, (day, qty) in enumerate(debits):
+        rows.append(
+            f'"{day}","20260{i}2","{REL}","RELIANCE","DR","{qty}.000","0","1208160000000000","Market Sale"'
+        )
+    return (
+        f'"BO ID","1208160012345678"\n"PAN","{PAN1}"\n"Period","01-11-2026 to 30-11-2026"\n\n'
+        '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit","Quantity",'
+        '"Current Balance","Counter Party BO ID","Description"\n'
+        + "\n".join(rows)
+        + "\n\n"
+        '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
+        '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
+        f'"{REL}","RELIANCE","{held}","0","0","0","{held}","1000.00"\n'
+    ).encode()
+
+
+def _commit(env: Env, raw: bytes, name: str, *, answer: str | None = "add") -> int:
+    prev = preview_import(env.conn, raw, name)
+    resolutions = {d.row_index: answer for d in prev.diff_events if d.status == "question"} if answer else {}
+    res = commit_import(
+        env.conn,
+        env.cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN1 for u in prev.unconfirmed_accounts},
+        conflict_resolutions=resolutions,
+    )
+    return int(res.import_file_id)
+
+
+def _live_depository_ids(env: Env) -> list[int]:
+    return [
+        int(r["id"])
+        for r in env.conn.execute(
+            """
+            SELECT le.id FROM ledger_events le
+            WHERE json_extract(le.detail, '$.cdsl_depository_txn') = 1
+              AND le.event_type != 'REVERSAL'
+              AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+            ORDER BY le.id
+            """
+        )
+    ]
+
+
+def _depository_row(env: Env, event_type: str, qty: str) -> int:
+    ids = [
+        int(r["id"])
+        for r in env.conn.execute(
+            """
+            SELECT le.id FROM ledger_events le
+            WHERE json_extract(le.detail, '$.cdsl_depository_txn') = 1 AND le.event_type = ?
+              AND abs(CAST(le.quantity AS REAL)) = ?
+              AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+            ORDER BY le.id
+            """,
+            (event_type, float(qty)),
+        )
+    ]
+    assert len(ids) == 1, (event_type, qty, ids)
+    return ids[0]
+
+
+def _enter_price(env: Env, event_id: int, patch: dict[str, str]) -> None:
+    r = env.client.patch(f"/api/events/{event_id}", json=patch, headers=ORIGIN)
+    assert r.status_code == 200, r.text
+
+
+def _portfolio_view(env: Env) -> dict[str, Any]:
+    """Everything a user can read that the ledger decides: holdings, gains, returns, double counts."""
+    from chavanni.core.ledger.engine import load_ledger
+    from chavanni.core.ledger.settlement import find_possible_double_counts
+
+    has_price = env.conn.execute(
+        "SELECT 1 FROM prices WHERE instrument_id = ?", (env.inst_id(REL),)
+    ).fetchone()
+    if has_price is None:
+        env.price(REL, "1200")
+
+    def gains(fy: str) -> dict[str, Any]:
+        g = env.client.get(f"/api/gains?fy={fy}&pan_id={env.pid(PAN1)}").json()
+        for key in ("rows", "incomplete_rows"):
+            # Rows of one day come in event-id order; the ids are dropped and the rows sorted.
+            g[key] = sorted(
+                ({k: v for k, v in r.items() if k not in ("sell_event_id", "lot_id")} for r in g[key]),
+                key=repr,
+            )
+        g["risk_notes"] = [(n["title"], n["body"]) for n in g.get("risk_notes", [])]
+        return g
+
+    def ov(period: str) -> dict[str, Any]:
+        d = env.overview(PAN1, period=period)
+        d["risk_notes"] = [
+            (n["title"], n["body"].replace(f"SECURITY {REL}", "RELIANCE")) for n in d["risk_notes"]
+        ]
+        # Event ids differ between import orders; nothing else may.
+        d["recent_events"] = sorted(
+            ({k: v for k, v in e.items() if k not in ("id", "instrument_name")} for e in d["recent_events"]), key=repr
+        )
+        return d
+
+    return {
+        # Which file named the instrument first (its ticker) depends on the import order.
+        "holdings": [{k: v for k, v in h.items() if k not in ("ticker", "name")} for h in env.holdings(PAN1)],
+        "overview": {p: ov(p) for p in ("ALL", "1Y")},
+        "gains": {fy: gains(fy) for fy in ("2025-26", "2026-27")},
+        "double_counts": find_possible_double_counts(load_ledger(env.conn)),
+    }
+
+
+def _assert_same(a: Any, b: Any, path: str = "") -> None:
+    """`a == b`, but the failure names the first field that differs."""
+    if isinstance(a, dict) and isinstance(b, dict) and a.keys() == b.keys():
+        for k in a:
+            _assert_same(a[k], b[k], f"{path}/{k}")
+    elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
+        for i, (x, y) in enumerate(zip(a, b, strict=True)):
+            _assert_same(x, y, f"{path}[{i}]")
+    else:
+        assert a == b, f"{path}: {a!r} != {b!r}"
+
+
+def _units_held(env: Env) -> Decimal:
+    return sum((Decimal(h["units"]) for h in env.holdings(PAN1) if h["isin"] == REL), Decimal("0"))
+
+
+PRICE_ENTRIES = {
+    "price-and-amount": {"price": "1150", "amount": "4600"},
+    "price-only": {"price": "1150"},
+    "amount-only": {"amount": "4600"},
+    "picked-sell": {"event_type": "SELL", "quantity": "4", "price": "1150", "amount": "4600"},
+}
+
+
+@pytest.mark.parametrize("sale_day", ["2026-03-24", "2026-03-23", "2026-03-20"], ids=["same-day", "1-day", "4-days"])
+@pytest.mark.parametrize("entry", list(PRICE_ENTRIES))
+def test_priced_market_sale_is_settled_by_the_brokers_sale_in_any_import_order(
+    tmp_path: Path, sale_day: str, entry: str
+) -> None:
+    buy = _tradebook(BROKER_BUY)
+    sell = _tradebook(BROKER_BUY, (sale_day, "sell", "4", "1100.00"))
+    cdsl = _cdsl_file(("24-03-2026", "4"))
+    price = PRICE_ENTRIES[entry]
+    views: dict[str, dict[str, Any]] = {}
+    for name in ("price-then-broker", "broker-then-price", "never-priced"):
+        with open_env(tmp_path / name) as env:
+            if name == "price-then-broker":
+                _import(env, buy, "tb1.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", "4"), price)
+                assert _units_held(env) == Decimal("6")
+                _import(env, sell, "tb2.csv")
+            elif name == "broker-then-price":
+                _import(env, sell, "tb.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", "4"), price)
+            else:
+                _import(env, sell, "tb.csv")
+                _commit(env, cdsl, "cdsl.csv")
+            assert _units_held(env) == Decimal("6")
+            views[name] = _portfolio_view(env)
+    reference = views["never-priced"]
+    # The broker's real price (1100) wins over the typed one (1150): one sale of 4, once.
+    fy = reference["gains"]["2026-27" if sale_day >= "2026-04-01" else "2025-26"]
+    assert reference["double_counts"] == []
+    _assert_same(views["price-then-broker"], reference)
+    _assert_same(views["broker-then-price"], reference)
+    sold = [r for g in reference["gains"].values() for r in g["rows"]]
+    assert len(sold) == 1 and Decimal(sold[0]["sale_consideration"]) == Decimal("4400.00"), (fy, sold)
+    assert reference["overview"]["ALL"]["xirr_excluded_count"] == 0
+
+
+def test_a_partly_matched_priced_sale_keeps_only_its_unmatched_units(tmp_path: Path) -> None:
+    buy = _tradebook(BROKER_BUY)
+    part = _tradebook(BROKER_BUY, ("2026-03-23", "sell", "2", "1100.00"))
+    cdsl = _cdsl_file(("24-03-2026", "4"))
+    views: dict[str, dict[str, Any]] = {}
+    for name in ("price-then-broker", "broker-then-price"):
+        with open_env(tmp_path / name) as env:
+            if name == "price-then-broker":
+                _import(env, buy, "tb1.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", "4"), {"price": "1150", "amount": "4600"})
+                _import(env, part, "tb2.csv")
+            else:
+                _import(env, part, "tb.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", "4"), {"price": "1150", "amount": "4600"})
+            assert _units_held(env) == Decimal("6")
+            views[name] = _portfolio_view(env)
+    _assert_same(views["price-then-broker"], views["broker-then-price"])
+    v = views["price-then-broker"]
+    rows = sorted((r["units"], r["sale_consideration"]) for g in v["gains"].values() for r in g["rows"])
+    # 2 units at the broker's 1100, and the 2 units left of the typed sale at 1150 (amount 2300).
+    assert [(Decimal(q), Decimal(p)) for q, p in rows] == [
+        (Decimal("2"), Decimal("2200")),
+        (Decimal("2"), Decimal("2300")),
+    ]
+    assert v["double_counts"] == []
+    assert v["overview"]["ALL"]["xirr_excluded_count"] == 0
+
+
+@pytest.mark.parametrize("priced_qty", ["3", "4"])
+def test_two_sales_on_one_day_one_of_them_priced(tmp_path: Path, priced_qty: str) -> None:
+    buy = _tradebook(BROKER_BUY)
+    sell = _tradebook(BROKER_BUY, ("2026-03-24", "sell", "4", "1100.00"))
+    cdsl = _cdsl_file(("24-03-2026", "4"), ("24-03-2026", "3"))
+    # The same price as the broker's, so the last price before the market has one (taken from the
+    # same-day trade that comes last in the ledger, which follows import order) is not in question.
+    typed = {"price": "1100", "amount": str(Decimal("1100") * Decimal(priced_qty))}
+    views: dict[str, dict[str, Any]] = {}
+    for name in ("price-then-broker", "broker-then-price", "never-priced"):
+        with open_env(tmp_path / name) as env:
+            if name == "price-then-broker":
+                _import(env, buy, "tb1.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", priced_qty), typed)
+                _import(env, sell, "tb2.csv")
+            elif name == "broker-then-price":
+                _import(env, sell, "tb.csv")
+                _commit(env, cdsl, "cdsl.csv")
+                _enter_price(env, _depository_row(env, "TRANSFER_OUT", priced_qty), typed)
+            else:
+                _import(env, sell, "tb.csv")
+                _commit(env, cdsl, "cdsl.csv")
+            assert _units_held(env) == Decimal("3")
+            views[name] = _portfolio_view(env)
+    _assert_same(views["price-then-broker"], views["broker-then-price"])
+    v = views["price-then-broker"]
+    assert v["double_counts"] == []
+    # The matcher takes the smaller debit first, priced or not. Pricing the 3-unit debit changes
+    # nothing: it is settled by the broker's units, and the 4-unit debit keeps its 3 unmatched
+    # units with no price. Pricing the 4-unit debit keeps its typed price for those 3 units (amount scaled to 3300).
+    sold = sorted(Decimal(r["sale_consideration"]) for g in v["gains"].values() for r in g["rows"])
+    if priced_qty == "3":
+        _assert_same(v, views["never-priced"])
+        assert sold == [Decimal("4400.00")]
+        assert v["overview"]["ALL"]["xirr_excluded_count"] == 1
+    else:
+        assert sold == [Decimal("3300.00"), Decimal("4400.00")]
+        assert v["overview"]["ALL"]["xirr_excluded_count"] == 0
+
+
+def test_a_credit_changed_to_a_buy_is_settled_by_the_brokers_buy(tmp_path: Path) -> None:
+    buy = _tradebook(("2025-01-13", "buy", "10", "990.00"))
+    credit = _cdsl_file(credit="10")
+    views: dict[str, dict[str, Any]] = {}
+    for name in ("price-then-broker", "broker-then-price", "never-priced"):
+        with open_env(tmp_path / name) as env:
+            if name == "price-then-broker":
+                _commit(env, credit, "cdsl.csv")
+                _enter_price(
+                    env,
+                    _depository_row(env, "TRANSFER_IN", "10"),
+                    {"event_type": "BUY", "price": "1000", "amount": "10000"},
+                )
+                assert _units_held(env) == Decimal("10")
+                _import(env, buy, "tb.csv")
+            elif name == "broker-then-price":
+                _import(env, buy, "tb.csv")
+                _commit(env, credit, "cdsl.csv")
+                _enter_price(
+                    env,
+                    _depository_row(env, "TRANSFER_IN", "10"),
+                    {"event_type": "BUY", "price": "1000", "amount": "10000"},
+                )
+            else:
+                _import(env, buy, "tb.csv")
+                _commit(env, credit, "cdsl.csv")
+            assert _units_held(env) == Decimal("10")
+            views[name] = _portfolio_view(env)
+    _assert_same(views["price-then-broker"], views["never-priced"])
+    _assert_same(views["broker-then-price"], views["never-priced"])
+    assert views["never-priced"]["double_counts"] == []
+    h = next(h for h in views["never-priced"]["holdings"] if h["isin"] == REL)
+    assert Decimal(h["cost_basis"]) == Decimal("9900.00")  # the broker's price, not the typed one
+
+
+@pytest.mark.parametrize("how", ["reverse-import", "delete-event"])
+def test_removing_the_brokers_sale_brings_the_typed_price_back(tmp_path: Path, how: str) -> None:
+    buy = _tradebook(BROKER_BUY)
+    sell = _tradebook(BROKER_BUY, ("2026-03-23", "sell", "4", "1100.00"))
+    with open_env(tmp_path / "before") as before, open_env(tmp_path / "after") as env:
+        for e in (before, env):
+            _import(e, buy, "tb1.csv")
+            _commit(e, _cdsl_file(("24-03-2026", "4")), "cdsl.csv")
+            _enter_price(e, _depository_row(e, "TRANSFER_OUT", "4"), {"price": "1150", "amount": "4600"})
+        expected = _portfolio_view(before)
+        assert [Decimal(r["sale_consideration"]) for g in expected["gains"].values() for r in g["rows"]] == [Decimal("4600")]
+
+        file_id = _commit(env, sell, "tb2.csv")
+        assert [Decimal(r["sale_consideration"]) for g in _portfolio_view(env)["gains"].values() for r in g["rows"]] == [
+            Decimal("4400")
+        ]
+        if how == "reverse-import":
+            r = env.client.post(f"/api/imports/{file_id}/reverse", headers=ORIGIN)
+            assert r.status_code == 200, r.text
+        else:
+            sell_id = int(
+                env.conn.execute(
+                    """
+                    SELECT le.id FROM ledger_events le
+                    WHERE le.event_type = 'SELL' AND json_extract(le.detail, '$.cdsl_depository_txn') IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+                    """
+                ).fetchone()["id"]
+            )
+            r = env.client.delete(f"/api/events/{sell_id}", headers=ORIGIN)
+            assert r.status_code == 200, r.text
+        _assert_same(_portfolio_view(env), expected)
+
+
+def test_a_priced_row_keeps_the_place_of_the_unpriced_one_in_the_order() -> None:
+    from dataclasses import replace
+
+    from chavanni.core.ledger.models import Account, LedgerEvent
+    from chavanni.core.ledger.settlement import depository_order_key, depository_side, is_depository_row
+
+    acc = Account(
+        id=1, kind="demat", institution="CDSL", external_id="1208160012345678", owner_pan=PAN1,
+        holding_pattern="single", owner_confirmed_at=None, status="active", superseded_by=None,
+    )
+    base = dict(
+        id=7, account_id=1, instrument_id=1, trade_date=date(2026, 3, 24), settle_date=None,
+        quantity=Decimal("-4"), price=Decimal("0"), amount=Decimal("0"), fees=Decimal("0"),
+        currency="INR", related_event_id=None, source_kind="cdsl", import_file_id=None,
+        dedup_key="k", occurrence_index=0,
+        detail={"cdsl_depository_txn": True, "description": "Market Sale"},
+    )
+    debit = LedgerEvent(event_type="TRANSFER_OUT", **base)  # type: ignore[arg-type]
+    sell = replace(debit, event_type="SELL", price=Decimal("1100"), amount=Decimal("4400"))
+    credit = replace(debit, event_type="TRANSFER_IN", quantity=Decimal("4"), detail={**base["detail"], "description": "Market Purchase"})
+    buy = replace(credit, event_type="BUY", price=Decimal("1000"), amount=Decimal("4000"))
+    for a, b in ((debit, sell), (credit, buy)):
+        assert is_depository_row(a) and is_depository_row(b)
+        assert depository_side(a) == depository_side(b)
+        # Everything but the last element (a hash of the row's whole content, which holds the price).
+        assert depository_order_key(a, acc)[:-1] == depository_order_key(b, acc)[:-1]
+    # The market-sale flag stays set for the priced sale, and a credit never gets it.
+    assert depository_order_key(sell, acc)[1] == 1 and depository_order_key(buy, acc)[1] == 0
+    plain_buy = replace(buy, detail={})
+    assert not is_depository_row(plain_buy)
+
+
+def test_a_priced_depository_row_is_not_a_brokers_intraday_trade() -> None:
+    from dataclasses import replace
+
+    from chavanni.core.ledger.engine import match_same_day_trades
+    from chavanni.core.ledger.models import LedgerEvent
+
+    base = LedgerEvent(
+        id=1, event_type="BUY", account_id=1, instrument_id=1, trade_date=date(2026, 3, 24),
+        settle_date=None, quantity=Decimal("4"), price=Decimal("1000"), amount=Decimal("4000"),
+        fees=Decimal("0"), currency="INR", related_event_id=None, source_kind="zerodha_tradebook",
+        import_file_id=None, dedup_key="a", occurrence_index=0, detail={},
+    )
+    sell = replace(base, id=2, event_type="SELL", price=Decimal("1100"), amount=Decimal("4400"), dedup_key="b")
+    assert match_same_day_trades([base, sell], instrument_kind="equity", accounts={}).matches
+    priced_row = replace(sell, detail={"cdsl_depository_txn": True})
+    assert not match_same_day_trades([base, priced_row], instrument_kind="equity", accounts={}).matches

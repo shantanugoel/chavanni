@@ -54,6 +54,8 @@ from chavanni.core.ledger.settlement import (
     account_order_key,
     apply_settlement,
     depository_order_key,
+    depository_says_market_sale,
+    depository_side,
     event_content_hash,
     is_depository_row,
     is_market_sale,
@@ -627,7 +629,13 @@ def match_same_day_trades(
 
     by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
     for ev in events:
-        if ev.event_type in ("BUY", "SELL") and abs(ev.quantity) > ZERO:
+        # A depository row the user priced (a BUY or SELL with the marker) is the depository's
+        # own row, never a broker's intraday trade.
+        if (
+            ev.event_type in ("BUY", "SELL")
+            and not is_depository_row(ev)
+            and abs(ev.quantity) > ZERO
+        ):
             by_day[(ev.account_id, ev.instrument_id, ev.trade_date)].append(ev)
 
     matches: list[SpeculativeMatch] = []
@@ -823,9 +831,8 @@ def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[obje
         else:
             dep = (
                 ev.trade_date,
-                1 if is_market_sale(ev.event_type, ev.detail) else 0,
-                ev.event_type,
-                "in" if ev.event_type == "TRANSFER_IN" else "out",
+                1 if depository_says_market_sale(ev) else 0,
+                depository_side(ev),
                 abs(ev.quantity),
                 "",
                 event_content_hash(ev, None),
