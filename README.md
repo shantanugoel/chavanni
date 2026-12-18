@@ -208,7 +208,7 @@ Run the full check suite (ruff lint, a privacy scan of tracked files, pytest sui
 
 The privacy scan (`scripts/check_private_data.py`) fails if any file tracked by git contains PAN-shaped text (in any case, also glued to other letters or digits, such as a PAN+date-of-birth CAS password) other than the made-up sample PANs, a home-folder path (`/home/<user>/`, `/Users/<user>/`), or a private hostname or address (`.lan`, `.local`, `.internal`, `.home.arpa`, `.ts.net`, RFC 1918 and Tailscale IPs). Findings are printed masked. Sample PANs, public hosts and skipped files go in `scripts/privacy-allowlist.txt`, and a single line can carry `privacy-scan: allow`. A personal domain that the scan cannot recognise can be listed as a regular expression in the untracked file `.git/info/private-patterns` (in a `git worktree`, the main checkout's). Binary files (a NUL byte in the first 8 KB: PDF, XLSX, images, UTF-16 text) are not scanned, so do not rely on it for committed statements.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --frozen` and frontend dependencies with `pnpm install --frozen-lockfile`, then repeats the pytest suite with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
+GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, and runs the pytest suite again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
 
 ## Documentation & Roadmap
 
