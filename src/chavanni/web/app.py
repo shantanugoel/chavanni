@@ -1709,6 +1709,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 for r in rep.speculative_rows
             ],
             speculative_gain=_s(rep.speculative_gain) or "0.00",
+            speculative_rows_count=rep.speculative_rows_count,
             speculative_rule_status=SPECULATIVE_RULE_STATUS,
             speculative_rule_ref=SPECULATIVE_RULE_REF,
             speculative_note=SPECULATIVE_NOTE,

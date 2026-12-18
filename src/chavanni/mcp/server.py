@@ -227,7 +227,7 @@ def _format_gains_report(
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [_format_incomplete_row(r, masked) for r in rep.incomplete_rows[:limit]],
         "speculative_gain": f"{rep.speculative_gain:.2f}",
-        "speculative_rows_count": len(rep.speculative_rows),
+        "speculative_rows_count": rep.speculative_rows_count,
         "speculative_rows": [
             _format_speculative_row(r, masked) for r in rep.speculative_rows[:limit]
         ],
@@ -786,7 +786,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 ),
             )[:safe_limit],
             "speculative_gain": f"{sum((r.speculative_gain for r in reps), ZERO):.2f}",
-            "speculative_rows_count": sum(len(r.speculative_rows) for r in reps),
+            "speculative_rows_count": sum(r.speculative_rows_count for r in reps),
             "speculative_rows": sorted(
                 (
                     _format_speculative_row(sr, mask_pan(r.pan))

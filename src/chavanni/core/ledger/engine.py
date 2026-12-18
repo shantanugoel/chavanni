@@ -544,6 +544,13 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
 PAISE = Decimal("0.01")
 
 
+def _stt_from_detail(detail: Mapping[str, object]) -> Decimal:
+    raw = detail.get("stt")
+    if raw is None or raw == "":
+        return ZERO
+    return Decimal(str(raw))
+
+
 @dataclass(frozen=True, slots=True)
 class FillRemainder:
     """The part of a BUY or SELL fill that is not matched same-day (issue #16)."""
@@ -709,9 +716,7 @@ def match_same_day_trades(
                     slice_units.append(delivered)
                 amounts = _split_fill_value(fill.amount, slice_units)
                 fees = _split_fill_value(fill.fees, slice_units)
-                stts = _split_fill_value(
-                    Decimal(str(fill.detail.get("stt", "0"))), slice_units
-                )
+                stts = _split_fill_value(_stt_from_detail(fill.detail), slice_units)
                 for i, (pair_idx, units) in enumerate(entries):
                     allocations[pair_idx] = (units, amounts[i], fees[i], stts[i])
                 if delivered > ZERO:
@@ -755,38 +760,6 @@ def match_same_day_trades(
             )
 
     return SameDayMatchResult(matches=tuple(matches), remainders=remainders)
-
-
-def intraday_event_remainders(ledger: Ledger) -> dict[int, FillRemainder]:
-    """Delivered remainder of every same-day matched BUY/SELL fill, cached on the ledger.
-
-    Read by XIRR/TWR cash flows so they see the same net result as holdings and lots (issue #16).
-    """
-    key = ("intraday_remainders",)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    by_inst: dict[int, list[LedgerEvent]] = defaultdict(list)
-    for ev in ledger.events:
-        if ev.trade_date > ledger.as_of:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        by_inst[ev.instrument_id].append(ev)
-    remainders: dict[int, FillRemainder] = {}
-    for instrument_id, events in by_inst.items():
-        inst = ledger.instruments.get(instrument_id)
-        if inst is None:
-            continue
-        result = match_same_day_trades(
-            events,
-            instrument_kind=inst.effective_kind,
-            accounts=ledger.accounts,
-        )
-        remainders.update(result.remainders)
-    ledger.memo[key] = remainders
-    return remainders
 
 
 Checkpoint = tuple[Decimal, Decimal, Decimal | None, Decimal]
@@ -1168,7 +1141,7 @@ def _replay(
                         total_sell_qty = qty_to_close
                         total_sale_amt = ev.amount
                         total_sell_fees = ev.fees
-                        total_stt = Decimal(str(ev.detail.get("stt", "0")))
+                        total_stt = _stt_from_detail(ev.detail)
                     if qty_to_close <= ZERO:
                         continue
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
@@ -1269,6 +1242,9 @@ def _replay(
                                 event_type=ev.event_type,
                                 taxable=taxable,
                                 sale_price_known=sale_price_known,
+                                sale_amount=sale_amt_rem,
+                                sell_fees=sell_fees_rem,
+                                stt=stt_rem,
                             )
                         )
 

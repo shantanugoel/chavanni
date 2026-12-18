@@ -475,7 +475,9 @@ class UnmatchedDisposal(NamedTuple):
 
     Positional order keeps `account_id, instrument_id, date, units` first for callers that
     snapshot or inspect them; `event_id`, `event_type`, `taxable` and `sale_price_known`
-    identify the sale and whether it belongs in the tax year.
+    identify the sale and whether it belongs in the tax year. `sale_amount`, `sell_fees`
+    and `stt` are the conserved remainders of the fill after its earlier slices (issue #16),
+    so an unmatched slice never recomputes them from the source event.
     """
 
     account_id: int
@@ -486,6 +488,9 @@ class UnmatchedDisposal(NamedTuple):
     event_type: str
     taxable: bool
     sale_price_known: bool
+    sale_amount: Decimal
+    sell_fees: Decimal
+    stt: Decimal
 
 
 @dataclass(frozen=True, slots=True)

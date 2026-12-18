@@ -187,9 +187,11 @@ class GainsReport:
     incomplete_rows: list[IncompleteGainRow] = field(default_factory=list)
     excluded_sales_count: int = 0
     # Same-day speculative/intraday matches (issue #16): separate from all capital-gains figures.
-    # `speculative_rows` follows `rows_filter`; `speculative_gain` covers the whole PAN.
+    # `speculative_rows` follows `rows_filter`; `speculative_gain` and `speculative_rows_count`
+    # cover the whole PAN.
     speculative_rows: list[SpeculativeGainRow] = field(default_factory=list)
     speculative_gain: Decimal = ZERO
+    speculative_rows_count: int = 0
 
     @property
     def totals_complete(self) -> bool:
@@ -594,7 +596,6 @@ def realized_gains(
 
     # Taxable disposals with no matching purchase on or before their date (issue #15): list the
     # unmatched units as incomplete, never invent a cost or count them as a zero-cost sale.
-    events_by_id = {ev.id: ev for ev in ledger.events}
     for ud in rep.unmatched_disposals:
         if not ud.taxable:
             continue
@@ -605,19 +606,15 @@ def realized_gains(
             continue
         inst = ledger.instruments[ud.instrument_id]
         basis = scheme_basis_on(ledger, ud.instrument_id, ud.date)
-        ev = events_by_id.get(ud.event_id)
         sale_consideration: Decimal | None = None
         transfer_expenses = ZERO
         stt = ZERO
-        if ev is not None and ud.sale_price_known:
-            total_qty = abs(ev.quantity)
-            if total_qty > ZERO:
-                frac = ud.units / total_qty
-                sale_consideration = _q2(ev.amount * frac)
-                transfer_expenses = _q2(ev.fees * frac)
-                stt = _q2(Decimal(str(ev.detail.get("stt", "0"))) * frac)
-            else:
-                sale_consideration = _q2(ev.amount)
+        if ud.sale_price_known:
+            # Use the conserved remainders recorded by the replay; never recompute from the source
+            # event or the earlier slices lose their paise rounding difference (issue #16).
+            sale_consideration = _q2(ud.sale_amount)
+            transfer_expenses = _q2(ud.sell_fees)
+            stt = _q2(ud.stt)
         reasons = [UNMATCHED_DISPOSAL]
         if not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
@@ -706,6 +703,7 @@ def realized_gains(
         excluded_sales_count=len({r.sell_event_id for r in incomplete}),
         speculative_rows=listed_speculative,
         speculative_gain=_q2(speculative_gain),
+        speculative_rows_count=len(speculative_all),
     )
 
 

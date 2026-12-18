@@ -19,10 +19,16 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core import clock
-from chavanni.core.analytics.returns import portfolio_cashflows, xirr_for_instrument
+from chavanni.core.analytics.returns import (
+    portfolio_cashflows,
+    portfolio_totals,
+    twr_and_series,
+    xirr_for_instrument,
+)
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import (
     compute_holdings,
     load_ledger,
@@ -470,6 +476,343 @@ def test_fees_and_stt_split_without_losing_a_paise(tmp_path: Path) -> None:
     conn.close()
 
 
+def _add_monthly_prices(conn: Any, inst: int, start: date, end: date, price: Decimal) -> None:
+    days: list[date] = []
+    cur = date(start.year, start.month, 1)
+    while cur <= end:
+        days.append(max(cur, start))
+        cur = (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
+    days.append(end)
+    with write_tx(conn):
+        for day in sorted(set(days)):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, ?, 'test', ?)",
+                (inst, day.isoformat(), str(price)),
+            )
+
+
+_A_BASE_DATES = [
+    "2024-04-01",
+    "2024-04-30",
+    "2024-05-31",
+    "2024-06-30",
+    "2024-07-31",
+    "2024-08-31",
+    "2024-09-30",
+    "2024-10-31",
+    "2024-11-30",
+    "2024-12-31",
+    "2025-01-31",
+    "2025-02-28",
+    "2025-03-31",
+    "2025-04-01",
+]
+_A_FLOW_DATES = sorted({*_A_BASE_DATES, "2024-10-01"})
+_B_BASE_DATES = [
+    "2024-01-01",
+    "2024-01-31",
+    "2024-02-29",
+    "2024-03-31",
+    "2024-04-30",
+    "2024-05-31",
+    "2024-06-30",
+    "2024-07-31",
+    "2024-08-31",
+    "2024-09-30",
+    "2024-10-31",
+    "2024-11-30",
+    "2024-12-31",
+    "2025-01-31",
+    "2025-02-28",
+    "2025-03-31",
+    "2025-04-30",
+    "2025-05-31",
+    "2025-06-30",
+    "2025-07-31",
+    "2025-08-31",
+    "2025-09-30",
+    "2025-10-31",
+    "2025-11-30",
+    "2025-12-31",
+    "2026-01-01",
+]
+_B_FLOW_DATES = sorted({*_B_BASE_DATES, "2025-01-01"})
+
+
+def _flat_twr_points(
+    dates: list[str],
+    value: Decimal,
+    *,
+    switch_date: str | None = None,
+    before: Decimal = Decimal("0.0"),
+    after: Decimal = Decimal("0.0"),
+) -> list[tuple[str, Decimal, Decimal, Decimal, None]]:
+    return [
+        (d, value, value, after if switch_date and d >= switch_date else before, None)
+        for d in dates
+    ]
+
+
+def _assert_return_scenario(
+    tmp_path: Path,
+    events: list[tuple[str, date, str, str, str, str, str]],
+    *,
+    as_of: date,
+    start: date,
+    price: Decimal,
+    expected_holding_xirr: tuple[Decimal, bool],
+    expected_portfolio_xirr: tuple[Decimal, bool],
+    expected_twr: tuple[Decimal, bool],
+    expected_points: list[tuple[str, Decimal, Decimal, Decimal, None]],
+    isin: str,
+) -> Any:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin=isin)
+    for event_type, day, qty, px, amount, fees, stt in events:
+        add_event(
+            conn,
+            acc,
+            inst,
+            event_type,
+            day,
+            qty,
+            px,
+            amount,
+            fees=fees,
+            stt=stt,
+            exec_time="09:15:00" if event_type == "BUY" else "14:00:00",
+        )
+    _add_monthly_prices(conn, inst, start, as_of, price)
+    ledger = load_ledger(conn, as_of=as_of)
+    holdings = compute_holdings(ledger, pan=PAN)
+    (holding,) = [h for h in holdings if h.instrument_id == inst]
+    totals = portfolio_totals(ledger, holdings, pan=PAN)
+    twr = twr_and_series(ledger, start, as_of, pan=PAN)
+    assert (holding.xirr_pct, holding.xirr_annualised) == expected_holding_xirr
+    assert (totals.xirr.rate_pct, totals.xirr.annualised) == expected_portfolio_xirr
+    assert (twr.twr_pct, twr.annualised) == expected_twr
+    assert [
+        (p.as_of.isoformat(), p.portfolio_value, p.invested, p.twr_pct, p.benchmark_pct)
+        for p in twr.points
+    ] == expected_points
+    return ledger
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_holding", "expected_portfolio", "expected_twr", "points"),
+    [
+        (
+            [("BUY", date(2024, 4, 1), "100", "1000", "100000", "0", "0")],
+            (Decimal("0.0"), True),
+            (Decimal("0.0"), True),
+            (Decimal("0.0"), True),
+            _flat_twr_points(_A_BASE_DATES, Decimal("100000.00")),
+        ),
+        (
+            [
+                ("BUY", date(2024, 4, 1), "100", "1000", "100000", "0", "0"),
+                ("BUY", date(2024, 10, 1), "100", "1000", "100000", "0", "0"),
+                ("SELL", date(2024, 10, 1), "100", "1200", "120000", "0", "0"),
+            ],
+            (Decimal("22.1"), True),
+            (Decimal("22.1"), True),
+            (Decimal("20.0"), True),
+            _flat_twr_points(
+                _A_FLOW_DATES,
+                Decimal("100000.00"),
+                switch_date="2024-10-01",
+                after=Decimal("20.0"),
+            ),
+        ),
+        (
+            [
+                ("BUY", date(2024, 4, 1), "100", "1000", "100000", "0", "0"),
+                ("BUY", date(2024, 10, 1), "100", "1000", "100000", "0", "0"),
+                ("SELL", date(2024, 10, 1), "100", "800", "80000", "0", "0"),
+            ],
+            (Decimal("-18.1"), True),
+            (Decimal("-18.1"), True),
+            (Decimal("-20.0"), True),
+            _flat_twr_points(
+                _A_FLOW_DATES,
+                Decimal("100000.00"),
+                switch_date="2024-10-01",
+                after=Decimal("-20.0"),
+            ),
+        ),
+    ],
+)
+def test_reviewer_a_intraday_return_scenarios_match_main(
+    tmp_path: Path,
+    events: list[tuple[str, date, str, str, str, str, str]],
+    expected_holding: tuple[Decimal, bool],
+    expected_portfolio: tuple[Decimal, bool],
+    expected_twr: tuple[Decimal, bool],
+    points: list[tuple[str, Decimal, Decimal, Decimal, None]],
+) -> None:
+    ledger = _assert_return_scenario(
+        tmp_path,
+        events,
+        as_of=date(2025, 4, 1),
+        start=date(2024, 4, 1),
+        price=Decimal("1000"),
+        expected_holding_xirr=expected_holding,
+        expected_portfolio_xirr=expected_portfolio,
+        expected_twr=expected_twr,
+        expected_points=points,
+        isin="INE111A01031",
+    )
+    if len(events) == 3 and events[2][4] == "120000":
+        holdings = compute_holdings(ledger, pan=PAN)
+        totals = portfolio_totals(ledger, holdings, pan=PAN)
+        assert portfolio_cashflows(ledger, pan=PAN, current_value=totals.net_worth) == [
+            (date(2024, 4, 1), Decimal("-100000")),
+            (date(2024, 10, 1), Decimal("-100000")),
+            (date(2024, 10, 1), Decimal("120000")),
+            (date(2025, 4, 1), Decimal("100000")),
+        ]
+
+
+@pytest.mark.parametrize(
+    ("events", "expected_holding", "expected_portfolio", "expected_twr", "points"),
+    [
+        (
+            [("BUY", date(2024, 1, 1), "100", "1000", "100000", "0", "0")],
+            (Decimal("0.0"), True),
+            (Decimal("0.0"), True),
+            (Decimal("0.0"), True),
+            _flat_twr_points(_B_BASE_DATES, Decimal("100000.00")),
+        ),
+        (
+            [
+                ("BUY", date(2024, 1, 1), "100", "1000", "100000", "0", "0"),
+                ("BUY", date(2025, 1, 1), "50", "1000", "50000", "0", "0"),
+                ("SELL", date(2025, 1, 1), "50", "1400", "70000", "0", "0"),
+            ],
+            (Decimal("10.5"), True),
+            (Decimal("10.5"), True),
+            (Decimal("9.5"), True),
+            _flat_twr_points(
+                _B_FLOW_DATES,
+                Decimal("100000.00"),
+                switch_date="2025-01-01",
+                after=Decimal("20.0"),
+            ),
+        ),
+        (
+            [
+                ("BUY", date(2024, 1, 1), "100", "1000", "100000", "0", "0"),
+                ("BUY", date(2025, 1, 1), "50", "1400", "70000", "0", "0"),
+                ("SELL", date(2025, 1, 1), "50", "1000", "50000", "0", "0"),
+            ],
+            (Decimal("-9.5"), True),
+            (Decimal("-9.5"), True),
+            (Decimal("-10.5"), True),
+            _flat_twr_points(
+                _B_FLOW_DATES,
+                Decimal("100000.00"),
+                switch_date="2025-01-01",
+                after=Decimal("-20.0"),
+            ),
+        ),
+        (
+            [
+                ("BUY", date(2024, 1, 1), "80", "100", "8000", "0", "0"),
+                ("SELL", date(2024, 1, 1), "50", "140", "7000", "0", "0"),
+            ],
+            (Decimal("73.1"), True),
+            (Decimal("73.1"), True),
+            (Decimal("0.0"), True),
+            _flat_twr_points(_B_BASE_DATES, Decimal("3000.00")),
+        ),
+    ],
+)
+def test_reviewer_b_intraday_return_scenarios_match_main(
+    tmp_path: Path,
+    events: list[tuple[str, date, str, str, str, str, str]],
+    expected_holding: tuple[Decimal, bool],
+    expected_portfolio: tuple[Decimal, bool],
+    expected_twr: tuple[Decimal, bool],
+    points: list[tuple[str, Decimal, Decimal, Decimal, None]],
+) -> None:
+    _assert_return_scenario(
+        tmp_path,
+        events,
+        as_of=date(2026, 1, 1),
+        start=date(2024, 1, 1),
+        price=Decimal("100") if len(events) == 2 else Decimal("1000"),
+        expected_holding_xirr=expected_holding,
+        expected_portfolio_xirr=expected_portfolio,
+        expected_twr=expected_twr,
+        expected_points=points,
+        isin="INE111A01032",
+    )
+
+
+def test_oversell_same_account_returns_match_main(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    infy = _instrument(conn, isin="INE111A01033", name="Infy Ltd")
+    reliance = _instrument(conn, isin="INE111A01034", name="Reliance Ltd")
+    add_event(conn, acc, infy, "BUY", date(2024, 4, 1), "100", "100", "10000")
+    add_event(conn, acc, reliance, "BUY", date(2024, 10, 1), "100", "100", "10000", exec_time="09:15:00")
+    add_event(conn, acc, reliance, "SELL", date(2024, 10, 1), "150", "66.66666667", "10000", exec_time="14:00:00")
+    _add_monthly_prices(conn, infy, date(2024, 4, 1), date(2025, 4, 1), Decimal("100"))
+    _add_monthly_prices(conn, reliance, date(2024, 4, 1), date(2025, 4, 1), Decimal("100"))
+    ledger = load_ledger(conn, as_of=date(2025, 4, 1))
+    holdings = compute_holdings(ledger, pan=PAN)
+    assert [h.instrument_id for h in holdings] == [infy]
+    holding = holdings[0]
+    totals = portfolio_totals(ledger, holdings, pan=PAN)
+    twr = twr_and_series(ledger, date(2024, 4, 1), date(2025, 4, 1), pan=PAN)
+    assert (holding.xirr_pct, holding.xirr_annualised) == (Decimal("0.0"), True)
+    assert (totals.xirr.rate_pct, totals.xirr.annualised) == (Decimal("0.0"), True)
+    assert (twr.twr_pct, twr.annualised) == (Decimal("0.0"), True)
+    assert [
+        (p.as_of.isoformat(), p.portfolio_value, p.invested, p.twr_pct, p.benchmark_pct)
+        for p in twr.points
+    ] == _flat_twr_points(_A_FLOW_DATES, Decimal("10000.00"))
+    assert portfolio_cashflows(ledger, pan=PAN, current_value=totals.net_worth) == [
+        (date(2024, 4, 1), Decimal("-10000")),
+        (date(2024, 10, 1), Decimal("-10000")),
+        (date(2024, 10, 1), Decimal("10000")),
+        (date(2025, 4, 1), Decimal("10000")),
+    ]
+    conn.close()
+
+
+def test_twr_series_keeps_zero_flow_date_on_cdsl_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 18, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    raw = (Path(__file__).parent / "fixtures" / "cdsl_udiff_sot_soh.csv").read_bytes()
+    prev = preview_import(conn, raw, "cdsl_udiff_sot_soh.csv")
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: "ABCDE1234F" for u in prev.unconfirmed_accounts},
+    )
+    ledger = load_ledger(conn)
+    series = twr_and_series(ledger, date(2026, 4, 1), date(2026, 12, 18))
+    assert (series.twr_pct, series.annualised) == (Decimal("0.0"), False)
+    assert [
+        (p.as_of.isoformat(), p.portfolio_value, p.invested, p.twr_pct, p.benchmark_pct)
+        for p in series.points
+    ] == [
+        ("2026-11-23", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
+        ("2026-11-24", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
+        ("2026-11-30", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
+        ("2026-12-18", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
+    ]
+    conn.close()
+
+
 def test_speculative_loss_does_not_reduce_capital_gains_or_headroom(tmp_path: Path) -> None:
     conn, acc = _db(tmp_path)
     inst = _instrument(conn, isin="INE111A01020")
@@ -558,18 +901,293 @@ def test_intraday_net_sell_beyond_lots_leaves_unmatched_units(tmp_path: Path) ->
     conn.close()
 
 
-def test_xirr_cashflows_use_only_delivered_remainders(tmp_path: Path) -> None:
+def test_same_account_oversell_buy_50_sell_80_is_50_intraday_and_30_unmatched(
+    tmp_path: Path,
+) -> None:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin="INE111A01035")
+    add_event(
+        conn, acc, inst, "BUY", date(2025, 6, 10), "50", "200", "10000",
+        fees="5.00", exec_time="09:15:00",
+    )
+    add_event(
+        conn, acc, inst, "SELL", date(2025, 6, 10), "80", "150", "12000",
+        fees="8.00", stt="4.00", exec_time="14:00:00",
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    rep = replay_lots(ledger)
+    assert [(m.account_id, m.units) for m in rep.speculative_matches] == [(acc, Decimal("50"))]
+    assert [(u.account_id, u.date, u.units, u.event_type) for u in rep.unmatched_disposals] == [
+        (acc, date(2025, 6, 10), Decimal("30"), "SELL")
+    ]
+    gains = realized_gains(ledger, "2025-26", PAN)
+    assert gains.rows == []
+    (sr,) = gains.speculative_rows
+    assert sr.units == Decimal("50")
+    assert sr.sale_amount == Decimal("7500.00")
+    assert sr.sale_fees == Decimal("5.00")
+    assert sr.sale_stt == Decimal("2.50")
+    (ir,) = gains.incomplete_rows
+    assert ir.status == "needs_earlier_purchase" and ir.units == Decimal("30")
+    assert ir.sale_consideration == Decimal("4500.00")
+    assert ir.transfer_expenses == Decimal("3.00")
+    assert ir.stt == Decimal("1.50")
+    assert sr.sale_amount + ir.sale_consideration == Decimal("12000.00")
+    assert sr.sale_fees + ir.transfer_expenses == Decimal("8.00")
+    assert sr.sale_stt + ir.stt == Decimal("4.00")
+    conn.close()
+
+
+def _assert_gains_slices_sum(report: Any, amount: Decimal, fees: Decimal, stt: Decimal) -> None:
+    sale = (
+        sum((r.sale_amount for r in report.speculative_rows), ZERO)
+        + sum((r.sale_consideration for r in report.rows), ZERO)
+        + sum((r.sale_consideration or ZERO for r in report.incomplete_rows), ZERO)
+    )
+    fee_sum = (
+        sum((r.sale_fees for r in report.speculative_rows), ZERO)
+        + sum((r.transfer_expenses for r in report.rows), ZERO)
+        + sum((r.transfer_expenses for r in report.incomplete_rows), ZERO)
+    )
+    stt_sum = (
+        sum((r.sale_stt for r in report.speculative_rows), ZERO)
+        + sum((r.stt for r in report.rows), ZERO)
+        + sum((r.stt for r in report.incomplete_rows), ZERO)
+    )
+    assert sale == amount
+    assert fee_sum == fees
+    assert stt_sum == stt
+
+
+def test_unmatched_same_day_sell_remainder_conserves_paise_two_buys(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin="INE111A01036")
+    add_event(conn, acc, inst, "BUY", date(2025, 6, 11), "1", "30", "30", exec_time="09:15:00")
+    add_event(conn, acc, inst, "BUY", date(2025, 6, 11), "1", "30", "30", exec_time="09:20:00")
+    add_event(
+        conn, acc, inst, "SELL", date(2025, 6, 11), "3", "33.33333333", "100.00",
+        fees="10.00", stt="10.00", exec_time="14:00:00",
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    report = realized_gains(ledger, "2025-26", PAN)
+    assert len(report.speculative_rows) == 2
+    assert report.rows == []
+    (ir,) = report.incomplete_rows
+    assert ir.sale_consideration == Decimal("33.34")
+    assert ir.transfer_expenses == Decimal("3.34")
+    assert ir.stt == Decimal("3.34")
+    _assert_gains_slices_sum(report, Decimal("100.00"), Decimal("10.00"), Decimal("10.00"))
+    conn.close()
+
+
+def test_unmatched_same_day_sell_remainder_conserves_paise_six_buys(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin="INE111A01037")
+    for i in range(6):
+        add_event(
+            conn, acc, inst, "BUY", date(2025, 6, 12), "1", "30", "30",
+            exec_time=f"09:{15 + i:02d}:00",
+        )
+    add_event(
+        conn, acc, inst, "SELL", date(2025, 6, 12), "7", "14.28571429", "100.00",
+        fees="10.00", stt="10.00", exec_time="14:00:00",
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    report = realized_gains(ledger, "2025-26", PAN)
+    assert len(report.speculative_rows) == 6
+    assert report.rows == []
+    (ir,) = report.incomplete_rows
+    assert ir.sale_consideration == Decimal("14.26")
+    assert ir.transfer_expenses == Decimal("1.42")
+    assert ir.stt == Decimal("1.42")
+    _assert_gains_slices_sum(report, Decimal("100.00"), Decimal("10.00"), Decimal("10.00"))
+    conn.close()
+
+
+def test_unmatched_same_day_sell_conserves_across_spec_cg_and_incomplete(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin="INE111A01038")
+    add_event(conn, acc, inst, "BUY", date(2020, 5, 1), "1", "100", "100")
+    add_event(conn, acc, inst, "BUY", date(2025, 6, 13), "1", "30", "30", exec_time="09:15:00")
+    add_event(conn, acc, inst, "BUY", date(2025, 6, 13), "1", "30", "30", exec_time="09:20:00")
+    add_event(
+        conn, acc, inst, "SELL", date(2025, 6, 13), "4", "25", "100.00",
+        fees="10.00", stt="10.00", exec_time="14:00:00",
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    report = realized_gains(ledger, "2025-26", PAN)
+    assert len(report.speculative_rows) == 2
+    assert len(report.rows) == 1
+    assert len(report.incomplete_rows) == 1
+    _assert_gains_slices_sum(report, Decimal("100.00"), Decimal("10.00"), Decimal("10.00"))
+    conn.close()
+
+
+def test_null_and_empty_stt_metadata_are_zero(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    inst = _instrument(conn, isin="INE111A01039")
+    add_event(
+        conn, acc, inst, "BUY", date(2025, 6, 10), "1", "100", "100",
+        exec_time="09:15:00", detail={"stt": None},
+    )
+    add_event(
+        conn, acc, inst, "SELL", date(2025, 6, 10), "1", "110", "110",
+        exec_time="14:00:00", detail={"stt": ""},
+    )
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    report = realized_gains(ledger, "2025-26", PAN)
+    (sr,) = report.speculative_rows
+    assert sr.buy_stt == ZERO and sr.sale_stt == ZERO
+    conn.close()
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_randomized_sell_slices_conserve_amount_fees_and_stt(seed: int) -> None:
+    rng = random.Random(seed)
+    pan = "QQQQQ1111Q"
+    accounts = [
+        Account(i + 1, "demat", "TestBroker", f"TB-{i + 1}", pan, "single", None, "active", None)
+        for i in range(rng.randint(1, 3))
+    ]
+    inst = Instrument(
+        1, "equity", "INE111A01040", None, "TEST", "NSE", "Test Equity", None,
+        "Equity", None, None, None, None, None, None, "INR", {},
+    )
+    events: list[LedgerEvent] = []
+    next_id = 1
+
+    def add(
+        event_type: str,
+        account_id: int,
+        day: date,
+        qty: Decimal,
+        amount: Decimal,
+        fees: Decimal,
+        stt: Decimal,
+        exec_time: str | None,
+    ) -> None:
+        nonlocal next_id
+        detail: dict[str, Any] = {}
+        if exec_time is not None:
+            detail["order_execution_time"] = exec_time
+        if stt != ZERO:
+            detail["stt"] = str(stt)
+        events.append(
+            LedgerEvent(
+                id=next_id, event_type=event_type, account_id=account_id,
+                instrument_id=1, trade_date=day, settle_date=None, quantity=qty,
+                price=amount / qty, amount=amount, fees=fees, currency="INR",
+                related_event_id=None, source_kind="manual", import_file_id=None,
+                dedup_key=f"k{next_id}", occurrence_index=0, detail=detail,
+            )
+        )
+        next_id += 1
+
+    old_day = date(2025, 6, 2)
+    trade_day = date(2025, 6, 3)
+    for acc in accounts:
+        if rng.random() < 0.5:
+            # One large old lot so any delivered remainder closes in one FIFO slice; accounts
+            # without it exercise the unmatched remainder path.
+            add(
+                "BUY", acc.id, old_day, Decimal("100"), Decimal("10000"),
+                Decimal(rng.randint(0, 500)) / Decimal("100"), ZERO, None,
+            )
+    for acc in accounts:
+        for _ in range(rng.randint(0, 6)):
+            qty = Decimal(rng.randint(1, 5))
+            amount = (qty * Decimal(rng.randint(50, 300))).quantize(MONEY)
+            add(
+                "BUY", acc.id, trade_day, qty, amount,
+                Decimal(rng.randint(0, 999)) / Decimal("100"), ZERO,
+                rng.choice(("09:15:00", "10:00:00", "11:30:00")),
+            )
+        for _ in range(rng.randint(0, 6)):
+            qty = Decimal(rng.randint(1, 7))
+            amount = (Decimal(rng.randint(100, 99999)) / Decimal("100")).quantize(MONEY)
+            add(
+                "SELL", acc.id, trade_day, qty, amount,
+                Decimal(rng.randint(0, 999)) / Decimal("100"),
+                Decimal(rng.randint(0, 999)) / Decimal("100"),
+                rng.choice(("12:00:00", "14:00:00", "15:20:00")),
+            )
+    rng.shuffle(events)
+    ledger = Ledger(
+        as_of=date(2026, 3, 31),
+        pans={},
+        accounts={a.id: a for a in accounts},
+        instruments={1: inst},
+        events=events,
+        corporate_actions={},
+        prices_by_inst={},
+        scheme_classes={},
+        nav_2018={},
+        snapshots=[],
+        mf_holdings={},
+        import_latest_dates={},
+    )
+    rep = replay_lots(ledger)
+    report = realized_gains(ledger, "2025-26", pan, replay=rep)
+    for ev in events:
+        if ev.event_type != "SELL":
+            continue
+        sale = (
+            sum((r.sale_amount for r in report.speculative_rows if r.sell_event_id == ev.id), ZERO)
+            + sum((r.sale_consideration for r in report.rows if r.sell_event_id == ev.id), ZERO)
+            + sum(
+                (r.sale_consideration or ZERO for r in report.incomplete_rows if r.sell_event_id == ev.id),
+                ZERO,
+            )
+        )
+        fee_sum = (
+            sum((r.sale_fees for r in report.speculative_rows if r.sell_event_id == ev.id), ZERO)
+            + sum((r.transfer_expenses for r in report.rows if r.sell_event_id == ev.id), ZERO)
+            + sum((r.transfer_expenses for r in report.incomplete_rows if r.sell_event_id == ev.id), ZERO)
+        )
+        stt = Decimal(str(ev.detail.get("stt") or "0"))
+        stt_sum = (
+            sum((r.sale_stt for r in report.speculative_rows if r.sell_event_id == ev.id), ZERO)
+            + sum((r.stt for r in report.rows if r.sell_event_id == ev.id), ZERO)
+            + sum((r.stt for r in report.incomplete_rows if r.sell_event_id == ev.id), ZERO)
+        )
+        assert sale == ev.amount
+        assert fee_sum == ev.fees
+        assert stt_sum == stt
+
+        raw_sale = (
+            sum((m.sale_amount for m in rep.speculative_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((m.sale_amount for m in rep.closed_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((u.sale_amount for u in rep.unmatched_disposals if u.event_id == ev.id), ZERO)
+        )
+        raw_fees = (
+            sum((m.sale_fees for m in rep.speculative_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((m.allocated_sell_fees for m in rep.closed_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((u.sell_fees for u in rep.unmatched_disposals if u.event_id == ev.id), ZERO)
+        )
+        raw_stt = (
+            sum((m.sale_stt for m in rep.speculative_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((m.stt for m in rep.closed_matches if m.sell_event_id == ev.id), ZERO)
+            + sum((u.stt for u in rep.unmatched_disposals if u.event_id == ev.id), ZERO)
+        )
+        assert raw_sale == ev.amount
+        assert raw_fees == ev.fees
+        assert raw_stt == stt
+
+
+def test_xirr_cashflows_keep_every_buy_and_sell_fill(tmp_path: Path) -> None:
     conn, acc = _db(tmp_path)
     inst = _instrument(conn, isin="INE111A01026")
     add_event(conn, acc, inst, "BUY", date(2020, 5, 1), "100", "400", "40000")
     ledger_before = load_ledger(conn, as_of=date(2026, 3, 31))
-    before = portfolio_cashflows(ledger_before, instrument_id=inst)
-    assert before == [(date(2020, 5, 1), Decimal("-40000"))]
+    assert portfolio_cashflows(ledger_before, instrument_id=inst) == [
+        (date(2020, 5, 1), Decimal("-40000"))
+    ]
     rate_before = xirr_for_instrument(
         ledger_before, inst, pan=PAN, current_value=Decimal("50000")
     )
 
-    # A fully matched same-day round trip does not change the investment cash flows or XIRR.
+    # A matched same-day round trip still moved real money into and out of the account. Both
+    # fills stay in cash flows, so the intraday profit changes XIRR exactly as on main.
     add_event(
         conn, acc, inst, "BUY", date(2025, 6, 10), "50", "500", "25000",
         fees="5.00", exec_time="09:15:00",
@@ -579,13 +1197,18 @@ def test_xirr_cashflows_use_only_delivered_remainders(tmp_path: Path) -> None:
         fees="6.00", stt="2.00", exec_time="14:00:00",
     )
     ledger_after = load_ledger(conn, as_of=date(2026, 3, 31))
-    assert portfolio_cashflows(ledger_after, instrument_id=inst) == before
+    assert portfolio_cashflows(ledger_after, instrument_id=inst) == [
+        (date(2020, 5, 1), Decimal("-40000")),
+        (date(2025, 6, 10), Decimal("-25005.00")),
+        (date(2025, 6, 10), Decimal("25244.00")),
+    ]
     rate_after = xirr_for_instrument(
         ledger_after, inst, pan=PAN, current_value=Decimal("50000")
     )
-    assert rate_after == rate_before
+    assert rate_after != rate_before
 
-    # A partial match leaves only the delivered net buy as a cash flow.
+    # A partial match keeps both fills too; the net cash (not the delivered remainder alone) is
+    # what the investor put in.
     inst2 = _instrument(conn, isin="INE111A01027")
     add_event(conn, acc, inst2, "BUY", date(2020, 5, 1), "100", "400", "40000")
     add_event(
@@ -598,10 +1221,10 @@ def test_xirr_cashflows_use_only_delivered_remainders(tmp_path: Path) -> None:
     )
     ledger2 = load_ledger(conn, as_of=date(2026, 3, 31))
     cfs2 = portfolio_cashflows(ledger2, instrument_id=inst2)
-    # Intraday 30 slice is not a flow; delivered net buy 50 (cost 25000 + fees 5) is.
     assert cfs2 == [
         (date(2020, 5, 1), Decimal("-40000")),
-        (date(2025, 6, 10), Decimal("-25005.00")),
+        (date(2025, 6, 10), Decimal("-40008.00")),
+        (date(2025, 6, 10), Decimal("15297.00")),
     ]
     conn.close()
 
@@ -693,6 +1316,7 @@ def test_api_and_mcp_report_speculative_section_separately(api_env) -> None:
     data = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
     assert data["rows"] == [] and data["ltcg_112a_gain"] == "0.00"
     assert data["speculative_gain"] == "489.00"  # 25500 - 6 - 25000 - 5
+    assert data["speculative_rows_count"] == 1
     assert data["speculative_rule_status"] == "not_verified"
     assert "intraday-speculative" in data["speculative_rule_ref"]
     note = data["speculative_note"].lower()
@@ -706,6 +1330,12 @@ def test_api_and_mcp_report_speculative_section_separately(api_env) -> None:
     assert row["buy_stt"] == "0.00" and row["sale_stt"] == "2.00" and row["gain"] == "489.00"
     assert data["stcg_111a_gain"] == "0.00" and data["estimated_stcg_111a_tax"] == "0.00"
     assert data["ltcg_112a_headroom"] == "125000.00"
+
+    # The asset filter only limits speculative_rows; the PAN-wide count and gain stay visible.
+    filtered = client.get(f"/api/gains?fy={FY}&pan_id={pid}&bucket=mutual_funds").json()
+    assert filtered["speculative_rows"] == []
+    assert filtered["speculative_rows_count"] == 1
+    assert filtered["speculative_gain"] == "489.00"
 
     csv_r = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={pid}")
     assert csv_r.status_code == 200

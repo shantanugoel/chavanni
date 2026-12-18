@@ -301,7 +301,7 @@ Resident individuals and HUFs may first use any unused basic exemption limit aga
 - A purchase or sale of shares "settled otherwise than by the actual delivery" is a **speculative transaction**. Exchange-traded derivatives are excluded.
 - Equity bought and sold in the same account on the same day without delivery is therefore **speculation business income**, taxed at slab rates as business income, not capital gains.
 - A speculation loss can be set off **only against speculation profit**, and carried forward for **4 years**.
-- **Matching:** a same-day buy and sell of the same share in the same account is matched first and treated as speculative. Only the net delivered quantity is matched FIFO against older lots ([FIFO](#corporate-actions-and-transfers)).
+- **Matching:** a same-day buy and sell of the same share in the same account is matched first and treated as speculative. Only the net delivered quantity is matched FIFO against older lots ([FIFO](#corporate-actions-and-transfers)). Matching changes only tax classification and lots, not returns: XIRR and TWR keep every BUY/SELL fill's actual cash flow, and an unmatched same-day SELL remainder keeps its conserved amount, fees and STT.
 
 **Dates.** Unchanged across FY 2017-18 to FY 2025-26 and under the 2025 Act.
 

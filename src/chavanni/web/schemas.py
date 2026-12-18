@@ -532,6 +532,13 @@ class GainsResponse(BaseModel):
             "rates; not included in the capital-gains tax estimate."
         ),
     )
+    speculative_rows_count: int = Field(
+        default=0,
+        description=(
+            "Number of speculative/intraday matches for this PAN and FY (all assets), before "
+            "rows_filter. `speculative_rows` follows rows_filter."
+        ),
+    )
     speculative_rule_status: str = Field(
         description="Evidence status of same-day-before-FIFO matching: not_verified.",
     )

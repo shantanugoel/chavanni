@@ -958,8 +958,8 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
 
     # Add a sold-out instrument with an unmatched sale. Both legs land on the same day for the
     # same cash amount so this test isolates the holdings/totals bug from event cashflows. The
-    # sell is in a second account so the same-day buy and sell are not speculative intraday trades
-    # (#16); #14 pooling still routes the shortfall to the buy leg.
+    # same-day buy is an intraday match (#16) and the 50-unit remainder is unmatched (#15); the
+    # real cashflows still net to zero, so returns stay unchanged.
     _add_manual(
         client,
         event_type="BUY",
@@ -975,7 +975,6 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
         price="66.66666667",
         amount="10000.00",
         trade_date="2026-02-10",
-        account_external_id="MANUAL-2",
         confirm_shortfall=True,
     )
 

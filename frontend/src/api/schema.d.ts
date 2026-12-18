@@ -1426,6 +1426,12 @@ export interface components {
              */
             speculative_gain: string;
             /**
+             * Speculative Rows Count
+             * @description Number of speculative/intraday matches for this PAN and FY (all assets), before rows_filter. `speculative_rows` follows rows_filter.
+             * @default 0
+             */
+            speculative_rows_count: number;
+            /**
              * Speculative Rule Status
              * @description Evidence status of same-day-before-FIFO matching: not_verified.
              */
