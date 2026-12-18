@@ -819,7 +819,19 @@ def _portfolio_totals_impl(
             ),
             ZERO,
         )
-    gain_pct = (gain / invested * HUNDRED) if gain is not None and invested and invested > ZERO else None
+    tax_invested = sum(
+        (
+            h.tax_cost_basis
+            for h in eligible
+            if getattr(h, "tax_cost_basis", None) is not None
+        ),
+        ZERO,
+    )
+    gain_pct = (
+        (gain / tax_invested * HUNDRED)
+        if gain is not None and tax_invested and tax_invested > ZERO
+        else None
+    )
 
     # XIRR needs the value and the flows of the same instruments: both leave out `left_out`.
     left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket)

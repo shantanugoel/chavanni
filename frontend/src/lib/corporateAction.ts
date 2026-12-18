@@ -30,7 +30,7 @@ export function corporateActionBody(
   const body: Record<string, string | number | null> = {
     action_kind: form.kind,
     ex_date: form.exDate.trim(),
-    record_date: form.recordDate.trim() || null,
+    record_date: form.kind === "BONUS" ? form.recordDate.trim() || null : null,
     allotment_date: form.kind === "BONUS" && form.allotmentDate.trim() ? form.allotmentDate.trim() : null,
     ratio_num: form.received.trim(),
     ratio_den: form.held.trim(),
@@ -45,7 +45,7 @@ export function corporateActionUpdateBody(
 ): Record<string, string | null> {
   return {
     ex_date: form.exDate.trim(),
-    record_date: form.recordDate.trim() || null,
+    record_date: form.kind === "BONUS" ? form.recordDate.trim() || null : null,
     allotment_date: form.kind === "BONUS" && form.allotmentDate.trim() ? form.allotmentDate.trim() : null,
     ratio_num: form.received.trim(),
     ratio_den: form.held.trim(),

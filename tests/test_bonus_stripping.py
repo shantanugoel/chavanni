@@ -770,3 +770,462 @@ def test_an_invalid_record_date_is_refused_and_writes_nothing(
         assert client.post("/api/corporate-actions/preview", json=body, headers=origin).status_code == 400
     after = [dict(r) for r in world.conn.execute("SELECT * FROM corporate_actions ORDER BY id")]
     assert after == before
+
+
+# ---------------------------------------------------------------------------------------
+# Fix round: Review A and Review B findings (PR #123)
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_demerger_after_the_sale_scales_the_bonus_cost_and_added_loss(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    _action(
+        world,
+        inst,
+        ex="2025-08-01",
+        kind="DEMERGER",
+        num="1",
+        den="1",
+    )
+    with write_tx(world.conn):
+        world.conn.execute(
+            "UPDATE corporate_actions SET detail = ? WHERE action_kind = 'DEMERGER'",
+            ('{"retained_cost_pct": "60"}',),
+        )
+    world.sell(world.acc_a, inst, "2026-07-01", "100", "15000")
+    ledger = load_ledger(world.conn, as_of=date(2026, 7, 2))
+    gains = realized_gains(ledger, "2026-27", PAN_A)
+    (row,) = gains.rows
+    assert row.cost_of_acquisition == D("6000.00")
+    assert row.gain == D("9000.00")
+    assert row.section == "112A" and row.term == "LTCG"
+    assert row.bonus_stripping_cost_adjustment == D("6000.00")
+
+
+def test_a_demerger_after_the_sale_reduces_the_lot_to_6000(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    with write_tx(world.conn):
+        cid = world.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, detail, source, created_at) "
+            "VALUES (?, 'DEMERGER', '2025-08-01', '1', '1', '{\"retained_cost_pct\": \"60\"}', 'manual', '2026-01-01')",
+            (inst,),
+        ).lastrowid
+    ledger = load_ledger(world.conn, as_of=date(2025, 9, 2))
+    (lot,) = replay_lots(ledger).open_lots
+    assert lot.remaining_cost == D("6000")
+    assert lot.bonus_stripping_adjustment == D("6000")
+    world.sell(world.acc_a, inst, "2025-09-01", "100", "6000")
+    gains = realized_gains(load_ledger(world.conn, as_of=date(2025, 9, 2)), "2025-26", PAN_A)
+    rows = [r for r in gains.rows if r.sell_date == date(2025, 9, 1)]
+    (bonus_row,) = rows
+    assert bonus_row.cost_of_acquisition == D("6000.00")
+    assert bonus_row.gain == D("0.00")
+    assert cid > 0
+
+
+def test_one_sale_of_150_only_gives_the_loss_to_the_50_bonus_units_still_held(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "150", "15000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    assert len(gains.rows) == 2
+    original = next(r for r in gains.rows if r.actual_cost == D("20000.00"))
+    bonus = next(r for r in gains.rows if r.actual_cost == D("0.00"))
+    assert original.gain == D("0.00")
+    assert original.bonus_stripping_loss_ignored == D("10000.00")
+    assert bonus.gain == D("5000.00")
+    assert bonus.bonus_stripping_loss_ignored == D("0.00")
+    assert gains.stcg_111a_gain == D("5000.00")
+    (open_bonus,) = [lot for lot in replay_lots(ledger).open_lots if lot.event_type == "BONUS"]
+    assert open_bonus.remaining_units == D(50)
+    assert open_bonus.remaining_cost == D("10000")
+    assert open_bonus.unit_cost == D("200")
+
+
+def test_selling_all_200_at_once_has_no_bonus_unit_held_so_the_rule_is_off(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "200", "20000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    assert len(gains.rows) == 2
+    assert sum((r.gain for r in gains.rows), D(0)) == D("0.00")
+    assert all(r.bonus_stripping_loss_ignored == D(0) for r in gains.rows)
+    assert replay_lots(ledger).open_lots == []
+
+
+def _two_account_same_day_order_world(tmp_path: Path, name: str, order: list[str]) -> World:
+    sub = tmp_path / name
+    sub.mkdir()
+    w = World(sub)
+    other = w.account(PAN_A, "A2")
+    inst = w.instrument()
+    w.buy(w.acc_a, inst, "2025-05-10", "100", "20000")
+    w.buy(other, inst, "2020-01-10", "100", "5000")
+    _action(w, inst, ex="2025-06-01", record="2025-06-01")
+    # A2 sells its old 100 units (gain 0), leaving its 100 bonus units for the July sale.
+    w.sell(other, inst, "2025-06-10", "100", "5000")
+    for which in order:
+        if which == "a1":
+            w.sell(w.acc_a, inst, "2025-07-01", "100", "10000")
+        else:
+            w.sell(other, inst, "2025-07-01", "50", "5000")
+    return w
+
+
+def test_same_day_sales_across_accounts_do_not_depend_on_entry_order(tmp_path: Path) -> None:
+    results = []
+    for i, order in enumerate((["a1", "a2"], ["a2", "a1"])):
+        w = _two_account_same_day_order_world(tmp_path, f"order{i}", order)
+        try:
+            gains = realized_gains(load_ledger(w.conn, as_of=date(2025, 7, 3)), "2025-26", PAN_A)
+            rows = sorted(
+                (r.sell_date, r.units, r.actual_cost, r.sale_consideration, r.gain, r.bonus_stripping_loss_ignored)
+                for r in gains.rows
+            )
+            results.append(
+                (
+                    rows,
+                    gains.stcg_111a_gain,
+                    gains.estimated_stcg_111a_tax,
+                    # Tax is the same for both entry orders.
+                )
+            )
+        finally:
+            w.conn.close()
+    assert results[0] == results[1]
+    assert results[0][1] == D("5000.00")
+    assert results[0][2] == D("1000.00")
+
+
+def test_bonus_moved_between_own_accounts_with_incoming_transfer_is_ignored_unallocated(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-20", "200", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-20",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-20",
+        "100",
+        "0.01",
+        detail={"original_acq_date": "2025-06-01", "acquired_known": True},
+    )
+    world.sell(other, inst, "2025-07-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    (row,) = gains.rows
+    assert row.gain == D("0.00")
+    assert row.bonus_stripping_loss_ignored == D("10000.00")
+    assert row.bonus_stripping_unallocated_loss == D("10000.00")
+    assert row.bonus_stripping_cost_adjustment == D("0.00")
+    assert row.rule_note is not None
+    lower = row.rule_note.lower()
+    assert "not added to any lot" in lower and "check" in lower and "hand" in lower
+    # The moved-in bonus lot did not secretly receive the cost.
+    assert all(lot.bonus_stripping_adjustment == D(0) for lot in replay_lots(ledger).open_lots)
+
+
+def test_bonus_units_transferred_out_with_no_incoming_transfer_are_gone_with_a_note(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    # Move the originals to A2 (incoming), then transfer the bonus units out with no incoming.
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-05", "100", "20000")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-05",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10"},
+    )
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-20", "100", "1")
+    world.sell(other, inst, "2025-07-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    (row,) = gains.rows
+    assert row.gain == D("-10000.00")
+    assert row.bonus_stripping_loss_ignored == D("0.00")
+    assert row.rule_note is not None
+    assert "no incoming transfer" in row.rule_note.lower()
+
+
+def test_between_record_and_allotment_the_pending_adjustment_is_in_unrealized_gain(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 12, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2026-09-10", "100", "20000")
+    _action(
+        world,
+        inst,
+        ex="2026-12-10",
+        record="2026-12-10",
+        allotment="2026-12-28",
+    )
+    world.sell(world.acc_a, inst, "2026-12-12", "60", "6000")
+    _price(world, inst, "100", "2026-12-12")
+    ledger = load_ledger(world.conn, as_of=date(2026, 12, 12))
+    (h,) = compute_holdings(ledger)
+    assert h.units == D(40) and h.pending_bonus_units == D(100)
+    assert h.market_value == D("14000.00")
+    assert h.cost_basis == D("8000.00")
+    assert h.tax_cost_basis == D("14000.00")
+    assert h.bonus_stripping_adjustment == D("6000.00")
+    assert h.unrealized_gain == D("0.00")
+    assert h.unrealized_gain_pct == D(0)
+    assert h.paid_unrealized_gain == D("6000.00")
+    assert h.avg_cost == D("100.00")
+    (pending,) = replay_lots(ledger).pending_bonus_credits
+    assert pending.bonus_stripping_adjustment == D("6000")
+    api = world.client()
+    with api:
+        ov = api.get("/api/overview").json()
+        assert ov["total_gain"] == "0.00"
+        assert ov["bonus_stripping_adjustment"] == "6000.00"
+        holdings = api.get("/api/holdings").json()
+        assert holdings[0]["unrealized_gain"] == "0.00"
+        assert holdings[0]["bonus_stripping_adjustment"] == "6000.00"
+
+    async def call(tool: str, args: dict[str, Any]) -> Any:
+        res = await create_mcp_server(world.cfg).call_tool(tool, args)
+        sc = res.structured_content
+        return sc.get("result", sc)
+
+    (mcp_h,) = asyncio.run(call("get_holdings", {"pan": PAN_A, "as_of": "2026-12-12"}))
+    assert mcp_h["unrealized_gain"] == "0.00"
+    assert mcp_h["tax_cost_basis"] == "14000.00"
+    assert mcp_h["bonus_stripping_adjustment"] == "6000.00"
+
+
+def test_one_percentage_for_one_gain_everywhere(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2025, 7, 15, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "40", "4000")
+    _price(world, inst, "105", "2025-07-15")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 15))
+    (h,) = compute_holdings(ledger)
+    assert h.unrealized_gain == D("800.00")
+    assert h.unrealized_gain_pct == D("5.0")
+    totals = portfolio_totals(ledger, [h], replay=replay_lots(ledger))
+    assert totals.gain == D("800.00")
+    assert totals.gain_pct == D("5.0")
+    with world.client() as client:
+        ov = client.get("/api/overview").json()
+        assert ov["total_gain"] == "800.00"
+        assert ov["total_gain_pct"] == "5.0"
+        (row,) = ov["allocation_rows"]
+        assert row["unrealized_gain_pct"] == "5.0"
+        assert ov["top_holdings"][0]["unrealized_gain_pct"] == "5.0"
+        holding = client.get("/api/holdings").json()[0]
+        assert holding["unrealized_gain_pct"] == "5.0"
+
+    async def call(tool: str, args: dict[str, Any]) -> Any:
+        res = await create_mcp_server(world.cfg).call_tool(tool, args)
+        sc = res.structured_content
+        return sc.get("result", sc)
+
+    (mh,) = asyncio.run(call("get_holdings", {"pan": PAN_A, "as_of": "2025-07-15"}))
+    assert mh["unrealized_gain"] == "800.00"
+    assert mh["unrealized_gain_pct"] == "5.0"
+
+
+def test_unknown_cost_original_marks_bonus_cost_unknown_and_later_sale_incomplete(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-05-10",
+        "100",
+        "20000",
+        detail={"cost_known": False},
+    )
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2026-02-01", "100", "10000")
+    first = realized_gains(load_ledger(world.conn, as_of=date(2026, 2, 2)), "2025-26", PAN_A)
+    assert first.rows == []
+    (incomplete,) = first.incomplete_rows
+    assert incomplete.status == "needs_cost"
+    assert incomplete.note is not None
+    assert "bonus-stripping" in incomplete.note.lower()
+    (bonus,) = [lot for lot in replay_lots(load_ledger(world.conn, as_of=date(2026, 2, 2))).open_lots if lot.event_type == "BONUS"]
+    assert bonus.cost_known is False
+    assert bonus.bonus_stripping_note is not None
+    assert "unknown, never zero" in bonus.bonus_stripping_note.lower()
+
+    world.sell(world.acc_a, inst, "2026-04-10", "100", "15150")
+    second = realized_gains(load_ledger(world.conn, as_of=date(2026, 4, 11)), "2026-27", PAN_A)
+    assert second.rows == []
+    (bonus_incomplete,) = second.incomplete_rows
+    assert bonus_incomplete.status == "needs_cost"
+    assert bonus_incomplete.actual_cost is None
+    assert bonus_incomplete.note is not None and "bonus-stripping" in bonus_incomplete.note.lower()
+    assert second.excluded_sales_count == 1 and not second.totals_complete
+
+
+def test_unknown_cost_sale_outside_the_window_does_not_mark_the_bonus_cost_unknown(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-05-10",
+        "100",
+        "20000",
+        detail={"cost_known": False},
+    )
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    # Outside nine months after the record date (ends 1 Mar 2026).
+    world.sell(world.acc_a, inst, "2026-03-02", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2026, 3, 3))
+    (bonus,) = [lot for lot in replay_lots(ledger).open_lots if lot.event_type == "BONUS"]
+    assert bonus.cost_known is True
+    assert bonus.remaining_cost == D(0)
+    assert bonus.bonus_stripping_note is None
+
+
+def test_record_date_far_from_ex_date_is_refused_or_warned(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    origin = {"Origin": "https://localhost"}
+    base = {
+        "instrument_id": inst,
+        "action_kind": "BONUS",
+        "ex_date": "2025-06-01",
+        "ratio_num": "1",
+        "ratio_den": "1",
+    }
+    with world.client() as client:
+        far = client.post(
+            "/api/corporate-actions/preview",
+            json={**base, "record_date": "2024-05-31"},
+            headers=origin,
+        )
+        assert far.status_code == 400
+        assert "more than a year" in far.json()["detail"]
+        exactly_year = client.post(
+            "/api/corporate-actions/preview",
+            json={**base, "record_date": "2024-06-01"},
+            headers=origin,
+        )
+        assert exactly_year.status_code == 200, exactly_year.text
+        warnings = exactly_year.json()["warnings"]
+        assert any("more than 30 days apart" in w for w in warnings)
+        close = client.post(
+            "/api/corporate-actions/preview",
+            json={**base, "record_date": "2025-05-20"},
+            headers=origin,
+        )
+        assert close.status_code == 200
+        assert not any("more than 30 days apart" in w for w in close.json()["warnings"])
+
+
+def test_moved_bonus_lot_with_an_existing_adjustment_mentions_it_on_the_sale_row(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "200", "40000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")  # ignores 10,000 onto the 200 bonus
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-07-10", "300", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-07-10",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-07-10",
+        "200",
+        "0.01",
+        detail={"original_acq_date": "2025-06-01", "acquired_known": True},
+    )
+    world.sell(other, inst, "2025-07-20", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 21))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    rows = [r for r in gains.rows if r.sell_date == date(2025, 7, 20)]
+    (row,) = rows
+    assert row.gain == D("0.00") and row.bonus_stripping_loss_ignored == D("10000.00")
+    assert row.bonus_stripping_unallocated_loss == D("10000.00")
+    assert row.rule_note is not None
+    assert "10,000.00" in row.rule_note
+    assert "not carried across the transfer" in row.rule_note
+
+
+def test_frontend_holdings_totals_use_the_same_cost_for_the_percentage() -> None:
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    assert node is not None
+    script = r"""
+import { holdingTotals } from "./frontend/src/lib/holdingsTotals.ts";
+const out = holdingTotals([
+  { cost_basis: "12000.00", tax_cost_basis: "16000.00", market_value: "16800.00", unrealized_gain: "800.00" },
+]);
+console.log(JSON.stringify(out));
+"""
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    got = json.loads(result.stdout)
+    assert got["gain"] == 800
+    assert got["gainPct"] == 5

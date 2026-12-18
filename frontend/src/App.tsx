@@ -687,7 +687,7 @@ export const App: React.FC = () => {
           await refreshData();
         }}
       />
-    ) : tab === "holdings" && holdingDetail !== null ? (
+    ) : (tab === "holdings" || tab === "tax") && holdingDetail !== null ? (
       <HoldingDetailPanel
         detail={holdingDetail}
         selectedPan={selectedPan}
@@ -710,6 +710,8 @@ export const App: React.FC = () => {
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}
+        onTaxClassChanged={refreshData}
+        pans={pans}
       />
     ) : undefined;
 
@@ -914,6 +916,10 @@ export const App: React.FC = () => {
               privacy={privacy}
               themeKey={resolvedTheme}
               onEditEvent={handleEditEvent}
+              onOpenTaxClass={(instrumentId) => {
+                setManualPanelOpen(false);
+                setSelectedInstrumentId(instrumentId);
+              }}
             />
           )}
 

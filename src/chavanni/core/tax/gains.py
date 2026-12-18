@@ -14,7 +14,7 @@ from chavanni.core.ledger.engine import (
     fy_bounds,
     latest_price,
     replay_lots,
-    scheme_basis_on,
+    scheme_class_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
 from chavanni.core.ledger.quality import (
@@ -25,14 +25,16 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
 )
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
+from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
+    add_months,
     classify_disposal,
     equity_ltcg_exemption,
     grandfathering_applies,
+    lot_is_gain,
     ltcg_112a_rate,
     open_lot_term,
-    split_lot_is_gain,
 )
 
 
@@ -65,12 +67,27 @@ class RealizedGainRow:
     section: str  # 112A | 111A | 112 | 50AA | EXEMPT | SLAB
     tax_rate_pct: Decimal | None
     rule_version: str
-    # Set when the term rests on a reading the docs mark "not verified" (an SGB treated as not
-    # listed, or shares that went through a split), or when bonus stripping applies (#62).
+    # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as
+    # listed or not listed, shares that went through a split, or a fund whose tax class is a guess;
+    # also when bonus stripping applies (#62).
     rule_note: str | None = None
-    # Bonus-stripping loss ignored on this row, and adjustment carried into its cost (#62).
+    # Bonus-stripping loss ignored on this row, the adjustment carried into its cost, and the
+    # bonus-stripping note (e.g. unallocated loss, or unknown cost) (#62).
     bonus_stripping_loss_ignored: Decimal = ZERO
     bonus_stripping_cost_adjustment: Decimal = ZERO
+    bonus_stripping_unallocated_loss: Decimal = ZERO
+    bonus_stripping_note: str | None = None
+    # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
+    basis_source: str = SOURCE_AMFI
+
+
+def _note_with_guess(note: str | None, source: str) -> str | None:
+    """Add the "class is a guess" note to a row's own note when its tax class is a guess."""
+    if source != SOURCE_GUESS:
+        return note
+    if note and "class is a guess" in note.lower():
+        return note
+    return f"{note} {GUESSED_NOTE}" if note else GUESSED_NOTE
 
 
 SALE_PRICE_NOTE = (
@@ -119,6 +136,7 @@ class SpeculativeGainRow:
     sale_fees: Decimal
     sale_stt: Decimal
     gain: Decimal
+    basis_source: str = SOURCE_AMFI
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +172,8 @@ class IncompleteGainRow:
     possibly_112a: bool
     reasons: tuple[str, ...]
     note: str | None
+    basis_source: str = SOURCE_AMFI
+    bonus_stripping_note: str | None = None
 
     @property
     def status(self) -> str:
@@ -204,6 +224,9 @@ class GainsReport:
     speculative_rows: list[SpeculativeGainRow] = field(default_factory=list)
     speculative_gain: Decimal = ZERO
     speculative_rows_count: int = 0
+    # Sales in `rows` (the whole PAN, whatever `rows_filter` is) whose tax class is a guess. Their
+    # section and rate, and so every total above, are "not verified".
+    guessed_class_count: int = 0
     # Set when a sale counted in the totals has a `rule_note`: the tax estimate and the 112A headroom
     # then rest on that reading too. Covers the whole PAN, whatever `rows_filter` lists.
     estimate_note: str | None = None
@@ -265,37 +288,76 @@ class TaxHarvestReport:
 
 
 def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
-    """Say so when the totals rest on a reading marked not verified.
+    """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
-    Existing holding-period wording is kept for split shares and gold bonds; bonus-stripping rows
-    get their own line. The row's own note gives the reason.
+    One line covers every reason a counted sale is marked not verified: a guessed fund class, split
+    shares, a gold bond treated as not listed, or bonus stripping. A gold bond sale's note says
+    nothing about splits.
     """
     bonus_rows = [
         r
         for r in rows
         if r.term != "EXEMPT"
-        and (r.bonus_stripping_loss_ignored != ZERO or r.bonus_stripping_cost_adjustment != ZERO)
-    ]
-    period_rows = [
-        r
-        for r in rows
-        if r.term != "EXEMPT"
-        and r.rule_note
-        and r not in bonus_rows
-    ]
-    parts: list[str] = []
-    n = len({r.sell_event_id for r in period_rows})
-    if n:
-        parts.append(
-            f"Not verified: the estimated tax counts {n} sale{'' if n == 1 else 's'} whose holding period no "
-            "official source settles (each sale has its own note). With another reading the tax could be "
-            "higher, and any tax-free room smaller."
+        and (
+            r.bonus_stripping_note
+            or r.bonus_stripping_loss_ignored != ZERO
+            or r.bonus_stripping_cost_adjustment != ZERO
         )
-    m = len({r.sell_event_id for r in bonus_rows})
-    if m:
+    ]
+    other_rows = [r for r in rows if r not in bonus_rows]
+    flagged = [r for r in other_rows if r.rule_note and r.term != "EXEMPT"]
+    parts: list[str] = []
+    if flagged:
+        sales = {r.sell_event_id for r in flagged}
+        guessed = {r.sell_event_id for r in flagged if r.basis_source == SOURCE_GUESS}
+        split = {
+            r.sell_event_id
+            for r in flagged
+            if r.sell_event_id not in guessed and "split" in (r.rule_note or "").lower()
+        }
+        other = sales - guessed - split
+        n = len(sales)
+        sale_word = "sale" if n == 1 else "sales"
+        if guessed and not split and not other:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
+                "A gain uses the class with more tax; a loss after 12 months is counted under section "
+                "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
+            )
+        elif not guessed and not split:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+                "official source settles (each sale has its own note). With another reading the tax "
+                "could be higher, and any tax-free room smaller."
+            )
+        elif not guessed:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+                "official source settles (split shares; each sale has its own note). With another "
+                "reading the tax could be higher, and any tax-free room smaller. "
+                "(docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+        else:
+            bits: list[str] = []
+            if guessed:
+                bits.append(f"{len(guessed)} whose fund class is a guess")
+            if split:
+                bits.append(f"{len(split)} of split shares")
+            if other:
+                bits.append(f"{len(other)} whose holding period no official source settles")
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
+                f"official source settles: {'; '.join(bits)}. A guessed class uses the class with more "
+                "tax at a gain and counts a loss after 12 months under section 112; with another reading "
+                "the tax could be higher and any tax-free room smaller (each sale has its own note). "
+                "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+    bonus_sales = {r.sell_event_id for r in bonus_rows}
+    if bonus_sales:
+        m = len(bonus_sales)
         parts.append(
             f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
-            "bonus stripping, whose spreading method no official source settles "
+            "bonus stripping, whose spreading or transfer treatment no official source settles "
             "(docs/tax-rules.md#bonus-stripping)."
         )
     return " ".join(parts) if parts else None
@@ -334,9 +396,10 @@ LOSS_SET_OFF_RULE_REF = "docs/tax-rules.md#loss-set-off"
 LOSS_SET_OFF_NOTE = (
     "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
     "different rates. Short-term results taxed at the same rate are netted first, and so are "
-    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed gains "
-    "first: equity LTCG (112A), then lower rates before higher ones, and slab-rate gains last. The "
-    "tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
+    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed eligible "
+    "gains first (a long-term loss can't go against short-term gains): equity LTCG (112A), then "
+    "lower rates before higher ones, and slab-rate gains last. The tax on filing may be lower "
+    "(docs/tax-rules.md#loss-set-off)."
 )
 
 _SHORT_TERM = ("111A", "SLAB")
@@ -526,6 +589,7 @@ def realized_gains(
             continue
         inst = ledger.instruments[sm.instrument_id]
         acc = ledger.accounts[sm.account_id]
+        spec_class = scheme_class_on(ledger, sm.instrument_id, sm.trade_date)
         speculative_all.append(
             SpeculativeGainRow(
                 buy_event_id=sm.buy_event_id,
@@ -536,7 +600,8 @@ def realized_gains(
                 instrument_name=inst.name,
                 isin=inst.isin,
                 kind=inst.kind,
-                scheme_basis=scheme_basis_on(ledger, sm.instrument_id, sm.trade_date),
+                scheme_basis=spec_class.basis,
+                basis_source=spec_class.source,
                 buy_date=sm.trade_date,
                 sell_date=sm.trade_date,
                 units=sm.units,
@@ -568,7 +633,8 @@ def realized_gains(
 
         inst = ledger.instruments[m.instrument_id]
         acc = ledger.accounts[m.account_id]
-        basis = scheme_basis_on(ledger, m.instrument_id, m.sell_date)
+        cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
+        basis = cls.basis
 
         if not m.sale_price_known:
             # A depository "market sale" debit: a taxable sale, but the statement gives no price.
@@ -584,6 +650,7 @@ def realized_gains(
                     isin=inst.isin,
                     kind=inst.kind,
                     scheme_basis=basis,
+                    basis_source=cls.source,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=None,
@@ -604,7 +671,8 @@ def realized_gains(
                         )
                         if missing
                     ),
-                    note=SALE_PRICE_NOTE,
+                    note=_join_notes(SALE_PRICE_NOTE, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
                 )
             )
             continue
@@ -614,6 +682,9 @@ def realized_gains(
             # cost or date. The sale stays visible and out of the totals.
             # A split lot's term depends on whether the sale is a gain or a loss. With the cost or the
             # date unknown that is not known, so no term is shown (docs/tax-rules.md, decision 1, #68).
+            needs_gain = m.split_date is not None or (
+                cls.guessed and m.acquired_known and m.sell_date > add_months(m.acq_date, 12)
+            )
             known_decision = (
                 classify_disposal(
                     kind=inst.effective_kind,
@@ -622,8 +693,9 @@ def realized_gains(
                     sell_date=m.sell_date,
                     sell_event_type=m.sell_event_type,
                     lot_event_type=m.lot_event_type,
+                    guessed=cls.guessed,
                 )
-                if m.acquired_known and m.split_date is None
+                if m.acquired_known and not needs_gain
                 else None
             )
             reasons = tuple(
@@ -642,6 +714,7 @@ def realized_gains(
                     isin=inst.isin,
                     kind=inst.kind,
                     scheme_basis=basis,
+                    basis_source=cls.source,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=known_decision.holding_days if known_decision else None,
@@ -658,7 +731,8 @@ def realized_gains(
                         else basis == "equity_oriented"
                     ),
                     reasons=reasons,
-                    note=m.quality_note,
+                    note=_join_notes(m.quality_note, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
                 )
             )
             continue
@@ -676,10 +750,8 @@ def realized_gains(
         # split before it counts as acquired before it either way. A gain counts from the split
         # date, anything else from the original date.
         is_gain = (
-            split_lot_is_gain(
-                sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost
-            )
-            if m.split_date is not None
+            lot_is_gain(sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost)
+            if m.split_date is not None or cls.guessed
             else None
         )
         decision = classify_disposal(
@@ -691,6 +763,7 @@ def realized_gains(
             lot_event_type=m.lot_event_type,
             split_date=m.split_date,
             gain=is_gain,
+            guessed=cls.guessed,
         )
 
         # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018.
@@ -724,6 +797,7 @@ def realized_gains(
                 isin=inst.isin,
                 kind=inst.kind,
                 scheme_basis=basis,
+                basis_source=cls.source,
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
@@ -741,9 +815,14 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
-                rule_note=_join_notes(decision.not_verified_note, m.bonus_stripping_note),
+                rule_note=_join_notes(
+                    _note_with_guess(decision.not_verified_note, cls.source),
+                    m.bonus_stripping_note,
+                ),
                 bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
+                bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
+                bonus_stripping_note=m.bonus_stripping_note,
             )
         )
 
@@ -758,7 +837,8 @@ def realized_gains(
         if ud.date < fy_start or ud.date > fy_end:
             continue
         inst = ledger.instruments[ud.instrument_id]
-        basis = scheme_basis_on(ledger, ud.instrument_id, ud.date)
+        ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
+        basis = ud_class.basis
         sale_consideration: Decimal | None = None
         transfer_expenses = ZERO
         stt = ZERO
@@ -782,6 +862,7 @@ def realized_gains(
                 isin=inst.isin,
                 kind=inst.kind,
                 scheme_basis=basis,
+                basis_source=ud_class.source,
                 acq_date=None,
                 sell_date=ud.date,
                 holding_days=None,
@@ -845,9 +926,12 @@ def realized_gains(
         speculative_rows=listed_speculative,
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
+        guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
         estimate_note=_estimate_note(rows),
     )
 
+
+_GUESSED_STATUS = " - tax class guessed, not verified"
 
 _STATUS_LABELS = {
     "needs_earlier_purchase": "Needs earlier purchase",
@@ -888,6 +972,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             "Balance (Capital Gain)",
             "Bonus Stripping Cost Adjustment",
             "Bonus Stripping Loss Ignored",
+            "Bonus Stripping Unallocated Loss",
             "Lot ID",
             "Sell Event ID",
             "Rule Version",
@@ -925,10 +1010,15 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.gain:.2f}",
                 f"{r.bonus_stripping_cost_adjustment:.2f}",
                 f"{r.bonus_stripping_loss_ignored:.2f}",
+                f"{r.bonus_stripping_unallocated_loss:.2f}",
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
-                "Complete" if r.rule_note is None else "Complete, not verified",
+                (
+                    "Complete" + _GUESSED_STATUS
+                    if r.basis_source == SOURCE_GUESS
+                    else ("Complete, not verified" if r.rule_note is not None else "Complete")
+                ),
             ]
         )
 
@@ -967,10 +1057,11 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 "",
                 "",
                 "",
+                "",
                 ir.lot_id if ir.lot_id is not None else "",
                 ir.sell_event_id,
                 "",
-                _STATUS_LABELS[ir.status],
+                _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )
 
@@ -1006,8 +1097,10 @@ def tax_harvesting(
         inst = ledger.instruments[lot.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
-        basis = scheme_basis_on(ledger, lot.instrument_id, eval_date)
-        if basis != "equity_oriented":
+        cls = scheme_class_on(ledger, lot.instrument_id, eval_date)
+        basis = cls.basis
+        # A guessed class is not a basis for suggesting a sale to use up the 112A exemption.
+        if basis != "equity_oriented" or cls.guessed:
             continue
         pt = latest_price(ledger, lot.instrument_id, eval_date)
         if pt is None:
@@ -1026,6 +1119,7 @@ def tax_harvesting(
             split_date=lot.split_date,
             market_value=mkt_val,
             cost=cost,
+            guessed=cls.guessed,
         )
         assert decision is not None  # the price and the cost are both known here
         # Shares split after 31 Jan 2018 get no value, at a gain or a loss.
@@ -1111,18 +1205,19 @@ def has_approaching_ltcg_lot(
         if lot.remaining_units <= ZERO or not lot.acquired_known:
             continue
         inst = ledger.instruments[lot.instrument_id]
-        basis = scheme_basis_on(ledger, lot.instrument_id, ledger.as_of)
-        if basis != "equity_oriented":
+        cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
+        if cls.basis != "equity_oriented" or cls.guessed:
             continue
         pt = latest_price(ledger, lot.instrument_id) if lot.split_date is not None else None
         decision = open_lot_term(
             kind=inst.effective_kind,
-            scheme_basis=basis,
+            scheme_basis=cls.basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
             split_date=lot.split_date,
             market_value=lot.remaining_units * pt.price if pt is not None else None,
             cost=lot.cost_with_fees if lot.cost_known else None,
+            guessed=cls.guessed,
         )
         if decision is None:
             continue

@@ -346,6 +346,8 @@ def _canonical_realized_row(row) -> tuple[object, ...]:
         row.rule_note or "",
         dec_text(row.bonus_stripping_loss_ignored),
         dec_text(row.bonus_stripping_cost_adjustment),
+        dec_text(row.bonus_stripping_unallocated_loss),
+        row.bonus_stripping_note or "",
     )
 
 

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -38,79 +41,95 @@ def _infer_plan_option(name: str) -> tuple[str, str]:
     return plan, option
 
 
-def _classify_basis(category: str | None, sub_category: str | None, scheme_name: str) -> str:
-    # Decides a fund's tax class. See docs/tax-rules.md#equity-oriented-fund and
-    # docs/tax-rules.md#section-50aa-specified-mutual-fund (known differences: difference 11, #21).
-    joined = f"{category or ''} {sub_category or ''} {scheme_name}".lower()
-    if any(
-        kw in joined
-        for kw in (
-            "equity",
-            "elss",
-            "flexi cap",
-            "large cap",
-            "mid cap",
-            "small cap",
-            "multi cap",
-            "focused",
-            "value",
-            "contra",
-            "sectoral",
-            "thematic",
-            "nifty",
-            "sensex",
-            "aggressive hybrid",
-            "arbitrage",
+_VALID_HEADING_RE = re.compile(
+    r"^(?:Open Ended Schemes|Close Ended Schemes|Interval Fund Schemes)\(([^;]*)\)$", re.I
+)
+
+
+_UNREADABLE_RE = re.compile(r"[\x00-\x08\x0e-\x1f\ufffd]")
+
+
+def _fund_houses(lines: list[str]) -> set[str]:
+    """The lines that are a fund house's name. Every one says "Mutual Fund", and no heading does.
+
+    What is left of a damaged heading can run into the name below it ("OpDFC Mutual Fund"). Most houses
+    are listed under many headings, and the first seven characters of an ISIN are the house's own
+    code. So a name seen only once is taken as damaged when it ends with another house's name, or when
+    the funds below it have the code of another house.
+    """
+    times: Counter[str] = Counter()
+    codes: dict[str, set[str]] = defaultdict(set)
+    house: str | None = None
+    for line in lines:
+        parts = [p.strip() for p in line.split(";")]
+        if _is_whole_row(parts):
+            if house is not None:
+                codes[house].update(isin[:7] for isin in parts[1:3] if len(isin) == 12)
+            continue
+        low = line.lower()
+        is_name = (
+            len(parts) == 1
+            and "mutual fund" in low
+            and "scheme" not in low
+            and not low.startswith(("open", "close", "interval"))
+            and not _UNREADABLE_RE.search(line)
         )
-    ):
-        return "equity_oriented"
-    if any(
-        kw in joined
-        for kw in (
-            "debt",
-            "liquid",
-            "overnight",
-            "money market",
-            "gilt",
-            "corporate bond",
-            "banking and psu",
-            "short duration",
-            "ultra short",
-            "low duration",
-            "dynamic bond",
+        house = line if is_name else None
+        if is_name:
+            times[line] += 1
+    return {
+        name
+        for name, seen in times.items()
+        if seen > 1
+        or not any(
+            name != other and (name.endswith(other) or codes[name] & codes[other])
+            for other in times
         )
-    ):
-        return "specified_mf"
-    return "other"
+    }
+
+
+def _nav_date(text: str) -> date | None:
+    try:
+        return datetime.strptime(text, "%d-%b-%Y").date()
+    except ValueError:
+        return None
+
+
+def _is_whole_row(parts: list[str]) -> bool:
+    """A scheme row with nothing missing and nothing joined to it: 8 columns (6 in the older format),
+    a numeric code first and a date last."""
+    return len(parts) in (6, 8) and parts[0].isdigit() and _nav_date(parts[-1]) is not None
+
+
+def _heading_category(line: str) -> tuple[str | None, str | None]:
+    """(category, sub-category) of a heading line; (None, None) for one that can't be read."""
+    match = _VALID_HEADING_RE.match(line)
+    category, _, sub_category = (match.group(1) if match else "").partition(" - ")
+    return category.strip() or None, (sub_category.strip() or None) if category.strip() else None
 
 
 def parse_nav_all(text: str) -> list[AmfiRow]:
-    """Parse AMFI NAVAll.txt text into structured rows."""
+    """Parse AMFI NAVAll.txt text into structured rows.
+
+    A category holds until the next line that is not a whole scheme row or a fund house's name. Any
+    such line is taken as a heading, and one that can't be read clears the category: the funds below
+    a damaged heading (also one joined to the row before it) must never get the category of the
+    heading before it.
+    """
     rows: list[AmfiRow] = []
     cur_category: str | None = None
     cur_sub_category: str | None = None
     cur_amc: str | None = None
+    lines = [line for raw_line in text.splitlines() if (line := raw_line.strip())]
+    houses = _fund_houses(lines)
 
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        if ";" not in line:
-            if "(" in line and line.endswith(")") and "schemes" in line.lower():
-                inner = line[line.find("(") + 1 : -1].strip()
-                if " - " in inner:
-                    cat, sub = inner.split(" - ", 1)
-                    cur_category = cat.strip()
-                    cur_sub_category = sub.strip()
-                else:
-                    cur_category = inner
-                    cur_sub_category = None
-            elif not line.startswith("Scheme Code"):
-                cur_amc = line
-            continue
-
+    for line in lines:
         parts = [p.strip() for p in line.split(";")]
-        if len(parts) < 6 or parts[0] == "Scheme Code":
+        if not _is_whole_row(parts):
+            if line in houses:
+                cur_amc = line
+            else:
+                cur_category, cur_sub_category = _heading_category(line)
             continue
 
         amfi_code = parts[0]
@@ -148,7 +167,7 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
             date_str = parts[5]
             plan_type, option_type = _infer_plan_option(scheme_name)
 
-        if not amfi_code.isdigit() or not (isin_g or isin_r):
+        if not (isin_g or isin_r):
             continue
         try:
             nav = Decimal(nav_str)
@@ -156,9 +175,8 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
                 continue
         except InvalidOperation:
             continue
-        try:
-            nav_date = datetime.strptime(date_str, "%d-%b-%Y").date()
-        except ValueError:
+        nav_date = _nav_date(date_str)
+        if nav_date is None:
             continue
 
         rows.append(
@@ -179,13 +197,31 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
     return rows
 
 
+def _with_amfi_name(metadata: str | None, scheme_name: str) -> str:
+    """Metadata JSON carrying AMFI's official scheme name without replacing other keys."""
+    try:
+        meta = json.loads(metadata or "{}")
+    except (TypeError, ValueError):
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    meta["amfi_name"] = scheme_name
+    return json.dumps(meta, ensure_ascii=False, sort_keys=True)
+
+
 def sync_amfi_nav(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
     *,
     raw_text: str | None = None,
 ) -> dict[str, object]:
-    """Download bulk AMFI NAVAll.txt: keep the full catalogue, store prices only for instruments that matter."""
+    """Download bulk AMFI NAVAll.txt: keep the full catalogue, store prices only for instruments that matter.
+
+    AMFI's official scheme name is saved in each instrument's metadata (the displayed name is left
+    alone). The category is always the file's: one under a heading that can't be read loses the saved
+    category, so its tax class is a guess until the next good file. A scheme with two ISINs updates every instrument matching either ISIN; instruments are
+    never merged.
+    """
     if raw_text is None:
         if http is None:
             with httpx.Client(timeout=30.0, follow_redirects=True) as client:
@@ -198,34 +234,51 @@ def sync_amfi_nav(
             raw_text = resp.text
 
     parsed = parse_nav_all(raw_text)
-    existing_by_isin: dict[str, int] = {
-        r["isin"]: int(r["id"])
-        for r in conn.execute("SELECT id, isin FROM instruments WHERE isin IS NOT NULL")
-        if r["isin"]
-    }
-    existing_by_amfi: dict[str, int] = {
-        r["amfi_code"]: int(r["id"])
-        for r in conn.execute("SELECT id, amfi_code FROM instruments WHERE amfi_code IS NOT NULL")
-        if r["amfi_code"]
-    }
+    existing_by_isin: dict[str, list[int]] = defaultdict(list)
+    existing_meta: dict[int, str | None] = {}
+    for r in conn.execute("SELECT id, isin, metadata FROM instruments WHERE isin IS NOT NULL"):
+        if r["isin"]:
+            existing_by_isin[r["isin"]].append(int(r["id"]))
+            existing_meta[int(r["id"])] = r["metadata"]
+    existing_by_amfi: dict[str, list[int]] = defaultdict(list)
+    for r in conn.execute("SELECT id, amfi_code FROM instruments WHERE amfi_code IS NOT NULL"):
+        if r["amfi_code"]:
+            existing_by_amfi[r["amfi_code"]].append(int(r["id"]))
 
     prices_upserted = 0
     schemes_upserted = 0
+
+    def _put_price(inst_id: int, r: AmfiRow, matter: frozenset[int]) -> None:
+        nonlocal prices_upserted
+        if inst_id not in matter:
+            return
+        conn.execute(
+            """
+            INSERT INTO prices (instrument_id, as_of, source, price, currency)
+            VALUES (?, ?, 'amfi_nav', ?, 'INR')
+            ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                price = excluded.price
+            """,
+            (inst_id, r.nav_date.isoformat(), str(r.nav)),
+        )
+        prices_upserted += 1
 
     with write_tx(conn):
         matter = instruments_that_matter(conn).priced
         for r in parsed:
             isins = [x for x in (r.isin_growth, r.isin_reinvest) if x]
-            matched_id = None
+            matched_ids: list[int] = []
             for code in isins:
-                if code in existing_by_isin:
-                    matched_id = existing_by_isin[code]
-                    break
-            if matched_id is None and r.amfi_code in existing_by_amfi:
-                matched_id = existing_by_amfi[r.amfi_code]
+                for iid in existing_by_isin.get(code, ()):
+                    if iid not in matched_ids:
+                        matched_ids.append(iid)
+            if not matched_ids:
+                for iid in existing_by_amfi.get(r.amfi_code, ()):
+                    if iid not in matched_ids:
+                        matched_ids.append(iid)
 
             primary_isin = r.isin_growth or r.isin_reinvest
-            if matched_id is None:
+            if not matched_ids:
                 inst_kind = (
                     "etf"
                     if is_etf_instrument(
@@ -240,14 +293,14 @@ def sync_amfi_nav(
                     """
                     INSERT INTO instruments (
                         kind, isin, amfi_code, exchange, name, amc,
-                        category, sub_category, plan_type, option_type, currency
-                    ) VALUES (?, ?, ?, 'AMFI', ?, ?, ?, ?, ?, ?, 'INR')
+                        category, sub_category, plan_type, option_type, currency, metadata
+                    ) VALUES (?, ?, ?, 'AMFI', ?, ?, ?, ?, ?, ?, 'INR', ?)
                     ON CONFLICT(isin) DO UPDATE SET
                         amfi_code = COALESCE(excluded.amfi_code, instruments.amfi_code),
-                        amc = COALESCE(excluded.amc, instruments.amc),
-                        category = COALESCE(excluded.category, instruments.category),
-                        sub_category = COALESCE(excluded.sub_category, instruments.sub_category),
-                        plan_type = COALESCE(excluded.plan_type, instruments.plan_type)
+                        amc = COALESCE(instruments.amc, excluded.amc),
+                        category = excluded.category,
+                        sub_category = excluded.sub_category,
+                        plan_type = COALESCE(instruments.plan_type, excluded.plan_type)
                     """,
                     (
                         inst_kind,
@@ -259,55 +312,56 @@ def sync_amfi_nav(
                         r.sub_category,
                         r.plan_type,
                         r.option_type,
+                        _with_amfi_name(None, r.scheme_name),
                     ),
                 )
                 if cur.lastrowid:
-                    matched_id = int(cur.lastrowid)
+                    matched_ids = [int(cur.lastrowid)]
                 else:
-                    matched_id = int(
-                        conn.execute(
-                            "SELECT id FROM instruments WHERE isin = ?", (primary_isin,)
-                        ).fetchone()["id"]
-                    )
-                if primary_isin:
-                    existing_by_isin[primary_isin] = matched_id
-                existing_by_amfi[r.amfi_code] = matched_id
+                    matched_ids = [
+                        int(
+                            conn.execute(
+                                "SELECT id FROM instruments WHERE isin = ?", (primary_isin,)
+                            ).fetchone()["id"]
+                        )
+                    ]
+                for iid in matched_ids:
+                    existing_meta[iid] = _with_amfi_name(None, r.scheme_name)
                 schemes_upserted += 1
-            else:
+
+            for iid in matched_ids:
+                meta_json = _with_amfi_name(existing_meta.get(iid), r.scheme_name)
                 conn.execute(
                     """
                     UPDATE instruments SET
-                        amfi_code = COALESCE(amfi_code, ?),
+                        amfi_code = COALESCE(?, amfi_code),
                         amc = COALESCE(amc, ?),
-                        category = COALESCE(category, ?),
-                        sub_category = COALESCE(sub_category, ?),
-                        plan_type = COALESCE(plan_type, ?)
+                        category = ?,
+                        sub_category = ?,
+                        plan_type = COALESCE(plan_type, ?),
+                        metadata = ?
                     WHERE id = ?
                     """,
-                    (r.amfi_code, r.amc, r.category, r.sub_category, r.plan_type, matched_id),
+                    (
+                        r.amfi_code,
+                        r.amc,
+                        r.category,
+                        r.sub_category,
+                        r.plan_type,
+                        meta_json,
+                        iid,
+                    ),
                 )
+                existing_meta[iid] = meta_json
+                _put_price(iid, r, matter)
 
-            if matched_id in matter:
-                conn.execute(
-                    """
-                    INSERT INTO prices (instrument_id, as_of, source, price, currency)
-                    VALUES (?, ?, 'amfi_nav', ?, 'INR')
-                    ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
-                        price = excluded.price
-                    """,
-                    (matched_id, r.nav_date.isoformat(), str(r.nav)),
-                )
-                prices_upserted += 1
-
-            basis = _classify_basis(r.category, r.sub_category, r.scheme_name)
-            conn.execute(
-                """
-                INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)
-                VALUES (?, '1990-01-01', ?, 'amfi_nav')
-                ON CONFLICT(instrument_id, effective_from) DO NOTHING
-                """,
-                (matched_id, basis),
-            )
+            for code in isins:
+                for iid in matched_ids:
+                    if iid not in existing_by_isin[code]:
+                        existing_by_isin[code].append(iid)
+            for iid in matched_ids:
+                if iid not in existing_by_amfi[r.amfi_code]:
+                    existing_by_amfi[r.amfi_code].append(iid)
 
     # The NAV date of the file (latest date in it); some schemes in it carry older NAVs.
     data_date = max((r.nav_date for r in parsed), default=None)

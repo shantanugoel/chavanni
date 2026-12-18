@@ -36,6 +36,8 @@ export interface TaxPageProps {
   themeKey: string;
   /** Saves a cost and purchase date for the event that opened a lot (PATCH /api/events/{id}). */
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
+  /** Opens the holding panel (with the tax-class chooser) for a fund on a sale row. */
+  onOpenTaxClass: (instrumentId: number) => void;
 }
 
 function fmtCompactInrAxis(val: number, privacy: boolean): string {
@@ -61,6 +63,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   privacy,
   themeKey,
   onEditEvent,
+  onOpenTaxClass,
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
@@ -171,12 +174,44 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           return (
             <div>
               <div className="font-semibold">{r.instrument_name}</div>
+              {(r.kind === "mutual_fund" || r.kind === "etf" || (r.isin ?? "").startsWith("INF")) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTaxClass(r.instrument_id)}
+                  className="mt-0.5 text-[10.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                  aria-label={`Tax class for ${r.instrument_name}`}
+                >
+                  Tax class…
+                </button>
+              )}
               <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
                 <span>
                   {r.holding_days}d · {r.term}
                   {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
-                {r.rule_note && <NotVerifiedChip note={r.rule_note} />}
+                {r.rule_note && (
+                  <NotVerifiedChip
+                    note={r.rule_note}
+                    label={
+                      r.scheme_basis_source === "guess"
+                        ? "Fund class"
+                        : r.bonus_stripping_note ||
+                            r.bonus_stripping_loss_ignored !== "0.00" ||
+                            r.bonus_stripping_cost_adjustment !== "0.00" ||
+                            r.bonus_stripping_unallocated_loss !== "0.00"
+                          ? "Bonus stripping"
+                          : "Holding period"
+                    }
+                    text={
+                      r.scheme_basis_source === "guess" ? "Fund class guessed · not verified" : undefined
+                    }
+                  />
+                )}
+                {r.scheme_basis_source === "user" && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
+                    Class set by you
+                  </span>
+                )}
                 {r.bonus_stripping_loss_ignored !== "0.00" && (
                   <span className="inline-flex items-center gap-1 text-[10.5px]">
                     Loss ignored{" "}
@@ -187,6 +222,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   <span className="inline-flex items-center gap-1 text-[10.5px]">
                     Bonus cost +{" "}
                     <Money value={r.bonus_stripping_cost_adjustment} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_unallocated_loss !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored, not added to a lot — check cost by hand (
+                    <Money
+                      value={r.bonus_stripping_unallocated_loss}
+                      privacy={privacy}
+                      decimals={2}
+                    />
+                    )
                   </span>
                 )}
                 {r.grandfathered && (
@@ -242,7 +288,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         ),
       },
     ],
-    [privacy]
+    [privacy, onOpenTaxClass]
   );
 
   const renderPanPicker = () => (
@@ -689,6 +735,20 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           Gains, estimated tax and tax-free room below are incomplete until you resolve them
           {tab === "realized" ? " in the list below" : " on the Realized gains tab"}. The 112A CSV
           lists these sales with a status and no gain.
+        </div>
+      )}
+
+      {selectedPan && tab !== "income" && gains && gains.estimate_note && gains.guessed_class_count > 0 && (
+        <div
+          role="status"
+          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
+        >
+          <strong className="text-[var(--cv-warning)]">{gains.estimate_note}</strong>{" "}
+          Chavanni doesn&apos;t have an AMFI category for the fund, or the category doesn&apos;t settle
+          the class, so it used the class with more tax. A missing category is filled in the next time
+          the fund list is fetched, and the section, rate and totals below may change then. If you
+          know the class, open the fund from a sale row below to set it on the same panel as on the
+          holding page.
         </div>
       )}
 

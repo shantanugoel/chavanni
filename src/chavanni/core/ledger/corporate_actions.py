@@ -148,6 +148,13 @@ def _parse_date(text: object, field: str) -> date:
         raise CorporateActionError(f"The {field} is not a real date.") from exc
 
 
+def _one_year_after(d: date) -> date:
+    try:
+        return d.replace(year=d.year + 1)
+    except ValueError:
+        return d.replace(year=d.year + 1, day=28)
+
+
 def _parse_number(
     value: object,
     field: str,
@@ -277,6 +284,10 @@ def parse_draft(
         if record > today + timedelta(days=MAX_ALLOTMENT_LEAD_DAYS):
             raise CorporateActionError(
                 f"The record date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
+            )
+        if record > _one_year_after(ex) or ex > _one_year_after(record):
+            raise CorporateActionError(
+                "The record date cannot be more than a year from the ex-date."
             )
     allot: date | None = None
     if allotment_date not in (None, ""):
@@ -842,6 +853,14 @@ def preview_action(
             warnings.append(
                 "Fewer new shares than old ones: this is a consolidation (a reverse split), "
                 "so the number of shares goes down."
+            )
+        if (
+            draft.record_date is not None
+            and abs((draft.record_date - draft.ex_date).days) > 30
+        ):
+            warnings.append(
+                "The record date and ex-date are more than 30 days apart. Check both dates: "
+                "the bonus-stripping limits count from the record date."
             )
         waiting = [
             a

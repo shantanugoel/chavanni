@@ -353,17 +353,19 @@ const ActionForm: React.FC<FormProps> = ({
             className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
           />
         </label>
-        <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Record date (optional)</span>
-          <input
-            type="date"
-            value={form.recordDate}
-            min={EARLIEST_ACTION_DATE}
-            max={maxAllotment}
-            onChange={(e) => set({ recordDate: e.target.value })}
-            className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-          />
-        </label>
+        {bonus && (
+          <label className="space-y-0.5">
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Record date (optional)</span>
+            <input
+              type="date"
+              value={form.recordDate}
+              min={EARLIEST_ACTION_DATE}
+              max={maxAllotment}
+              onChange={(e) => set({ recordDate: e.target.value })}
+              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            />
+          </label>
+        )}
         {bonus && (
           <label className="space-y-0.5">
             <span className="block text-[11px] text-[var(--cv-ink-muted)]">Allotment date (optional)</span>
@@ -382,7 +384,7 @@ const ActionForm: React.FC<FormProps> = ({
         <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
           The new shares count from the allotment date, which starts their holding period. Without it the
           ex-date is used. Whole shares are credited; a fraction is left out. Bonus-stripping limits
-          count from the record date; without one the ex-date is used and said so.
+          count from the record date; without one the ex-date is used and the tax row says so.
         </p>
       )}
 
@@ -466,13 +468,17 @@ const SavedAction: React.FC<{
       </div>
       <div className="text-[var(--cv-ink-muted)]">
         Ex-date <span className="font-mono-code">{action.ex_date}</span>
-        {" · "}
-        {action.record_date ? (
+        {action.action_kind === "BONUS" && (
           <>
-            Record <span className="font-mono-code">{action.record_date}</span>
+            {" · "}
+            {action.record_date ? (
+              <>
+                Record <span className="font-mono-code">{action.record_date}</span>
+              </>
+            ) : (
+              <>No record date (ex-date used)</>
+            )}
           </>
-        ) : (
-          <>No record date (ex-date used)</>
         )}
         {action.action_kind === "BONUS" &&
           (action.allotment_date ? (
@@ -489,7 +495,7 @@ const SavedAction: React.FC<{
       {action.date_used_note && (
         <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{action.date_used_note}</p>
       )}
-      {action.record_date_note && (
+      {action.action_kind === "BONUS" && action.record_date_note && (
         <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{action.record_date_note}</p>
       )}
       {action.effects.length > 0 && (
@@ -546,7 +552,7 @@ const HistoryList: React.FC<{ instrumentId: number; selectedPan?: string; versio
             <span className="font-semibold">{r.status === "deleted" ? "Deleted" : "Changed"}</span>{" "}
             {r.retired_at ? formatIstDate(r.retired_at) : ""}: {r.description}, ex-date{" "}
             <span className="font-mono-code">{r.ex_date}</span>
-            {r.record_date && (
+            {r.action_kind === "BONUS" && r.record_date && (
               <>
                 , record date <span className="font-mono-code">{r.record_date}</span>
               </>

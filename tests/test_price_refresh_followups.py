@@ -74,7 +74,7 @@ def _seed_instrument(
 
 
 def _amfi_text(rows: list[tuple[str, str, str, str, date]]) -> str:
-    lines = ["Open Ended Schemes(Equity Scheme - Flexi Cap Fund)", "Test AMC"]
+    lines = ["Open Ended Schemes(Equity Scheme - Flexi Cap Fund)", "Test Mutual Fund"]
     for code, isin, name, nav, day in rows:
         lines.append(f"{code};{isin};-;{name};{nav};{day.strftime('%d-%b-%Y')}")
     return "\n".join(lines)

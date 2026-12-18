@@ -176,6 +176,7 @@ def _compute_look_through(
             category=h.category,
             sub_category=h.sub_category,
             ticker=h.ticker,
+            guessed=h.scheme_basis_source == "guess",
         )
         bucket_totals[lbl] += val
 
