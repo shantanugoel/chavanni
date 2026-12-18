@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-import csv
 import fcntl
 import hashlib
 import hmac
-import io
 import json
 import logging
 import math
@@ -40,7 +38,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
-from chavanni.core.analytics.data_health import build_data_health
+from chavanni.core.analytics.data_health import build_data_health, second_backup_status
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
@@ -52,9 +50,21 @@ from chavanni.core.analytics.returns import (
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
+from chavanni.core.backup_folders import (
+    SecondBackupConfirmRequired,
+    SecondBackupError,
+    configure_second_backup_folder,
+    list_backup_files,
+)
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
+from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.db.full_backup import (
+    FULL_BACKUP_EXTENSION,
+    PassphraseError,
+    create_full_backup_bytes,
+)
 from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
@@ -146,6 +156,8 @@ from chavanni.core.ledger.quality import (
     returns_quality,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
+from chavanni.core.ledger_export import export_ledger_archive
+from chavanni.core.ledger_export import export_ledger_csv as build_ledger_csv
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.permissions import (
@@ -182,7 +194,6 @@ from chavanni.core.tax.gains import (
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
-    _csv_safe,
     export_schedule_112a_csv,
     harvest_decimal_text,
     loss_set_off_note,
@@ -285,6 +296,7 @@ from chavanni.web.schemas import (
     PendingBonusDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
+    PreferencesUpdateResponse,
     PricePointDto,
     QualityDto,
     RealizedGainRowDto,
@@ -304,6 +316,7 @@ from chavanni.web.schemas import (
     RiskNoteDto,
     ScheduledJobDto,
     ScheduleUpdateRequest,
+    SecondBackupFolderDto,
     SecretSetRequest,
     SessionDto,
     SettingsSummaryResponse,
@@ -1074,6 +1087,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     """
     cfg = config or Config.load()
     if tighten_permissions:
+        from chavanni.core.db.atomic_restore import recover_restore_journal
+
+        if recover_restore_journal(cfg):
+            cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
     mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
@@ -3990,20 +4007,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         dismissed_cnt = int(conn.execute("SELECT count(*) FROM dismissed_notes").fetchone()[0])
         db_size = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
 
-        backups: list[BackupFileDto] = []
-        for bkind in ("daily", "monthly"):
-            bdir = cfg.backups_dir / bkind
-            if bdir.is_dir():
-                for p in sorted(bdir.glob("chavanni-*.db"), reverse=True):
-                    st = p.stat()
-                    backups.append(
-                        BackupFileDto(
-                            name=p.name,
-                            kind=bkind,
-                            size_bytes=st.st_size,
-                            modified_at=datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
-                        )
-                    )
+        backups = [BackupFileDto(**b) for b in list_backup_files(cfg)]
+        raw_files: list[Path] = []
+        if cfg.imports_dir.is_dir():
+            try:
+                raw_files = [p for p in cfg.imports_dir.iterdir() if p.is_file() and not p.is_symlink()]
+            except OSError:
+                raw_files = []
+        raw_size = 0
+        for raw_file in raw_files:
+            try:
+                raw_size += raw_file.stat().st_size
+            except OSError:
+                pass
+        second = second_backup_status(conn, cfg)
 
         scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
         host = request.headers.get("host") or f"{cfg.hostname}:8765"
@@ -4021,9 +4038,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             mcp_stdio_command=stdio_cmd,
             preferences=prefs,
             dismissed_notes_count=dismissed_cnt,
-            backups=backups[:20],
+            backups=backups,
             scheduled_jobs=[ScheduledJobDto(**j) for j in get_job_schedules(conn)],
             ignored_instruments=[IgnoredInstrumentDto(**it) for it in list_ignored_instruments(conn)],
+            imports_path=str(cfg.imports_dir),
+            raw_statements_count=len(raw_files),
+            raw_statements_size_bytes=raw_size,
+            second_backup=SecondBackupFolderDto(**second),
         )
 
     @app.delete("/api/settings/ignored-instruments/{instrument_id}", tags=["settings"])
@@ -4050,15 +4071,36 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ScheduledJobDto(**updated)
 
-    @app.patch("/api/settings/preferences", response_model=dict[str, str], tags=["settings"])
+    @app.patch("/api/settings/preferences", response_model=PreferencesUpdateResponse, tags=["settings"])
     def update_preferences(
         body: PreferencesUpdateRequest, request: Request, conn: DbDep
-    ) -> dict[str, str]:
+    ) -> PreferencesUpdateResponse:
         require_full_session(request, conn, cfg)
+        prefs = dict(body.preferences)
+        warning: str | None = None
+        if "backup_second_dir" in prefs:
+            try:
+                normalized, warning = configure_second_backup_folder(
+                    cfg, prefs["backup_second_dir"], confirm=body.confirm_backup_second_dir
+                )
+            except SecondBackupConfirmRequired as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": str(exc), "requires_confirmation": True},
+                ) from exc
+            except SecondBackupError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            prefs["backup_second_dir"] = normalized
         try:
-            return set_app_settings(conn, body.preferences)
+            updated = set_app_settings(conn, prefs, config=cfg)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        second = second_backup_status(conn, cfg)
+        return PreferencesUpdateResponse(
+            preferences=updated,
+            warning=warning,
+            second_backup=SecondBackupFolderDto(**second),
+        )
 
     @app.post("/api/settings/pans", response_model=PanDto, tags=["settings"])
     def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
@@ -4303,6 +4345,36 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cur = conn.execute("DELETE FROM dismissed_notes")
         return {"cleared": cur.rowcount}
 
+    @app.post("/api/backup/full", tags=["settings"])
+    async def create_full_backup_api(request: Request, conn: DbDep) -> Response:
+        require_full_session(request, conn, cfg)
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            ) from exc
+        if not isinstance(body, dict) or not isinstance(body.get("passphrase"), str):
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            )
+        passphrase = body["passphrase"]
+        try:
+            content = create_full_backup_bytes(cfg, conn, passphrase)
+        except (PassphraseError, BackupError, UnicodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not create the backup: {exc.strerror or exc}",
+            ) from exc
+        filename = f"chavanni-full-{today_ist().isoformat()}{FULL_BACKUP_EXTENSION}"
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     @app.get("/api/export/ledger.csv", tags=["portfolio"])
     def export_ledger_csv(
         request: Request,
@@ -4311,52 +4383,28 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
-        ledger = ledger_cache.get()
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(
-            [
-                "id",
-                "trade_date",
-                "event_type",
-                "owner_pan",
-                "account",
-                "instrument",
-                "isin",
-                "kind",
-                "quantity",
-                "price",
-                "amount",
-                "fees",
-                "source_kind",
-            ]
-        )
-        for ev in ledger.events:
-            acc = ledger.accounts[ev.account_id]
-            inst = ledger.instruments[ev.instrument_id]
-            if pan and acc.owner_pan != pan:
-                continue
-            writer.writerow(
-                [
-                    ev.id,
-                    ev.trade_date.isoformat(),
-                    _csv_safe(ev.event_type),
-                    _csv_safe(acc.owner_pan or ""),
-                    _csv_safe(f"{acc.institution} · {acc.external_id}"),
-                    _csv_safe(inst.name),
-                    _csv_safe(inst.isin or ""),
-                    _csv_safe(inst.kind),
-                    str(ev.quantity),
-                    str(ev.price),
-                    str(ev.amount),
-                    str(ev.fees),
-                    _csv_safe(ev.source_kind),
-                ]
-            )
         return PlainTextResponse(
-            content=buf.getvalue(),
+            content=build_ledger_csv(conn, pan),
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.csv"'},
+        )
+
+    @app.get("/api/export/ledger.zip", tags=["portfolio"])
+    def export_ledger_zip(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+    ) -> Response:
+        require_full_session(request, conn, cfg)
+        if pan_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="A complete ledger archive covers the whole household; clear the person filter to export it.",
+            )
+        return Response(
+            content=export_ledger_archive(conn),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.zip"'},
         )
 
     # --- Network Streamable HTTP MCP (/mcp, Bearer-token protected) ---

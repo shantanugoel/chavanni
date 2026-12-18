@@ -242,6 +242,8 @@ class ImportPreview:
     warnings: list[str]
     settled_depository: list[SettledDepositoryRow] = field(default_factory=list)
     depository_groups: list[DepositoryGroupPreview] = field(default_factory=list)
+    # A parsed ledger export archive (`core/ledger_export.py`), when this preview is for one.
+    export_archive: Any | None = None
 
     @property
     def new_count(self) -> int:

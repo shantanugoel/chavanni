@@ -702,17 +702,32 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <span>Import CAS / Excel</span>
           </button>
           <a
+            href="/api/export/ledger.zip"
+            download="chavanni_ledger.zip"
+            title="Complete importable ledger archive: portfolio, history, corporate actions, tax-class choices and settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Full ledger archive</span>
+          </a>
+          <a
             href={
               selectedPan
                 ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
                 : "/api/export/ledger.csv"
             }
             download="chavanni_ledger.csv"
+            title="Current ledger events as CSV"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
           </a>
+        </div>
+        <div className="w-full text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+          Export CSV is a spreadsheet copy only: it leaves out corporate actions, tax-class
+          choices, settings and undo history, and cannot be imported. To move your data, use{" "}
+          <span className="font-semibold text-[var(--cv-ink)]">Export → Full ledger archive</span>.
         </div>
       </div>
 

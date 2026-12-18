@@ -500,12 +500,24 @@ def _pre_migration_backup(
     # `conn` holds the write lock.
     side: sqlite3.Connection | None = None
     try:
-        if int(conn.execute("PRAGMA user_version").fetchone()[0]) != old:
+        actual = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if actual >= new:
             return None
+        if actual != old:
+            # Another process moved the database past the version this run started from. If
+            # migrations still remain, back up exactly the intermediate state we are about to
+            # change, under its real version, instead of skipping the backup entirely.
+            old = actual
         side = sqlite3.connect(str(db_path), autocommit=True, timeout=LOCK_TIMEOUT_SECONDS)
         side.execute(f"PRAGMA busy_timeout = {int(LOCK_TIMEOUT_SECONDS * 1000)}")
         fingerprint = _fingerprint(side, db_path)
-        if fingerprint is not None:
+        if fingerprint is None:
+            log.warning(
+                "Could not checkpoint the WAL to fingerprint the database (another connection "
+                "holds the checkpoint lock). Writing a fresh pre-migration backup without a "
+                "fingerprint; byte-identical copies in the same migration range are deduplicated."
+            )
+        else:
             reused = _reusable_backup(backups_dir, old, new, fingerprint)
             if reused is not None:
                 return reused
@@ -517,6 +529,32 @@ def _pre_migration_backup(
     finally:
         if side is not None:
             side.close()
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _identical_pre_migration_copy(
+    backups_dir: Path, old: int, new: int, dest: Path, digest: str, size: int
+) -> Path | None:
+    """An existing intact copy with exactly the bytes just written, if there is one."""
+    prefix = f"chavanni-v{old}-to-v{new}-"
+    for candidate in sorted((backups_dir / PRE_MIGRATION_DIRNAME).glob(f"{prefix}*.db")):
+        if candidate == dest or not candidate.is_file():
+            continue
+        try:
+            if candidate.stat().st_size != size or _file_sha256(candidate) != digest:
+                continue
+        except OSError:
+            continue
+        if _backup_problem(candidate, old) is None:
+            return candidate
+    return None
 
 
 def _write_pre_migration_copy(
@@ -538,6 +576,18 @@ def _write_pre_migration_copy(
         dest.unlink(missing_ok=True)
         raise BackupError(f"the copy is at schema version {copied_version}, expected {old}")
     if fingerprint is None:
+        # The checkpoint lock was held, so no earlier copy could be offered for reuse. After
+        # writing, remove the fresh copy again when its bytes equal an intact older copy in the
+        # same range: retries while the lock is held keep one backup, not one per attempt.
+        try:
+            digest = _file_sha256(dest)
+            size = dest.stat().st_size
+            existing = _identical_pre_migration_copy(backups_dir, old, new, dest, digest, size)
+        except OSError:
+            existing = None
+        if existing is not None:
+            dest.unlink(missing_ok=True)
+            return existing
         return dest  # state unknown: never offer this copy for reuse
     marker = _fingerprint_file(dest)
     tmp_marker = marker.with_name(f".{marker.name}.tmp")

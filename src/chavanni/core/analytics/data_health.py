@@ -10,6 +10,8 @@ All PANs, accounts, names and statements in tests are made up.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import sqlite3
 import threading
@@ -24,9 +26,14 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import returns_left_out
+from chavanni.core.backup_folders import (
+    marker_problem,
+    read_second_copy_metadata,
+)
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db import restore as restore_mod
+from chavanni.core.installation import installation_id
 from chavanni.core.jobs import latest_feed_check, latest_feed_data_date, latest_feed_run
 from chavanni.core.ledger.engine import (
     compute_holdings,
@@ -71,6 +78,7 @@ __all__ = [
     "FEED_LABELS",
     "build_data_health",
     "latest_good_backup",
+    "second_backup_status",
     "statement_source_limit_days",
 ]
 
@@ -114,6 +122,7 @@ _ITEM_RANK.update(
         "backup_old": len(REASON_ORDER) + 6,
         "backup_damaged": len(REASON_ORDER) + 7,
         "backup_failed": len(REASON_ORDER) + 8,
+        "backup_second_failed": len(REASON_ORDER) + 9,
     }
 )
 
@@ -498,10 +507,12 @@ def _feed_facts(
     return feeds, items
 
 
-def _backup_candidates(backups_dir: Path) -> list[dict[str, Any]]:
+def _backup_candidates(
+    backups_dir: Path, kinds: tuple[str, ...] = ("daily", "monthly")
+) -> list[dict[str, Any]]:
     """Every backup file with its date, size and modification time, newest first."""
     out: list[dict[str, Any]] = []
-    for kind in ("daily", "monthly"):
+    for kind in kinds:
         try:
             paths = list((backups_dir / kind).glob("chavanni-*.db"))
         except OSError:
@@ -571,6 +582,145 @@ def _backup_file_is_good(path: Path) -> bool:
     return ok
 
 
+def _second_backup_candidates(folder: Path, install_id: str) -> list[dict[str, Any]]:
+    """This installation's own copies in the second folder (checked by copy metadata)."""
+    out: list[dict[str, Any]] = []
+    for candidate in _backup_candidates(folder, ("daily", "monthly")):
+        path = candidate["path"]
+        info = read_second_copy_metadata(path)
+        if info is None or info["installation_id"] != install_id:
+            continue
+        date_text = str(info.get("date") or candidate["date"])
+        try:
+            date.fromisoformat(date_text[:10])
+        except ValueError:
+            date_text = candidate["date"]
+        candidate = dict(candidate)
+        candidate["date"] = date_text[:10]
+        if info.get("kind") in ("daily", "monthly"):
+            candidate["kind"] = str(info["kind"])
+        out.append(candidate)
+    out.sort(key=lambda c: (c["date"], c["mtime_ns"], c["name"]), reverse=True)
+    return out
+
+
+def _scan_second_backups(
+    folder: Path, install_id: str
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    latest: dict[str, Any] | None = None
+    damaged: list[dict[str, Any]] = []
+    for candidate in _second_backup_candidates(folder, install_id):
+        if _backup_file_is_good(candidate["path"]):
+            latest = candidate
+            break
+        damaged.append(_public_backup(candidate))
+    return latest, damaged
+
+
+def second_backup_status(
+    conn: sqlite3.Connection,
+    cfg: Config,
+    *,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Status and newest good copy of the optional second backup folder."""
+    settings = get_app_settings(conn)
+    configured = str(settings.get("backup_second_dir", "") or "").strip()
+    now_date = today or today_ist()
+    out: dict[str, Any] = {
+        "configured_path": None,
+        "available": False,
+        "status": "not_configured",
+        "last_good_date": None,
+        "file": None,
+        "kind": None,
+        "size_bytes": None,
+        "modified_at": None,
+        "age_days": None,
+        "stale": False,
+        "limit_days": BACKUP_MAX_AGE_DAYS,
+        "error": None,
+        "last_attempt_at": None,
+        "last_attempt_status": None,
+        "same_device": None,
+    }
+    if not configured:
+        return out
+    folder = Path(configured)
+    out["configured_path"] = str(folder)
+    run_rows = conn.execute(
+        """
+        SELECT started_at, finished_at, summary FROM job_runs
+        WHERE job_name = 'backup' ORDER BY id DESC
+        """
+    ).fetchall()
+    for run_row in run_rows:
+        try:
+            summary = json.loads(run_row["summary"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        second = summary.get("second_backup") if isinstance(summary, dict) else None
+        if not isinstance(second, dict) or str(second.get("path") or "") != str(folder):
+            continue
+        if out["last_attempt_at"] is None:
+            out["last_attempt_at"] = (
+                str(run_row["finished_at"] or run_row["started_at"])
+                if run_row["finished_at"] or run_row["started_at"]
+                else None
+            )
+            out["last_attempt_status"] = second.get("status")
+            if second.get("status") == "failed":
+                out["error"] = redact_pans(
+                    str(second.get("error") or "The second backup folder could not be written.")
+                )
+        if out["last_good_date"] is None and second.get("last_good_date"):
+            out["last_good_date"] = second.get("last_good_date")
+            out["file"] = second.get("file")
+            out["kind"] = second.get("kind")
+            out["size_bytes"] = second.get("size_bytes")
+            out["modified_at"] = second.get("modified_at")
+
+    problem = marker_problem(folder, cfg)
+    if problem is not None:
+        out["status"] = "unavailable"
+        out["error"] = problem
+        return out
+
+    out["available"] = True
+    try:
+        out["same_device"] = folder.stat().st_dev == cfg.data_dir.stat().st_dev
+    except OSError:
+        out["same_device"] = None
+    latest, _damaged = _scan_second_backups(folder, installation_id(cfg))
+    if latest is not None:
+        last_date = date.fromisoformat(str(latest["date"]))
+        age = (now_date - last_date).days
+        out.update(
+            {
+                "last_good_date": latest["date"],
+                "file": latest["name"],
+                "kind": latest["kind"],
+                "size_bytes": latest["size_bytes"],
+                "modified_at": latest["modified_at"],
+                "age_days": age,
+                "stale": age > BACKUP_MAX_AGE_DAYS,
+            }
+        )
+    if out["last_attempt_status"] == "failed":
+        out["status"] = "failed"
+        if not out["error"]:
+            out["error"] = "The last backup run could not write to the second backup folder."
+    elif latest is None:
+        out["status"] = "missing"
+    elif out["stale"]:
+        out["status"] = "old"
+    else:
+        out["status"] = "ok"
+    if not os.access(folder, os.W_OK) and out["status"] in ("ok", "old", "missing"):
+        out["status"] = "unavailable"
+        out["error"] = f"The second backup folder {folder} is read-only."
+    return out
+
 def _scan_backups(backups_dir: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """The newest file restore accepts, and newer files that fail the restore check."""
     latest: dict[str, Any] | None = None
@@ -625,6 +775,7 @@ def _backup_facts(
         if run_row is not None and run_row["error"]
         else None
     )
+    second = second_backup_status(conn, cfg, today=today)
     backup = {
         "last_good_date": latest["date"] if latest is not None else None,
         "file": latest["name"] if latest is not None else None,
@@ -639,6 +790,7 @@ def _backup_facts(
         "last_run_at": last_run_at,
         "last_run_status": last_run_status,
         "last_error": last_error,
+        "second": second,
     }
     items: list[dict[str, Any]] = []
     backup_link = _link("/settings", pan_id=pan_id, tab="system")
@@ -699,6 +851,26 @@ def _backup_facts(
                     "uses, so they are skipped. Run a new backup in Settings."
                 ),
                 detail=f"Damaged and skipped: {names}.",
+                link_path=backup_link,
+                link_label="Open backup settings",
+            )
+        )
+    if second["status"] in ("failed", "unavailable"):
+        seconds_error = str(second.get("error") or "The second backup folder has a problem.")
+        items.append(
+            _item(
+                key="backup_second_failed",
+                category="backup",
+                code="backup_second_failed",
+                label="Second backup folder problem",
+                state="unknown",
+                subject="Second backup folder",
+                subject_kind="backup",
+                explanation=(
+                    "The second backup folder could not be used. The local backup still succeeds; "
+                    "reconnect or fix the second folder in Settings, then run a backup again."
+                ),
+                detail=seconds_error,
                 link_path=backup_link,
                 link_label="Open backup settings",
             )
