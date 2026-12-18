@@ -144,6 +144,7 @@ export const App: React.FC = () => {
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
+  const [pendingEditEventId, setPendingEditEventId] = useState<number | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -649,7 +650,8 @@ export const App: React.FC = () => {
   );
 
   const navigateQualityPath = useCallback((path: string) => {
-    const clean = path.split(/[?#]/)[0].replace(/^\/+/, "");
+    const [rawClean, query = ""] = path.split(/[?#]/);
+    const clean = rawClean.replace(/^\/+/, "");
     const map: Record<string, NavTab> = {
       overview: "overview",
       holdings: "holdings",
@@ -662,11 +664,31 @@ export const App: React.FC = () => {
     const target = map[clean];
     if (!target) return;
     setTab(target);
-    if (target !== "holdings") {
+    const params = new URLSearchParams(query);
+    if (target === "holdings") {
+      const inst = params.get("instrument");
+      if (inst && /^\d+$/.test(inst)) setSelectedInstrumentId(Number(inst));
+      const editEvent = params.get("edit_event");
+      setPendingEditEventId(editEvent && /^\d+$/.test(editEvent) ? Number(editEvent) : null);
+      setManualPanelOpen(false);
+    } else {
       setSelectedInstrumentId(null);
+      setPendingEditEventId(null);
       setManualPanelOpen(false);
     }
   }, []);
+
+  const handleSgbDetailsChanged = useCallback(
+    async (instrumentId: number, payload: Record<string, string>) => {
+      await apiJson(`/api/instruments/${instrumentId}/sgb-details`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+    },
+    [refreshData]
+  );
 
   const qualityUi = useMemo(
     () => ({ privacy, navigate: navigateQualityPath }),
@@ -742,7 +764,10 @@ export const App: React.FC = () => {
         privacy={privacy}
         allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
-        onClose={() => setSelectedInstrumentId(null)}
+        onClose={() => {
+          setSelectedInstrumentId(null);
+          setPendingEditEventId(null);
+        }}
         onQuickAddTransaction={(holding) => {
           setSelectedInstrumentId(null);
           setManualPrefill({
@@ -760,6 +785,9 @@ export const App: React.FC = () => {
         onRemoveInstrument={handleRemoveInstrument}
         onTaxClassChanged={refreshData}
         onFmvChanged={refreshData}
+        onSgbDetailsChanged={handleSgbDetailsChanged}
+        editEventId={pendingEditEventId}
+        onEditEventHandled={() => setPendingEditEventId(null)}
         pans={pans}
       />
     ) : undefined;
@@ -772,6 +800,7 @@ export const App: React.FC = () => {
         setTab(t);
         if (t !== "holdings") {
           setSelectedInstrumentId(null);
+          setPendingEditEventId(null);
           setManualPanelOpen(false);
         }
       }}

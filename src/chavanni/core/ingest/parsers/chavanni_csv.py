@@ -21,10 +21,12 @@ from chavanni.core.ledger.mutations import (
     check_event_decimal_bounds,
     parse_event_date,
     parse_event_decimal,
+    validate_epf_amounts,
+    validate_epf_opening_balance,
     validate_event_values,
 )
 
-PARSER_VERSION = "chavanni-csv-v3"
+PARSER_VERSION = "chavanni-csv-v5"
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
@@ -150,6 +152,22 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 amount,
                 amount_derived=amount_derived,
             )
+            epf_detail = validate_epf_amounts(
+                event_type=ev_type,
+                instrument_kind=inst_kind,
+                total=amount,
+                employee_amount=row.get("employee_amount") or None,
+                employer_amount=row.get("employer_amount") or None,
+            )
+            epf_detail.update(
+                validate_epf_opening_balance(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    total=amount,
+                    trade_date=t_date,
+                    taxable_corpus=row.get("taxable_corpus") or None,
+                )
+            )
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 
@@ -175,6 +193,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 fees=fees,
                 dedup_key=dkey,
                 occurrence_index=occ,
+                detail=epf_detail,
                 description=f"CSV {ev_type} {name}",
             )
         )

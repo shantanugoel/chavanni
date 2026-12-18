@@ -235,8 +235,17 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# An EPF contribution with no employee/employer split: the whole amount is treated as the person's
+# own contribution (which does not understate tax), and the interest split is marked estimated
+# (issue #22).
+EPF_EMPLOYEE_AMOUNT_MISSING = "epf_employee_amount_missing"
+# An EPF interest credit with no recorded tax-year split: the report says unknown rather than
+# guessing from the account's lifetime taxable ratio (issue #22/#63).
+EPF_SPLIT_UNKNOWN = "epf_split_unknown"
 # An ignored bonus-stripping loss changes this gain or tax cost (issue #62).
 BONUS_STRIPPING = "bonus_stripping"
+# An SGB exchange price could not be cleaned because the coupon or issue details are missing.
+SGB_PRICE_ESTIMATED = "sgb_price_estimated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -354,6 +363,27 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    EPF_EMPLOYEE_AMOUNT_MISSING: ReasonSpec(
+        EPF_EMPLOYEE_AMOUNT_MISSING,
+        "EPF employee amount missing",
+        "This EPF contribution does not say how much was the employee's own contribution, so the "
+        "whole amount is counted as the employee's to avoid understating tax. The taxable interest "
+        "split is an estimate and may be overstated. Edit the contribution to enter its employee "
+        "and employer amounts.",
+        ESTIMATED,
+        "/holdings",
+        "Edit EPF contribution",
+    ),
+    EPF_SPLIT_UNKNOWN: ReasonSpec(
+        EPF_SPLIT_UNKNOWN,
+        "EPF interest split unknown",
+        "No tax-year split is recorded for this EPF interest credit, so the taxable and exempt "
+        "amounts cannot be worked out without guessing. Check the EPF account's transactions and "
+        "its statement.",
+        UNKNOWN,
+        "/holdings",
+        "Open EPF holding",
+    ),
     BONUS_STRIPPING: ReasonSpec(
         BONUS_STRIPPING,
         "Bonus stripping",
@@ -363,6 +393,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         ESTIMATED,
         None,
         None,
+    ),
+    SGB_PRICE_ESTIMATED: ReasonSpec(
+        SGB_PRICE_ESTIMATED,
+        "SGB price estimated",
+        "This gold bond's issue details or coupon are not known, so the accrued interest could not "
+        "be removed from the published price. The value is shown as published and is an estimate; "
+        "enter the bond's details on its holding.",
+        ESTIMATED,
+        "/holdings",
+        "Enter SGB details",
     ),
 }
 # The codes in output order (worst first, then established order), one place for every reader.
@@ -378,7 +418,10 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    EPF_EMPLOYEE_AMOUNT_MISSING,
+    EPF_SPLIT_UNKNOWN,
     BONUS_STRIPPING,
+    SGB_PRICE_ESTIMATED,
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
@@ -386,12 +429,12 @@ _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 # One table: which reason affects which figure (decision 2). Nothing else decides this, including
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
-_NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
+_NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
 _COST_CODES = frozenset({COST_UNKNOWN})
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
-    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING}
+    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING, SGB_PRICE_ESTIMATED}
 )
 _REALIZED_CODES = frozenset(
     {
@@ -405,9 +448,11 @@ _REALIZED_CODES = frozenset(
 _TAX_CODES = _REALIZED_CODES | frozenset(
     {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING}
 )
-_XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset({PRICE_STALE, UNITS_MISMATCH})
+_XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
+    {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
+)
 _TWR_CODES = frozenset(TWR_LEFT_OUT_REASONS) | frozenset(
-    {COST_UNKNOWN, PRICE_STALE, UNITS_MISMATCH}
+    {COST_UNKNOWN, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
 )
 FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "net_worth": _NET_VALUE_CODES,
@@ -424,6 +469,7 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "tax_totals": _TAX_CODES,
     "harvesting": _TAX_CODES,
     "ltcg_112a_room": _TAX_CODES,
+    "income": frozenset({EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN}),
     "row": frozenset(REASON_ORDER),
 }
 
@@ -442,6 +488,7 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "tax_totals": "These tax totals leave out the affected sales or units; the tax shown is an estimate until they are resolved.",
     "harvesting": "Harvesting and the 112A room leave out the affected sales or units.",
     "ltcg_112a_room": "The 112A room leaves out the affected sales or units.",
+    "income": "These income totals leave out the interest whose taxable part is unknown.",
 }
 
 
@@ -453,6 +500,10 @@ class QualityReason:
     count: int = 1
     value: Decimal | None = None
     detail: str | None = None
+    # Optional dynamic fix link for this reason (for example one event's edit form); falls back to
+    # the code's link in _REASON_SPECS when absent.
+    link_path: str | None = None
+    link_label: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,6 +529,13 @@ def _reason_link(code: str) -> tuple[str | None, str | None]:
     return spec.link_path, spec.link_label
 
 
+def _reason_link_for(r: QualityReason) -> tuple[str | None, str | None]:
+    if r.link_path:
+        spec = _REASON_SPECS[r.code]
+        return r.link_path, r.link_label or spec.link_label
+    return _reason_link(r.code)
+
+
 def _reason_sort(code: str) -> tuple[int, int, str]:
     spec = _REASON_SPECS.get(code)
     rank = STATE_SEVERITY[spec.state] if spec else 1
@@ -490,10 +548,19 @@ def make_reason(
     count: int = 1,
     value: Decimal | None = None,
     detail: str | None = None,
+    link_path: str | None = None,
+    link_label: str | None = None,
 ) -> QualityReason:
     if code not in _REASON_SPECS:
         raise ValueError(f"Unknown quality reason code: {code!r}")
-    return QualityReason(code=code, count=max(1, int(count)), value=value, detail=detail)
+    return QualityReason(
+        code=code,
+        count=max(1, int(count)),
+        value=value,
+        detail=detail,
+        link_path=link_path,
+        link_label=link_label,
+    )
 
 
 def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ...]:
@@ -511,12 +578,16 @@ def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ..
         value = None if any(v is None for v in values) else sum(values, _ZERO)  # type: ignore[arg-type]
         details = {r.detail.strip() for r in rs if r.detail and r.detail.strip()}
         detail = next(iter(details)) if len(details) == 1 else None
+        links = [(r.link_path, r.link_label) for r in rs if r.link_path]
+        link_path, link_label = links[0] if links else (None, None)
         out.append(
             QualityReason(
                 code=code,
                 count=sum(max(1, int(r.count)) for r in rs),
                 value=value,
                 detail=detail,
+                link_path=link_path,
+                link_label=link_label,
             )
         )
     out.sort(key=lambda r: _reason_sort(r.code))
@@ -622,7 +693,7 @@ def build_quality(
         link_path, link_label = None, None
     elif link_path is None and merged:
         for r in merged:
-            lk_p, lk_l = _reason_link(r.code)
+            lk_p, lk_l = _reason_link_for(r)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
                 break
@@ -750,7 +821,7 @@ def figure_quality(
     link_path = link_label = None
     if state != EXACT:
         for r in merged:
-            lk_p, lk_l = _reason_link(r.code)
+            lk_p, lk_l = _reason_link_for(r)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
                 break
@@ -837,8 +908,8 @@ def quality_payload(
                 "count": r.count,
                 "value": f"{r.value:.2f}" if r.value is not None else None,
                 "value_unknown": r.value is None,
-                "link_path": _reason_link(r.code)[0],
-                "link_label": _reason_link(r.code)[1],
+                "link_path": _reason_link_for(r)[0],
+                "link_label": _reason_link_for(r)[1],
             }
             for r in q.reasons
         ],
@@ -952,7 +1023,13 @@ def fmv_2018_missing(
 
 def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
     """Quality of one ledger event (cost/date knowledge, or a disposal with an unknown value)."""
-    from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
+    from chavanni.core.ledger.engine import (
+        ACQUISITION_EVENTS,
+        EPF_EMPLOYEE_KEY,
+        EPF_TAXABLE_START,
+        _epf_nonneg_decimal,
+        event_facts,
+    )
     from chavanni.core.ledger.settlement import is_market_sale
 
     reasons: list[QualityReason] = []
@@ -972,6 +1049,23 @@ def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
         reasons.append(make_reason(SALE_PRICE_UNKNOWN))
     elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not ev.detail.get("merger"):
         reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
+    inst = ledger.instruments.get(ev.instrument_id)
+    if (
+        inst is not None
+        and inst.kind == "epf"
+        and ev.event_type == "CONTRIBUTION"
+        and ev.trade_date >= EPF_TAXABLE_START
+    ):
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
+            reasons.append(
+                make_reason(
+                    EPF_EMPLOYEE_AMOUNT_MISSING,
+                    value=None,
+                    link_path=f"/holdings?instrument={ev.instrument_id}&edit_event={ev.id}",
+                    link_label="Edit contribution",
+                )
+            )
     if not reasons:
         return exact_quality(note="This transaction has all its inputs.")
     return build_quality(
@@ -1011,6 +1105,19 @@ def _mismatch_value(ledger, row) -> Decimal | None:
     return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)
 
 
+def sgb_price_estimated_for(ledger, instrument_id: int, price_source: str | None) -> bool:
+    """Whether this SGB price came from an exchange and could not be cleaned (unknown details)."""
+    if price_source not in ("nse_bhavcopy", "yahoo_historical", "yahoo_nse"):
+        return False
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None or inst.kind != "sgb":
+        return False
+    from chavanni.core.sgb import effective_sgb_details
+
+    details = effective_sgb_details(inst.isin, inst.metadata)
+    return not details.price_basis_known
+
+
 def lot_quality(
     ledger,
     lot,
@@ -1031,13 +1138,16 @@ def lot_quality(
     detail = lot.quality_note
     if price is None:
         reasons.append(make_reason(PRICE_MISSING))
-    elif (
-        price_date is not None
-        and kind is not None
-        and price_source != "ledger"
-        and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
-    ):
-        reasons.append(make_reason(PRICE_STALE, value=value))
+    else:
+        if (
+            price_date is not None
+            and kind is not None
+            and price_source != "ledger"
+            and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
+        ):
+            reasons.append(make_reason(PRICE_STALE, value=value))
+        if sgb_price_estimated_for(ledger, lot.instrument_id, price_source):
+            reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=value))
     if not lot.cost_known:
         reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
     if not lot.acquired_known:
@@ -1313,13 +1423,15 @@ def holding_quality(
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
-    elif (
-        price is not None
-        and price_date is not None
-        and price_source != "ledger"
-        and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
-    ):
-        reasons.append(make_reason(PRICE_STALE, value=market_value))
+    elif price is not None:
+        if (
+            price_date is not None
+            and price_source != "ledger"
+            and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
+        ):
+            reasons.append(make_reason(PRICE_STALE, value=market_value))
+        if sgb_price_estimated_for(ledger, h.instrument_id, price_source):
+            reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=market_value))
 
     # Event/disposal reasons come from the same rule as returns_left_out(), never a second scan.
     from chavanni.core.analytics.returns import returns_left_out
@@ -1526,7 +1638,7 @@ def gains_report_quality(
     link_path = link_label = None
     if state != EXACT:
         for r in merged:
-            lk_p, lk_l = _reason_link(r.code)
+            lk_p, lk_l = _reason_link_for(r)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
                 break
@@ -1639,7 +1751,7 @@ def returns_quality(
     link_path = link_label = None
     if state != EXACT:
         for r in filtered:
-            lk_p, lk_l = _reason_link(r.code)
+            lk_p, lk_l = _reason_link_for(r)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
                 break
