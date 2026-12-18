@@ -7,6 +7,7 @@ import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
 import {
+  beforeEpfTaxableStart,
   changedEventFields,
   eventEditHint,
   eventEditSavedMessage,
@@ -1167,7 +1168,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                       />
                     </label>
                     <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
-                      {editDraft.trade_date && editDraft.trade_date < "2021-04-01"
+                      {beforeEpfTaxableStart(editDraft.trade_date)
                         ? "An opening balance before 1 April 2021 is all non-taxable."
                         : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
                     </p>

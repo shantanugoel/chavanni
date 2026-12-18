@@ -57,6 +57,17 @@ export interface EventFormSource {
   taxable_corpus?: string | null;
 }
 
+
+/** Whether an ISO date is before 1 April 2021, when EPF opening balances become split. */
+export function beforeEpfTaxableStart(dateText: string): boolean {
+  if (!dateText) return false;
+  const year = Number(dateText.slice(0, 4));
+  const month = Number(dateText.slice(5, 7));
+  const day = Number(dateText.slice(8, 10));
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return false;
+  return year < 2021 || (year === 2021 && (month < 4 || (month === 4 && day < 1)));
+}
+
 /** Snapshot the editable fields of an event for change detection. */
 export function eventFormValues(ev: EventFormSource): EventFormValues {
   return {

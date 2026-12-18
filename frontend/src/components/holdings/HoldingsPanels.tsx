@@ -16,6 +16,7 @@ import { ShortfallNotice } from "../common/ShortfallNotice";
 import { TaxClassPanel } from "./TaxClassPanel";
 import { CorporateActions } from "./CorporateActions";
 import {
+  beforeEpfTaxableStart,
   changedEventFields,
   derivedPriceHint,
   eventEditHint,
@@ -1155,7 +1156,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                             />
                           </label>
                           <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
-                            {evDraft.trade_date && evDraft.trade_date < "2021-04-01"
+                            {beforeEpfTaxableStart(evDraft.trade_date)
                               ? "An opening balance before 1 April 2021 is all non-taxable."
                               : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
                           </p>
@@ -1926,7 +1927,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
               />
             </label>
             <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
-              {mForm.trade_date && mForm.trade_date < "2021-04-01"
+              {beforeEpfTaxableStart(mForm.trade_date)
                 ? "An opening balance before 1 April 2021 is all non-taxable."
                 : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
             </p>

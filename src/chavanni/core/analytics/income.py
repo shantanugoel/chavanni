@@ -346,6 +346,7 @@ def _compute_income(
                 missing_id = missing_ids[0]
                 missing_ev = events_by_id.get(missing_id)
                 when = missing_ev.trade_date.isoformat() if missing_ev is not None else f"#{missing_id}"
+                missing_inst_id = missing_ev.instrument_id if missing_ev is not None else inst.id
                 missing_reason = make_reason(
                     EPF_EMPLOYEE_AMOUNT_MISSING,
                     value=amt,
@@ -353,7 +354,7 @@ def _compute_income(
                         f"The contribution on {when} has no employee amount; the whole contribution "
                         "counts as the employee's own."
                     ),
-                    link_path=f"/holdings?instrument={inst.id}&edit_event={missing_id}",
+                    link_path=f"/holdings?instrument={missing_inst_id}&edit_event={missing_id}",
                     link_label="Edit contribution",
                 )
                 event_reasons.append(missing_reason)

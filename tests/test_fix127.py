@@ -719,6 +719,57 @@ def test_epf_missing_split_affects_its_fy_and_later_not_earlier_and_by_instrumen
     conn.close()
 
 
+def test_epf_missing_split_link_points_to_the_contribution_in_its_own_account(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    with _client(cfg, conn) as client:
+        rst = _manual_epf(
+            client,
+            account_external_id="EPF-MISSING",
+            name="EPF Missing",
+            event_type="CONTRIBUTION",
+            trade_date="2026-05-01",
+            amount="600000",
+            employee_amount=None,
+            employer_amount=None,
+        )
+        assert rst.status_code == 200, rst.text
+        missing_inst = rst.json()["instrument_id"]
+        missing_id = rst.json()["event_id"]
+        other = _manual_epf(
+            client,
+            account_external_id="EPF-OTHER",
+            name="EPF Other",
+            event_type="CONTRIBUTION",
+            trade_date="2026-04-01",
+            amount="300000",
+            employee_amount="300000",
+            employer_amount="0",
+        )
+        assert other.status_code == 200, other.text
+        interest = _manual_epf(
+            client,
+            account_external_id="EPF-OTHER",
+            name="EPF Other",
+            event_type="INTEREST",
+            trade_date="2026-12-15",
+            amount="10000",
+            employee_amount=None,
+            employer_amount=None,
+        )
+        assert interest.status_code == 200, interest.text
+        inc = client.get("/api/income?fy=2026-27&pan_id=" + _pid(conn)).json()
+        reason = next(
+            r for r in inc["quality"]["reasons"] if r["code"] == EPF_EMPLOYEE_AMOUNT_MISSING
+        )
+        assert reason["link_path"] == f"/holdings?instrument={missing_inst}&edit_event={missing_id}"
+        detail = client.get(f"/api/holdings/{missing_inst}?pan_id={_pid(conn)}")
+        assert detail.status_code == 200
+        assert any(e["id"] == missing_id for e in detail.json()["events"])
+    conn.close()
+
+
 # ---------------------------------------------------------------------------
 # 8. A holding whose balance is fully withdrawn can still be opened from a quality link
 # ---------------------------------------------------------------------------

@@ -11,7 +11,6 @@ import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,7 +25,7 @@ from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import load_ledger, replay_lots
-from chavanni.core.ledger.models import CashBalanceState, FyInterestSplit
+from chavanni.core.ledger.models import FyInterestSplit
 from chavanni.core.ledger.quality import EPF_EMPLOYEE_AMOUNT_MISSING, EPF_SPLIT_UNKNOWN
 from chavanni.core.pans import pan_ids
 from chavanni.core.sgb import (

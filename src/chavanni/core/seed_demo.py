@@ -362,7 +362,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         add_ev("ZRD-MEERA-02", "ICICIBANK", "DIVIDEND", max(fy_start, today - timedelta(days=10)), "550", "10.00", "5500.00", "0", "manual", None)
 
         # EPF (>₹2.5L/yr employee contribution taxable-interest split) & PPF (~₹50L combined)
-        add_ev("MH/BAN/0045123", "EPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "1350000.00", "0", "manual", None, {"exempt_corpus": "1350000.00"})
+        add_ev("MH/BAN/0045123", "EPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "1350000.00", "0", "manual", None, {"taxable_corpus": "0"})
         for yr_off, emp_amt, tot_amt, int_amt in (
             (2, "340000.00", "500000.00", "142000.00"),
             (1, "380000.00", "560000.00", "198000.00"),
