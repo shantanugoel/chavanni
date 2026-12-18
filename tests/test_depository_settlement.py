@@ -1489,7 +1489,7 @@ def test_api_reports_doubled_ledger_without_changing_it(env) -> None:
         assert len(rec) == 1 and rec[0]["status"] == "mismatch" and rec[0]["scope"] == "pan"
         assert rec[0]["reported_units"] == "10.0000" and rec[0]["computed_units"] == "20.0000"
         overview = client.get("/api/overview").json()
-        assert "reconcile:double_counts" in {n["note_key"] for n in overview["risk_notes"]}
+        assert any(n["note_key"].startswith("reconcile:double_counts:") for n in overview["risk_notes"])
     assert tuple(conn.execute("SELECT count(*), max(id) FROM ledger_events").fetchone()) == tuple(before)
 
 
@@ -1509,7 +1509,7 @@ def test_risk_note_for_doubled_debit_says_depository_debit(env) -> None:
     found = find_possible_double_counts(load_ledger(conn))
     assert found and found[0].depository_noun == "depository debit"
     notes = compute_risk_notes(load_ledger(conn), cfg, dismissed={}, pan_ids={PAN: "p123456789012"})
-    note = next(n for n in notes if n.note_key == "reconcile:double_counts")
+    note = next(n for n in notes if n.note_key.startswith("reconcile:double_counts:"))
     assert "depository debit" in note.body and "depository credit" not in note.body
 
 
