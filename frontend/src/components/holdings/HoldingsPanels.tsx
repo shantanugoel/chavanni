@@ -391,11 +391,25 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   kind="XIRR"
                   ratePct={detail.holding.xirr_pct}
                   annualised={detail.holding.xirr_annualised}
+                  leftOutNote={detail.holding.xirr_note}
                   compact
                 />
               </div>
             </div>
           </div>
+
+          {detail.holding.xirr_note && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+            >
+              <div className="font-semibold text-[var(--cv-warning)]">Return left out</div>
+              <p className="text-[var(--cv-ink-muted)] leading-snug">
+                {detail.holding.xirr_note} A return that depends on a guess would be made up, so it
+                comes back once the missing price, value or purchase is entered.
+              </p>
+            </div>
+          )}
 
           {(detail.holding.quality_reasons ?? []).some(
             (r) => r === "cost_unknown" || r === "purchase_date_unknown"

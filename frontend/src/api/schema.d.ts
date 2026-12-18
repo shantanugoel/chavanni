@@ -1769,6 +1769,16 @@ export interface components {
             xirr_pct: string | null;
             /** Xirr Annualised */
             xirr_annualised: boolean;
+            /**
+             * Xirr Left Out Reasons
+             * @description Why `xirr_pct` is missing: reason codes of `returns_left_out`.
+             */
+            xirr_left_out_reasons?: string[];
+            /**
+             * Xirr Note
+             * @description The reason XIRR is left out, in words; None when it is not.
+             */
+            xirr_note?: string | null;
             /** Owner Pans */
             owner_pans: string[];
             /** Scheme Basis */
@@ -2569,10 +2579,21 @@ export interface components {
             cost_unknown_value?: string | null;
             /**
              * Xirr Excluded Count
-             * @description Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.
+             * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
              * @default 0
              */
             xirr_excluded_count: number;
+            /**
+             * Twr Excluded Count
+             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price, value or purchase.
+             * @default 0
+             */
+            twr_excluded_count: number;
+            /**
+             * Returns Left Out
+             * @description Why instruments are left out of XIRR and TWR, with counts.
+             */
+            returns_left_out?: components["schemas"]["ReturnsLeftOutDto"][];
         };
         /** PanDto */
         PanDto: {
@@ -2920,6 +2941,32 @@ export interface components {
             /** Ignored */
             ignored: boolean;
         };
+        /**
+         * ReturnsLeftOutDto
+         * @description One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84).
+         */
+        ReturnsLeftOutDto: {
+            /**
+             * Code
+             * @description A reason code: cost_unknown, purchase_date_unknown, sale_price_unknown, disposal_value_unknown or unmatched_disposal.
+             */
+            code: string;
+            /**
+             * Label
+             * @description The reason in words, for example 'a sale has no known price'.
+             */
+            label: string;
+            /**
+             * Count
+             * @description Instruments left out for this reason; one instrument can have several.
+             */
+            count: number;
+            /**
+             * Twr
+             * @description Whether TWR leaves those instruments out too.
+             */
+            twr: boolean;
+        };
         /** RiskNoteDto */
         RiskNoteDto: {
             /** Note Key */
@@ -3213,8 +3260,11 @@ export interface components {
             portfolio_value: string;
             /** Invested */
             invested: string;
-            /** Twr Pct */
-            twr_pct: string;
+            /**
+             * Twr Pct
+             * @description None when no return can be linked in the period (nothing counted was held).
+             */
+            twr_pct: string | null;
             /** Benchmark Pct */
             benchmark_pct: string | null;
         };

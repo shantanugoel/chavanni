@@ -8,7 +8,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, UNMATCHED_DISPOSAL
+from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    UNMATCHED_DISPOSAL,
+    left_out_note,
+)
 from chavanni.core.tax.fund_class import is_fof_heading
 
 ZERO = Decimal("0")
@@ -578,6 +583,12 @@ class HoldingSummary:
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     scheme_basis_source: str = "amfi"
+    # Why XIRR leaves this instrument out (reason codes; empty when it does not), issue #84.
+    xirr_left_out_reasons: tuple[str, ...] = ()
+
+    @property
+    def xirr_note(self) -> str | None:
+        return left_out_note(self.xirr_left_out_reasons)
 
     @property
     def quality_reasons(self) -> tuple[str, ...]:
