@@ -7,6 +7,8 @@ Type=simple
 # Optional KEY=value settings (CHAVANNI_DATA_DIR, CHAVANNI_HOSTNAME, ...), shared with the scheduler.
 EnvironmentFile=-%h/.config/chavanni/chavanni.env
 # ~/.local/bin/chavanni links to the chavanni in your clone's .venv, wherever the clone is (see README).
+# Bind loopback; open http://localhost:8765 locally, or your Caddy HTTPS hostname
+# (passkeys require localhost or a domain name, never an IP address).
 ExecStart=%h/.local/bin/chavanni web --host 127.0.0.1 --port 8765
 # Everything the service creates is readable only by this user (the app also sets this itself).
 UMask=0077

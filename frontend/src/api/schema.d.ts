@@ -998,13 +998,21 @@ export interface components {
             scope?: string | null;
             /** Has Passkeys */
             has_passkeys: boolean;
-            /** Rp Id */
-            rp_id: string;
+            /**
+             * Rp Id
+             * @description WebAuthn RP ID for this host; null when passkeys cannot be used here.
+             */
+            rp_id?: string | null;
             /**
              * Passkey Count
              * @default 0
              */
             passkey_count: number;
+            /**
+             * Webauthn Error
+             * @description Why passkey registration and sign-in are unavailable on this host, if they are.
+             */
+            webauthn_error?: string | null;
         };
         /** BackupFileDto */
         BackupFileDto: {

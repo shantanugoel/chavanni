@@ -422,6 +422,16 @@ def _restore(cfg: Config, file: Path) -> None:
         )
 
 
+def _browser_url(host: str, port: int) -> str:
+    """The URL to open in a browser; loopback and wildcard binds are reached through localhost."""
+    normalized = host.strip().strip("[]").lower()
+    if normalized in ("", "127.0.0.1", "localhost", "::1", "0.0.0.0", "::"):
+        return f"http://localhost:{port}"
+    if ":" in host and not host.startswith("["):
+        return f"http://[{host}]:{port}"
+    return f"http://{host}:{port}"
+
+
 def _run_command(args: argparse.Namespace, cfg: Config) -> None:
     if args.command == "migrate":
         _run_migrate(args, cfg)
@@ -431,12 +441,20 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         cfg.ensure_dirs()
         migrate(cfg.db_path)
         app = create_app(cfg)
+        url = _browser_url(args.host, args.port)
+        print(f"Chavanni web: open {url} in your browser", flush=True)
+        if not url.startswith("http://localhost:"):
+            print(
+                "Passkeys require localhost or a domain name, never an IP address: set "
+                "CHAVANNI_HOSTNAME/CHAVANNI_RP_ID and use a reverse proxy for remote access.",
+                flush=True,
+            )
         uvicorn.run(
             app,
             host=args.host,
             port=args.port,
             forwarded_allow_ips=args.forwarded_allow_ips,
-            log_config=uvicorn_log_config(),
+            log_config=uvicorn_log_config(localhost_startup_url=True),
         )
         return
 

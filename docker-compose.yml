@@ -21,6 +21,7 @@ services:
     build:
       context: .
     ports:
+      # Bound to loopback; open http://localhost:${CHAVANNI_PORT:-8765} locally, or your Caddy hostname.
       - "127.0.0.1:${CHAVANNI_PORT:-8765}:8765"
     command: ["chavanni", "web", "--host", "0.0.0.0", "--port", "8765"]
     healthcheck:

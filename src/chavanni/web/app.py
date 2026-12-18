@@ -125,6 +125,7 @@ from chavanni.web.auth import (
     revoke_session,
     set_session_cookie,
     verify_recovery_key,
+    webauthn_status,
 )
 from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 from chavanni.web.schemas import (
@@ -547,12 +548,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def auth_status(request: Request, conn: DbDep) -> AuthStatusResponse:
         sess = current_session(request, conn, cfg)
         cnt = int(conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0])
+        rp_id, webauthn_error = webauthn_status(request, cfg)
         return AuthStatusResponse(
             authenticated=sess is not None,
             scope=sess.scope if sess else None,
             has_passkeys=cnt > 0,
-            rp_id=cfg.rp_id,
+            rp_id=rp_id,
             passkey_count=cnt,
+            webauthn_error=webauthn_error,
         )
 
     @app.post("/api/auth/register/options", tags=["auth"])
@@ -608,6 +611,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         body: RecoveryLoginRequest, request: Request, response: Response, conn: DbDep
     ) -> dict:
         check_origin(request, cfg)
+        # A recovery session must register a replacement passkey, which an IP host can't do.
+        _, webauthn_error = webauthn_status(request, cfg)
+        if webauthn_error is not None:
+            raise HTTPException(status_code=400, detail=webauthn_error)
         # Count the attempt before the slow scrypt check, so parallel guesses cannot all pass the
         # limit while the first one is being verified.
         reserve_attempt(request, AuthRateLimits.RECOVERY)

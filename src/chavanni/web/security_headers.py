@@ -11,6 +11,7 @@ a 500 would carry no headers. `internal_error_response` is installed as the app'
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
@@ -82,17 +83,65 @@ async def internal_error_response(request: Request, exc: Exception) -> Response:
     return response
 
 
-def _is_pan_query_key(key: bytes) -> bool:
-    while b"%" in key:
-        decoded = unquote_to_bytes(key)
-        if decoded == key:
-            break
-        key = decoded
-    return key.lower() == b"pan"
+MAX_PERCENT_DECODE_ROUNDS = 8
+_QUERY_SEPARATOR = re.compile(rb"[&;]")
+_PAN_SHAPED = re.compile(rb"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
+# Same junk characters as `KEY_JUNK` in `frontend/src/lib/pan.ts`: brackets, NUL, `;` and the
+# whitespace JavaScript's `\s` matches (ASCII whitespace plus the Unicode space separators/BOM).
+_PAN_KEY_JUNK = frozenset(
+    "[]\x00;\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _decode_query_rounds(raw: bytes) -> tuple[list[bytes], bool]:
+    """Return the raw part and every percent-decoded round up to the cap.
+
+    The second value flags a part that is still changing after the cap. Every returned round must
+    be checked: decoding a `%` next to a PAN whose first letters are hex digits (`%ABCDE1234F`)
+    consumes those letters, so the PAN can disappear from the final round.
+    """
+    value = raw.replace(b"+", b" ")
+    rounds = [value]
+    for _ in range(MAX_PERCENT_DECODE_ROUNDS):
+        if b"%" not in value:
+            return rounds, False
+        decoded = unquote_to_bytes(value)
+        if decoded == value:
+            return rounds, False
+        value = decoded
+        rounds.append(value)
+    if b"%" in value and unquote_to_bytes(value) != value:
+        return rounds, True
+    return rounds, False
+
+
+def _is_normalized_pan_key(decoded: bytes) -> bool:
+    text = decoded.decode("utf-8", "replace").lower()
+    return "".join(ch for ch in text if ch not in _PAN_KEY_JUNK) == "pan"
+
+
+def _has_forbidden_query(query: bytes) -> bool:
+    if not query:
+        return False
+    for field in _QUERY_SEPARATOR.split(query):
+        key, _separator, value = field.partition(b"=")
+        key_rounds, key_suspicious = _decode_query_rounds(key)
+        value_rounds, value_suspicious = _decode_query_rounds(value)
+        if key_suspicious or value_suspicious:
+            return True
+        if any(
+            _is_normalized_pan_key(round_part) or _PAN_SHAPED.search(round_part) is not None
+            for round_part in key_rounds
+        ):
+            return True
+        if any(_PAN_SHAPED.search(round_part) is not None for round_part in value_rounds):
+            return True
+    return False
 
 
 class RejectPanQueryMiddleware:
-    """Refuse PAN query keys before routing, authentication or any PAN lookup."""
+    """Refuse PAN query keys or values before routing, authentication or any PAN lookup."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -100,13 +149,21 @@ class RejectPanQueryMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
             query = scope.get("query_string", b"")
-            if query and any(_is_pan_query_key(field.partition(b"=")[0]) for field in query.split(b"&")):
+            if _has_forbidden_query(query):
                 response = PlainTextResponse(
                     "PAN query parameters are not accepted. Use pan_id.",
                     status_code=400,
                     headers={"Cache-Control": "no-store"},
                 )
-                await response(scope, receive, send)
+                if scope.get("method") == "HEAD":
+                    async def send_headers_only(message: dict[str, Any]) -> None:
+                        if message["type"] == "http.response.body":
+                            message = {**message, "body": b""}
+                        await send(message)
+
+                    await response(scope, receive, send_headers_only)
+                else:
+                    await response(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 

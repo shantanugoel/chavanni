@@ -31,7 +31,7 @@ from chavanni.web.auth import (
 )
 from chavanni.web.rate_limit import AuthRateLimits
 
-ORIGIN = {"Origin": "https://127.0.0.1"}
+ORIGIN = {"Origin": "https://localhost"}
 
 
 @pytest.fixture
@@ -57,7 +57,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Confi
 def _client(app: FastAPI, cfg: Config, sid: str | None = None) -> TestClient:
     client = TestClient(app, base_url=ORIGIN["Origin"])
     if sid is not None:
-        client.cookies.set(session_cookie_name(cfg), sid, domain="127.0.0.1", path="/")
+        client.cookies.set(session_cookie_name(cfg), sid)
     return client
 
 
