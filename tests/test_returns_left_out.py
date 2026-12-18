@@ -1043,7 +1043,11 @@ def test_a_priced_row_keeps_the_place_of_the_unpriced_one_in_the_order() -> None
     from dataclasses import replace
 
     from chavanni.core.ledger.models import Account, LedgerEvent
-    from chavanni.core.ledger.settlement import depository_order_key, depository_side, is_depository_row
+    from chavanni.core.ledger.settlement import (
+        depository_order_key,
+        depository_side,
+        is_depository_row,
+    )
 
     acc = Account(
         id=1, kind="demat", institution="CDSL", external_id="1208160012345678", owner_pan=PAN1,
