@@ -1853,3 +1853,47 @@ def test_current_schema_listing_inspects_the_database_once(
     captured = capsys.readouterr()
     assert "Traceback" not in captured.out + captured.err
     assert calls == [db]
+
+
+@pytest.mark.parametrize("with_table", [False, True])
+def test_v0_wal_schema_count_error_without_a_race_refuses_without_creating_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_table: bool
+) -> None:
+    """A SQLite error on an unchanged WAL-mode v0 file is not a race: refuse, create nothing.
+
+    Falling back to plain `?mode=ro` would leave `-shm`/`-wal` beside it (PR #105 review).
+    """
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_wal_database(db, with_table=with_table)
+    before = _tree_state(db.parent)
+    calls: list[dict[str, object]] = []
+
+    def failing_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", failing_run_read_only)
+    with pytest.raises(MigrationError) as exc_info:
+        inspect_database(db)
+    message = str(exc_info.value)
+    assert "database disk image is malformed" in message
+    assert message.count("Nothing was changed.") == 1
+    assert len(calls) == 1 and calls[0].get("immutable_if_clean") is True
+    assert _tree_state(db.parent) == before
+    assert sorted(p.name for p in db.parent.iterdir()) == [db.name]
+
+
+def test_corrupt_v0_wal_file_in_writable_folder_is_refused_without_sidecars(tmp_path: Path) -> None:
+    """A real corrupt page 1 behind a valid v0 WAL header: refused, folder byte-identical."""
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_wal_database(db, with_table=True)
+    raw = bytearray(db.read_bytes())
+    for i in range(100, 512):
+        raw[i] = 0xA5
+    db.write_bytes(bytes(raw))
+    before = _tree_state(db.parent)
+    with pytest.raises(MigrationError) as exc_info:
+        inspect_database(db)
+    assert str(exc_info.value).count("Nothing was changed.") == 1
+    assert _tree_state(db.parent) == before
+    assert sorted(p.name for p in db.parent.iterdir()) == [db.name]
