@@ -99,13 +99,19 @@ def _call_part(conn: sqlite3.Connection, key: str, fn: Callable[[], dict]) -> di
         raise
 
 
+def _error_summary(exc: Exception) -> dict[str, str]:
+    """A failed part's summary; an empty exception message still marks the part as failed."""
+    message = str(exc)
+    return {"error": message if message else type(exc).__name__}
+
+
 def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     nav = _call_part(conn, "sync_nav", lambda: sync_amfi_nav(conn))
     bhav = _call_part(conn, "sync_bhavcopy", lambda: sync_nse_bhavcopy(conn))
     try:
         bench: dict[str, object] = _call_part(conn, "sync_benchmark", lambda: sync_nifty_benchmark(conn))
     except Exception as exc:
-        bench = {"error": str(exc)}
+        bench = _error_summary(exc)
     out: dict[str, object] = {"sync_nav": nav, "sync_bhavcopy": bhav, "sync_benchmark": bench}
 
     has_mf = (
@@ -135,7 +141,7 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                     conn, "sync_mf_portfolios", lambda: sync_mf_portfolios(conn)
                 )
             except Exception as exc:
-                out["sync_mf_portfolios"] = {"error": str(exc)}
+                out["sync_mf_portfolios"] = _error_summary(exc)
 
     needs_eq_meta = (
         conn.execute(
@@ -155,7 +161,7 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 conn, "sync_equity_metadata", lambda: sync_equity_metadata(conn)
             )
         except Exception as exc:
-            out["sync_equity_metadata"] = {"error": str(exc)}
+            out["sync_equity_metadata"] = _error_summary(exc)
 
     needs_hist_mf = (
         conn.execute(
@@ -175,7 +181,7 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 conn, "sync_historical_nav", lambda: sync_historical_mf_navs(conn)
             )
         except Exception as exc:
-            out["sync_historical_nav"] = {"error": str(exc)}
+            out["sync_historical_nav"] = _error_summary(exc)
 
     needs_hist_eq = (
         conn.execute(
@@ -198,7 +204,7 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 lambda: sync_historical_equity_prices(conn, min_existing_points=5),
             )
         except Exception as exc:
-            out["sync_historical_equity"] = {"error": str(exc)}
+            out["sync_historical_equity"] = _error_summary(exc)
 
     return out
 
@@ -263,7 +269,7 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
             summary = None
         if row["job_name"] == "sync-all":
             part = summary.get(part_key) if isinstance(summary, dict) else None
-            if not isinstance(part, dict) or part.get("error"):
+            if not isinstance(part, dict) or "error" in part:
                 continue
             summary = part
         data_d: date | None = None
