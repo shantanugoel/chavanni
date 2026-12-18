@@ -2941,6 +2941,17 @@ export interface components {
              */
             twr: boolean;
         };
+        /** ReverseImportDto */
+        ReverseImportDto: {
+            /** Import File Id */
+            import_file_id: number;
+            /** Reversed Events */
+            reversed_events: number;
+            /** Restored Events */
+            restored_events: number;
+            /** Decisions */
+            decisions: components["schemas"]["UndoDecisionDto"][];
+        };
         /** RiskNoteDto */
         RiskNoteDto: {
             /** Note Key */
@@ -3259,6 +3270,24 @@ export interface components {
             total_pct: string;
             /** Fund Names */
             fund_names: string[];
+        };
+        /**
+         * UndoDecisionDto
+         * @description Something an undo had to decide that nobody was asked about (in plain words).
+         */
+        UndoDecisionDto: {
+            /** Import File Id */
+            import_file_id: number;
+            /** Filename */
+            filename: string;
+            /** Instrument */
+            instrument: string;
+            /** Kind */
+            kind: string;
+            /** What Was Done */
+            what_was_done: string;
+            /** If Wrong */
+            if_wrong: string;
         };
         /**
          * UnmatchedSaleDto
@@ -4225,9 +4254,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ReverseImportDto"];
                 };
             };
             /** @description Validation Error */

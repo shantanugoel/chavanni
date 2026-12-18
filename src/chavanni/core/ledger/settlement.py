@@ -269,8 +269,6 @@ def account_order_key(acc: Account) -> tuple[str, str, str]:
 _VOLATILE_DETAIL_KEYS = frozenset(
     {
         "user_added",
-        "restored_root",
-        "replaces_event_id",
         "replaced_by_import_file_id",
         "reversed_event_id",
         "edited_from_event_id",

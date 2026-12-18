@@ -11,35 +11,48 @@ from pathlib import Path
 
 import pytest
 
-from chavanni.core.db.connect import SCHEMA_VERSION as BASELINE_SCHEMA_VERSION
+from chavanni.core.db.connect import SCHEMA_VERSION as CURRENT_SCHEMA_VERSION
 from chavanni.core.db.migrate import MIGRATIONS_DIR as REAL_MIGRATIONS_DIR
 
 SYNTHETIC_MIGRATION_SQL = """
 -- A synthetic next schema version for the migration-safety tests.
-CREATE TABLE migration_002_test (
+CREATE TABLE migration_next_test (
     id INTEGER PRIMARY KEY,
     note TEXT NOT NULL DEFAULT ''
 ) STRICT;
 """
 
 
+def real_migration_files() -> list[tuple[int, Path]]:
+    """The shipped migrations as (version, file), in order."""
+    return sorted(
+        (int(path.name.split("_", 1)[0]), path) for path in REAL_MIGRATIONS_DIR.glob("*.sql")
+    )
+
+
 @dataclass(frozen=True)
 class NextMigration:
-    """A temporary migrations folder with a synthetic 002_test.sql and SCHEMA_VERSION=2."""
+    """A temporary migrations folder with one synthetic migration after the real ones.
+
+    The app expects the real `SCHEMA_VERSION` plus one, so a database made by the real
+    migrations is "older" and needs the synthetic one.
+    """
 
     migrations_dir: Path
     target_version: int
 
     def make_older_db(self, db_path: Path) -> None:
-        """Create a database at the baseline schema version, ready to be upgraded."""
+        """Create a database at the real current schema version, ready to be upgraded."""
         db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(db_path), isolation_level=None)
         try:
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(
-                (REAL_MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8")
+            for version, sql_file in real_migration_files():
+                conn.executescript(sql_file.read_text(encoding="utf-8"))
+                conn.execute(f"PRAGMA user_version = {version}")
+            assert version == CURRENT_SCHEMA_VERSION, (
+                "the real migrations must end at SCHEMA_VERSION"
             )
-            conn.execute(f"PRAGMA user_version = {int(BASELINE_SCHEMA_VERSION)}")
         finally:
             conn.close()
 
@@ -76,11 +89,11 @@ def _normal_umask() -> Iterator[None]:
 
 @pytest.fixture
 def next_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NextMigration:
-    """Add a synthetic next migration and make the app expect schema version 2.
+    """Add a synthetic migration after the real ones and make the app expect that version.
 
-    Used by the migration-safety tests: a database at the baseline schema is "older" while the
-    code expects version 2, so refusing implicit upgrades, confirmation, backups, restore and
-    permissions can still be exercised after the migrations were squashed into one baseline.
+    Used by the migration-safety tests: a database at the real current schema is "older" while
+    the code expects one version more, so refusing implicit upgrades, confirmation, backups,
+    restore and permissions can still be exercised whatever the real migrations are.
     """
     from chavanni.cli import main as cli_main
     from chavanni.core.db import connect as connect_mod
@@ -91,7 +104,7 @@ def next_migration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NextMigra
     mig_dir.mkdir()
     for sql_file in REAL_MIGRATIONS_DIR.glob("*.sql"):
         shutil.copy(sql_file, mig_dir / sql_file.name)
-    target = BASELINE_SCHEMA_VERSION + 1
+    target = CURRENT_SCHEMA_VERSION + 1
     migration_name = f"{target:03d}_test.sql"
     (mig_dir / migration_name).write_text(SYNTHETIC_MIGRATION_SQL, encoding="utf-8")
     for module in (connect_mod, migrate_mod, restore_mod, cli_main):

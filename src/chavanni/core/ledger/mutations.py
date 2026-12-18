@@ -29,6 +29,12 @@ from chavanni.core.ledger.quality import (
     acquisition_facts,
 )
 from chavanni.core.ledger.settlement import is_market_sale
+from chavanni.core.ledger.user_actions import (
+    added_origin,
+    record_added_row,
+    record_row_action,
+    record_user_action,
+)
 
 IGNORED_INSTRUMENTS_KEY = "ignored_instruments"
 ALLOWED_EDIT_EVENT_TYPES = frozenset(
@@ -100,14 +106,60 @@ def _append_user_reversal(
     return int(cur.lastrowid)
 
 
+def insert_manual_event(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    instrument_id: int,
+    event_type: str,
+    trade_date: date,
+    quantity: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    fees: Decimal,
+    now: str,
+) -> int:
+    """Append a row the user entered by hand, and save the action (inside a write transaction)."""
+    dkey = hashlib.sha256(
+        f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}".encode()
+    ).hexdigest()[:32]
+    cur = conn.execute(
+        """
+        INSERT INTO ledger_events (
+            event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+            currency, source_kind, dedup_key, occurrence_index, detail, created_at, origin
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?, ?)
+        """,
+        (
+            event_type,
+            account_id,
+            instrument_id,
+            trade_date.isoformat(),
+            _plain_decimal(quantity),
+            _plain_decimal(price),
+            _plain_decimal(amount),
+            _plain_decimal(fees),
+            dkey,
+            now,
+            added_origin(conn),
+        ),
+    )
+    record_added_row(conn, conn.execute("SELECT * FROM ledger_events WHERE id = ?", (cur.lastrowid,)).fetchone())
+    return int(cur.lastrowid)
+
+
 def delete_events(
     conn: sqlite3.Connection,
     event_ids: list[int],
     *,
     reason: str = "Deleted by user",
     confirm_shortfall: bool = False,
+    record: bool = True,
 ) -> int:
     """Append REVERSAL events for the specified active event IDs (idempotent).
+
+    Each deleted row is saved as a user action (`record`), except where an undo does the delete
+    again on its scratch ledger.
 
     Deleting an earlier purchase can leave a later sale with no matching purchase; that is
     refused unless `confirm_shortfall` is true, matching manual add and event edit.
@@ -139,6 +191,8 @@ def delete_events(
         before = None if confirm_shortfall else unmatched_units_by_key(conn, instrument_ids)
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
+            if record:
+                record_row_action(conn, "delete", r, reason=reason)
             reversed_count += 1
         if before is not None:
             check_new_shortfalls(
@@ -593,31 +647,11 @@ def _event_result(
     }
 
 
-def _stored_facts(conn: sqlite3.Connection, row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
-    """Cost/date knowledge of a stored event, inferred the same way as the ledger engine."""
+def _stored_facts(row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
+    """Read cost and purchase-date flags on a stored acquisition."""
     if row["event_type"] not in ACQUISITION_EVENT_TYPES:
         return KNOWN
-    stmt_vals: tuple[Decimal, ...] = ()
-    if row["event_type"] == "OPENING_LOT" and COST_KNOWN_KEY not in detail and row["import_file_id"] is not None:
-        snaps = conn.execute(
-            """
-            SELECT s.reported_value FROM statement_snapshots s
-            JOIN import_files f ON f.id = s.import_file_id
-            WHERE s.import_file_id = ? AND s.account_id = ? AND s.instrument_id = ? AND s.as_of = ?
-              AND f.status = 'committed' AND s.reported_value IS NOT NULL
-            """,
-            (row["import_file_id"], row["account_id"], row["instrument_id"], row["trade_date"]),
-        ).fetchall()
-        stmt_vals = tuple(Decimal(r["reported_value"]) for r in snaps)
-    kind = conn.execute("SELECT kind FROM instruments WHERE id = ?", (row["instrument_id"],)).fetchone()
-    return acquisition_facts(
-        str(row["event_type"]),
-        detail,
-        Decimal(row["amount"]),
-        Decimal(row["fees"]),
-        statement_values=stmt_vals,
-        instrument_kind=str(kind["kind"]) if kind is not None else None,
-    )
+    return acquisition_facts(str(row["event_type"]), detail, Decimal(row["amount"]), Decimal(row["fees"]))
 
 
 def edit_event(
@@ -633,8 +667,12 @@ def edit_event(
     cost_known: bool | None = None,
     acquired_on: str | None = None,
     confirm_shortfall: bool = False,
+    origin: str | None = None,
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
+
+    The edit is saved as a user action and the new row's origin is `e<its number>`. An undo that
+    does the edit again passes the `origin` it had, and nothing is saved.
 
     A field left as None keeps the event's current value. Only fields sent in the request are
     validated; stored database values are read as Decimal as-is so imported opening balances with
@@ -842,7 +880,7 @@ def edit_event(
     detail_changed = False
     old_facts = KNOWN
     if ev_type in ACQUISITION_EVENT_TYPES:
-        old_facts = _stored_facts(conn, row, old_detail)
+        old_facts = _stored_facts(row, old_detail)
         if cost_known and not old_facts.cost_known and amount is None:
             raise ValueError(
                 "Send the amount you paid with cost_known: the recorded amount came from the statement "
@@ -891,7 +929,7 @@ def edit_event(
         or detail_changed
     ):
         facts = (
-            _stored_facts(conn, row, old_detail)
+            _stored_facts(row, old_detail)
             if stored_event_type in ACQUISITION_EVENT_TYPES
             else KNOWN
         )
@@ -965,13 +1003,25 @@ def edit_event(
             before_unmatched = unmatched_units_by_key(conn, [inst_id])
 
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)
+        if origin is None:
+            sent = {
+                "event_type": event_type,
+                "trade_date": trade_date,
+                "quantity": quantity,
+                "price": price,
+                "amount": amount,
+                "fees": fees,
+                "cost_known": cost_known,
+                "acquired_on": acquired_on,
+            }
+            origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(
             """
             INSERT INTO ledger_events (
                 event_type, account_id, instrument_id, trade_date, settle_date,
                 quantity, price, amount, fees, currency, related_event_id,
-                source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_edit', ?, ?, 0, ?, ?)
+                source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at, origin
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual_edit', ?, ?, 0, ?, ?, ?)
             """,
             (
                 ev_type,
@@ -989,6 +1039,7 @@ def edit_event(
                 dkey,
                 json.dumps(new_detail),
                 now,
+                origin,
             ),
         )
         new_id = int(cur.lastrowid)
@@ -1147,8 +1198,12 @@ def remove_instrument_events(
     pan: str | None = None,
     ignore_future_imports: bool = True,
     clear_snapshots: bool = True,
+    record: bool = True,
 ) -> dict[str, object]:
-    """Reverse all active events for an instrument and optionally clear snapshots & ignore future imports."""
+    """Reverse all active events for an instrument and optionally clear snapshots & ignore future imports.
+
+    The removal is saved as a user action (`record`), except where an undo does it again.
+    """
     inst_row = conn.execute("SELECT * FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
     if inst_row is None:
         raise KeyError(f"Instrument #{instrument_id} not found.")
@@ -1189,6 +1244,14 @@ def remove_instrument_events(
                 (instrument_id,),
             ).fetchall()
 
+        # An undo does the removal again at this point of the history, whichever rows exist then.
+        if record:
+            record_user_action(
+                conn,
+                "remove",
+                int(inst_row["id"]),
+                {"pan": clean_pan, "clear_snapshots": clear_snapshots},
+            )
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason="Removed instrument", user_deleted=True)
             reversed_count += 1

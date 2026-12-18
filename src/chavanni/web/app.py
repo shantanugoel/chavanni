@@ -88,11 +88,11 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.mutations import (
     ShortfallRequiredError,
-    _plain_decimal,
     check_new_shortfalls,
     delete_events,
     edit_event,
     format_event_decimal,
+    insert_manual_event,
     list_ignored_instruments,
     parse_event_date,
     parse_event_decimal,
@@ -246,6 +246,7 @@ from chavanni.web.schemas import (
     RemoveInstrumentRequest,
     RemoveInstrumentResponse,
     ReturnsLeftOutDto,
+    ReverseImportDto,
     RiskNoteDto,
     ScheduledJobDto,
     ScheduleUpdateRequest,
@@ -260,6 +261,7 @@ from chavanni.web.schemas import (
     TwrPointDto,
     UnconfirmedAccountDto,
     UnderlyingStockDto,
+    UndoDecisionDto,
     UnmatchedSaleDto,
 )
 from chavanni.web.security_headers import (
@@ -2523,16 +2525,34 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             for r in rows
         ]
 
-    @app.post("/api/imports/{import_file_id}/reverse", tags=["imports"])
-    def api_reverse_import(import_file_id: int, request: Request, conn: DbDep) -> dict:
+    @app.post(
+        "/api/imports/{import_file_id}/reverse", response_model=ReverseImportDto, tags=["imports"]
+    )
+    def api_reverse_import(
+        import_file_id: int, request: Request, conn: DbDep
+    ) -> ReverseImportDto:
         require_full_session(request, conn, cfg)
-        res = reverse_import(conn, import_file_id)
+        try:
+            res = reverse_import(conn, import_file_id)
+        except IngestionError as exc:
+            raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         _schedule_price_refresh_if_needed(conn)
-        return {
-            "import_file_id": import_file_id,
-            "reversed_events": res.reversed_events,
-            "restored_events": res.restored_events,
-        }
+        return ReverseImportDto(
+            import_file_id=import_file_id,
+            reversed_events=res.reversed_events,
+            restored_events=res.restored_events,
+            decisions=[
+                UndoDecisionDto(
+                    import_file_id=d.import_file_id,
+                    filename=d.filename,
+                    instrument=d.instrument,
+                    kind=d.kind,
+                    what_was_done=d.what_was_done,
+                    if_wrong=d.if_wrong,
+                )
+                for d in res.decisions
+            ],
+        )
 
     @app.post("/api/manual-events", tags=["portfolio"])
     def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) -> dict:
@@ -2623,30 +2643,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
                     None if body.confirm_shortfall else unmatched_units_by_key(conn, [inst_id])
                 )
-                dkey = hashlib.sha256(
-                    f"MANUAL|{acc_id}|{inst_id}|{ev_type}|{trade_d.isoformat()}|{qty_d}|{amt_d}|{now}".encode()
-                ).hexdigest()[:32]
-                ev_id = int(
-                    conn.execute(
-                        """
-                        INSERT INTO ledger_events (
-                            event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                            currency, source_kind, dedup_key, occurrence_index, detail, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?)
-                        """,
-                        (
-                            ev_type,
-                            acc_id,
-                            inst_id,
-                            trade_d.isoformat(),
-                            _plain_decimal(qty_d),
-                            _plain_decimal(px_d),
-                            _plain_decimal(amt_d),
-                            _plain_decimal(fees_d),
-                            dkey,
-                            now,
-                        ),
-                    ).lastrowid
+                ev_id = insert_manual_event(
+                    conn,
+                    account_id=acc_id,
+                    instrument_id=inst_id,
+                    event_type=ev_type,
+                    trade_date=trade_d,
+                    quantity=qty_d,
+                    price=px_d,
+                    amount=amt_d,
+                    fees=fees_d,
+                    now=now,
                 )
                 if before_unmatched is not None:
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
