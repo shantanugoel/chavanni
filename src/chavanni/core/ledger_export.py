@@ -415,10 +415,13 @@ def _need_decimal(file: str, line: int, col: str, value: str, *, nullable: bool 
 def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
     if value == "" and nullable:
         return None
+    # Dates are stored and compared as text, so another valid form (20250131) would sort wrongly.
     try:
-        date.fromisoformat(value)
-    except ValueError as exc:
-        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.") from exc
+        exact = date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        exact = False
+    if not exact:
+        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.")
     return value
 
 
@@ -655,8 +658,10 @@ def _convert_table(
         elif table == "statement_account_lists":
             complete = i("complete")
             if complete not in (0, 1):
+                raise IngestionError(f"{file} line {index}: complete must be 0 or 1.")
+            if row["source_kind"] not in ("cas_cdsl", "cas_nsdl"):
                 raise IngestionError(
-                    f"The ledger archive is damaged: {file} row {index} has an invalid complete value."
+                    f"{file} line {index}: source_kind must be cas_cdsl or cas_nsdl."
                 )
             rec = {
                 "id": i("id"),
