@@ -758,7 +758,6 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           message={deleteShortfall.message}
           busy={actionBusy}
           confirmLabel="Delete anyway"
-          confirmHint="To delete it anyway, confirm the shortfall; the missing purchase can be imported later."
           onConfirm={async () => {
             setActionBusy(true);
             setActionErr(null);

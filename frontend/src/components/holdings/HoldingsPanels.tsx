@@ -667,7 +667,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 message={deleteShortfall.message}
                 busy={mutBusy}
                 confirmLabel="Delete anyway"
-                confirmHint="To delete it anyway, confirm the shortfall; the missing purchase can be imported later."
                 onConfirm={async () => {
                   setMutBusy(true);
                   setMutErr(null);

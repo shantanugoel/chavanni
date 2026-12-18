@@ -210,34 +210,6 @@ export function derivedPriceHint(amountText: string, quantityText: string): stri
   return `Price will become ${formatRupees(price)}`;
 }
 
-/** "Amount will become ₹8,37,000.00" from a quantity and price. */
-export function derivedAmountHint(quantityText: string, priceText: string): string | null {
-  const qty = parseNumber(quantityText, "quantity", true);
-  const price = parseNumber(priceText, "price", true);
-  if (qty === null || price === null || qty <= 0 || price < 0) return null;
-  const amount = qty * price;
-  if (!Number.isFinite(amount)) return null;
-  return `Amount will become ${formatRupees(amount)}`;
-}
-
-function derivedPriceHintStrict(amountText: string, quantityText: string): string | null {
-  const amount = parseNumber(amountText, "amount", false);
-  const qty = parseNumber(quantityText, "quantity", false);
-  if (amount === null || qty === null || amount < 0 || qty <= 0) return null;
-  const price = amount / qty;
-  if (!Number.isFinite(price)) return null;
-  return `Price will become ${formatRupees(price)}`;
-}
-
-function derivedAmountHintStrict(quantityText: string, priceText: string): string | null {
-  const qty = parseNumber(quantityText, "quantity", false);
-  const price = parseNumber(priceText, "price", false);
-  if (qty === null || price === null || qty <= 0 || price < 0) return null;
-  const amount = qty * price;
-  if (!Number.isFinite(amount)) return null;
-  return `Amount will become ${formatRupees(amount)}`;
-}
-
 // Keep these messages and the tolerance in sync with src/chavanni/core/ledger/mutations.py.
 const BUY_SELL_MISMATCH =
   "The amount doesn't match quantity × price. Change the quantity, price or amount so they agree.";
@@ -245,98 +217,69 @@ const PRICE_ZERO_FOR_AMOUNT = "The price must be greater than zero when the amou
 const DERIVED_PRICE_ZERO =
   "The price would round to zero. Increase the amount or decrease the quantity.";
 const DERIVED_AMOUNT_ZERO = "The amount would round to zero. Increase the quantity or price.";
-const QUANTITY_ZERO = "The quantity must be greater than zero for a buy or sell.";
 
-// Exact fixed-point arithmetic: scale every input to 8 decimal places (API bound), then compare
-// |q x p - a| against q x 0.00005 + p x 0.0005 + 0.01 using the common scale squared (1e16).
-const SCALE = 100_000_000n;
-const PRICE_ROUNDING_FACTOR = 5_000n; // 0.00005 * 1e16 / 1e8
-const UNIT_ROUNDING_FACTOR = 50_000n; // 0.0005 * 1e16 / 1e8
-const MIN_TOLERANCE_SCALED = 100_000_000_000_000n; // 0.01 * 1e16
+const AMOUNT_MISSING = "Enter the amount, or leave the price empty.";
 
-function scaledDecimal(text: string): bigint | null {
+/** An exact decimal: digits / 10^scale. Stored values can have more than 8 decimal places. */
+interface Dec {
+  digits: bigint;
+  scale: number;
+}
+
+const pow10 = (n: number): bigint => 10n ** BigInt(n);
+
+function toDec(text: string): Dec {
   const canonical = canonicalDecimal(text.trim());
-  if (canonical.startsWith("-")) return null;
   const [intPart, fracPart = ""] = canonical.split(".");
-  if (!/^[0-9]+$/.test(intPart) || !/^[0-9]*$/.test(fracPart)) return null;
-  if (fracPart.length > MAX_DECIMAL_PLACES) return null;
-  return BigInt(intPart) * SCALE + BigInt((fracPart + "00000000").slice(0, 8));
+  return { digits: BigInt(intPart + fracPart), scale: fracPart.length };
 }
 
-/** The API's fixed BUY/SELL tolerance: |q x p - a| <= q x 0.00005 + p x 0.0005 + 0.01. */
-export function buySellAmountsAgree(
-  quantityText: string,
-  priceText: string,
-  amountText: string
-): boolean | null {
-  const q = scaledDecimal(quantityText);
-  const p = scaledDecimal(priceText);
-  const a = scaledDecimal(amountText);
-  if (q === null || p === null || a === null) return null;
-  const expected = q * p;
-  const actual = a * SCALE;
-  const diff = expected >= actual ? expected - actual : actual - expected;
-  const tolerance =
-    q * PRICE_ROUNDING_FACTOR + p * UNIT_ROUNDING_FACTOR + MIN_TOLERANCE_SCALED;
-  return diff <= tolerance;
+const times = (a: Dec, b: Dec): Dec => ({
+  digits: a.digits * b.digits,
+  scale: a.scale + b.scale,
+});
+
+function minus(a: Dec, b: Dec): Dec {
+  const scale = Math.max(a.scale, b.scale);
+  return {
+    digits: a.digits * pow10(scale - a.scale) - b.digits * pow10(scale - b.scale),
+    scale,
+  };
 }
 
-function divideRoundHalfEven(n: bigint, d: bigint): bigint {
-  const q = n / d;
-  const r = n % d;
-  const twice = r * 2n;
-  if (twice > d || (twice === d && q % 2n !== 0n)) return q + 1n;
-  return q;
+const plus = (a: Dec, b: Dec): Dec => minus(a, { digits: -b.digits, scale: b.scale });
+const max = (a: Dec, b: Dec): Dec => (minus(a, b).digits >= 0n ? a : b);
+const isPositive = (a: Dec): boolean => a.digits > 0n;
+
+/** a / b rounded half-even to 8 decimal places, like the API's quantize. */
+function divideTo8(a: Dec, b: Dec): Dec {
+  const n = a.digits * pow10(b.scale + MAX_DECIMAL_PLACES);
+  const d = b.digits * pow10(a.scale);
+  const quotient = n / d;
+  const twice = (n % d) * 2n;
+  const up = twice > d || (twice === d && quotient % 2n !== 0n);
+  return { digits: up ? quotient + 1n : quotient, scale: MAX_DECIMAL_PLACES };
 }
 
-/** Derived amount scaled to 8 decimals (API quantize ROUND_HALF_EVEN), or null if unparsable. */
-function scaledDerivedAmount(quantityText: string, priceText: string): bigint | null {
-  const q = scaledDecimal(quantityText);
-  const p = scaledDecimal(priceText);
-  if (q === null || p === null) return null;
-  return divideRoundHalfEven(q * p, SCALE);
-}
+const ONE: Dec = { digits: 1n, scale: 0 };
+const PRICE_ROUNDING_ALLOWANCE = toDec("0.00005");
+const UNIT_ROUNDING_ALLOWANCE = toDec("0.0005");
+const MIN_TOLERANCE = toDec("0.01");
+const OTHER_EVENT_PERCENT_TOLERANCE = toDec("0.02");
 
-/** Derived price scaled to 8 decimals (API quantize ROUND_HALF_EVEN), or null if unparsable. */
-function scaledDerivedPrice(quantityText: string, amountText: string): bigint | null {
-  const q = scaledDecimal(quantityText);
-  const a = scaledDecimal(amountText);
-  if (q === null || a === null || q <= 0n) return null;
-  return divideRoundHalfEven(a * SCALE, q);
-}
-
-const MAX_INTEGER_SCALED = 10n ** 15n * SCALE;
-const AMOUNT_TOO_LARGE = "The amount can have at most 15 digits before the decimal point.";
-const PRICE_TOO_LARGE = "The price can have at most 15 digits before the decimal point.";
-
-function derivedPriceCheck(
-  quantityText: string,
-  amountText: string
-): { error: string | null; hint: string | null } {
-  const priceScaled = scaledDerivedPrice(quantityText, amountText);
-  if (priceScaled !== null && priceScaled >= MAX_INTEGER_SCALED) {
-    return { error: PRICE_TOO_LARGE, hint: null };
+/** |q x p - a| <= q x 0.00005 + p x 0.0005 + 0.01, plus 2% of the larger side when loose. */
+function amountsAgree(q: Dec, p: Dec, a: Dec, loose: boolean): boolean {
+  const expected = times(q, p);
+  const diff = minus(expected, a);
+  const size: Dec = { digits: diff.digits < 0n ? -diff.digits : diff.digits, scale: diff.scale };
+  let tolerance = plus(
+    plus(times(q, PRICE_ROUNDING_ALLOWANCE), times(p, UNIT_ROUNDING_ALLOWANCE)),
+    MIN_TOLERANCE
+  );
+  if (loose) {
+    tolerance = plus(tolerance, times(OTHER_EVENT_PERCENT_TOLERANCE, max(expected, a)));
   }
-  const a = scaledDecimal(amountText);
-  if (a !== null && a > 0n && priceScaled === 0n) {
-    return { error: DERIVED_PRICE_ZERO, hint: null };
-  }
-  return { error: null, hint: derivedPriceHintStrict(amountText, quantityText) };
-}
-
-function derivedAmountCheck(
-  quantityText: string,
-  priceText: string
-): { error: string | null; hint: string | null } {
-  const amountScaled = scaledDerivedAmount(quantityText, priceText);
-  if (amountScaled !== null && amountScaled >= MAX_INTEGER_SCALED) {
-    return { error: AMOUNT_TOO_LARGE, hint: null };
-  }
-  const p = scaledDecimal(priceText);
-  if (p !== null && p > 0n && amountScaled === 0n) {
-    return { error: DERIVED_AMOUNT_ZERO, hint: null };
-  }
-  return { error: null, hint: derivedAmountHintStrict(quantityText, priceText) };
+  return minus(tolerance, size).digits >= 0n;
 }
 
 const PRICED_CASH_VALUE_TYPES = new Set([
@@ -347,79 +290,94 @@ const PRICED_CASH_VALUE_TYPES = new Set([
   "SGB_ISSUE",
   "RSU_VEST",
 ]);
+const UNIT_BASED_TYPES = new Set([
+  ...PRICED_CASH_VALUE_TYPES,
+  "OPENING_LOT",
+  "BUY",
+  "SELL",
+  "TRANSFER_IN",
+  "TRANSFER_OUT",
+]);
 
 /**
- * Live hint for the edit form, mirroring the API's BUY/SELL rules and fixed tolerance. Invalid
- * changed inputs show the API's own validation message instead of a derived hint (for example
- * comma-grouped input or a quantity x price mismatch).
+ * Live hint for the edit form: the API's own error for this edit, or the price or amount it will
+ * work out. It follows `edit_event()` and `validate_event_values()` in
+ * src/chavanni/core/ledger/mutations.py step by step; tests/test_frontend_event_edit_helpers.py
+ * compares the two on random edits.
  */
 export function eventEditHint(
   original: EventFormValues,
   draft: EventFormValues
 ): string | null {
   const changed = changedEventFields(original, draft);
-  const has = (key: keyof EventFormValues) =>
-    Object.prototype.hasOwnProperty.call(changed, key);
+  if (Object.keys(changed).length === 0) return null;
   // Same order as the API parses numeric fields: quantity, amount, fees, price.
   for (const field of ["quantity", "amount", "fees", "price"] as const) {
-    if (!has(field)) continue;
-    const checked = checkPlainDecimal(draft[field], field);
+    const text = changed[field];
+    if (text === undefined) continue;
+    const checked = checkPlainDecimal(text, field);
     if (!checked.ok) return checked.error;
   }
-  const originalType = (original.event_type || "").trim().toUpperCase();
   const evType = (draft.event_type || original.event_type).trim().toUpperCase();
-  const typeChanged = evType !== originalType;
-  const changedQty = has("quantity");
-  const changedPrice = has("price");
-  const changedAmount = has("amount");
-  if (evType === "BUY" || evType === "SELL") {
-    const qChecked = checkPlainDecimal(draft.quantity, "quantity");
-    const pChecked = checkPlainDecimal(draft.price, "price");
-    const aChecked = checkPlainDecimal(draft.amount, "amount");
-    if (qChecked.ok && pChecked.ok && aChecked.ok) {
-      const qPure = scaledDecimal(draft.quantity);
-      const pPure = scaledDecimal(draft.price);
-      const aPure = scaledDecimal(draft.amount);
-      if (qPure !== null && pPure !== null && aPure !== null) {
-        if (qPure <= 0n) return QUANTITY_ZERO;
-        if (changedPrice && changedAmount) {
-          if (aPure > 0n && pPure === 0n) return PRICE_ZERO_FOR_AMOUNT;
-          if (buySellAmountsAgree(draft.quantity, draft.price, draft.amount) === false) {
-            return BUY_SELL_MISMATCH;
-          }
-          return null;
-        }
-        if (changedPrice) {
-          const checkedAmount = derivedAmountCheck(draft.quantity, draft.price);
-          return checkedAmount.error ?? checkedAmount.hint;
-        }
-        if (changedQty || changedAmount) {
-          const checkedPrice = derivedPriceCheck(draft.quantity, draft.amount);
-          return checkedPrice.error ?? checkedPrice.hint;
-        }
-        if (typeChanged) {
-          if (aPure > 0n && pPure === 0n) return PRICE_ZERO_FOR_AMOUNT;
-          if (buySellAmountsAgree(draft.quantity, draft.price, draft.amount) === false) {
-            return `Give the amount (or price) too when changing to ${evType}.`;
-          }
-        }
-        return null;
-      }
+  const typeChanged = evType !== original.event_type.trim().toUpperCase();
+  const isBuySell = evType === "BUY" || evType === "SELL";
+  const isCashValue = PRICED_CASH_VALUE_TYPES.has(evType);
+  const changedQty = changed.quantity !== undefined;
+  const changedPrice = changed.price !== undefined;
+  const changedAmount = changed.amount !== undefined;
+  const valuesChanged = changedQty || changedPrice || changedAmount;
+
+  const qty = toDec(changed.quantity ?? original.quantity);
+  let price = toDec(changed.price ?? original.price);
+  let amount = toDec(changed.amount ?? original.amount);
+  if (UNIT_BASED_TYPES.has(evType) && !isPositive(qty)) {
+    return `The quantity must be greater than zero for ${isBuySell ? "a buy or sell" : evType}.`;
+  }
+
+  let derived: "price" | "amount" | null = null;
+  if (changedPrice && !changedAmount && (isBuySell || isCashValue)) {
+    derived = "amount";
+    amount = divideTo8(times(qty, price), ONE);
+  } else if (!changedPrice && (changedQty || changedAmount) && isPositive(qty)) {
+    // A stored price with a zero amount is refused below, never turned into a zero price.
+    if (!(isCashValue && !isPositive(amount) && isPositive(price))) {
+      derived = "price";
+      price = divideTo8(amount, qty);
     }
-    if (changedPrice && changedAmount) return null;
-    if (changedPrice) return derivedAmountHintStrict(draft.quantity, draft.price);
-    if (changedQty || changedAmount) return derivedPriceHintStrict(draft.amount, draft.quantity);
-    return null;
   }
-  if (PRICED_CASH_VALUE_TYPES.has(evType) && changedPrice && !changedAmount) {
-    const checkedAmount = derivedAmountCheck(draft.quantity, draft.price);
-    return checkedAmount.error ?? checkedAmount.hint;
+  const result = derived === "price" ? price : amount;
+  if (derived && result.digits >= pow10(MAX_INTEGER_DIGITS + result.scale)) {
+    return `The ${derived} can have at most ${MAX_INTEGER_DIGITS} digits before the decimal point.`;
   }
-  if (!changedPrice && (changedQty || changedAmount)) {
-    const checkedPrice = derivedPriceCheck(draft.quantity, draft.amount);
-    return checkedPrice.error ?? checkedPrice.hint;
+
+  if (derived === "amount" && !isPositive(amount) && isPositive(price)) return DERIVED_AMOUNT_ZERO;
+  if (isCashValue && (valuesChanged || typeChanged) && isPositive(price) && !isPositive(amount)) {
+    return AMOUNT_MISSING;
   }
-  return null;
+  if (derived === "price" && !isPositive(price) && isPositive(amount)) return DERIVED_PRICE_ZERO;
+  if (isBuySell) {
+    if (isPositive(amount) && !isPositive(price)) return PRICE_ZERO_FOR_AMOUNT;
+    if (!amountsAgree(qty, price, amount, false)) {
+      return typeChanged && !valuesChanged
+        ? `Give the amount (or price) too when changing to ${evType}.`
+        : BUY_SELL_MISMATCH;
+    }
+  } else if (
+    UNIT_BASED_TYPES.has(evType) &&
+    (valuesChanged || typeChanged) &&
+    isPositive(price) &&
+    isPositive(amount) &&
+    !amountsAgree(qty, price, amount, true)
+  ) {
+    return (
+      `The amount doesn't match quantity × price for ${evType} (more than 2% apart). Check the ` +
+      "quantity, price and amount so they match the statement; a small difference for stamp " +
+      "duty, exit load or rounding is fine."
+    );
+  }
+  if (!derived) return null;
+  const value = Number(result.digits) / 10 ** result.scale;
+  return `${derived === "price" ? "Price" : "Amount"} will become ${formatRupees(value)}`;
 }
 
 /** Confirmation text after saving an edit; a no-op save says "No changes". */

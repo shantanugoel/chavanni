@@ -136,22 +136,14 @@ def delete_events(
         if not rows:
             return 0
         instrument_ids = sorted({int(r["instrument_id"]) for r in rows})
-        before_by_inst: dict[int, dict[tuple[int, int, date], Decimal]] = {}
-        if not confirm_shortfall:
-            for iid in instrument_ids:
-                before_by_inst[iid] = unmatched_units_by_key(conn, iid)
+        before = None if confirm_shortfall else unmatched_units_by_key(conn, instrument_ids)
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
             reversed_count += 1
-        if not confirm_shortfall:
-            shortfalls: list[Shortfall] = []
-            for iid in instrument_ids:
-                shortfalls.extend(_new_shortfalls(conn, iid, before_by_inst[iid]))
-            if shortfalls:
-                shortfalls.sort(key=lambda s: (s.trade_date, s.account_label, s.instrument_name))
-                raise ShortfallRequiredError(
-                    shortfalls, verb="Deleting", confirm_word="delete"
-                )
+        if before is not None:
+            check_new_shortfalls(
+                conn, instrument_ids, before, verb="Deleting", confirm_word="delete"
+            )
     return reversed_count
 
 
@@ -349,6 +341,10 @@ def validate_event_values(
         and amount == ZERO
     ):
         raise ValueError("Enter the amount, or leave the price empty.")
+    if price_derived and price == ZERO and amount > ZERO:
+        raise ValueError(
+            "The price would round to zero. Increase the amount or decrease the quantity."
+        )
     if ev_type not in _BUY_SELL_EVENT_TYPES:
         if (
             check_other_pricing
@@ -377,10 +373,6 @@ def validate_event_values(
                     "rounding is fine."
                 )
         return
-    if price_derived and price == ZERO and amount > ZERO:
-        raise ValueError(
-            "The price would round to zero. Increase the amount or decrease the quantity."
-        )
     if amount > ZERO and price == ZERO:
         raise ValueError("The price must be greater than zero when the amount is not zero.")
     try:
@@ -459,10 +451,10 @@ class ShortfallRequiredError(ValueError):
 
 
 def unmatched_units_by_key(
-    conn: sqlite3.Connection, instrument_id: int
+    conn: sqlite3.Connection, instrument_ids: list[int]
 ) -> dict[tuple[int, int, date], Decimal]:
-    """Unmatched disposal units for one instrument keyed by (account, instrument, date)."""
-    ledger = load_ledger(conn, instrument_ids=[instrument_id])
+    """Unmatched disposal units for these instruments keyed by (account, instrument, date)."""
+    ledger = load_ledger(conn, instrument_ids=instrument_ids)
     rep = replay_lots(ledger)
     out: dict[tuple[int, int, date], Decimal] = {}
     for ud in rep.unmatched_disposals:
@@ -471,13 +463,16 @@ def unmatched_units_by_key(
     return out
 
 
-def _new_shortfalls(
+def check_new_shortfalls(
     conn: sqlite3.Connection,
-    instrument_id: int,
+    instrument_ids: list[int],
     before: dict[tuple[int, int, date], Decimal],
-) -> list[Shortfall]:
-    """Unmatched disposal units that replay now has beyond `before` for one instrument."""
-    ledger = load_ledger(conn, instrument_ids=[instrument_id])
+    *,
+    verb: str = "Recording",
+    confirm_word: str = "record",
+) -> None:
+    """Raise ShortfallRequiredError if replay now has more unmatched units than `before`."""
+    ledger = load_ledger(conn, instrument_ids=instrument_ids)
     rep = replay_lots(ledger)
     after: dict[tuple[int, int, date], Decimal] = {}
     for ud in rep.unmatched_disposals:
@@ -503,19 +498,9 @@ def _new_shortfalls(
                 units=units,
             )
         )
-    return shortfalls
-
-
-def check_new_shortfalls(
-    conn: sqlite3.Connection,
-    instrument_id: int,
-    before: dict[tuple[int, int, date], Decimal],
-) -> None:
-    """Raise ShortfallRequiredError if replay now has more unmatched units than `before`."""
-    shortfalls = _new_shortfalls(conn, instrument_id, before)
     if shortfalls:
         shortfalls.sort(key=lambda s: (s.trade_date, s.account_label, s.instrument_name))
-        raise ShortfallRequiredError(shortfalls)
+        raise ShortfallRequiredError(shortfalls, verb=verb, confirm_word=confirm_word)
 
 
 def _check_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
@@ -794,17 +779,20 @@ def edit_event(
             "The numbers are too large to calculate. Check the quantity, price and amount."
         ) from exc
 
-    validate_event_values(
-        ev_type,
-        qty_d,
-        px_d,
-        amt_d,
-        price_derived=price_derived,
-        amount_derived=amount_derived,
-        type_changed=type_changed and not (qty_changed or px_changed or amt_changed),
-        check_other_pricing=(qty_changed or px_changed or amt_changed or type_changed),
-        check_priced_cash_value=(qty_changed or px_changed or amt_changed or type_changed),
-    )
+    values_changed = qty_changed or px_changed or amt_changed
+    # Sending back the stored values is a no-op, even for a stored row that breaks these rules.
+    if values_changed or fees_changed or date_changed or type_changed:
+        validate_event_values(
+            ev_type,
+            qty_d,
+            px_d,
+            amt_d,
+            price_derived=price_derived,
+            amount_derived=amount_derived,
+            type_changed=type_changed and not values_changed,
+            check_other_pricing=(values_changed or type_changed),
+            check_priced_cash_value=(values_changed or type_changed),
+        )
 
     if (
         type_changed
@@ -962,7 +950,7 @@ def edit_event(
         inst_id = int(still_active["instrument_id"])
         before_unmatched: dict[tuple[int, int, date], Decimal] | None = None
         if not confirm_shortfall:
-            before_unmatched = unmatched_units_by_key(conn, inst_id)
+            before_unmatched = unmatched_units_by_key(conn, [inst_id])
 
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)
         cur = conn.execute(
@@ -993,7 +981,7 @@ def edit_event(
         )
         new_id = int(cur.lastrowid)
         if before_unmatched is not None:
-            check_new_shortfalls(conn, inst_id, before_unmatched)
+            check_new_shortfalls(conn, [inst_id], before_unmatched)
 
     facts = (
         acquisition_facts(ev_type, new_detail, amt_d, fees_d)

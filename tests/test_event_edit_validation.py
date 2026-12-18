@@ -1027,8 +1027,9 @@ def test_round3_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
             "trade_date": "2026-10-01",
             "acquired_on": "2026-10-01",
             "cost_known": True,
+            # The smallest price the API stores; a smaller one rounds to zero and is refused.
             "quantity": "999999999999999",
-            "amount": "0.00000001",
+            "amount": "9999999.99999999",
             "fees": "0",
         },
     )

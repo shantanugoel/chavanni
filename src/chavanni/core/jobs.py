@@ -261,8 +261,8 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
             summary = json.loads(row["summary"]) if row["summary"] else None
         except ValueError:
             summary = None
-        if isinstance(summary, dict) and row["job_name"] == "sync-all":
-            part = summary.get(part_key)
+        if row["job_name"] == "sync-all":
+            part = summary.get(part_key) if isinstance(summary, dict) else None
             if not isinstance(part, dict) or part.get("error"):
                 continue
             summary = part

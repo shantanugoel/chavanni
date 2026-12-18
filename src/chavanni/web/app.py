@@ -2233,7 +2233,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     inst_id = int(inst["id"])
 
                 before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
-                    None if body.confirm_shortfall else unmatched_units_by_key(conn, inst_id)
+                    None if body.confirm_shortfall else unmatched_units_by_key(conn, [inst_id])
                 )
                 dkey = hashlib.sha256(
                     f"MANUAL|{acc_id}|{inst_id}|{ev_type}|{trade_d.isoformat()}|{qty_d}|{amt_d}|{now}".encode()
@@ -2261,7 +2261,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     ).lastrowid
                 )
                 if before_unmatched is not None:
-                    check_new_shortfalls(conn, inst_id, before_unmatched)
+                    check_new_shortfalls(conn, [inst_id], before_unmatched)
         except ShortfallRequiredError as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
