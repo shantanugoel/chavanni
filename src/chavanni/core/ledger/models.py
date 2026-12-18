@@ -96,6 +96,11 @@ _KNOWN_NSE_ETF_TICKERS: frozenset[str] = frozenset(
 )
 
 
+def is_fund_isin(isin: str | None) -> bool:
+    """Whether an ISIN is a mutual fund or ETF unit (INF...), not a company's share (INE...)."""
+    return bool(isin) and str(isin).strip().upper().startswith("INF")
+
+
 def is_etf_instrument(
     *,
     kind: str | None,
@@ -103,8 +108,13 @@ def is_etf_instrument(
     ticker: str | None = None,
     category: str | None = None,
     sub_category: str | None = None,
+    isin: str | None = None,
 ) -> bool:
-    """Return True if an instrument represents an Exchange Traded Fund (excluding FoFs)."""
+    """Return True if an instrument represents an Exchange Traded Fund (excluding FoFs).
+
+    A broker's share segment also lists fund units. Their ISIN starts with INF, which no company
+    share has, so such a row is a fund whatever its ticker.
+    """
     if kind not in (None, "mutual_fund", "equity", "etf"):
         return False
 
@@ -113,7 +123,7 @@ def is_etf_instrument(
     # anything under an AMFI FoF heading is a mutual fund for tax even if an importer called it etf.
     if _FOF_RE.search(meta_text) or is_fof_heading(category, sub_category):
         return False
-    if kind == "etf":
+    if kind == "etf" or (kind == "equity" and is_fund_isin(isin)):
         return True
 
     if _ETF_WORD_RE.search(f"{category or ''} {sub_category or ''}"):
@@ -212,10 +222,11 @@ class Instrument:
             ticker=self.ticker,
             category=self.category,
             sub_category=self.sub_category,
+            isin=self.isin,
         ):
             return "etf"
-        if self.kind == "etf":
-            # An importer called it an ETF, but its name says fund of funds: it is a mutual fund.
+        if self.kind == "etf" or (self.kind == "equity" and is_fund_isin(self.isin)):
+            # Listed units, but the name says fund of funds: it is a mutual fund.
             return "mutual_fund"
         return self.kind
 

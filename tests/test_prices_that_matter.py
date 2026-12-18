@@ -156,7 +156,7 @@ def test_load_ledger_skips_unheld_prices_and_instruments_but_keeps_search(tmp_pa
 
 
 def _amfi_text(rows: list[tuple[str, str, str, str]]) -> str:
-    lines = ["Open Ended Schemes(Equity Scheme - Flexi Cap Fund)", "Test AMC"]
+    lines = ["Open Ended Schemes(Equity Scheme - Flexi Cap Fund)", "Test Mutual Fund"]
     for code, isin, name, nav in rows:
         lines.append(f"{code};{isin};-;{name};{nav};15-Dec-2026")
     return "\n".join(lines)

@@ -332,7 +332,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 val = abs(_dec(eq.get("value")))
                 kind = (
                     "etf"
-                    if is_etf_instrument(kind="equity", name=name, ticker=symbol)
+                    if is_etf_instrument(kind="equity", name=name, ticker=symbol, isin=isin)
                     else "equity"
                 )
 

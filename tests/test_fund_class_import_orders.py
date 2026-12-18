@@ -32,6 +32,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.amfi import parse_nav_all, sync_amfi_nav
+from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import automatic_fund_class, load_ledger
 from chavanni.web.app import create_app
@@ -78,12 +79,12 @@ FUNDS = [
 AMFI_TEXT = (
     "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;"
     "Net Asset Value;Date\n\n"
-    "Open Ended Schemes(Other Scheme - Other  ETFs)\n\nTest AMC\n"
+    "Open Ended Schemes(Other Scheme - Other  ETFs)\n\nTest Mutual Fund\n"
     "900101;INF346A01034;-;ICICI Prudential BSE Sensex ETF - Direct Plan - Growth;Direct;Growth;10.0000;17-Dec-2026\n"
     "900102;INF754K01KO2;-;Bharat Bond ETF - April 2030 - Direct Plan - Growth;Direct;Growth;10.0000;17-Dec-2026\n"
-    "Open Ended Schemes(Other Scheme - Index Funds)\n\nTest AMC\n"
+    "Open Ended Schemes(Other Scheme - Index Funds)\n\nTest Mutual Fund\n"
     "900103;INF789F01XA0;-;UTI Nifty 50 Index Fund - Direct Plan - Growth;Direct;Growth;10.0000;17-Dec-2026\n"
-    "Open Ended Schemes(Other Scheme - FoF Domestic)\n\nTest AMC\n"
+    "Open Ended Schemes(Other Scheme - FoF Domestic)\n\nTest Mutual Fund\n"
     "900104;INF179K01VX0;-;HDFC Gold ETF Fund of Fund - Direct Plan - Growth Option;Direct;Growth;10.0000;17-Dec-2026\n"
 )
 
@@ -290,7 +291,7 @@ def test_dual_isin_scheme_updates_every_matching_instrument(tmp_path: Path) -> N
         "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;"
         "Net Asset Value;Date\n\n"
         "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))\n\n"
-        "Test AMC\n"
+        "Test Mutual Fund\n"
         f"153004;{isin_a};{isin_b};Groww Gold ETF FOF - Direct Plan - IDCW;Direct;IDCW;10.0000;17-Dec-2026\n"
     )
     # First sync creates one instrument for the primary ISIN.
@@ -344,7 +345,7 @@ def test_dual_isin_scheme_updates_every_matching_instrument(tmp_path: Path) -> N
 
 def test_damaged_or_empty_amfi_heading_clears_category(tmp_path: Path) -> None:
     cfg, conn = _fresh(tmp_path)
-    # A good existing category is never overwritten by an empty heading.
+    # A saved category is cleared too: nothing in the latest file supports it.
     with write_tx(conn):
         good_id = int(
             conn.execute(
@@ -355,13 +356,13 @@ def test_damaged_or_empty_amfi_heading_clears_category(tmp_path: Path) -> None:
     text = (
         "Scheme Code;ISIN Div Payout/ ISIN Growth;ISIN Div Reinvestment;Scheme Name;Plan;Option;"
         "Net Asset Value;Date\n\n"
-        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest AMC\n"
+        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
         "900201;INF000D00002;-;New Equity Fund;Direct;Growth;10.0000;17-Dec-2026\n"
-        "Open Ended Schemes(Debt Scheme - Liquid Fund\n\nTest AMC\n"
+        "Open Ended Schemes(Debt Scheme - Liquid Fund\n\nTest Mutual Fund\n"
         "900202;INF000D00003;-;After Missing Close;Direct;Growth;10.0000;17-Dec-2026\n"
-        "Open Ended Scheme(Debt Scheme - Overnight Fund)\n\nTest AMC\n"
+        "Open Ended Scheme(Debt Scheme - Overnight Fund)\n\nTest Mutual Fund\n"
         "900203;INF000D00004;-;After Singular Scheme;Direct;Growth;10.0000;17-Dec-2026\n"
-        "Open Ended Schemes()\n\nTest AMC\n"
+        "Open Ended Schemes()\n\nTest Mutual Fund\n"
         "900204;INF000D00001;-;Good Debt Fund;Direct;Growth;10.0000;17-Dec-2026\n"
     )
     parsed = {r.amfi_code: r for r in parse_nav_all(text)}
@@ -377,9 +378,64 @@ def test_damaged_or_empty_amfi_heading_clears_category(tmp_path: Path) -> None:
         found = automatic_fund_class(ledger, int(row["id"]))
         assert (found.before_source, found.from_fy2025_source) == ("guess", "guess")
         assert "no amfi category" in found.note.lower()
-    # The good stored category of the existing fund survived the empty heading and was not "".
-    good = conn.execute(
-        "SELECT category, sub_category FROM instruments WHERE id = ?", (good_id,)
-    ).fetchone()
-    assert (good["category"], good["sub_category"]) == ("Debt Scheme", "Liquid Fund")
+    # The fund already saved as debt is a guess as well, until the next good file.
+    saved = conn.execute("SELECT category, sub_category FROM instruments WHERE id = ?", (good_id,)).fetchone()
+    assert (saved["category"], saved["sub_category"]) == (None, None)
+    sync_amfi_nav(conn, raw_text=text.replace("Open Ended Schemes()", "Open Ended Schemes(Debt Scheme - Liquid Fund)"))
+    saved = conn.execute("SELECT category, sub_category FROM instruments WHERE id = ?", (good_id,)).fetchone()
+    assert (saved["category"], saved["sub_category"]) == ("Debt Scheme", "Liquid Fund")
+    conn.close()
+
+
+_LIQUID_HEADING = "Open Ended Schemes(Debt Scheme - Liquid Fund)"
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        *(_LIQUID_HEADING[:n] for n in range(1, len(_LIQUID_HEADING))),  # cut short at every place
+        *(_LIQUID_HEADING[n:] for n in range(1, len(_LIQUID_HEADING))),  # its start is lost
+        "Open Ended Schemes(Debt Scheme; Liquid Fund)",
+        "Debt Scheme - Liquid Fund",
+        "Open Ended Schemes()",
+        "Open Ended Schemes( - Liquid Fund)",
+    ],
+)
+def test_no_damaged_heading_leaves_the_category_before_it_in_force(damaged: str) -> None:
+    text = (
+        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
+        "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        f"{damaged}\n\nIL&FS Mutual Fund (IDF)\n"
+        "900202;INF000D00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "900203;INF000D00004\n"  # a row cut short changes nothing
+        "900204;INF000D00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+    )
+    first, second, third = parse_nav_all(text)
+    assert (first.category, first.sub_category) == ("Equity Scheme", "Large Cap Fund")
+    for row in (second, third):
+        assert (row.category, row.sub_category) == (None, None)
+        assert row.amc == "IL&FS Mutual Fund (IDF)"
+
+
+@pytest.mark.parametrize("symbol", ["GOLD1", "SILVER1", "LIQUIDSHRI", "SOMETHING"])
+def test_fund_units_in_the_share_segment_are_never_a_company_share(tmp_path: Path, symbol: str) -> None:
+    """Before any AMFI list is fetched: an INF ISIN is a fund unit whatever its ticker."""
+    parsed = parse_zerodha_tradebook(
+        "symbol,isin,trade_date,exchange,segment,trade_type,quantity,price,trade_id\n"
+        f"{symbol},INF000D00007,2023-05-02,NSE,EQ,buy,10,100.00,T1\n".encode()
+    )
+    assert parsed.instruments["INF000D00007"].kind == "etf"
+    _cfg, conn = _fresh(tmp_path)
+    with write_tx(conn):  # also when it was stored as a share
+        iid = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, ticker, name) VALUES ('equity', 'INF000D00007', ?, ?)",
+                (symbol, symbol),
+            ).lastrowid
+        )
+    ledger = load_ledger(conn, as_of=date(2026, 12, 18), instrument_ids=[iid])
+    assert ledger.instruments[iid].effective_kind == "etf"
+    found = automatic_fund_class(ledger, iid)
+    assert found.before_source == found.from_fy2025_source == "guess"
+    assert "equity_oriented" not in (found.before, found.from_fy2025)
     conn.close()

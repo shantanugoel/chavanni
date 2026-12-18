@@ -2890,6 +2890,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         ticker=r["ticker"],
                         category=r["category"],
                         sub_category=r["sub_category"],
+                        isin=r["isin"],
                     )
                     else r["kind"]
                 ),

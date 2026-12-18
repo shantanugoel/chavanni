@@ -41,20 +41,31 @@ def _infer_plan_option(name: str) -> tuple[str, str]:
     return plan, option
 
 
-_HEADING_START_RE = re.compile(r"^(?:open|close)\s+ended\s+schemes?\b|^interval\s+fund\s+schemes?\b", re.I)
 _VALID_HEADING_RE = re.compile(
-    r"^(?:Open Ended Schemes|Close Ended Schemes|Interval Fund Schemes)\((.*)\)$", re.I
+    r"^(?:Open Ended Schemes|Close Ended Schemes|Interval Fund Schemes)\(([^;]*)\)$", re.I
 )
 
 
-def _looks_like_heading(line: str) -> bool:
-    """A line that says it is an AMFI category heading, even if damaged or empty."""
+def _is_fund_house(line: str) -> bool:
+    """A fund house's name line. Every one in AMFI's file says "Mutual Fund", and no heading does."""
     low = line.lower()
-    return bool(_HEADING_START_RE.match(line)) or ("scheme" in low and ("(" in line or ")" in line))
+    return "mutual fund" in low and "scheme" not in low and " ended" not in low
+
+
+def _heading_category(line: str) -> tuple[str | None, str | None]:
+    """(category, sub-category) of a heading line; (None, None) for one that can't be read."""
+    match = _VALID_HEADING_RE.match(line)
+    category, _, sub_category = (match.group(1) if match else "").partition(" - ")
+    return category.strip() or None, (sub_category.strip() or None) if category.strip() else None
 
 
 def parse_nav_all(text: str) -> list[AmfiRow]:
-    """Parse AMFI NAVAll.txt text into structured rows."""
+    """Parse AMFI NAVAll.txt text into structured rows.
+
+    A category holds until the next line that is not a scheme row or a fund house's name. Any such
+    line is taken as a heading, and one that can't be read clears the category: the funds below a
+    damaged heading must never get the category of the heading before it.
+    """
     rows: list[AmfiRow] = []
     cur_category: str | None = None
     cur_sub_category: str | None = None
@@ -64,29 +75,16 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
         line = raw_line.strip()
         if not line:
             continue
-        if ";" not in line:
-            if _looks_like_heading(line):
-                # Reset first: a damaged or empty heading must never leave the previous heading's
-                # category in force for the funds below it.
-                cur_category = None
-                cur_sub_category = None
-                match = _VALID_HEADING_RE.match(line)
-                if match:
-                    inner = match.group(1).strip()
-                    if inner:
-                        if " - " in inner:
-                            cat, sub = inner.split(" - ", 1)
-                            cur_category = cat.strip() or None
-                            cur_sub_category = sub.strip() or None
-                        else:
-                            cur_category = inner
-                            cur_sub_category = None
-            elif not line.startswith("Scheme Code"):
-                cur_amc = line
-            continue
-
         parts = [p.strip() for p in line.split(";")]
-        if len(parts) < 6 or parts[0] == "Scheme Code":
+        if parts[0].startswith("Scheme Code"):
+            continue
+        if not parts[0].isdigit():
+            if ";" not in line and _is_fund_house(line):
+                cur_amc = line
+            else:
+                cur_category, cur_sub_category = _heading_category(line)
+            continue
+        if len(parts) < 6:
             continue
 
         amfi_code = parts[0]
@@ -124,7 +122,7 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
             date_str = parts[5]
             plan_type, option_type = _infer_plan_option(scheme_name)
 
-        if not amfi_code.isdigit() or not (isin_g or isin_r):
+        if not (isin_g or isin_r):
             continue
         try:
             nav = Decimal(nav_str)
@@ -176,7 +174,8 @@ def sync_amfi_nav(
     """Download bulk AMFI NAVAll.txt: keep the full catalogue, store prices only for instruments that matter.
 
     AMFI's official scheme name is saved in each instrument's metadata (the displayed name is left
-    alone). A scheme with two ISINs updates every instrument matching either ISIN; instruments are
+    alone). The category is always the file's: one under a heading that can't be read loses the saved
+    category, so its tax class is a guess until the next good file. A scheme with two ISINs updates every instrument matching either ISIN; instruments are
     never merged.
     """
     if raw_text is None:
@@ -255,8 +254,8 @@ def sync_amfi_nav(
                     ON CONFLICT(isin) DO UPDATE SET
                         amfi_code = COALESCE(excluded.amfi_code, instruments.amfi_code),
                         amc = COALESCE(instruments.amc, excluded.amc),
-                        category = COALESCE(excluded.category, instruments.category),
-                        sub_category = CASE WHEN excluded.category IS NULL THEN instruments.sub_category ELSE excluded.sub_category END,
+                        category = excluded.category,
+                        sub_category = excluded.sub_category,
                         plan_type = COALESCE(instruments.plan_type, excluded.plan_type)
                     """,
                     (
@@ -293,8 +292,8 @@ def sync_amfi_nav(
                     UPDATE instruments SET
                         amfi_code = COALESCE(?, amfi_code),
                         amc = COALESCE(amc, ?),
-                        category = COALESCE(?, category),
-                        sub_category = CASE WHEN ? IS NULL THEN sub_category ELSE ? END,
+                        category = ?,
+                        sub_category = ?,
                         plan_type = COALESCE(plan_type, ?),
                         metadata = ?
                     WHERE id = ?
@@ -302,7 +301,6 @@ def sync_amfi_nav(
                     (
                         r.amfi_code,
                         r.amc,
-                        r.category,
                         r.category,
                         r.sub_category,
                         r.plan_type,
