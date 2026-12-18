@@ -430,6 +430,119 @@ def test_missing_value_shows_fmv_2018_missing_until_the_user_enters_it(tmp_path:
     conn.close()
 
 
+def test_user_value_is_refused_below_one_paise_and_for_kinds_where_the_rule_does_not_apply(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    equity = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    fund = _instrument(
+        conn,
+        "INF000C00010",
+        kind="mutual_fund",
+        name="Test Equity Fund - Direct Growth",
+    )
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE instruments SET category = 'Equity Scheme', sub_category = 'Large Cap Fund' WHERE id = ?",
+            (fund,),
+        )
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name, category, sub_category) "
+            "VALUES ('mutual_fund', 'INF000C00099', 'Test Liquid Fund', 'Debt Scheme', 'Liquid Fund')"
+        )
+        liquid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020150101', 'SGB 2016-I')"
+        )
+        sgb = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            "INSERT INTO instruments (kind, name) VALUES ('epf', 'EPF')"
+        )
+        epf = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('custom', 'INE000T68A02', 'A Bond')"
+        )
+        custom = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+    with _client(cfg, conn) as client:
+        # Values below 0.01 would round to ₹0.00 and are refused.
+        for bad in ("0.004", "0.00000001", "0.009"):
+            r = client.put(
+                f"/api/instruments/{equity}/fmv-2018", json={"fmv": bad}, headers=ORIGIN
+            )
+            assert r.status_code == 400, (bad, r.text)
+        r = client.put(
+            f"/api/instruments/{equity}/fmv-2018", json={"fmv": "0.01"}, headers=ORIGIN
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["fmv"] == "0.01"
+
+        # Equity shares and equity-oriented funds/ETFs are accepted.
+        assert (
+            client.put(
+                f"/api/instruments/{fund}/fmv-2018", json={"fmv": "123.45"}, headers=ORIGIN
+            ).status_code
+            == 200
+        )
+        for inst in (liquid, sgb, epf, custom):
+            r = client.put(
+                f"/api/instruments/{inst}/fmv-2018", json={"fmv": "100"}, headers=ORIGIN
+            )
+            assert r.status_code == 400, (inst, r.text)
+            assert "applies" in r.json()["detail"].lower()
+        # Ids outside SQLite's signed 64-bit range are a 4xx, not a 500.
+        huge = (1 << 63) + 10
+        for method in ("get", "put", "delete"):
+            kwargs = {"json": {"fmv": "100"}} if method == "put" else {}
+            r = getattr(client, method)(
+                f"/api/instruments/{huge}/fmv-2018", headers=ORIGIN, **kwargs
+            )
+            assert 400 <= r.status_code < 500, (method, r.status_code, r.text)
+    conn.close()
+
+
+def test_entered_by_you_note_and_missing_value_csv_status(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        csv_missing = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={pid}")
+        assert csv_missing.status_code == 200
+        assert "Needs 31-Jan-2018 value" in csv_missing.text
+        assert "Complete" not in csv_missing.text
+
+        r = client.put(
+            f"/api/instruments/{inst}/fmv-2018", json={"fmv": "150.00"}, headers=ORIGIN
+        )
+        assert r.status_code == 200
+        gains = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        row = gains["rows"][0]
+        assert "entered by you" in (row["rule_note"] or "").lower()
+        assert row["fmv_2018_source"] == "user"
+        assert row["quality"]["state"] == "exact"
+        assert gains["tax_quality"]["state"] == "exact"
+        csv_good = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={pid}").text
+        assert "Needs 31-Jan-2018 value" not in csv_good
+        assert ",Complete" in csv_good
+
+    res = asyncio.run(
+        create_mcp_server(cfg).call_tool(
+            "get_realized_gains", {"pan": PAN, "fy": FY, "include_rows": True}
+        )
+    )
+    sc = getattr(res, "structured_content", None)
+    payload = sc.get("result", sc) if isinstance(sc, dict) else res
+    mcp_row = payload["rows"][0]
+    assert "entered by you" in (mcp_row["rule_note"] or "").lower()
+    assert mcp_row["fmv_2018_source"] == "user"
+    assert mcp_row["quality"]["state"] == "exact"
+    conn.close()
+
+
 # --------------------------------------------------------------------------------------
 # The user's own value through the API
 # --------------------------------------------------------------------------------------

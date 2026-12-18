@@ -36,6 +36,7 @@ DUAL_LISTING_VALUE_NOTE = (
     "31-Jan-2018 value is the lower of the NSE and BSE highs (not verified). "
     "(docs/tax-rules.md#grandfathering-31-jan-2018)"
 )
+USER_VALUE_NOTE = "31-Jan-2018 value entered by you."
 
 _SOURCE_LABELS = {
     USER_SOURCE: "Entered by you",
@@ -113,6 +114,41 @@ def listed_fmv_for_isin(isin: str | None) -> tuple[Decimal, str] | None:
         return None
     return listed_fmv_2018().get(str(isin).strip().upper())
 
+
+
+def unverified_rule_note(note: str | None) -> str | None:
+    """The not-verified part of a row/option note, without the 'entered by you' sentence."""
+    if not note:
+        return None
+    cleaned = note.replace(USER_VALUE_NOTE, "").strip()
+    return cleaned or None
+
+
+def fmv_2018_value_allowed(ledger, instrument_id: int) -> tuple[bool, str | None]:
+    """Whether the 31-Jan-2018 value rule applies to this instrument, and why not if it doesn't.
+
+    Listed shares/trust units and equity-oriented ETFs/funds are eligible; gold/debt funds,
+    SGBs, EPF/PPF and custom assets are not.
+    """
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None:
+        return False, "Instrument not found."
+    kind = inst.effective_kind
+    if kind in ("equity", "reit", "invit", "business_trust"):
+        return True, None
+    if kind in ("mutual_fund", "etf"):
+        from chavanni.core.ledger.engine import scheme_class_on
+
+        if scheme_class_on(ledger, instrument_id, ledger.as_of).basis == "equity_oriented":
+            return True, None
+        return False, (
+            "The 31-Jan-2018 value applies only to listed shares, equity ETFs/funds and "
+            "REIT/InvIT units; this instrument is not equity-oriented."
+        )
+    return False, (
+        "The 31-Jan-2018 value applies only to listed shares, equity ETFs/funds and "
+        "REIT/InvIT units."
+    )
 
 def fmv_2018_source_label(source: str | None) -> str | None:
     """Plain-language source of a stored 31-Jan-2018 value."""

@@ -31,24 +31,38 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   onChanged,
 }) => {
   const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState(fmv ?? "");
+  const [value, setValue] = useState(privacy ? "" : fmv ?? "");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const shownRef = useRef<HTMLDivElement | null>(null);
+  const [focusActionTick, setFocusActionTick] = useState(0);
+  const actionRef = useRef<HTMLButtonElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setEditing(false);
-    setValue(fmv ?? "");
+    setValue(privacy ? "" : fmv ?? "");
     setErr(null);
-  }, [instrumentId, fmv]);
+  }, [instrumentId, fmv, privacy]);
 
   useEffect(() => {
     if (editSignal > 0) {
-      setValue(fmv ?? "");
+      setValue(privacy ? "" : fmv ?? "");
       setErr(null);
       setEditing(true);
     }
-  }, [editSignal, fmv]);
+  }, [editSignal, fmv, privacy]);
+
+  useEffect(() => {
+    if (!editing) return;
+    const id = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => window.cancelAnimationFrame(id);
+  }, [editing, editSignal]);
+
+  useEffect(() => {
+    if (focusActionTick === 0 || editing) return;
+    const id = window.requestAnimationFrame(() => actionRef.current?.focus());
+    return () => window.cancelAnimationFrame(id);
+  }, [focusActionTick, editing, fmv, enteredByUser, canEnter, privacy]);
 
   if (fmv === null && !canEnter && !editing) return null;
 
@@ -66,8 +80,10 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       setValue(res.fmv ?? "");
       setEditing(false);
       await onChanged();
+      setFocusActionTick((n) => n + 1);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not save the 31 Jan 2018 value.");
+      window.requestAnimationFrame(() => inputRef.current?.focus());
     } finally {
       setBusy(false);
     }
@@ -81,6 +97,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       setValue(res.fmv ?? "");
       setEditing(false);
       await onChanged();
+      setFocusActionTick((n) => n + 1);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not remove the 31 Jan 2018 value.");
     } finally {
@@ -88,16 +105,12 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
     }
   };
 
-  const focusShown = () => {
-    window.requestAnimationFrame(() => shownRef.current?.focus());
-  };
-
   return (
     <section
       aria-label="31 Jan 2018 value"
       className="p-2.5 rounded-[6px] border border-[var(--cv-gold)]/40 bg-[var(--cv-gold-soft)]/50 text-[12px] space-y-2"
     >
-      <div ref={shownRef} tabIndex={-1} className="outline-none flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1 text-[var(--cv-ink)]">
           <span>31 Jan 2018 FMV</span>
           <InfoTip term="GRANDFATHERING" />
@@ -110,6 +123,9 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           <span className="text-[var(--cv-ink-muted)]">Not known</span>
         )}
       </div>
+      <p className="text-[11px] text-[var(--cv-ink-muted)]">
+        This value applies to everyone in the family.
+      </p>
       {fmv !== null && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
@@ -118,10 +134,11 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           {!editing && (
             <span className="inline-flex items-center gap-1.5">
               <button
+                ref={actionRef}
                 type="button"
                 disabled={busy}
                 onClick={() => {
-                  setValue(fmv);
+                  setValue(privacy ? "" : fmv);
                   setErr(null);
                   setEditing(true);
                 }}
@@ -133,7 +150,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void remove().then(focusShown)}
+                  onClick={() => void remove()}
                   className="px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)] text-[11px] font-semibold disabled:opacity-50"
                 >
                   Remove
@@ -149,6 +166,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
             Enter the value per share or unit as you hold it today; it is kept as entered by you.
           </span>
           <button
+            ref={actionRef}
             type="button"
             disabled={busy}
             onClick={() => {
@@ -175,9 +193,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            void save().then(() => {
-              if (!err) focusShown();
-            });
+            void save();
           }}
           className="space-y-2"
         >
@@ -186,8 +202,10 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
               Fair-market value per share or unit on 31 Jan 2018 (₹)
             </span>
             <input
+              ref={inputRef}
               type="text"
               inputMode="decimal"
+              autoComplete="off"
               placeholder="e.g. 2011.90"
               value={value}
               onChange={(e) => setValue(e.target.value)}
@@ -208,7 +226,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
               onClick={() => {
                 setEditing(false);
                 setErr(null);
-                setValue(fmv ?? "");
+                setValue(privacy ? "" : fmv ?? "");
               }}
               className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
             >

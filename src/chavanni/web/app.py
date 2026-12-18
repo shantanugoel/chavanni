@@ -87,6 +87,7 @@ from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.fmv_2018 import (
     clear_user_fmv_2018,
     fmv_2018_source_label,
+    fmv_2018_value_allowed,
     set_user_fmv_2018,
 )
 from chavanni.core.ledger.models import (
@@ -237,6 +238,7 @@ from chavanni.web.schemas import (
     EventUpdateRequest,
     Fmv2018Request,
     Fmv2018Response,
+    SqliteId,
     FreshnessChipDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -2653,7 +2655,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_fmv_2018(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> Fmv2018Response:
         require_full_session(request, conn, cfg)
         ledger = _classification_ledger(conn, instrument_id)
@@ -2665,21 +2667,25 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_fmv_2018(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: Fmv2018Request,
         request: Request,
         conn: DbDep,
     ) -> Fmv2018Response:
         """Enter or change your own 31-Jan-2018 value; it survives price syncs and imports."""
         require_full_session(request, conn, cfg)
-        _classification_ledger(conn, instrument_id)
+        ledger = _classification_ledger(conn, instrument_id)
+        allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason)
         try:
             value = parse_event_decimal("31-Jan-2018 value", body.fmv)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if value <= ZERO:
+        if value < Decimal("0.01"):
             raise HTTPException(
-                status_code=400, detail="The 31-Jan-2018 value must be greater than zero."
+                status_code=400,
+                detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
             )
         set_user_fmv_2018(conn, instrument_id, value)
         return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2690,7 +2696,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_fmv_2018(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> Fmv2018Response:
         """Remove the value you entered, falling back to any stored or official value."""
         require_full_session(request, conn, cfg)
@@ -2862,6 +2868,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
                     rule_note=r.rule_note,
+                    fmv_2018_source=r.fmv_2018_source,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
                     bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
                     bonus_stripping_unallocated_loss=(

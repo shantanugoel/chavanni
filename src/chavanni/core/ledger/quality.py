@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
+from chavanni.core.ledger.fmv_2018 import unverified_rule_note
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
@@ -1606,7 +1607,7 @@ def _add_bonus_stripping(
 def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
-    note = getattr(row, "rule_note", None)
+    note = unverified_rule_note(getattr(row, "rule_note", None))
     if note and bonus:
         note = note.removesuffix(bonus).strip() or None
     return note, bonus
@@ -1877,7 +1878,7 @@ def harvest_suggestion_quality(
     ):
         reasons.append(make_reason(PRICE_STALE, value=value))
     rule_notes = list(getattr(suggestion, "rule_notes", ()) or ())
-    rule_note = "; ".join(rule_notes) if rule_notes else None
+    rule_note = unverified_rule_note("; ".join(rule_notes)) if rule_notes else None
     guessed = _is_guessed(suggestion)
     if guessed:
         reasons.append(

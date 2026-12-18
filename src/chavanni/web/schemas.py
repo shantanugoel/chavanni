@@ -987,8 +987,14 @@ class RealizedGainRowDto(BaseModel):
         description=(
             "Set when the tax shown rests on a reading marked not verified: a taxable gold bond "
             "(SGB) row (listed or not-listed reading), shares that went through a split, a fund "
-            "whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping."
+            "whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 "
+            "value that changed the cost, and/or bonus stripping. Also says 'entered by you' "
+            "when the 31-Jan-2018 value is a user entry."
         ),
+    )
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="Source of the 31-Jan-2018 value used for this row (user means entered by you).",
     )
     bonus_stripping_loss_ignored: str = Field(
         default="0.00", description="Loss on this sale ignored under bonus stripping (#62)."

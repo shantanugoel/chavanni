@@ -18,7 +18,12 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
-from chavanni.core.ledger.fmv_2018 import DUAL_LISTING_VALUE_NOTE
+from chavanni.core.ledger.fmv_2018 import (
+    DUAL_LISTING_VALUE_NOTE,
+    USER_SOURCE as FMV_USER_SOURCE,
+    USER_VALUE_NOTE,
+    unverified_rule_note,
+)
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -394,7 +399,9 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     is counted in every group it belongs to.
     """
     def base_note(r: RealizedGainRow) -> str:
-        note = r.rule_note or ""
+        note = unverified_rule_note(r.rule_note)
+        if not note:
+            return ""
         bonus = r.bonus_stripping_note or ""
         if bonus and note.endswith(bonus):
             return note[: -len(bonus)].strip()
@@ -877,6 +884,7 @@ def realized_gains(
         grandfathered = False
         fmv_source = ledger.nav_2018_source.get(m.instrument_id)
         dual_listing_note: str | None = None
+        user_value_note: str | None = None
 
         # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
         # decision 1.) The gain decides the date, and the date decides whether the 31-Jan-2018
@@ -917,6 +925,8 @@ def realized_gains(
             cost_of_acq = deemed
             if grandfathered and fmv_source == "nse_bse_low":
                 dual_listing_note = DUAL_LISTING_VALUE_NOTE
+            if fmv_source == FMV_USER_SOURCE:
+                user_value_note = USER_VALUE_NOTE
 
         sale_q = _q2(m.sale_amount)
         sell_fee_q = _q2(m.allocated_sell_fees)
@@ -958,6 +968,7 @@ def realized_gains(
                     _note_with_guess(decision.not_verified_note, cls.source),
                     dual_listing_note,
                     m.bonus_stripping_note,
+                    user_value_note,
                 ),
                 bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
@@ -1108,6 +1119,26 @@ _STATUS_LABELS = {
 }
 
 
+
+def _row_status(r: RealizedGainRow) -> str:
+    """Schedule 112A Status for one complete row: missing 2018 value is never Complete."""
+    missing_fmv = (
+        r.section == "112A"
+        and grandfathering_applies(r.acq_date, r.split_date)
+        and r.fmv_2018_total is None
+    )
+    if missing_fmv:
+        status = "Needs 31-Jan-2018 value"
+        if r.basis_source == SOURCE_GUESS:
+            status += _GUESSED_STATUS
+        return status
+    if r.basis_source == SOURCE_GUESS:
+        return "Complete" + _GUESSED_STATUS
+    if unverified_rule_note(r.rule_note) is not None:
+        return "Complete, not verified"
+    return "Complete"
+
+
 def export_schedule_112a_csv(report: GainsReport) -> str:
     """Export Section 112A rows into ITR Schedule 112A compatible CSV.
 
@@ -1180,11 +1211,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
-                (
-                    "Complete" + _GUESSED_STATUS
-                    if r.basis_source == SOURCE_GUESS
-                    else ("Complete, not verified" if r.rule_note is not None else "Complete")
-                ),
+                _row_status(r),
             ]
         )
 
