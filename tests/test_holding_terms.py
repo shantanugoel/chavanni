@@ -1,0 +1,271 @@
+"""Holding period decided from "listed", "unit" and "equity-oriented" (issue #60).
+
+See docs/tax-rules.md#holding-periods. All names are made up.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import date, timedelta
+from decimal import Decimal
+from itertools import count
+from pathlib import Path
+
+import pytest
+
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.tax import rules
+from chavanni.core.tax.gains import realized_gains, tax_harvesting
+from chavanni.core.tax.rules import classify_disposal, open_lot_term
+
+PAN = "AAAPZ6060Q"
+_dedup = count(1)
+
+
+def _classify(
+    kind: str,
+    basis: str,
+    acq: date,
+    sell: date,
+    *,
+    event: str = "SELL",
+    primary: bool = False,
+) -> rules.TaxRuleDecision:
+    return classify_disposal(
+        kind=kind,
+        scheme_basis=basis,
+        acq_date=acq,
+        sell_date=sell,
+        sell_event_type=event,
+        is_sgb_primary=primary,
+    )
+
+
+# --- The three examples in the issue -----------------------------------------------------------
+
+
+def test_sgb_sold_on_the_exchange_before_23_jul_2024_is_long_term_after_12_months() -> None:
+    d = _classify("sgb", "other", date(2019, 1, 10), date(2021, 6, 1))
+    assert (d.term, d.section, d.rate_pct) == ("LTCG", "112", Decimal("20"))
+
+
+def test_taxable_sgb_redemption_of_a_bond_bought_on_the_exchange_is_long_term_after_12_months() -> None:
+    d = _classify("sgb", "other", date(2025, 1, 1), date(2026, 8, 1), event="REDEMPTION")
+    assert (d.term, d.section, d.rate_pct) == ("LTCG", "112", Decimal("12.5"))
+
+
+def test_listed_debt_etf_bought_before_april_2023_is_long_term_after_12_months_from_23_jul_2024() -> None:
+    d = _classify("etf", "specified_mf", date(2023, 3, 1), date(2024, 8, 1))
+    assert (d.term, d.section, d.rate_pct) == ("LTCG", "112", Decimal("12.5"))
+
+
+# --- Day before, on and after the anniversary ---------------------------------------------------
+
+# (id, kind, basis, acquired, anniversary, sell_event_type, is_sgb_primary)
+# A lot becomes long-term the day AFTER the anniversary ("more than" N months).
+BOUNDARY = [
+    ("equity-share-12m", "equity", "equity_oriented", date(2023, 3, 1), date(2024, 3, 1), "SELL", False),
+    ("equity-etf-12m-before-cutoff", "etf", "equity_oriented", date(2019, 3, 10), date(2020, 3, 10), "SELL", False),
+    ("equity-etf-12m-after-cutoff", "etf", "equity_oriented", date(2024, 9, 10), date(2025, 9, 10), "SELL", False),
+    ("equity-fund-12m", "mutual_fund", "equity_oriented", date(2023, 9, 15), date(2024, 9, 15), "SELL", False),
+    ("gold-etf-36m-before-cutoff", "etf", "other", date(2020, 3, 1), date(2023, 3, 1), "SELL", False),
+    ("gold-etf-12m-after-cutoff", "etf", "other", date(2024, 9, 10), date(2025, 9, 10), "SELL", False),
+    ("debt-etf-36m-before-cutoff", "etf", "specified_mf", date(2020, 3, 1), date(2023, 3, 1), "SELL", False),
+    ("unlisted-gold-fof-36m-before-cutoff", "mutual_fund", "other", date(2020, 3, 1), date(2023, 3, 1), "SELL", False),
+    ("unlisted-gold-fof-24m-after-cutoff", "mutual_fund", "other", date(2024, 9, 10), date(2026, 9, 10), "SELL", False),
+    ("unlisted-debt-fund-36m-before-cutoff", "mutual_fund", "specified_mf", date(2020, 3, 1), date(2023, 3, 1), "SELL", False),
+    ("unlisted-debt-fund-24m-after-cutoff", "mutual_fund", "specified_mf", date(2022, 9, 15), date(2024, 9, 15), "SELL", False),
+    ("sgb-sold-12m-before-cutoff", "sgb", "other", date(2019, 1, 10), date(2020, 1, 10), "SELL", False),
+    ("sgb-sold-12m-after-cutoff", "sgb", "other", date(2024, 9, 10), date(2025, 9, 10), "SELL", False),
+    ("sgb-bought-on-exchange-redeemed-12m", "sgb", "other", date(2025, 1, 1), date(2026, 1, 1), "REDEMPTION", False),
+]
+
+
+@pytest.mark.parametrize(
+    ("kind", "basis", "acq", "anniversary", "event", "primary"),
+    [pytest.param(*c[1:], id=c[0]) for c in BOUNDARY],
+)
+def test_term_changes_the_day_after_the_anniversary(
+    kind: str, basis: str, acq: date, anniversary: date, event: str, primary: bool
+) -> None:
+    terms = [
+        _classify(kind, basis, acq, anniversary + timedelta(days=offset), event=event, primary=primary).term
+        for offset in (-1, 0, 1)
+    ]
+    assert terms == ["STCG", "STCG", "LTCG"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "basis", "acq", "anniversary", "event", "primary"),
+    [pytest.param(*c[1:], id=c[0]) for c in BOUNDARY if c[5] == "SELL"],
+)
+def test_open_lot_shows_the_term_a_sale_would_get(
+    kind: str, basis: str, acq: date, anniversary: date, event: str, primary: bool
+) -> None:
+    for offset in (-1, 0, 1):
+        on = anniversary + timedelta(days=offset)
+        shown = open_lot_term(
+            kind=kind, scheme_basis=basis, acq_date=acq, on_date=on, is_sgb_primary=primary
+        )
+        assert shown == _classify(kind, basis, acq, on, primary=primary)
+
+
+# --- The 23 July 2024 change ---------------------------------------------------------------------
+
+
+def test_listed_units_that_are_not_equity_oriented_change_period_on_23_jul_2024() -> None:
+    # Gold ETF bought 10 Jul 2023: 12 months have passed by 22 Jul 2024 but the old 36 months apply.
+    acq = date(2023, 7, 10)
+    assert _classify("etf", "other", acq, date(2024, 7, 22)).term == "STCG"
+    assert _classify("etf", "other", acq, date(2024, 7, 23)).term == "LTCG"
+    # Debt ETF bought before 1 Apr 2023 (the issue's third example).
+    acq = date(2023, 3, 1)
+    assert _classify("etf", "specified_mf", acq, date(2024, 7, 22)).term == "STCG"
+    assert _classify("etf", "specified_mf", acq, date(2024, 7, 23)).term == "LTCG"
+
+
+def test_listed_securities_other_than_units_keep_12_months_on_both_sides_of_the_change() -> None:
+    acq = date(2023, 7, 10)  # 12 months end 10 Jul 2024
+    for sell in (date(2024, 7, 22), date(2024, 7, 23)):
+        assert _classify("sgb", "other", acq, sell).term == "LTCG"
+        assert _classify("sgb", "other", acq, sell).ltcg_threshold_days == 366
+
+
+def test_unlisted_units_wait_36_then_24_months() -> None:
+    acq = date(2022, 7, 10)  # 24 months end 10 Jul 2024, 36 months end 10 Jul 2025
+    assert _classify("mutual_fund", "other", acq, date(2024, 7, 22)).term == "STCG"
+    assert _classify("mutual_fund", "other", acq, date(2024, 7, 23)).term == "LTCG"
+
+
+def test_specified_fund_bought_on_or_after_1_apr_2023_is_always_short_term_at_slab_rate() -> None:
+    for kind in ("etf", "mutual_fund"):
+        d = _classify(kind, "specified_mf", date(2023, 4, 1), date(2027, 1, 1))
+        assert (d.term, d.section, d.rate_pct) == ("STCG", "50AA", None)
+
+
+# --- SGB redemption that is taxable, for a bond that was not bought on the exchange -------------
+
+
+def _taxable_primary_redemption(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Today every redemption of a bond subscribed at issue is exempt (#23 changes that, and this
+    change must not). Make the exemption fail so the not-listed path can be tested."""
+    monkeypatch.setattr(rules, "_sgb_redemption_exempt", lambda **_: False)
+
+
+def test_taxable_redemption_of_a_bond_not_bought_on_the_exchange_is_short_term_at_slab_rate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _taxable_primary_redemption(monkeypatch)
+    d = _classify("sgb", "other", date(2016, 1, 1), date(2026, 8, 1), event="REDEMPTION", primary=True)
+    assert (d.term, d.section, d.rate_pct) == ("STCG", "50AA", None)
+    assert d.not_verified_note is not None and "not verified" in d.not_verified_note.lower()
+
+
+def test_taxable_redemption_of_such_a_bond_before_23_jul_2024_waits_36_months(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _taxable_primary_redemption(monkeypatch)
+    acq, anniversary = date(2020, 3, 1), date(2023, 3, 1)
+    terms = [
+        _classify("sgb", "other", acq, anniversary + timedelta(days=o), event="REDEMPTION", primary=True)
+        for o in (-1, 0, 1)
+    ]
+    assert [t.term for t in terms] == ["STCG", "STCG", "LTCG"]
+    assert all(t.not_verified_note for t in terms)
+
+
+def test_sgb_sold_or_redeemed_after_buying_on_the_exchange_is_not_labelled_unverified() -> None:
+    assert _classify("sgb", "other", date(2019, 1, 10), date(2021, 6, 1)).not_verified_note is None
+    assert (
+        _classify("sgb", "other", date(2025, 1, 1), date(2026, 8, 1), event="REDEMPTION").not_verified_note
+        is None
+    )
+
+
+def test_redemption_of_a_bond_subscribed_at_issue_stays_exempt() -> None:
+    # Unchanged here: the exemption rules belong to #23.
+    d = _classify("sgb", "other", date(2016, 1, 1), date(2026, 8, 1), event="REDEMPTION", primary=True)
+    assert (d.term, d.section) == ("EXEMPT", "EXEMPT")
+
+
+# --- Through the Tax page's calculation and harvesting -------------------------------------------
+
+
+def _db(tmp_path: Path) -> tuple[sqlite3.Connection, int]:
+    db_path = tmp_path / "terms.db"
+    migrate(db_path)
+    conn = connect_rw(db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2018-01-01')",
+            (PAN,),
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+            " VALUES ('demat', 'TestBroker', 'TB1', ?, '2018-01-01')",
+            (PAN,),
+        ).lastrowid
+    return conn, int(acc)
+
+
+def _event(conn: sqlite3.Connection, acc: int, inst: int, etype: str, d: date, amount: str) -> None:
+    conn.execute(
+        """
+        INSERT INTO ledger_events (
+            event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+            source_kind, dedup_key, created_at
+        ) VALUES (?, ?, ?, ?, '10', ?, ?, '0', 'manual', ?, '2018-01-01')
+        """,
+        (etype, acc, inst, d.isoformat(), str(Decimal(amount) / 10), amount, f"k{next(_dedup)}"),
+    )
+
+
+def test_an_etf_stored_as_equity_gets_the_listed_unit_period(tmp_path: Path) -> None:
+    """A gold ETF imported as kind `equity` is an ETF by name: 36 months before 23 Jul 2024, 12 after."""
+    conn, acc = _db(tmp_path)
+    with write_tx(conn):
+        inst = int(
+            conn.execute("INSERT INTO instruments (kind, name) VALUES ('equity', 'Test Gold ETF')").lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'other', 'test')",
+            (inst,),
+        )
+        _event(conn, acc, inst, "BUY", date(2022, 3, 1), "100000")
+        _event(conn, acc, inst, "SELL", date(2023, 6, 1), "110000")  # 15 months: not enough before the change
+        _event(conn, acc, inst, "BUY", date(2024, 9, 10), "100000")
+        _event(conn, acc, inst, "SELL", date(2025, 9, 11), "110000")  # 12 months and a day
+    ledger = load_ledger(conn, as_of=date(2026, 3, 31))
+    before = realized_gains(ledger, "2023-24", PAN)
+    assert [(r.term, r.section) for r in before.rows] == [("STCG", "SLAB")]
+    after = realized_gains(ledger, "2025-26", PAN)
+    assert [(r.term, r.section) for r in after.rows] == [("LTCG", "112")]
+
+
+def test_sgb_sold_on_the_exchange_before_23_jul_2024_through_the_tax_calculation(tmp_path: Path) -> None:
+    conn, acc = _db(tmp_path)
+    with write_tx(conn):
+        inst = int(conn.execute("INSERT INTO instruments (kind, name) VALUES ('sgb', 'Test SGB')").lastrowid)
+        _event(conn, acc, inst, "BUY", date(2019, 1, 10), "100000")
+        _event(conn, acc, inst, "SELL", date(2021, 6, 1), "150000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 3, 31)), "2021-22", PAN)
+    assert [(r.term, r.section, r.gain) for r in rep.rows] == [("LTCG", "112", Decimal("50000.00"))]
+    # The harvest report builds on the same call; it must still work for a PAN with such sales.
+    assert tax_harvesting(load_ledger(conn, as_of=date(2026, 3, 31)), "2021-22", PAN).totals_complete
+
+
+def test_sgb_bought_on_the_exchange_and_redeemed_through_the_tax_calculation(tmp_path: Path) -> None:
+    """The issue's second example, through replay: a BUY and a later RBI redemption."""
+    conn, acc = _db(tmp_path)
+    with write_tx(conn):
+        inst = int(conn.execute("INSERT INTO instruments (kind, name) VALUES ('sgb', 'Test SGB')").lastrowid)
+        _event(conn, acc, inst, "BUY", date(2025, 1, 1), "100000")
+        _event(conn, acc, inst, "REDEMPTION", date(2026, 8, 1), "130000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", PAN)
+    assert [(r.term, r.section, r.tax_rate_pct, r.rule_note) for r in rep.rows] == [
+        ("LTCG", "112", Decimal("12.5"), None)
+    ]
+    assert rep.estimated_ltcg_112_tax == Decimal("3750.00")

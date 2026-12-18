@@ -47,6 +47,9 @@ from chavanni.core.settings import (
     touch_mcp_token,
 )
 from chavanni.core.tax.gains import (
+    LOSS_SET_OFF_NOTE,
+    LOSS_SET_OFF_RULE_REF,
+    LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
@@ -235,6 +238,9 @@ def _format_gains_report(
         "speculative_rule_status": SPECULATIVE_RULE_STATUS,
         "speculative_rule_ref": SPECULATIVE_RULE_REF,
         "speculative_note": SPECULATIVE_NOTE,
+        "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
+        "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
+        "loss_set_off_note": LOSS_SET_OFF_NOTE,
     }
     if not rep.totals_complete:
         out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
@@ -259,6 +265,7 @@ def _format_gains_report(
                 "section": r.section,
                 "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
                 "grandfathered": r.grandfathered,
+                "rule_note": r.rule_note,
             }
             for r in rep.rows[:limit]
         ]
@@ -581,7 +588,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
             decision = (
                 open_lot_term(
-                    kind=inst.kind,
+                    kind=inst.effective_kind,
                     scheme_basis=basis,
                     acq_date=lot.acq_date,
                     on_date=eff_date,
@@ -807,6 +814,9 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "speculative_rule_status": SPECULATIVE_RULE_STATUS,
             "speculative_rule_ref": SPECULATIVE_RULE_REF,
             "speculative_note": SPECULATIVE_NOTE,
+            "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
+            "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
+            "loss_set_off_note": LOSS_SET_OFF_NOTE,
             "by_pan": [_format_gains_report(r, include_rows=False, limit=safe_limit) for r in reps],
         }
         if not out["totals_complete"]:

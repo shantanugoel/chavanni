@@ -174,6 +174,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 <span>
                   {r.holding_days}d · {r.term}
                 </span>
+                {r.rule_note && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
+                    Not verified
+                    <InfoTip label="Holding period" explanation={r.rule_note} align="left" />
+                  </span>
+                )}
                 {r.grandfathered && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
                     2018 Grandfathered
@@ -755,6 +761,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Taxable 112A: <Money value={gains.ltcg_112a_taxable} privacy={privacy} />
+            </div>
+            <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              <span>Losses set off lowest-taxed first</span>
+              <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
+                Not verified
+              </span>
+              <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} align="left" />
             </div>
             {gains.excluded_sales_count > 0 && (
               <div className="text-[11px] text-[var(--cv-warning)]">

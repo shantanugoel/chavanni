@@ -426,6 +426,10 @@ class RealizedGainRowDto(BaseModel):
     section: str
     tax_rate_pct: str | None
     rule_version: str
+    rule_note: str | None = Field(
+        default=None,
+        description="Set when the term rests on a reading marked not verified (an SGB treated as not listed).",
+    )
 
 
 class IncompleteGainRowDto(BaseModel):
@@ -570,6 +574,18 @@ class GainsResponse(BaseModel):
         description=(
             "Note that speculative matching is not verified, is taxed at slab rates outside the "
             "capital-gains estimate, and that a speculation loss only sets off speculation profit."
+        ),
+    )
+    loss_set_off_rule_status: str = Field(
+        description="Evidence status of the order in which losses are set off against gains: not_verified.",
+    )
+    loss_set_off_rule_ref: str = Field(
+        description="Reference to the documented rule for the loss set-off order.",
+    )
+    loss_set_off_note: str = Field(
+        description=(
+            "The order the tax estimate and the 112A headroom use to set capital losses off "
+            "against gains, and that it is not verified."
         ),
     )
 

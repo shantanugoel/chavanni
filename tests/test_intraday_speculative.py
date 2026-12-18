@@ -1402,7 +1402,7 @@ _SEED_GAIN_FIELDS = (
     "excluded_sales_count",
 )
 _SEED_REPLAY_FIELDS = ("open_lots", "closed_matches", "cash_balances", "units_by_acc_inst", "unmatched_disposals")
-_SEED_DEMO_DIGEST = "6b7f840f8d6cc001c4fd278db7f545acacd2cf289aab210ceb78f654366ffbb3"
+_SEED_DEMO_DIGEST = "6148aa55d634493199faf6b66891279cac488c860210cb407300de32aff9cae2"
 
 
 def test_seed_demo_and_no_intraday_figures_match_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

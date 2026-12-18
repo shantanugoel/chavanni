@@ -225,9 +225,7 @@ def test_headroom_is_the_most_new_112a_gain_that_adds_no_estimated_tax(
     s111a: Decimal, slab: Decimal, a112a: Decimal, b112: Decimal
 ) -> None:
     rows = [_row(sec, g) for sec, g in (("111A", s111a), ("SLAB", slab), ("112A", a112a), ("112", b112)) if g]
-    headroom = ltcg_112a_headroom(
-        stcg_111a=s111a, stcg_slab=slab, ltcg_112a=a112a, ltcg_112=b112, limit=LIMIT
-    )
+    headroom = ltcg_112a_headroom(rows, LIMIT)
     assert headroom >= 0
     base = _total_tax(rows)
     new_gain = _row("112A", headroom)
@@ -245,6 +243,10 @@ BOUNDARY_CASES = [
     ("etf-12m", "etf", "other", date(2024, 9, 10), date(2025, 9, 10)),
     # Other non-equity fund sold after 23 Jul 2024: 24 months. 2023-09-15 -> 2025-09-15 spans 731 days.
     ("fund-24m", "mutual_fund", "other", date(2023, 9, 15), date(2025, 9, 15)),
+    # Issue #60: a gold ETF stored as kind `equity` is still a listed unit (36 months before
+    # 23 Jul 2024), and an SGB sold on the exchange is a listed security (12 months).
+    ("gold-etf-as-equity-36m", "equity", "other", date(2020, 3, 1), date(2023, 3, 1)),
+    ("sgb-12m", "sgb", "other", date(2022, 3, 1), date(2023, 3, 1)),
 ]
 
 
