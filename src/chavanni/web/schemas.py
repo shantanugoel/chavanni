@@ -795,7 +795,7 @@ class DataHealthItemDto(BaseModel):
     """One item in the Data Health to-do list: one per reason and instrument (or account)."""
 
     key: str
-    category: str = Field(description="holding | tax | reconcile | source | feed | backup.")
+    category: str = Field(description="holding | tax | income | reconcile | source | feed | backup.")
     code: str = Field(description="Reason code (from core/ledger/quality.py) or source/feed/backup code.")
     label: str
     state: str = Field(description="exact | estimated | incomplete | unknown.")

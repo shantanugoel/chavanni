@@ -1784,7 +1784,7 @@ export interface components {
             key: string;
             /**
              * Category
-             * @description holding | tax | reconcile | source | feed | backup.
+             * @description holding | tax | income | reconcile | source | feed | backup.
              */
             category: string;
             /**

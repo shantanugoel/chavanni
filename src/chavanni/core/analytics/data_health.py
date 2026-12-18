@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
@@ -42,6 +43,7 @@ from chavanni.core.ledger.quality import (
     HOLDING_PERIOD_UNVERIFIED,
     REASON_ORDER,
     QualityReason,
+    event_quality,
     event_reason_breakdowns,
     holding_quality,
     incomplete_row_quality,
@@ -911,6 +913,63 @@ def build_data_health(
                                 "holding"
                                 if row.instrument_id in holding_ids
                                 else "tax"
+                            ),
+                            from_tax=True,
+                        )
+
+        # Event quality reasons (for example an EPF contribution without its employee amount),
+        # merged into the same reason-and-instrument item when a holding/tax row already has it.
+        for ev in ledger.events:
+            if ev.trade_date > ledger.as_of:
+                continue
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or not inst.matches_bucket(bucket):
+                continue
+            qev = event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan))
+            if not qev.reasons:
+                continue
+            person_key = holding_person_by_inst.get(
+                ev.instrument_id,
+                _pan_id_for(ledger, acc.owner_pan) or _people_key(ledger, [acc.owner_pan]),
+            )
+            for reason in qev.reasons:
+                add_reason(
+                    reason,
+                    subject=inst.name,
+                    instrument_id=ev.instrument_id,
+                    person_key=person_key,
+                    category="holding" if ev.instrument_id in holding_ids else "tax",
+                    from_tax=True,
+                )
+
+        # Income quality reasons (EPF employee amount / split unknown) from the current and
+        # previous FY, using the same income report object as the Tax/income screen.
+        for target_pan in target_pans:
+            tax_person = _pan_id_for(ledger, target_pan) or _people_key(ledger, [target_pan])
+            for fy in (current_fy, previous_fy):
+                income_report = compute_income(
+                    ledger, fy, pan=target_pan, bucket=bucket, replay=rep
+                )
+                for row in income_report.by_instrument:
+                    inst = ledger.instruments.get(row.instrument_id)
+                    if inst is None or not inst.matches_bucket(bucket):
+                        continue
+                    person_key = holding_person_by_inst.get(row.instrument_id, tax_person)
+                    for reason in row.quality.reasons:
+                        add_reason(
+                            reason,
+                            subject=inst.name,
+                            instrument_id=row.instrument_id,
+                            person_key=person_key,
+                            category=(
+                                "holding"
+                                if row.instrument_id in holding_ids
+                                else "income"
                             ),
                             from_tax=True,
                         )

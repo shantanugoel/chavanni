@@ -364,7 +364,7 @@ export const App: React.FC = () => {
 
   // The scope/epoch this render is showing; a response for any other key is stale even if the
   // next effect has not started its request yet.
-  liveHealthKeyRef.current = `${dataEpoch}|${selectedPan}|${selectedBucket}`;
+  liveHealthKeyRef.current = `${dataEpoch}|${scopeQs()}`;
 
   // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
   // calls refreshData() updates both without a manual reload. Only the newest request may update

@@ -1229,3 +1229,54 @@ def test_item_keys_include_person_and_feed_errors_are_pan_masked(tmp_path: Path)
         assert pid_a in fam_cost["key"] and pid_b in fam_cost["key"]
         assert PAN_A not in json.dumps(fam) and PAN_B not in json.dumps(fam)
     conn.close()
+
+
+def test_new_epf_and_sgb_reasons_appear_with_working_links(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, "EPF-1", kind="fixed_income", institution="EPFO")
+
+    # EPF contribution without employee amount and interest credit in the previous FY.
+    epf = _inst(conn, kind="epf", isin=None, ticker="EPF-A", name="EPF Account")
+    contribution = _event(
+        conn, acc, epf, "CONTRIBUTION", "2025-05-01", "1", "1", "600000.00"
+    )
+    _event(conn, acc, epf, "INTEREST", "2026-03-31", "1", "1", "60000.00")
+    # EPF interest with no contribution/balance on record: split unknown.
+    epf2 = _inst(conn, kind="epf", isin=None, ticker="EPF-B", name="EPF No Split")
+    _event(conn, acc, epf2, "INTEREST", "2026-03-31", "1", "1", "10000.00")
+    # SGB with unknown issue details and an exchange price -> estimated price reason.
+    sgb = _inst(conn, kind="sgb", isin="IN0020999999", ticker="SGBUNK", name="Unknown SGB")
+    _event(conn, acc, sgb, "BUY", "2024-02-01", "10", "1000", "10000.00")
+    _price(conn, sgb, "2026-12-17", "1020", source="nse_bhavcopy")
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        pid = _pid(conn)
+        items = d["items"]
+        by_code = {}
+        for item in items:
+            by_code.setdefault(item["code"], []).append(item)
+
+        employee = by_code["epf_employee_amount_missing"][0]
+        assert employee["subject"] == "EPF Account"
+        assert employee["value"] == "60000.00"
+        assert employee["link_path"].startswith("/holdings?")
+        assert f"instrument={epf}" in employee["link_path"]
+        assert f"edit_event={contribution}" in employee["link_path"]
+        assert f"pan_id={pid}" in employee["link_path"]
+        assert employee["link_label"] == "Edit contribution"
+
+        split_item = by_code["epf_split_unknown"][0]
+        assert split_item["subject"] == "EPF No Split"
+        assert split_item["value"] == "10000.00"
+        assert split_item["link_path"].startswith("/holdings?")
+        assert f"instrument={epf2}" in split_item["link_path"]
+
+        sgb_item = by_code["sgb_price_estimated"][0]
+        assert sgb_item["subject"] == "Unknown SGB"
+        assert sgb_item["value"] == "10200.00"
+        assert sgb_item["link_path"].startswith("/holdings?")
+        assert f"instrument={sgb}" in sgb_item["link_path"]
+        assert _mcp(cfg, "get_data_health", {"pan": PAN_A}) == d
+    conn.close()
