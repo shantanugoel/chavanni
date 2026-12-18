@@ -273,10 +273,10 @@ LOSS_SET_OFF_RULE_STATUS = "not_verified"
 LOSS_SET_OFF_RULE_REF = "docs/tax-rules.md#loss-set-off"
 LOSS_SET_OFF_NOTE = (
     "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
-    "different rates. Gains and losses at the same rate are netted first, as in Form ITR-2. Each net "
-    "loss then goes against the lowest-taxed gains first: equity LTCG (112A), then lower rates "
-    "before higher ones, and slab-rate gains last. The tax on filing may be lower "
-    "(docs/tax-rules.md#loss-set-off)."
+    "different rates. Short-term results taxed at the same rate are netted first, and so are "
+    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed gains "
+    "first: equity LTCG (112A), then lower rates before higher ones, and slab-rate gains last. The "
+    "tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
 )
 
 _SHORT_TERM = ("111A", "SLAB")

@@ -1,5 +1,5 @@
 import { HelpCircle } from "lucide-react";
-import React, { useId, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export const GLOSSARY = {
@@ -67,15 +67,20 @@ export interface InfoTipProps {
 const EDGE_GAP = 8;
 
 /**
- * Accessible hover + focus popover explaining Indian finance & tax terminology.
+ * Accessible hover, focus and tap popover explaining Indian finance & tax terminology.
  *
- * The popover is drawn on the page body and kept inside the window, so a scrolling table or a
- * narrow screen never cuts it off.
+ * The popover is drawn on the page body and kept inside the window, so a scrolling table, a narrow
+ * screen or a short window never cuts it off. It closes on Escape, on a press elsewhere, on a
+ * second tap, and when its button scrolls out of sight.
  */
 export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, children }) => {
   const [open, setOpen] = useState(false);
+  const wrapperRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
+  // Set when a tap starts on an open popover's button: focus and click follow the same tap, so the
+  // click alone can't tell an opening tap from a closing one.
+  const closingTapRef = useRef(false);
   const tipId = useId();
   const entry = term ? GLOSSARY[term] : undefined;
   const title = label || entry?.term || "";
@@ -87,28 +92,72 @@ export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, chil
       const tip = tipRef.current;
       const button = buttonRef.current;
       if (!tip || !button) return;
+      const { clientWidth, clientHeight } = document.documentElement;
+      tip.style.maxHeight = `${clientHeight - 2 * EDGE_GAP}px`;
+      // Only a popover taller than the window needs the pointer, to scroll its text.
+      tip.style.pointerEvents = tip.scrollHeight > tip.clientHeight ? "auto" : "none";
       const anchor = button.getBoundingClientRect();
       const { width, height } = tip.getBoundingClientRect();
-      const maxLeft = document.documentElement.clientWidth - width - EDGE_GAP;
       const left = anchor.left + anchor.width / 2 - width / 2;
       const above = anchor.top - height - EDGE_GAP;
+      const top = above >= EDGE_GAP ? above : anchor.bottom + EDGE_GAP;
+      const maxLeft = clientWidth - width - EDGE_GAP;
+      const maxTop = clientHeight - height - EDGE_GAP;
       tip.style.left = `${Math.max(EDGE_GAP, Math.min(left, maxLeft))}px`;
-      tip.style.top = `${above >= EDGE_GAP ? above : anchor.bottom + EDGE_GAP}px`;
+      tip.style.top = `${Math.max(EDGE_GAP, Math.min(top, maxTop))}px`;
+    };
+    const follow = () => {
+      const button = buttonRef.current;
+      if (!button) return;
+      const { left, top, width, height } = button.getBoundingClientRect();
+      // Nothing, or something else, is drawn there once the button leaves the window, its scrolling
+      // table, or goes under the top bar.
+      const shown = document.elementFromPoint(left + width / 2, top + height / 2);
+      if (button.contains(shown) || tipRef.current?.contains(shown)) place();
+      else setOpen(false);
     };
     place();
-    window.addEventListener("scroll", place, true);
-    window.addEventListener("resize", place);
+    window.addEventListener("scroll", follow, true);
+    window.addEventListener("resize", follow);
     return () => {
-      window.removeEventListener("scroll", place, true);
-      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", follow, true);
+      window.removeEventListener("resize", follow);
     };
   }, [open, title, body]);
 
+  useEffect(() => {
+    if (!open) return;
+    // Capture on the window runs before the drawer's own Escape handler, so one press closes only
+    // the popover.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      setOpen(false);
+    };
+    // Safari doesn't focus a tapped button, so blur alone can't close the popover there.
+    const onPress = (e: PointerEvent) => {
+      const own = e.pointerType === "mouse" ? wrapperRef.current : buttonRef.current;
+      const target = e.target as Node;
+      if (!own?.contains(target) && !tipRef.current?.contains(target)) setOpen(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPress, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPress, true);
+    };
+  }, [open]);
+
   return (
     <span
+      ref={wrapperRef}
       className="relative inline-flex items-center gap-1 align-middle"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onPointerEnter={(e) => {
+        if (e.pointerType === "mouse") setOpen(true);
+      }}
+      onPointerLeave={(e) => {
+        if (e.pointerType === "mouse") setOpen(false);
+      }}
     >
       {children}
       <button
@@ -118,9 +167,13 @@ export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, chil
         aria-describedby={open ? tipId : undefined}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
+        onPointerDown={(e) => {
+          closingTapRef.current = open && e.pointerType !== "mouse";
+        }}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen(true);
+          setOpen(!closingTapRef.current);
+          closingTapRef.current = false;
         }}
         className="inline-flex items-center justify-center text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] rounded-full p-0.5 transition-colors"
       >
@@ -132,7 +185,13 @@ export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, chil
             ref={tipRef}
             id={tipId}
             role="tooltip"
-            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed pointer-events-none"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              // A popover this tall covers its own button, so the second tap lands here.
+              e.stopPropagation();
+              setOpen(false);
+            }}
+            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed overflow-y-auto"
           >
             {title && (
               <span className="block text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
