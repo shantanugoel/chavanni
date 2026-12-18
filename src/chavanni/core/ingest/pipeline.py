@@ -63,7 +63,8 @@ from chavanni.core.ledger.settlement import (
     USER_ADDED_KEY,
     is_depository_row,
 )
-from chavanni.core.secrets import get_secret, list_secret_names
+from chavanni.core.log_redaction import redact_pans
+from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 PAN_FORMAT_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -405,7 +406,7 @@ def preview_import(
     for acc_k, pan_val in confirmations.items():
         if not PAN_FORMAT_RE.match(pan_val):
             raise IngestionError(
-                f"Invalid PAN format '{pan_val}' for {acc_k}. Expected e.g. ABCDE1234F."
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
             )
     file_sha = hashlib.sha256(raw_bytes).hexdigest()
     parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
@@ -802,6 +803,31 @@ def preview_import(
         force_reparse=force_reparse,
     )
 
+    safe_diff_events = [
+        dataclasses.replace(
+            d,
+            reason=redact_pans(d.reason),
+            instrument_name=redact_pans(d.instrument_name),
+            account_label=redact_pans(d.account_label),
+        )
+        for d in diff_events
+    ]
+    safe_groups = [
+        dataclasses.replace(
+            g,
+            instrument_name=redact_pans(g.instrument_name),
+            reason=redact_pans(g.reason),
+        )
+        for g in depository_groups
+    ]
+    safe_settled = [
+        dataclasses.replace(
+            st,
+            reason=redact_pans(st.reason),
+            account_label=redact_pans(st.account_label),
+        )
+        for st in settled_depository
+    ]
     return ImportPreview(
         file_sha256=file_sha,
         filename=filename,
@@ -812,11 +838,11 @@ def preview_import(
         accounts=parsed.accounts,
         instruments=parsed.instruments,
         unconfirmed_accounts=unconfirmed,
-        diff_events=diff_events,
+        diff_events=safe_diff_events,
         snapshots=filtered_snapshots,
-        warnings=warnings,
-        settled_depository=settled_depository,
-        depository_groups=depository_groups,
+        warnings=[redact_pans(w) for w in warnings],
+        settled_depository=safe_settled,
+        depository_groups=safe_groups,
     )
 
 
@@ -1014,20 +1040,33 @@ def _preview_depository_groups(
             add_snap = add_out.snapshots.get(gkey, GroupSnapshot())
             skip_ginfo = skip_out.groups.get(gkey)
             skip_snap = skip_out.snapshots.get(gkey, add_snap if not skip_ginfo else GroupSnapshot())
-            new_identities: set[tuple[object, ...]] = set()
+            settled_identities: set[tuple[object, ...]] = set()
+            has_unsettled_incoming = False
             if add_live is not None:
                 for ridx in ginfo.row_indices:
                     eid = add_out.inserted_event_ids.get(ridx)
                     if eid is None:
+                        has_unsettled_incoming = True
                         continue
                     ev = add_live.events_by_id.get(eid)
                     if ev is None or not is_depository_row(ev):
                         continue
+                    match = add_live.matches.get(eid)
+                    settled_qty = match.settled if match is not None else Decimal("0")
+                    if settled_qty < abs(ev.quantity):
+                        # Partial and unmatched incoming rows stay in the snapshot comparison:
+                        # they must produce a question even when a credit and a debit cancel.
+                        has_unsettled_incoming = True
+                        continue
                     acc = add_live.accounts.get(ev.account_id)
                     if acc is not None:
-                        new_identities.add(depository_event_identity(ev, acc))
-            effective_add = snapshot_without_rows(add_snap, new_identities)
-            needs_question = bool(ginfo.has_broker_trades) and effective_add != base_snap
+                        settled_identities.add(depository_event_identity(ev, acc))
+            effective_add = snapshot_without_rows(add_snap, settled_identities)
+            needs_question = bool(ginfo.has_broker_trades) and (
+                has_unsettled_incoming or effective_add != base_snap
+            )
+            if needs_question and add_snap == skip_snap:
+                needs_question = False
             add_change = add_snap.units - base_snap.units
             skip_change = skip_snap.units - base_snap.units
             all_indices = tuple(sorted(ginfo.row_indices))
@@ -1078,21 +1117,20 @@ def _preview_depository_groups(
             group_preview = groups_by_key[gkey]
             if not ginfo.has_broker_trades:
                 continue
+            skip_state = None
             if d.row_index in set(group_preview.skip_row_indices):
-                state = _outcome_row_state(skip_out, d.row_index) or _outcome_row_state(
+                skip_state = _outcome_row_state(skip_out, d.row_index) or _outcome_row_state(
                     add_out, d.row_index
                 )
-                if state is not None:
-                    _settled, remainder, alloc_text = state
-                    row_reason = (
-                        f"Settles existing broker trades: {alloc_text}. No units are added."
-                        if remainder <= Decimal("0")
-                        else "Settles existing broker trades. No units are added."
-                    )
-                    settled_qty = max(Decimal("0"), abs(d.quantity) - remainder)
-                else:
-                    row_reason = "Settles existing broker trades. No units are added."
-                    settled_qty = abs(d.quantity)
+            full_skip = (
+                skip_state is not None
+                and skip_state[1] <= Decimal("0")
+                and skip_state[0] >= abs(d.quantity)
+            )
+            if d.row_index in set(group_preview.skip_row_indices) and full_skip:
+                _settled, remainder, alloc_text = skip_state
+                row_reason = f"Settles existing broker trades: {alloc_text}. No units are added."
+                settled_qty = max(Decimal("0"), abs(d.quantity) - remainder)
                 updated_diffs[idx] = dataclasses.replace(
                     d,
                     status="settles",
@@ -1102,13 +1140,13 @@ def _preview_depository_groups(
                     group_key=gkey,
                 )
             else:
-                state = _outcome_row_state(add_out, d.row_index)
-                if state is not None:
-                    _settled, remainder, _alloc = state
-                    settled_qty = max(Decimal("0"), abs(d.quantity) - remainder)
+                add_state = _outcome_row_state(add_out, d.row_index)
+                if add_state is not None:
+                    _settled, add_remainder, _alloc = add_state
+                    settled_qty = max(Decimal("0"), abs(d.quantity) - add_remainder)
                 else:
                     settled_qty = Decimal("0")
-                updated_diffs[idx] = dataclasses.replace(
+                updated_diff = dataclasses.replace(
                     d,
                     status="question",
                     reason=group_preview.reason,
@@ -1116,6 +1154,7 @@ def _preview_depository_groups(
                     question_kind=group_preview.question_kind or QUESTION_CREDIT,
                     group_key=gkey,
                 )
+                updated_diffs[idx] = updated_diff
 
         settled_stored = [
             SettledDepositoryRow(
@@ -1430,7 +1469,7 @@ def commit_import(
     for acc_k, pan_val in confirmations.items():
         if not PAN_FORMAT_RE.match(pan_val):
             raise IngestionError(
-                f"Invalid PAN format '{pan_val}' for {acc_k}. Expected e.g. ABCDE1234F."
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
             )
 
     for u in preview.unconfirmed_accounts:
@@ -1562,7 +1601,7 @@ def _import_transaction(
     for acc in preview.accounts:
         pan = confirmations.get(acc.account_key) or acc.detected_pan
         if pan and not PAN_FORMAT_RE.match(pan):
-            raise IngestionError(f"Invalid detected PAN '{pan}' for {acc.external_id}.")
+            raise IngestionError(f"Invalid detected PAN '{mask_pan(pan)}' for {acc.external_id}.")
         if pan:
             _upsert_pan(conn, pan, now)
         if acc.account_key in overrides:
@@ -2070,16 +2109,21 @@ def _import_transaction(
             chosen = chosen_answers.get(gkey, "add")
             expected_snap = pg.add_snapshot if chosen == "add" else pg.skip_snapshot
             actual_snap = post_state.snapshots.get(gkey, GroupSnapshot())
+            group_label = (
+                f"{ginfo.instrument_name} ({mask_pan(ginfo.pan)})"
+                if ginfo.pan
+                else ginfo.instrument_name
+            )
             if expected_snap is None or actual_snap != expected_snap:
                 raise IngestionError(
                     f"Commit refused: the preview no longer matches the ledger for "
-                    f"{ginfo.instrument_name} ({gkey}, {chosen}). Preview the file again."
+                    f"{group_label} ({chosen}). Preview the file again."
                 )
             if chosen == "skip" and pg.question_kind is not None:
                 if tuple(sorted(ginfo.kept_row_indices)) != tuple(sorted(pg.skip_row_indices)):
                     raise IngestionError(
                         f"Commit refused: the preview no longer matches the ledger for "
-                        f"{ginfo.instrument_name} ({gkey}, skip). Preview the file again."
+                        f"{group_label} (skip). Preview the file again."
                     )
 
     relevant_pairs = {

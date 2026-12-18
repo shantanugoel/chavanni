@@ -663,7 +663,7 @@ def select_settled_rows(
     if not dep_rows:
         return set()
     accounts = dict(pre_live.accounts)
-    accounts.update(account_by_key)
+    accounts.update({a.id: a for a in account_by_key.values()})
     stored_events = [
         ev
         for ev in pre_live.events_by_id.values()

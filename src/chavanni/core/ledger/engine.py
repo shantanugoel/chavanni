@@ -573,10 +573,10 @@ def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
     return (units, cost, None, known_cost)
 
 
-def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, int]:
+def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, str, int]:
     acc = ledger.accounts[account_id]
     broker = acc.kind == "broker" or acc.institution == "Zerodha"
-    return (0 if broker else 1, acc.institution, acc.external_id, account_id)
+    return (0 if broker else 1, acc.kind, acc.institution, acc.external_id, account_id)
 
 
 def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
@@ -803,6 +803,7 @@ def _replay(
                 events_all.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
             else:
                 events_all.sort(key=_event_sort_key)
+        has_depository = any(is_depository_row(ev) for ev in events_all)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
@@ -869,9 +870,10 @@ def _replay(
                         recorded_on=ev.trade_date,
                     )
                     if lots and new_lot.acq_date < lots[-1].acq_date:
-                        if pooled:
-                            # Events already arrive in this account's FIFO order; a stable sort by
-                            # acquisition date keeps that order for equal dates.
+                        if pooled or has_depository:
+                            # Events already arrive in deterministic FIFO order; a stable sort by
+                            # acquisition date keeps that order for equal dates. Never fall back to
+                            # `lot_id` (CSV insertion order) when depository rows are present.
                             ordered_lots = sorted([*lots, new_lot], key=lambda lot: lot.acq_date)
                         else:
                             ordered_lots = sorted(

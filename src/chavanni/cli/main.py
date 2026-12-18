@@ -593,23 +593,30 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                 + (" [already imported]" if prev.already_imported else "")
             )
             for g in prev.depository_groups:
+                group_label = (
+                    f"{g.instrument_name} ({mask_pan(g.pan)})" if g.pan else g.instrument_name
+                )
                 if g.needs_answer:
                     print(
-                        f"  question {g.group_key}: {g.reason} "
-                        f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                        redact_pans(
+                            f"  question {group_label}: {g.reason} "
+                            f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                        )
                     )
                 else:
                     print(
-                        f"  group {g.group_key}: "
-                        f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                        redact_pans(
+                            f"  group {group_label}: "
+                            f"(add {g.add_units:+f}, skip {g.skip_units:+f})"
+                        )
                     )
             for d in prev.diff_events:
                 if d.status in ("settles", "question"):
-                    print(f"  {d.status} row {d.row_index}: {d.reason}")
+                    print(redact_pans(f"  {d.status} row {d.row_index}: {d.reason}"))
             for st in prev.settled_depository:
-                print(f"  settles stored #{st.event_id}: {st.reason}")
+                print(redact_pans(f"  settles stored #{st.event_id}: {st.reason}"))
             for w in prev.warnings:
-                print(f"  warning: {w}")
+                print(redact_pans(f"  warning: {w}"))
             if args.commit:
                 confs = (
                     {u.account_key: args.pan for u in prev.unconfirmed_accounts if args.pan}

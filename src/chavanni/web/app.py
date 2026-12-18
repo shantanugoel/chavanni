@@ -1765,7 +1765,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 pan_confirmations=parsed_confirmations,
             )
         except (IngestionError, ValueError) as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
 
         token = secrets.token_urlsafe(18)
         with _PREVIEW_LOCK:
@@ -1885,7 +1885,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 account_overrides=body.account_overrides,
             )
         except IngestionError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         # The raw statement was saved under the server's umask; make it private to this user.
         harden_permissions(cfg.imports_dir)
         with _PREVIEW_LOCK:

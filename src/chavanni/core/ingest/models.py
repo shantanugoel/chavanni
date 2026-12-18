@@ -8,9 +8,16 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.log_redaction import redact_pans
+
 
 class IngestionError(ValueError):
     """Raised on unsupported format, bad password, or invalid import state."""
+
+    def __init__(self, *args: object) -> None:
+        super().__init__(
+            *(redact_pans(arg) if isinstance(arg, str) else arg for arg in args)
+        )
 
 
 class PasswordRequiredError(IngestionError):

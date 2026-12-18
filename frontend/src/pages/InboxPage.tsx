@@ -1237,7 +1237,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
 
                           {prev && (
                             <div className="space-y-2">
-                              <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
+                              <div className="flex max-w-full flex-wrap items-center gap-0.5 border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
                                 {(
                                   [
                                     ["all", `All (${prev.diff_events.length})`],
@@ -1258,7 +1258,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     onClick={() =>
                                       setDiffFilter((p) => ({ ...p, [item.id]: fid }))
                                     }
-                                    className={`px-2 py-0.5 rounded-[4px] ${
+                                    className={`whitespace-nowrap px-2 py-0.5 rounded-[4px] ${
                                       activeDiffFilter === fid
                                         ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
                                         : "text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)]"
