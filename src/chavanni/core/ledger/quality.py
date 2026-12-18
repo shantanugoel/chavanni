@@ -42,6 +42,7 @@ PRICE_MISSING = "price_missing"
 COST_KNOWN_KEY = "cost_known"
 ACQUIRED_KNOWN_KEY = "acquired_known"
 ACQUIRED_ON_KEY = "original_acq_date"
+ENTERED_FOR_UNITS_KEY = "entered_for_units"
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
@@ -131,6 +132,31 @@ def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str 
     return (
         f"Statement says {plain_units(statement_units)} units, "
         f"{plain_units(explained)} already in your records."
+    )
+
+
+def _inr_text(value: Decimal) -> str:
+    text = f"{abs(value):,.2f}"
+    return text[:-3] if text.endswith(".00") else text
+
+
+def entered_units_mismatch_note(
+    amount: Decimal, entered_units: Decimal, added_units: Decimal
+) -> str:
+    """Plain note when a user-entered cost was for a different number of units than the balance adds."""
+    money = _inr_text(amount)
+    entered = plain_units(entered_units)
+    added = plain_units(added_units)
+    if added_units < entered_units:
+        gone = plain_units(entered_units - added_units)
+        return (
+            f"You entered ₹{money} for {entered} units, and {gone} of them are now in your "
+            f"other records. Enter the cost of the other {added}."
+        )
+    more = plain_units(added_units - entered_units)
+    return (
+        f"You entered ₹{money} for {entered} units, and the balance now adds {added} units "
+        f"({more} more). Enter the cost of the {added} units."
     )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
 USER_NOTE = "Cost or purchase date entered by you."

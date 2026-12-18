@@ -50,11 +50,13 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
+    ENTERED_FOR_UNITS_KEY,
     KNOWN,
     OPENING_PARTIAL_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
+    entered_units_mismatch_note,
     folio_covers,
     folio_exactness,
     is_opening_balance,
@@ -488,20 +490,41 @@ def load_ledger(
     return ledger
 
 
+def statement_balance_adds_nothing(ev: LedgerEvent) -> bool:
+    """A statement balance whose added units are zero is a fact for the date, not an acquisition."""
+    return (
+        ev.event_type == "OPENING_LOT"
+        and ev.statement_units is not None
+        and abs(ev.quantity) <= ZERO
+    )
+
+
 def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known."""
     if ev.event_type not in ACQUISITION_EVENTS:
         return KNOWN
-    if (
-        ev.event_type == "OPENING_LOT"
-        and ev.statement_units is not None
-        and abs(ev.quantity) < ev.statement_units
-        and not ev.detail.get("edited_from_event_id")
-    ):
-        # Only part of the statement balance was new. The statement's own cost and date are for
-        # the whole balance, so they can never be attached to that part; a cost or date entered
-        # by the user (an edit) applies to what was added and is kept.
-        return AcquisitionFacts(cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE)
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        added = abs(ev.quantity)
+        if added <= ZERO:
+            # A balance that adds nothing is not a purchase: no cost, no date, no cashflow.
+            return KNOWN
+        raw_entered = ev.detail.get(ENTERED_FOR_UNITS_KEY)
+        if raw_entered is not None:
+            try:
+                entered = Decimal(str(raw_entered))
+            except InvalidOperation:
+                entered = None
+            if entered is not None and entered != added:
+                return AcquisitionFacts(
+                    cost_known=False,
+                    acquired_known=False,
+                    note=entered_units_mismatch_note(ev.amount, entered, added),
+                )
+        elif added < ev.statement_units:
+            # Only part of the statement balance was new, and no cost was entered for those units.
+            return AcquisitionFacts(
+                cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE
+            )
     return acquisition_facts(ev.event_type, ev.detail, ev.amount, ev.fees)
 
 

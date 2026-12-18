@@ -19,6 +19,7 @@ from chavanni.core.ledger.engine import (
     price_on,
     replay_checkpoints,
     replay_lots,
+    statement_balance_adds_nothing,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -249,6 +250,8 @@ def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]
             continue
         if pan and acc.owner_pan != pan:
             continue
+        if statement_balance_adds_nothing(ev):
+            continue
         if ev.event_type in ACQUISITION_EVENTS:
             found[ev.instrument_id].update(event_facts(ledger, ev).reasons)
         elif is_market_sale(ev.event_type, ev.detail):
@@ -319,6 +322,8 @@ def returns_left_out(
     twr_cost_unknown: set[int] = set()
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of or ev.event_type not in ACQUISITION_EVENTS:
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
@@ -394,6 +399,8 @@ def portfolio_cashflows(
         if inst.id in exclude_instruments:
             continue
         if not inst.matches_bucket(bucket):
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
 
         # Dividend reinvestments and mergers are internal, not external cashflows
@@ -586,6 +593,8 @@ def twr_and_series(
             continue
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
         if first_any_date is None or ev.trade_date < first_any_date:
             first_any_date = ev.trade_date

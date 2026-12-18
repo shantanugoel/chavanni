@@ -24,9 +24,11 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
     ACQUIRED_ON_KEY,
     COST_KNOWN_KEY,
+    ENTERED_FOR_UNITS_KEY,
     KNOWN,
     AcquisitionFacts,
     acquisition_facts,
+    is_opening_balance,
 )
 from chavanni.core.ledger.settlement import is_market_sale
 from chavanni.core.ledger.user_actions import (
@@ -666,6 +668,7 @@ def edit_event(
     fees: str | None = None,
     cost_known: bool | None = None,
     acquired_on: str | None = None,
+    display_units: Decimal | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
 ) -> dict[str, object]:
@@ -739,6 +742,9 @@ def edit_event(
         except ValueError:
             trade_d = _parse_strict_date(str(row["trade_date"]), "trade_date")
 
+    if display_units is not None and not isinstance(display_units, Decimal):
+        display_units = Decimal(str(display_units))
+
     # Stored values are read as-is; no stored number is re-parsed through the user-input bounds.
     stored_qty_d = Decimal(str(row["quantity"]))
     stored_amt_d = Decimal(str(row["amount"]))
@@ -754,6 +760,13 @@ def edit_event(
             return stored, False
         return parsed, True
 
+    try:
+        old_detail = json.loads(row["detail"] or "{}")
+        if not isinstance(old_detail, dict):
+            old_detail = {}
+    except json.JSONDecodeError:
+        old_detail = {}
+
     qty_d, qty_changed = _effective("quantity", quantity, stored_qty_d)
     amt_d, amt_changed = _effective("amount", amount, stored_amt_d)
     fees_d, fees_changed = _effective("fees", fees, stored_fees_d)
@@ -761,12 +774,22 @@ def edit_event(
 
     _require_positive_quantity(ev_type, qty_d)
 
-    try:
-        old_detail = json.loads(row["detail"] or "{}")
-        if not isinstance(old_detail, dict):
-            old_detail = {}
-    except json.JSONDecodeError:
-        old_detail = {}
+    is_statement_opening = stored_event_type == "OPENING_LOT" and is_opening_balance(old_detail)
+    display_added: Decimal | None = None
+    if is_statement_opening:
+        shown_ledger = load_ledger(conn, instrument_ids=[int(row["instrument_id"])])
+        shown_ev = next((e for e in shown_ledger.events if e.id == int(row["id"])), None)
+        if display_units is not None:
+            display_added = display_units
+        elif shown_ev is not None and shown_ev.statement_units is not None:
+            if quantity is not None:
+                explained_now = shown_ev.statement_explained or ZERO
+                display_added = max(ZERO, qty_d - explained_now)
+            else:
+                display_added = abs(shown_ev.quantity)
+        else:
+            display_added = qty_d
+    calc_qty = display_added if display_added is not None and display_added > ZERO else qty_d
 
     # A depository "Market Sale" debit says the units were sold, only not for how much. Once an
     # edit gives it a price or an amount it is a sale like any other (issue #84): store it as SELL,
@@ -796,19 +819,19 @@ def edit_event(
             elif px_changed:
                 with localcontext() as ctx:
                     ctx.prec = 60
-                    new_amount = qty_d * px_d
+                    new_amount = calc_qty * px_d
                 amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
                 amount_derived = True
                 amt_changed = amt_d != stored_amt_d
             elif qty_changed or amt_changed:
-                px_d = _derive_price(amt_d, qty_d)
+                px_d = _derive_price(amt_d, calc_qty)
                 price_derived = True
                 px_changed = px_d != stored_px_d
         elif ev_type in PRICED_CASH_VALUE_EVENT_TYPES:
             if px_changed and not amt_changed:
                 with localcontext() as ctx:
                     ctx.prec = 60
-                    new_amount = qty_d * px_d
+                    new_amount = calc_qty * px_d
                 amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
                 amount_derived = True
                 amt_changed = amt_d != stored_amt_d
@@ -816,12 +839,12 @@ def edit_event(
                 # Don't derive a zero price when a stored positive price meets a zero amount:
                 # the priced-cash-value check below refuses that patch instead.
                 if not (amt_d == ZERO and stored_px_d > ZERO):
-                    px_d = _derive_price(amt_d, qty_d)
+                    px_d = _derive_price(amt_d, calc_qty)
                     price_derived = True
                     px_changed = px_d != stored_px_d
         else:
             if not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
-                px_d = _derive_price(amt_d, qty_d)
+                px_d = _derive_price(amt_d, calc_qty)
                 price_derived = True
                 px_changed = px_d != stored_px_d
     except DecimalException as exc:
@@ -834,7 +857,7 @@ def edit_event(
     if values_changed or fees_changed or date_changed or type_changed:
         validate_event_values(
             ev_type,
-            qty_d,
+            calc_qty if calc_qty > ZERO else qty_d,
             px_d,
             amt_d,
             price_derived=price_derived,
@@ -919,6 +942,13 @@ def edit_event(
             "Cost and purchase date apply only to purchases, opening balances and transfers in."
         )
 
+    should_bind_units = (
+        is_statement_opening
+        and display_added is not None
+        and display_added > ZERO
+        and (amount is not None or cost_known is not None or acq_on_provided or price is not None)
+        and (values_changed or detail_changed)
+    )
     if not (
         type_changed
         or date_changed
@@ -964,6 +994,10 @@ def edit_event(
         else:
             new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
         new_detail[COST_KNOWN_KEY] = cost_known if cost_known is not None else old_facts.cost_known
+        if should_bind_units and display_added is not None:
+            new_entered = _plain_decimal(display_added)
+            if str(old_detail.get(ENTERED_FOR_UNITS_KEY)) != new_entered:
+                new_detail[ENTERED_FOR_UNITS_KEY] = new_entered
 
     kept_acq = new_detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
     if kept_acq and not acq_on:
@@ -1013,6 +1047,11 @@ def edit_event(
                 "fees": fees,
                 "cost_known": cost_known,
                 "acquired_on": acquired_on,
+                "display_units": (
+                    _plain_decimal(display_added)
+                    if display_added is not None and display_added > ZERO
+                    else None
+                ),
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(

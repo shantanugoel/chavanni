@@ -560,12 +560,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     facts = event_facts(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
-        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN")
-        and not (
-            ev.statement_units is not None
-            and abs(ev.quantity) < ev.statement_units
-            and not ev.detail.get("edited_from_event_id")
-        )
+        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") and facts.acquired_known
         else None
     )
     acc = ledger.accounts.get(ev.account_id)
@@ -2214,27 +2209,32 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = load_ledger(conn)
         shown = next((ev for ev in ledger.events if ev.id == event_id), None)
         patch_quantity = body.quantity
+        display_units = None
         if (
             shown is not None
             and shown.event_type == "OPENING_LOT"
             and shown.statement_units is not None
-            and abs(shown.quantity) < shown.statement_units
-            and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
-            and patch_quantity is not None
         ):
-            # The screen shows the units this statement balance adds. Sending that number back
-            # means "unchanged": keep the stored statement balance Q so the replay still explains
-            # the same units. A different added number is saved as Q = added + already explained.
-            try:
-                sent_qty = parse_event_decimal("quantity", patch_quantity)
-            except ValueError:
-                sent_qty = None
-            if sent_qty is not None:
-                if sent_qty == abs(shown.quantity):
-                    patch_quantity = None
-                else:
-                    explained = shown.statement_explained or ZERO
-                    patch_quantity = str(sent_qty + explained)
+            shown_units = abs(shown.quantity)
+            display_units = shown_units
+            if (
+                patch_quantity is not None
+                and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
+            ):
+                # The screen shows the units this statement balance adds. Sending that number back
+                # means "unchanged": keep the stored statement balance Q so the replay still explains
+                # the same units. A different added number is saved as Q = added + already explained.
+                try:
+                    sent_qty = parse_event_decimal("quantity", patch_quantity)
+                except ValueError:
+                    sent_qty = None
+                if sent_qty is not None:
+                    display_units = sent_qty
+                    if sent_qty == shown_units:
+                        patch_quantity = None
+                    else:
+                        explained = shown.statement_explained or ZERO
+                        patch_quantity = str(sent_qty + explained)
         try:
             updated = edit_event(
                 conn,
@@ -2247,6 +2247,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                display_units=display_units,
                 confirm_shortfall=body.confirm_shortfall,
             )
         except KeyError as exc:

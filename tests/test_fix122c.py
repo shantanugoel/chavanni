@@ -431,3 +431,185 @@ def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Pat
     assert res.inserted_events == 1
     assert holdings_units(conn, HDFC) == 105
     conn.close()
+
+
+def test_user_entered_cost_belongs_to_the_units_it_was_entered_for(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from chavanni.core.ingest.pipeline import preview_import, reverse_import
+    from chavanni.core.ledger.engine import load_ledger, replay_lots
+    from chavanni.web.app import create_app
+    from chavanni.web.auth import create_session, session_cookie_name
+
+    cas = demat_cas_model(
+        "2025-03-31",
+        [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 100, 100)]}],
+    )
+    zraw = zerodha_file([("HDFCBANK", HDFC, "2025-01-10", "buy", "30", "10.00", "B1")])
+    cfg, conn = setup(tmp_path / "fwd")
+    cas_spec_data = cas_spec("cas", cas)
+    import_file(conn, cfg, cas_spec_data)
+    ev_id = int(
+        conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type = 'OPENING_LOT'"
+        ).fetchone()[0]
+    )
+    pan_id = str(conn.execute("SELECT pan_id FROM pans").fetchone()[0])
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    r = client.patch(
+        f"/api/events/{ev_id}",
+        json={"amount": "5000", "cost_known": True, "acquired_on": "2020-01-01"},
+        headers={"Origin": "https://localhost"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["price"] == "50.00"
+    ev_id = int(r.json()["id"])
+    ledger = load_ledger(conn)
+    holding = next(h for h in __import__("chavanni.core.ledger.engine", fromlist=["compute_holdings"]).compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC)
+    assert holding.cost_basis == D("5000")
+    # An older trade explains 30 of the 100 units: the entered cost is no longer for what was added.
+    prev, zres = import_file(conn, cfg, {"raw": zraw, "name": "z.csv"})
+    ledger = load_ledger(conn)
+    opening = next(e for e in ledger.events if e.id == ev_id)
+    assert opening.quantity == 70 and opening.statement_units == 100 and opening.statement_explained == 30
+    from chavanni.core.ledger.engine import event_facts
+
+    facts = event_facts(ledger, opening)
+    assert not facts.cost_known and not facts.acquired_known
+    assert facts.note is not None
+    assert "You entered ₹5,000 for 100 units" in facts.note
+    assert "30" in facts.note and "70" in facts.note
+    holding = next(h for h in __import__("chavanni.core.ledger.engine", fromlist=["compute_holdings"]).compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC)
+    assert holding.units == 100 and holding.cost_known is False
+    reverse_import(conn, zres.import_file_id)
+    ledger = load_ledger(conn)
+    opening = next(e for e in ledger.events if e.id == ev_id)
+    assert opening.quantity == 100 and event_facts(ledger, opening).cost_known is True
+    assert event_facts(ledger, opening).acquired_known is True
+    holding = next(h for h in __import__("chavanni.core.ledger.engine", fromlist=["compute_holdings"]).compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC)
+    assert holding.cost_basis == D("5000")
+    conn.close()
+
+    # Reverse: cost entered while 70 of 100 were added, then the tradebook is undone.
+    cfg, conn = setup(tmp_path / "rev")
+    import_file(conn, cfg, cas_spec_data)
+    _, zres = import_file(conn, cfg, {"raw": zraw, "name": "z.csv"})
+    ev_id = int(
+        conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type = 'OPENING_LOT'"
+        ).fetchone()[0]
+    )
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    # Sending displayed 70 with price 100 and amount 500 must be accepted and priced off 70.
+    r = client.patch(
+        f"/api/events/{ev_id}",
+        json={
+            "quantity": "70",
+            "price": "71.42857143",
+            "amount": "5000",
+            "cost_known": True,
+            "acquired_on": "2020-01-01",
+        },
+        headers={"Origin": "https://localhost"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["quantity"] == "70.0000" and r.json()["price"] == "71.42857143"
+    ev_id = int(r.json()["id"])
+    ledger = load_ledger(conn)
+    holding = next(h for h in __import__("chavanni.core.ledger.engine", fromlist=["compute_holdings"]).compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC)
+    assert holding.units == 100 and holding.cost_known is True and holding.cost_basis == D("5300")
+    reverse_import(conn, zres.import_file_id)
+    ledger = load_ledger(conn)
+    opening = next(e for e in ledger.events if e.id == ev_id)
+    assert opening.quantity == 100
+    facts = event_facts(ledger, opening)
+    assert not facts.cost_known and not facts.acquired_known
+    assert "You entered ₹5,000 for 70 units" in (facts.note or "")
+    _, _ = import_file(conn, cfg, {"raw": zraw, "name": "z.csv"})
+    ledger = load_ledger(conn)
+    opening = next(e for e in ledger.events if e.id == ev_id)
+    assert opening.quantity == 70
+    assert event_facts(ledger, opening).cost_known is True
+    conn.close()
+
+
+def test_zero_added_statement_balance_is_not_an_acquisition_or_cashflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from chavanni.core import clock
+    from chavanni.core.analytics.returns import portfolio_cashflows, twr_and_series
+    from chavanni.core.ledger.engine import event_facts, load_ledger
+    from chavanni.core.ledger.quality import event_quality
+
+    fixed = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+    zraw = zerodha_file([("HDFCBANK", HDFC, "2025-01-10", "buy", "10", "100.00", "B1")])
+
+    def add_price(conn) -> int:
+        from chavanni.core.db.connect import write_tx
+
+        inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-10', 'nse_bhavcopy', '150')",
+                (inst_id,),
+            )
+        return inst_id
+
+    cfg1, c1 = setup(tmp_path / "alone")
+    import_file(c1, cfg1, {"raw": zraw, "name": "z.csv"})
+    i1 = add_price(c1)
+    l1 = load_ledger(c1)
+    flows1 = portfolio_cashflows(l1, pan=PAN, instrument_id=i1, current_value=D("1500"))
+    twr1 = twr_and_series(l1, date(2025, 1, 10), date(2026, 12, 10), pan=PAN)
+    from chavanni.core.analytics.returns import xirr_for_instrument
+
+    xirr1 = xirr_for_instrument(l1, i1, pan=PAN, current_value=D("1500"))
+    c1.close()
+
+    cfg2, c2 = setup(tmp_path / "withcas")
+    import_file(c2, cfg2, {"raw": zraw, "name": "z.csv"})
+    cas = demat_cas_model(
+        "2025-03-31",
+        [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 10, 150)]}],
+    )
+    import_file(c2, cfg2, cas_spec("same10", cas))
+    i2 = add_price(c2)
+    l2 = load_ledger(c2)
+    opening = next(e for e in l2.events if e.event_type == "OPENING_LOT")
+    assert opening.quantity == 0 and opening.statement_units == 10
+    assert event_facts(l2, opening).reasons == ()
+    assert event_quality(l2, opening).reasons == ()
+    flows2 = portfolio_cashflows(l2, pan=PAN, instrument_id=i2, current_value=D("1500"))
+    assert flows2 == flows1
+    twr2 = twr_and_series(l2, date(2025, 1, 10), date(2026, 12, 10), pan=PAN)
+    assert twr2.twr_pct == twr1.twr_pct
+    xirr2 = xirr_for_instrument(l2, i2, pan=PAN, current_value=D("1500"))
+    assert xirr2.rate_pct == xirr1.rate_pct
+    c2.close()
+
+    # Two summary CAS files for the same folio units: the second adds nothing and still allows TWR.
+    cfg3, c3 = setup(tmp_path / "summary2")
+    sm1 = summary_cas_model("2025-03-31", [{"folio": "12345678/90", "schemes": [{"close": 100, "cost": 8000}]}])
+    sm2 = summary_cas_model("2025-06-30", [{"folio": "12345678/90", "schemes": [{"close": 100, "cost": 8000}]}])
+    import_file(c3, cfg3, cas_spec("sm1", sm1))
+    import_file(c3, cfg3, cas_spec("sm2", sm2))
+    from chavanni.core.db.connect import write_tx
+
+    i3 = int(c3.execute("SELECT id FROM instruments WHERE isin = ?", (SUMMARY_ISIN,)).fetchone()[0])
+    with write_tx(c3):
+        c3.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2025-12-10', 'amfi_nav', '150')",
+            (i3,),
+        )
+    l3 = load_ledger(c3)
+    twr3 = twr_and_series(l3, date(2025, 3, 31), date(2025, 12, 10), pan=PAN)
+    assert twr3.twr_pct is not None
+    assert holdings_units(c3, SUMMARY_ISIN) == 100
+    c3.close()
