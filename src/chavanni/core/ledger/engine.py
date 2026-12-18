@@ -43,6 +43,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     SchemeClassRow,
     SpeculativeMatch,
+    StatementAccountList,
     StatementSnapshot,
     UnmatchedDisposal,
     UnmatchedSale,
@@ -590,6 +591,26 @@ def load_ledger(
             )
         )
 
+    account_lists: list[StatementAccountList] = []
+    for r in conn.execute(
+        """
+        SELECT * FROM statement_account_lists
+        WHERE as_of <= ?
+        ORDER BY as_of ASC, id ASC
+        """,
+        (as_of_iso,),
+    ):
+        account_lists.append(
+            StatementAccountList(
+                id=int(r["id"]),
+                import_file_id=int(r["import_file_id"]),
+                account_id=int(r["account_id"]),
+                as_of=date.fromisoformat(r["as_of"]),
+                complete=bool(r["complete"]),
+                source_kind=str(r["source_kind"]),
+            )
+        )
+
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
         f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC, id"
@@ -659,6 +680,7 @@ def load_ledger(
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
         import_coverage=import_coverage,
+        statement_account_lists=account_lists,
         memo={
             "_source_events": {ev.id: ev for ev in live_events},
             "_settlement_matches": settled.matches,
@@ -2198,6 +2220,48 @@ def _replay(
                     statement_units=q,
                 )
             )
+        # A complete depository CAS lists every share of every demat account in it; an account in
+        # the list without this share has a balance of 0 on that date (fix122d point 1). The zero
+        # participates in the same-day solve and never removes units by itself.
+        for listed in ledger.statement_account_lists:
+            if (
+                not listed.complete
+                or listed.as_of > cutoff
+                or listed.source_kind not in ("cas_cdsl", "cas_nsdl")
+                or listed.account_id not in all_account_ids
+            ):
+                continue
+            declared = ledger.accounts.get(listed.account_id)
+            if declared is None or _account_role(declared) != "demat":
+                continue
+            if (listed.account_id, instrument_id, listed.as_of) in existing_statement_keys:
+                continue
+            events_all.append(
+                LedgerEvent(
+                    id=-(2_000_000_000 + listed.id),
+                    event_type="OPENING_LOT",
+                    account_id=listed.account_id,
+                    instrument_id=instrument_id,
+                    trade_date=listed.as_of,
+                    settle_date=None,
+                    quantity=ZERO,
+                    price=ZERO,
+                    amount=ZERO,
+                    fees=ZERO,
+                    currency="INR",
+                    related_event_id=None,
+                    source_kind=listed.source_kind,
+                    import_file_id=listed.import_file_id,
+                    dedup_key=f"listed_zero:{listed.id}",
+                    occurrence_index=0,
+                    detail={
+                        "opening_balance_only": True,
+                        "demat_opening_balance": True,
+                        "listed_zero": True,
+                    },
+                    statement_units=ZERO,
+                )
+            )
         events_all = _ordered_replay_events(ledger, events_all)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -2284,7 +2348,7 @@ def _replay(
                             added_bal = max(ZERO, q_bal - own_units)
                             day_opening_decisions[ev.id] = (added_bal, q_bal - added_bal, q_bal)
                     opening_added, opening_explained, opening_q = day_opening_decisions[ev.id]
-                    if opening_adjustments is not None:
+                    if opening_adjustments is not None and ev.id > 0:
                         opening_adjustments[ev.id] = (opening_added, opening_explained)
                 if ev.event_type in ACQUISITION_EVENTS:
                     lots = lots_by_acc[aid]
@@ -3312,6 +3376,106 @@ def compute_reconcile(
     def _live(acc: Account | None) -> bool:
         return acc is not None and acc.status != "superseded" and acc.superseded_by is None
 
+    # A complete depository CAS listing a demat account without a share gives that account a
+    # balance of 0 on the statement date (fix122d point 1). Use it as the account's latest
+    # balance when it is not older than the snapshot already known.
+    touched_pairs: set[tuple[int, int]] = {
+        (sn.account_id, sn.instrument_id) for sn in ledger.snapshots
+    }
+    touched_pairs.update((ev.account_id, ev.instrument_id) for ev in ledger.events)
+    same_file_snaps = {
+        (sn.import_file_id, sn.account_id, sn.instrument_id, sn.as_of)
+        for sn in ledger.snapshots
+    }
+    for listed in ledger.statement_account_lists:
+        if not listed.complete or listed.source_kind not in ("cas_cdsl", "cas_nsdl"):
+            continue
+        acc = ledger.accounts.get(listed.account_id)
+        if not _live(acc) or acc is None or acc.kind != "demat":
+            continue
+        for aid, inst_id in touched_pairs:
+            if aid != listed.account_id:
+                continue
+            if (listed.import_file_id, aid, inst_id, listed.as_of) in same_file_snaps:
+                continue
+            key = (aid, inst_id)
+            cur = latest_by_key.get(key)
+            if cur is not None and cur.as_of > listed.as_of:
+                continue
+            latest_by_key[key] = StatementSnapshot(
+                id=-listed.id,
+                import_file_id=listed.import_file_id,
+                account_id=aid,
+                instrument_id=inst_id,
+                as_of=listed.as_of,
+                reported_units=ZERO,
+                reported_value=ZERO,
+                source_kind=listed.source_kind,
+            )
+
+    # Complete CAS files of a person/depository, to tell when an older balance's demat is not in
+    # the later statement at all (fix122d point 1): such a row cannot say "match".
+    cas_files: dict[int, tuple[date, set[int]]] = {}
+    for listed in ledger.statement_account_lists:
+        if not listed.complete or listed.source_kind not in ("cas_cdsl", "cas_nsdl"):
+            continue
+        prev = cas_files.get(listed.import_file_id)
+        if prev is None:
+            cas_files[listed.import_file_id] = (listed.as_of, {listed.account_id})
+        else:
+            cas_files[listed.import_file_id] = (
+                max(prev[0], listed.as_of),
+                prev[1] | {listed.account_id},
+            )
+
+    def _missing_later_cas(snap: StatementSnapshot) -> tuple[date, str] | None:
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.kind != "demat" or not acc.owner_pan:
+            return None
+        inst = (acc.institution or "").strip().upper()
+        latest: tuple[date, str] | None = None
+        for fid, (file_as_of, file_accounts) in cas_files.items():
+            if fid == snap.import_file_id or file_as_of <= snap.as_of:
+                continue
+            if snap.account_id in file_accounts:
+                continue
+            same_person = any(
+                (other := ledger.accounts.get(aid)) is not None
+                and other.owner_pan == acc.owner_pan
+                and (other.institution or "").strip().upper() == inst
+                for aid in file_accounts
+            )
+            if not same_person:
+                continue
+            label = f"{acc.institution} · {acc.external_id}"
+            if latest is None or file_as_of > latest[0]:
+                latest = (
+                    file_as_of,
+                    f"{label} isn't in the later statement ({file_as_of.isoformat()}); "
+                    f"its {snap.as_of.isoformat()} balance cannot be compared.",
+                )
+        return latest
+
+    def _with_missing_later(row: ReconcileRow, sns_list: list[StatementSnapshot]) -> ReconcileRow:
+        notes: list[str] = []
+        seen: set[tuple[int, date]] = set()
+        for sn in sns_list:
+            ak = (sn.account_id, sn.as_of)
+            if ak in seen:
+                continue
+            seen.add(ak)
+            miss = _missing_later_cas(sn)
+            if miss is not None and miss[1] not in notes:
+                notes.append(miss[1])
+        if not notes:
+            return row
+        extra = " ".join(notes)
+        return replace(
+            row,
+            status="can't compare",
+            note=(f"{row.note} {extra}" if row.note else extra),
+        )
+
     # Snapshots of one group: ("pan", pan, instrument) for demat/broker accounts with a known owner,
     # otherwise ("account", account, instrument).
     groups: dict[tuple[str, object, int], list[StatementSnapshot]] = defaultdict(list)
@@ -3469,7 +3633,7 @@ def compute_reconcile(
                     + ", ".join(d.isoformat() for d in dates)
                     + "); each is compared at its own date and the other accounts' units are the same at every date."
                 )
-                rows.append(
+                rows.append(_with_missing_later(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(
@@ -3489,8 +3653,9 @@ def compute_reconcile(
                         scope="pan",
                         breakdown=parts,
                         note=note,
-                    )
-                )
+                    ),
+                    sns,
+                ))
             else:
                 parts = tuple(
                     ReconcileAccountPart(
@@ -3518,7 +3683,7 @@ def compute_reconcile(
                     + detail_text
                     + ") and the other accounts' units changed between them; statements of the same date would settle it."
                 )
-                rows.append(
+                rows.append(_with_missing_later(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(pt.account_label for pt in parts),
@@ -3536,8 +3701,9 @@ def compute_reconcile(
                         scope="pan",
                         breakdown=parts,
                         note=note,
-                    )
-                )
+                    ),
+                    sns,
+                ))
             continue
         if kind == "pan":
             parts_accounts = sorted(
@@ -3568,29 +3734,28 @@ def compute_reconcile(
         diff = computed - reported
         status = "match" if abs(diff) <= Decimal("0.005") else "mismatch"
         acc_top = ledger.accounts[top.account_id]
-        rows.append(
-            ReconcileRow(
-                account_id=top.account_id,
-                account_label=(
-                    " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
-                    if kind == "pan"
-                    else f"{acc_top.institution} · {acc_top.external_id}"
-                ),
-                owner_pan=acc_top.owner_pan,
-                instrument_id=inst_id,
-                instrument_name=inst.name,
-                isin=inst.isin,
-                as_of=as_of,
-                source_kind=top.source_kind,
-                reported_units=reported,
-                computed_units=computed,
-                diff_units=diff,
-                reported_value=reported_value,
-                status=status,
-                scope=kind,
-                breakdown=parts,
-            )
+        row = ReconcileRow(
+            account_id=top.account_id,
+            account_label=(
+                " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
+                if kind == "pan"
+                else f"{acc_top.institution} · {acc_top.external_id}"
+            ),
+            owner_pan=acc_top.owner_pan,
+            instrument_id=inst_id,
+            instrument_name=inst.name,
+            isin=inst.isin,
+            as_of=as_of,
+            source_kind=top.source_kind,
+            reported_units=reported,
+            computed_units=computed,
+            diff_units=diff,
+            reported_value=reported_value,
+            status=status,
+            scope=kind,
+            breakdown=parts,
         )
+        rows.append(_with_missing_later(row, sns) if kind == "pan" else row)
 
     rows.sort(
         key=lambda r: (

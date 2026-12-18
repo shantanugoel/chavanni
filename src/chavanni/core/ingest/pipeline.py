@@ -2127,6 +2127,10 @@ def _import_transaction(
             "DELETE FROM statement_snapshots WHERE import_file_id = ?",
             (import_file_id,),
         )
+        conn.execute(
+            "DELETE FROM statement_account_lists WHERE import_file_id = ?",
+            (import_file_id,),
+        )
     else:
         cur = conn.execute(
             """
@@ -2187,6 +2191,29 @@ def _import_transaction(
                 acc.coverage_end.isoformat() if acc.coverage_end else None,
             ),
         )
+        if (
+            preview.source_kind in ("cas_cdsl", "cas_nsdl")
+            and acc.kind == "demat"
+            and acc.coverage_end is not None
+            and acc.account_key not in secondary_joint_keys
+        ):
+            conn.execute(
+                """
+                INSERT INTO statement_account_lists (
+                    import_file_id, account_id, as_of, complete, source_kind
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(import_file_id, account_id, as_of) DO UPDATE SET
+                    complete = excluded.complete,
+                    source_kind = excluded.source_kind
+                """,
+                (
+                    import_file_id,
+                    acc_id,
+                    acc.coverage_end.isoformat(),
+                    1 if acc.listing_complete else 0,
+                    preview.source_kind,
+                ),
+            )
 
     instrument_ids: dict[str, int] = {}
     for inst_key, inst in preview.instruments.items():
@@ -2803,6 +2830,7 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
         "'reversed' AS status FROM import_files",
         "import_files",
     )
+    _copy_rows(conn, db, "SELECT * FROM statement_account_lists", "statement_account_lists")
     for table in ("corporate_actions", "prices", "scheme_classification", "nav_2018_01_31"):
         for part in _chunks(scope):
             marks = ",".join("?" * len(part))
@@ -3224,6 +3252,9 @@ class _Replay:
         self.scope = set(scope)
         self.now = now
         self.db = _scratch_db(conn, scope)
+        self.db.execute(
+            "DELETE FROM statement_account_lists WHERE import_file_id = ?", (target,)
+        )
         # What was decided where nobody was ever asked, until the replay is over and it is known
         # whether the result still stands: (file, row or group, what it was, the rows it is about).
         self._decided: list[tuple[int, str, Callable[[Decimal], UndoDecision], list[int], list[int]]] = []
@@ -3277,7 +3308,11 @@ class _Replay:
         ids = c.instrument_ids
         keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
-        if not keep and not snapshots:
+        has_account_lists = (
+            full.source_kind in ("cas_cdsl", "cas_nsdl")
+            and any(a.kind == "demat" for a in full.accounts)
+        )
+        if not keep and not snapshots and not has_account_lists:
             return
         parsed = dataclasses.replace(
             full, events=[full.events[i] for i in keep], snapshots=snapshots
@@ -3542,7 +3577,11 @@ def _save_answers(conn: sqlite3.Connection, revised: list[tuple[int, str, str, s
 
 
 def _apply_replay(
-    conn: sqlite3.Connection, replay: _Replay, scope: list[int], now: str
+    conn: sqlite3.Connection,
+    replay: _Replay,
+    scope: list[int],
+    now: str,
+    account_list_files: set[int] | None = None,
 ) -> tuple[int, int]:
     """Make the live ledger hold what the replay holds, by appending. Returns (reversed, restored).
 
@@ -3694,6 +3733,35 @@ def _apply_replay(
                 s["reported_units"], s["reported_value"], s["source_kind"],
             ),
         )
+    # Account lists are account-level facts, not instrument-level: refresh only the undone file
+    # and the commits that were replayed for it; other files keep their rows.
+    if account_list_files:
+        for part in _chunks(sorted(account_list_files)):
+            marks = ",".join("?" * len(part))
+            conn.execute(f"DELETE FROM statement_account_lists WHERE import_file_id IN ({marks})", part)
+            for r in replay.db.execute(
+                f"""
+                SELECT l.account_id, l.as_of, l.complete, l.source_kind, l.import_file_id
+                FROM statement_account_lists l
+                JOIN import_files f ON f.id = l.import_file_id
+                WHERE f.status = 'committed' AND l.import_file_id IN ({marks})
+                ORDER BY l.id
+                """,
+                part,
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO statement_account_lists (
+                        import_file_id, account_id, as_of, complete, source_kind
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(import_file_id, account_id, as_of) DO UPDATE SET
+                        complete = excluded.complete, source_kind = excluded.source_kind
+                    """,
+                    (
+                        r["import_file_id"], r["account_id"], r["as_of"], r["complete"],
+                        r["source_kind"],
+                    ),
+                )
     return reversed_count, restored
 
 
@@ -3796,6 +3864,12 @@ def _reverse_import(
             for q in (
                 "SELECT DISTINCT instrument_id FROM ledger_events WHERE import_file_id = ?",
                 "SELECT DISTINCT instrument_id FROM statement_snapshots WHERE import_file_id = ?",
+                "SELECT DISTINCT le.instrument_id FROM ledger_events le "
+                "JOIN statement_account_lists l ON l.account_id = le.account_id "
+                "WHERE l.import_file_id = ?",
+                "SELECT DISTINCT s.instrument_id FROM statement_snapshots s "
+                "JOIN statement_account_lists l ON l.account_id = s.account_id "
+                "WHERE l.import_file_id = ?",
             )
             for r in conn.execute(q, (import_file_id,))
         }
@@ -3851,7 +3925,13 @@ def _reverse_import(
         replay = _Replay(conn, import_file_id, ids, now)
         try:
             replay.run(others, actions)
-            reversed_count, restored = _apply_replay(conn, replay, ids, now)
+            account_list_files = {import_file_id} | {
+                c["import_file_id"] for c in commits if c["import_file_id"] != import_file_id
+                and scope & touches[int(c["seq"])]
+            }
+            reversed_count, restored = _apply_replay(
+                conn, replay, ids, now, account_list_files=account_list_files
+            )
             _save_answers(conn, replay.revised)
         finally:
             replay.db.close()

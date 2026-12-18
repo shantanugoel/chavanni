@@ -97,6 +97,29 @@ def _merge_isin_rows(rows: list[dict], *, qty_key: str, value_key: str, price_ke
     return merged
 
 
+def _holding_rows_complete(rows: object, qty_key: str) -> bool:
+    """Whether every holding row casparser gave us can be read (so a missing share is a real 0)."""
+    if not rows:
+        return True
+    if not isinstance(rows, list):
+        return False
+    for raw in rows:
+        if not isinstance(raw, dict):
+            return False
+        if not str(raw.get("isin") or "").strip():
+            return False
+        qty_raw = raw.get(qty_key)
+        if qty_raw is None or qty_raw == "":
+            return False
+        try:
+            qty = Decimal(str(qty_raw))
+        except InvalidOperation:
+            return False
+        if not qty.is_finite():
+            return False
+    return True
+
+
 def _merge_scheme_rows(schemes: list[dict]) -> list[dict]:
     merged: list[dict] = []
     pos: dict[str, int] = {}
@@ -266,24 +289,33 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
             client_id = str(acc.get("client_id") or "").strip()
             acc_name = str(acc.get("name") or "").strip()
             acc_type = str(acc.get("type") or file_type or "NSDL").upper()
+            raw_equities = acc.get("equities") or []
+            raw_mutual_funds = acc.get("mutual_funds") or []
+            raw_bonds = acc.get("bonds") or []
             equities = _merge_isin_rows(
-                acc.get("equities") or [],
+                raw_equities,
                 qty_key="num_shares",
                 value_key="value",
                 price_key="price",
             )
             mutual_funds = _merge_isin_rows(
-                acc.get("mutual_funds") or [],
+                raw_mutual_funds,
                 qty_key="balance",
                 value_key="value",
                 price_key="nav",
                 cost_key="total_cost",
             )
             bonds = _merge_isin_rows(
-                acc.get("bonds") or [],
+                raw_bonds,
                 qty_key="num_bonds",
                 value_key="value",
                 price_key="market_price",
+            )
+            listing_complete = (
+                not cas_data.get("parse_warnings")
+                and _holding_rows_complete(raw_equities, "num_shares")
+                and _holding_rows_complete(raw_mutual_funds, "balance")
+                and _holding_rows_complete(raw_bonds, "num_bonds")
             )
 
             owners = acc.get("owners") or []
@@ -420,6 +452,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     holder_names=holder_names,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
+                    listing_complete=listing_complete,
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 

@@ -369,6 +369,18 @@ class StatementSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementAccountList:
+    """One demat account a complete depository CAS listed for a statement date."""
+
+    id: int
+    import_file_id: int
+    account_id: int
+    as_of: date
+    complete: bool
+    source_kind: str
+
+
+@dataclass(frozen=True, slots=True)
 class ImportCoverage:
     """One statement file's coverage for one account, with its own and import dates."""
 
@@ -600,6 +612,7 @@ class Ledger:
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
     import_coverage: list[ImportCoverage] = field(default_factory=list)
+    statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.
