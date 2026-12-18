@@ -52,7 +52,13 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
+from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.db.full_backup import (
+    FULL_BACKUP_EXTENSION,
+    PassphraseError,
+    create_full_backup_bytes,
+)
 from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
@@ -228,6 +234,7 @@ from chavanni.web.schemas import (
     DiffEventDto,
     EventUpdateRequest,
     FreshnessChipDto,
+    FullBackupRequest,
     GainsResponse,
     HarvestLeftOutDto,
     HarvestReasonDto,
@@ -4157,6 +4164,24 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         with write_tx(conn):
             cur = conn.execute("DELETE FROM dismissed_notes")
         return {"cleared": cur.rowcount}
+
+    @app.post("/api/backup/full", tags=["settings"])
+    def create_full_backup_api(
+        body: FullBackupRequest, request: Request, conn: DbDep
+    ) -> Response:
+        require_full_session(request, conn, cfg)
+        try:
+            content = create_full_backup_bytes(cfg, conn, body.passphrase)
+        except PassphraseError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except BackupError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        filename = f"chavanni-full-{today_ist().isoformat()}{FULL_BACKUP_EXTENSION}"
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.get("/api/export/ledger.csv", tags=["portfolio"])
     def export_ledger_csv(

@@ -1945,6 +1945,13 @@ class BackupFileDto(BaseModel):
     kind: str
     size_bytes: int
     modified_at: str
+    path: str | None = None
+    restore_command: str | None = None
+    verified: bool = True
+
+
+class FullBackupRequest(BaseModel):
+    passphrase: str
 
 
 class ScheduledJobDto(BaseModel):

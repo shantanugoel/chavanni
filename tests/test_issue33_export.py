@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -25,10 +24,8 @@ from chavanni.core.export_format import (
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger_export import (
-    ExportArchive,
     export_ledger_archive,
     export_ledger_csv,
-    parse_ledger_export,
 )
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.web.app import create_app
@@ -379,16 +376,7 @@ def test_bad_archives_are_refused_with_clear_messages_and_change_nothing(
     )
     assert "format version" in msg and "999" in msg
 
-    missing_col = raw_events.splitlines()
-    header = missing_col[0].split(",")
-    header.remove("cost_known")
-    body = []
-    for line in missing_col[1:]:
-        cells = line.split(",")
-        # Remove the matching cell (last occurrence columns include detail JSON without commas in most
-        # demo rows; use csv module for correctness).
-        body.append(line)
-    # Use csv module to remove one column cleanly.
+    # Remove one required column cleanly with the csv module.
     parsed = list(csv.reader(io.StringIO(raw_events)))
     idx = parsed[0].index("cost_known")
     reduced = [row[:idx] + row[idx + 1 :] for row in parsed]
