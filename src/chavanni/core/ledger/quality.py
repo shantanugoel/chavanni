@@ -191,6 +191,8 @@ EPF_EMPLOYEE_AMOUNT_MISSING = "epf_employee_amount_missing"
 EPF_SPLIT_UNKNOWN = "epf_split_unknown"
 # An ignored bonus-stripping loss changes this gain or tax cost (issue #62).
 BONUS_STRIPPING = "bonus_stripping"
+# An SGB exchange price could not be cleaned because the coupon or issue details are missing.
+SGB_PRICE_ESTIMATED = "sgb_price_estimated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,6 +341,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    SGB_PRICE_ESTIMATED: ReasonSpec(
+        SGB_PRICE_ESTIMATED,
+        "SGB price estimated",
+        "This gold bond's issue details or coupon are not known, so the accrued interest could not "
+        "be removed from the published price. The value is shown as published and is an estimate; "
+        "enter the bond's details on its holding.",
+        ESTIMATED,
+        "/holdings",
+        "Enter SGB details",
+    ),
 }
 # The codes in output order (worst first, then established order), one place for every reader.
 REASON_ORDER: tuple[str, ...] = (
@@ -356,6 +368,7 @@ REASON_ORDER: tuple[str, ...] = (
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
     BONUS_STRIPPING,
+    SGB_PRICE_ESTIMATED,
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
@@ -363,12 +376,12 @@ _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 # One table: which reason affects which figure (decision 2). Nothing else decides this, including
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
-_NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
+_NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
 _COST_CODES = frozenset({COST_UNKNOWN})
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
-    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING}
+    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING, SGB_PRICE_ESTIMATED}
 )
 _REALIZED_CODES = frozenset(
     {
@@ -382,9 +395,11 @@ _REALIZED_CODES = frozenset(
 _TAX_CODES = _REALIZED_CODES | frozenset(
     {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING}
 )
-_XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset({PRICE_STALE, UNITS_MISMATCH})
+_XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
+    {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
+)
 _TWR_CODES = frozenset(TWR_LEFT_OUT_REASONS) | frozenset(
-    {COST_UNKNOWN, PRICE_STALE, UNITS_MISMATCH}
+    {COST_UNKNOWN, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
 )
 FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "net_worth": _NET_VALUE_CODES,
@@ -420,6 +435,7 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "tax_totals": "These tax totals leave out the affected sales or units; the tax shown is an estimate until they are resolved.",
     "harvesting": "Harvesting and the 112A room leave out the affected sales or units.",
     "ltcg_112a_room": "The 112A room leaves out the affected sales or units.",
+    "income": "These income totals leave out the interest whose taxable part is unknown.",
 }
 
 
@@ -1012,6 +1028,19 @@ def _mismatch_value(ledger, row) -> Decimal | None:
     return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)
 
 
+def sgb_price_estimated_for(ledger, instrument_id: int, price_source: str | None) -> bool:
+    """Whether this SGB price came from an exchange and could not be cleaned (unknown details)."""
+    if price_source not in ("nse_bhavcopy", "yahoo_historical", "yahoo_nse"):
+        return False
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None or inst.kind != "sgb":
+        return False
+    from chavanni.core.sgb import effective_sgb_details
+
+    details = effective_sgb_details(inst.isin, inst.metadata)
+    return not details.price_basis_known
+
+
 def lot_quality(
     ledger,
     lot,
@@ -1032,13 +1061,16 @@ def lot_quality(
     detail = lot.quality_note
     if price is None:
         reasons.append(make_reason(PRICE_MISSING))
-    elif (
-        price_date is not None
-        and kind is not None
-        and price_source != "ledger"
-        and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
-    ):
-        reasons.append(make_reason(PRICE_STALE, value=value))
+    else:
+        if (
+            price_date is not None
+            and kind is not None
+            and price_source != "ledger"
+            and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
+        ):
+            reasons.append(make_reason(PRICE_STALE, value=value))
+        if sgb_price_estimated_for(ledger, lot.instrument_id, price_source):
+            reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=value))
     if not lot.cost_known:
         reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
     if not lot.acquired_known:
@@ -1304,13 +1336,15 @@ def holding_quality(
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
-    elif (
-        price is not None
-        and price_date is not None
-        and price_source != "ledger"
-        and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
-    ):
-        reasons.append(make_reason(PRICE_STALE, value=market_value))
+    elif price is not None:
+        if (
+            price_date is not None
+            and price_source != "ledger"
+            and price_is_stale(kind, price_date, ledger.as_of, staleness_days=staleness_days)
+        ):
+            reasons.append(make_reason(PRICE_STALE, value=market_value))
+        if sgb_price_estimated_for(ledger, h.instrument_id, price_source):
+            reasons.append(make_reason(SGB_PRICE_ESTIMATED, value=market_value))
 
     # Event/disposal reasons come from the same rule as returns_left_out(), never a second scan.
     from chavanni.core.analytics.returns import returns_left_out

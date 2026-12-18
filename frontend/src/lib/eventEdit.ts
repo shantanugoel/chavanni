@@ -25,6 +25,8 @@ export interface EventEditPayload {
   employee_amount?: string;
   /** Employer share of an EPF CONTRIBUTION; "" clears it. */
   employer_amount?: string;
+  /** Part of an EPF OPENING_LOT balance in the taxable account; "" clears it (unknown). */
+  taxable_corpus?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
 }
@@ -39,6 +41,7 @@ export interface EventFormValues {
   fees: string;
   employee_amount: string;
   employer_amount: string;
+  taxable_corpus: string;
 }
 
 /** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
@@ -51,6 +54,7 @@ export interface EventFormSource {
   fees: string;
   employee_amount?: string | null;
   employer_amount?: string | null;
+  taxable_corpus?: string | null;
 }
 
 /** Snapshot the editable fields of an event for change detection. */
@@ -64,6 +68,7 @@ export function eventFormValues(ev: EventFormSource): EventFormValues {
     fees: ev.fees,
     employee_amount: ev.employee_amount ?? "",
     employer_amount: ev.employer_amount ?? "",
+    taxable_corpus: ev.taxable_corpus ?? "",
   };
 }
 

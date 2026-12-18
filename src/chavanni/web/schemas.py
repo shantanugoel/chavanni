@@ -40,9 +40,9 @@ QUALITY_REASONS_DESC = (
     "Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, "
     "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
     "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, "
-    "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown` and "
-    "`bonus_stripping`. The `quality` object carries the state, counts and affected value; see "
-    "core/ledger/quality.py (issue #17)."
+    "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, "
+    "`bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts "
+    "and affected value; see core/ledger/quality.py (issue #17)."
 )
 
 
@@ -280,6 +280,10 @@ class RecentEventDto(BaseModel):
     employer_amount: str | None = Field(
         default=None, description="Employer share of an EPF contribution, when recorded."
     )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description="Part of an EPF OPENING_LOT balance in the taxable account, if entered.",
+    )
     source_kind: str
     cost_known: bool = True
     acquired_known: bool = True
@@ -496,6 +500,10 @@ class SgbDetailsDto(BaseModel):
     can_edit: bool = Field(
         description="True only when the built-in table has no row for this ISIN and the user may enter details."
     )
+    has_user_details: bool = Field(
+        default=False,
+        description="True only when the user has saved at least one detail for this SGB.",
+    )
 
 
 class HoldingDto(BaseModel):
@@ -586,7 +594,6 @@ class HoldingDto(BaseModel):
     bonus_stripping_note: str | None = Field(
         default=None, description="'Not verified' note when open lots carry a bonus-stripping adjustment."
     )
-    )
 
 
 class HoldingsSummaryResponse(BaseModel):
@@ -659,6 +666,10 @@ class PricePointDto(BaseModel):
     as_of: str
     price: str
     source: str
+    sgb_price_estimated: bool = Field(
+        default=False,
+        description="True when an exchange SGB price could not be cleaned because details/coupon are missing.",
+    )
 
 
 class CorporateActionEffectDto(BaseModel):
@@ -1327,6 +1338,10 @@ class ManualEventRequest(BaseModel):
         default=None,
         description="Optional employer share of an EPF CONTRIBUTION; with employee_amount it must add up to amount.",
     )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description="Optional part of an EPF OPENING_LOT balance in the taxable account; blank leaves it unknown.",
+    )
     confirm_shortfall: StrictBool = Field(
         default=False,
         description=(
@@ -1472,6 +1487,9 @@ class InstrumentIncomeDto(BaseModel):
     taxable_amount: str | None
     exempt_amount: str | None
     quality: QualityDto
+    unknown_interest: str = Field(
+        default="0.00", description="Interest left out of the taxable/exempt totals because the split is unknown."
+    )
 
 
 class MonthlyIncomePointDto(BaseModel):
@@ -1482,6 +1500,7 @@ class MonthlyIncomePointDto(BaseModel):
     taxable_interest: str | None
     exempt_interest: str | None
     total: str
+    unknown_interest: str = "0.00"
 
 
 class IncomeResponse(BaseModel):
@@ -1507,6 +1526,9 @@ class IncomeResponse(BaseModel):
     by_instrument: list[InstrumentIncomeDto]
     events: list[IncomeEventDto]
     quality: QualityDto
+    unknown_interest: str = Field(
+        default="0.00", description="EPF interest left out of taxable_interest/exempt_interest because its split is unknown."
+    )
 
 
 class InstrumentSearchDto(BaseModel):
@@ -1727,6 +1749,13 @@ class EventUpdateRequest(BaseModel):
         description=(
             "Employer share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. "
             "Together with employee_amount it must add up to the event's total amount."
+        ),
+    )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description=(
+            "Part of an EPF OPENING_LOT balance in the taxable account. Left out: unchanged; "
+            "empty string clears it (composition unknown). Refused on other events."
         ),
     )
     cost_known: StrictBool | None = Field(

@@ -486,34 +486,21 @@ def test_per_credit_epf_split_and_rule_note_are_shown(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_epf_without_year_split_shows_unknown_not_lifetime_ratio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_epf_without_year_split_shows_unknown_not_lifetime_ratio(tmp_path: Path) -> None:
     _cfg, conn = _setup(tmp_path)
     acc, inst = _epf_account(conn, ext="EPF-NO-SPLIT")
-    _event(
-        conn, acc, inst, "CONTRIBUTION", "2024-05-01", "300000",
-        {"employee_amount": "300000", "employer_amount": "0"}, "u1",
-    )
+    # Interest with no contribution/balance on record: the split cannot be known, and must not
+    # be guessed from a lifetime ratio or treated as fully exempt.
     _event(conn, acc, inst, "INTEREST", "2025-03-31", "10000", {}, "u2")
     ledger = load_ledger(conn, as_of=date(2026, 6, 30))
-    # Simulate a ledger state with no per-credit split recorded, and a lifetime ratio of 50/50
-    # (the old fallback would have guessed 5,000 taxable / 5,000 exempt).
-    fake_state = CashBalanceState(account_id=acc, instrument_id=inst, owner_pan=PAN)
-    fake_state.taxable_interest = Decimal("5000")
-    fake_state.exempt_interest = Decimal("5000")
-    import chavanni.core.analytics.income as income_mod
-
-    monkeypatch.setattr(
-        income_mod, "replay_lots", lambda _ledger: SimpleNamespace(cash_balances={(acc, inst): fake_state})
-    )
-    inc = income_mod.compute_income(ledger, "2024-25", pan=PAN)
-    assert inc.taxable_interest is None
-    assert inc.exempt_interest is None
+    inc = compute_income(ledger, "2024-25", pan=PAN)
+    assert inc.taxable_interest == Decimal("0.00")
+    assert inc.exempt_interest == Decimal("0.00")
+    assert inc.unknown_interest == Decimal("10000.00")
     assert inc.events[0].taxable_amount is None
     assert inc.events[0].exempt_amount is None
     assert inc.events[0].tax_bucket == "unknown"
-    assert inc.quality.state == "unknown"
+    assert inc.quality.state == "incomplete"
     assert any(r.code == EPF_SPLIT_UNKNOWN for r in inc.quality.reasons)
     assert inc.events[0].quality.state == "unknown"
     conn.close()
@@ -655,14 +642,23 @@ def test_sgb_accrued_interest_hand_worked_and_clean_bhavcopy_price(tmp_path: Pat
                 "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n" + row,
             )
         sync_nse_bhavcopy(conn, zip_bytes=b.getvalue())
+    # Stored prices stay exactly as published; cleaning happens when loaded for use.
     unknown_price = Decimal(
         conn.execute("SELECT price FROM prices WHERE instrument_id = ? AND as_of = '2024-03-14'", (unknown_id,)).fetchone()[0]
     )
     known_price = Decimal(
         conn.execute("SELECT price FROM prices WHERE instrument_id = ? AND as_of = '2016-06-13'", (known_id,)).fetchone()[0]
     )
-    assert unknown_price == Decimal("1000.00")
-    assert known_price == Decimal("2997.17")
+    assert unknown_price == Decimal("1020.00")
+    assert known_price == Decimal("3000.00")
+    ledger = load_ledger(conn, as_of=date(2026, 6, 30))
+    loaded_unknown = ledger.prices_by_inst[unknown_id][0]
+    loaded_known = ledger.prices_by_inst[known_id][0]
+    assert loaded_unknown.price == Decimal("1000.00")
+    assert loaded_unknown.prev_close == Decimal("999.27")
+    assert loaded_known.price == Decimal("2997.17")
+    # 10 Jun 2016 (previous weekday): 2684 * 2.75% * 11/365 = 2.22 -> 2999 - 2.22 = 2996.78.
+    assert loaded_known.prev_close == Decimal("2996.78")
     conn.close()
 
 

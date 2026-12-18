@@ -108,6 +108,7 @@ from chavanni.core.ledger.mutations import (
     remove_instrument_events,
     unmatched_units_by_key,
     validate_epf_amounts,
+    validate_epf_opening_balance,
     validate_event_values,
 )
 from chavanni.core.ledger.quality import (
@@ -579,6 +580,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
         "instrument_kind": inst.kind if inst is not None else None,
         "employee_amount": _event_amount_detail(ev, "employee_amount"),
         "employer_amount": _event_amount_detail(ev, "employer_amount"),
+        "taxable_corpus": _event_amount_detail(ev, "taxable_corpus"),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -736,6 +738,7 @@ def _sgb_details_dto(isin: str | None, metadata: dict[str, object]) -> SgbDetail
         source_isin=details.source_isin,
         from_builtin_table=details.from_builtin_table,
         can_edit=not details.from_builtin_table,
+        has_user_details=details.has_user_details,
     )
 
 
@@ -2000,8 +2003,19 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 m.instrument_id == instrument_id
                 and (pan is None or m.owner_pan == pan)
                 for m in rep.closed_matches
+            ) or any(
+                ev.instrument_id == instrument_id
+                and (
+                    pan is None
+                    or (
+                        (acc := ledger.accounts.get(ev.account_id)) is not None
+                        and acc.owner_pan == pan
+                    )
+                )
+                for ev in ledger.events
             ):
-                # Fully sold out with matched sales: reachable so its tax class can still be set.
+                # Fully sold out with matched sales, or an emptied cash-ledger fund (EPF/PPF with
+                # a full withdrawal): reachable so its events and tax class can still be opened.
                 h = _sold_out_holding(
                     ledger,
                     instrument_id,
@@ -2079,7 +2093,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
 
         px_hist = [
-            PricePointDto(as_of=p.as_of.isoformat(), price=_s(p.price) or "0.00", source=p.source)
+            PricePointDto(
+                as_of=p.as_of.isoformat(),
+                price=_s(p.price) or "0.00",
+                source=p.source,
+                sgb_price_estimated=p.sgb_price_estimated,
+            )
             for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]
         ]
         cas = _corporate_action_dtos(
@@ -2194,8 +2213,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     metadata.pop(field, None)
                     continue
                 parsed_dec = parse_event_decimal(label, text)
-                if parsed_dec <= ZERO:
-                    raise ValueError(f"The {label} must be greater than zero.")
+                if parsed_dec < ZERO:
+                    raise ValueError(f"The {label} can't be negative.")
                 metadata[field] = format(parsed_dec, "f")
             issue_s = metadata.get("issue_date")
             maturity_s = metadata.get("maturity_date")
@@ -2326,6 +2345,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 acquired_on=body.acquired_on,
                 employee_amount=body.employee_amount,
                 employer_amount=body.employer_amount,
+                taxable_corpus=body.taxable_corpus,
                 confirm_shortfall=body.confirm_shortfall,
             )
         except KeyError as exc:
@@ -3291,6 +3311,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 employee_amount=body.employee_amount,
                 employer_amount=body.employer_amount,
             )
+            epf_detail.update(
+                validate_epf_opening_balance(
+                    event_type=ev_type,
+                    instrument_kind=kind,
+                    total=amt_d,
+                    trade_date=trade_d,
+                    taxable_corpus=body.taxable_corpus,
+                )
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3649,6 +3678,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     taxable_interest=_s(m.taxable_interest),
                     exempt_interest=_s(m.exempt_interest),
                     total=_s(m.total) or "0.00",
+                    unknown_interest=_s(m.unknown_interest) or "0.00",
                 )
                 for m in rep.monthly_series
             ],
@@ -3663,6 +3693,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     taxable_amount=_s(r.taxable_amount),
                     exempt_amount=_s(r.exempt_amount),
                     quality=_quality_dto(r.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                    unknown_interest=_s(r.unknown_interest) or "0.00",
                 )
                 for r in rep.by_instrument
             ],
@@ -3688,6 +3719,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 for e in rep.events
             ],
             quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+            unknown_interest=_s(rep.unknown_interest) or "0.00",
         )
 
     @app.get("/api/income.csv", tags=["tax"])

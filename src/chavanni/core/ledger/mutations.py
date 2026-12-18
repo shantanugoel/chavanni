@@ -18,6 +18,8 @@ from chavanni.core.ledger.engine import DISPOSAL_EVENTS as DISPOSAL_EVENT_TYPES
 from chavanni.core.ledger.engine import (
     EPF_EMPLOYEE_KEY,
     EPF_EMPLOYER_KEY,
+    EPF_TAXABLE_CORPUS_KEY,
+    EPF_TAXABLE_START,
     load_ledger,
     replay_lots,
 )
@@ -303,6 +305,45 @@ def validate_epf_amounts(
     if emplr is not None:
         out[EPF_EMPLOYER_KEY] = _plain_decimal(emplr)
     return out
+
+
+def validate_epf_opening_balance(
+    *,
+    event_type: str,
+    instrument_kind: str,
+    total: Decimal,
+    trade_date: date | None,
+    taxable_corpus: str | None,
+) -> dict[str, str]:
+    """Validate the optional taxable part of an EPF opening balance (issue #22 fix round).
+
+    Leaving it blank keeps the composition unknown for a balance dated on/after 1 April 2021.
+    A balance dated before 1 April 2021 is all in the non-taxable account and needs no field.
+    """
+    text = _optional_amount_text(taxable_corpus)
+    is_epf_opening = (
+        str(instrument_kind or "").strip().lower() == "epf"
+        and str(event_type or "").strip().upper() == "OPENING_LOT"
+    )
+    if not is_epf_opening:
+        if text is not None:
+            raise ValueError("The taxable part applies only to an EPF opening balance.")
+        return {}
+    if text is None:
+        return {}
+    value = parse_event_decimal("taxable part", text)
+    if value < ZERO:
+        raise ValueError("The taxable part can't be negative.")
+    if trade_date is not None and trade_date < EPF_TAXABLE_START and value != ZERO:
+        raise ValueError(
+            "An EPF opening balance before 1 April 2021 is all in the non-taxable account."
+        )
+    if value > total:
+        raise ValueError(
+            f"The taxable part ({_plain_decimal(value)}) can't be more than the opening balance "
+            f"({_plain_decimal(total)})."
+        )
+    return {EPF_TAXABLE_CORPUS_KEY: _plain_decimal(value)}
 
 
 def format_event_decimal(value: Decimal, min_places: int) -> str:
@@ -716,6 +757,7 @@ def _event_result(
         "source_kind": source_kind,
         "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
         "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
+        "taxable_corpus": _amount_field(EPF_TAXABLE_CORPUS_KEY),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -745,6 +787,7 @@ def edit_event(
     acquired_on: str | None = None,
     employee_amount: str | None = None,
     employer_amount: str | None = None,
+    taxable_corpus: str | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
 ) -> dict[str, object]:
@@ -940,34 +983,43 @@ def edit_event(
     is_epf_contribution = (
         instrument_kind == "epf" and ev_type == "CONTRIBUTION"
     )
+    is_epf_opening = (
+        instrument_kind == "epf" and ev_type == "OPENING_LOT"
+    )
     epf_detail_changed = False
     new_epf_values: dict[str, str] = {}
-    if is_epf_contribution:
-        def _merged_text(sent: str | None, key: str) -> str | None:
-            if sent is not None:
-                return _optional_amount_text(sent)
-            old_v = old_detail.get(key)
-            return None if old_v is None else str(old_v)
+    new_epf_opening_values: dict[str, str] = {}
 
+    def _merged_epf_text(sent: str | None, key: str) -> str | None:
+        if sent is not None:
+            return _optional_amount_text(sent)
+        old_v = old_detail.get(key)
+        return None if old_v is None else str(old_v)
+
+    def _epf_value_changed(key: str, new_values: dict[str, str]) -> bool:
+        old_v = old_detail.get(key)
+        new_v = new_values.get(key)
+        if old_v is None and new_v is None:
+            return False
+        if old_v is not None and new_v is not None:
+            try:
+                if Decimal(str(old_v)) == Decimal(str(new_v)):
+                    return False
+            except InvalidOperation:
+                pass
+        return True
+
+    if is_epf_contribution:
         new_epf_values = validate_epf_amounts(
             event_type=ev_type,
             instrument_kind=instrument_kind,
             total=amt_d,
-            employee_amount=_merged_text(employee_amount, EPF_EMPLOYEE_KEY),
-            employer_amount=_merged_text(employer_amount, EPF_EMPLOYER_KEY),
+            employee_amount=_merged_epf_text(employee_amount, EPF_EMPLOYEE_KEY),
+            employer_amount=_merged_epf_text(employer_amount, EPF_EMPLOYER_KEY),
         )
         for key in (EPF_EMPLOYEE_KEY, EPF_EMPLOYER_KEY):
-            old_v = old_detail.get(key)
-            new_v = new_epf_values.get(key)
-            if old_v is None and new_v is None:
-                continue
-            if old_v is not None and new_v is not None:
-                try:
-                    if Decimal(str(old_v)) == Decimal(str(new_v)):
-                        continue
-                except InvalidOperation:
-                    pass
-            epf_detail_changed = True
+            if _epf_value_changed(key, new_epf_values):
+                epf_detail_changed = True
     else:
         if _optional_amount_text(employee_amount) is not None or _optional_amount_text(employer_amount) is not None:
             validate_epf_amounts(
@@ -978,6 +1030,28 @@ def edit_event(
                 employer_amount=employer_amount,
             )
         if EPF_EMPLOYEE_KEY in old_detail or EPF_EMPLOYER_KEY in old_detail:
+            epf_detail_changed = True
+
+    if is_epf_opening:
+        new_epf_opening_values = validate_epf_opening_balance(
+            event_type=ev_type,
+            instrument_kind=instrument_kind,
+            total=amt_d,
+            trade_date=trade_d,
+            taxable_corpus=_merged_epf_text(taxable_corpus, EPF_TAXABLE_CORPUS_KEY),
+        )
+        if _epf_value_changed(EPF_TAXABLE_CORPUS_KEY, new_epf_opening_values):
+            epf_detail_changed = True
+    else:
+        if _optional_amount_text(taxable_corpus) is not None:
+            validate_epf_opening_balance(
+                event_type=ev_type,
+                instrument_kind=instrument_kind,
+                total=amt_d,
+                trade_date=trade_d,
+                taxable_corpus=taxable_corpus,
+            )
+        if EPF_TAXABLE_CORPUS_KEY in old_detail:
             epf_detail_changed = True
 
     acq_on_provided = acquired_on is not None
@@ -1075,7 +1149,9 @@ def edit_event(
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
     new_detail.pop(EPF_EMPLOYEE_KEY, None)
     new_detail.pop(EPF_EMPLOYER_KEY, None)
+    new_detail.pop(EPF_TAXABLE_CORPUS_KEY, None)
     new_detail.update(new_epf_values)
+    new_detail.update(new_epf_opening_values)
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.
@@ -1143,6 +1219,7 @@ def edit_event(
                 "acquired_on": acquired_on,
                 "employee_amount": employee_amount,
                 "employer_amount": employer_amount,
+                "taxable_corpus": taxable_corpus,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(

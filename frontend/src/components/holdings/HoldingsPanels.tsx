@@ -198,7 +198,11 @@ const SgbDetailsPanel: React.FC<{
               : "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-ink-muted)]"
           }`}
         >
-          {details.from_builtin_table ? "From built-in table" : "Entered by you"}
+          {details.from_builtin_table
+            ? "From built-in table"
+            : details.has_user_details
+              ? "Entered by you"
+              : "Details needed"}
         </span>
       </div>
       {details.series_name && (
@@ -401,6 +405,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     fees: "0",
     employee_amount: "",
     employer_amount: "",
+    taxable_corpus: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [costEntryEvId, setCostEntryEvId] = useState<number | null>(null);
@@ -1132,6 +1137,30 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           </p>
                         </>
                       )}
+                      {detail.holding.kind === "epf" && evDraft.event_type === "OPENING_LOT" && (
+                        <>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Part of this balance in the taxable account (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional; leave blank if unknown"
+                              value={evDraft.taxable_corpus}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, taxable_corpus: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                            {evDraft.trade_date && evDraft.trade_date < "2021-04-01"
+                              ? "An opening balance before 1 April 2021 is all non-taxable."
+                              : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
+                          </p>
+                        </>
+                      )}
                     </div>
                     {hint && (
                       <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
@@ -1454,6 +1483,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     fees: "0",
     employee_amount: "",
     employer_amount: "",
+    taxable_corpus: "",
     account_institution: "Manual",
   });
 
@@ -1536,6 +1566,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       delete payload.employee_amount;
       delete payload.employer_amount;
     }
+    if (!(mForm.kind === "epf" && mForm.event_type === "OPENING_LOT")) {
+      delete payload.taxable_corpus;
+    }
     return payload;
   };
 
@@ -1554,6 +1587,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         amount: "",
         employee_amount: "",
         employer_amount: "",
+        taxable_corpus: "",
       }));
       onClose();
     } catch (err) {
@@ -1872,6 +1906,29 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
               Employee + employer must add up to the total amount. If missing, the whole
               contribution counts as the employee&apos;s and the interest split is estimated.
+            </p>
+          </div>
+        )}
+
+        {mForm.kind === "epf" && mForm.event_type === "OPENING_LOT" && (
+          <div className="space-y-1.5">
+            <label className="block">
+              <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+                Part of this balance in the taxable account (₹)
+              </span>
+              <input
+                value={mForm.taxable_corpus}
+                onChange={(e) =>
+                  setMForm({ ...mForm, taxable_corpus: e.target.value })
+                }
+                placeholder="Optional; leave blank if unknown"
+                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+              />
+            </label>
+            <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+              {mForm.trade_date && mForm.trade_date < "2021-04-01"
+                ? "An opening balance before 1 April 2021 is all non-taxable."
+                : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
             </p>
           </div>
         )}

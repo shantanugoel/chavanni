@@ -337,17 +337,17 @@ export const TaxPage: React.FC<TaxPageProps> = ({
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="cv-card p-4 space-y-1">
+          <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Total Income (FY {income.fy})
             </div>
-            <div className="text-[20px] font-semibold flex items-center gap-1.5">
+            <div className="text-[20px] font-semibold flex flex-wrap items-center gap-1.5 min-w-0">
               <Money value={income.total_income} privacy={privacy} decimals={2} />
               <QualityBadge quality={income.quality} subject="Income totals" compact />
             </div>
           </div>
-          <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+          <div className="cv-card p-4 space-y-1 min-w-0">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
               <span>Taxable IFOS</span>
               <InfoTip term="IFOS" />
               {income.not_verified && (
@@ -372,8 +372,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               Dividends: <Money value={income.taxable_dividend} privacy={privacy} decimals={2} /> ·
               Interest: <Money value={income.taxable_interest} privacy={privacy} decimals={2} />
             </div>
+            {Number(income.unknown_interest) > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)]">
+                Unknown interest left out:{" "}
+                <Money value={income.unknown_interest} privacy={privacy} decimals={2} /> (split
+                unknown)
+              </div>
+            )}
           </div>
-          <div className="cv-card p-4 space-y-1">
+          <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Exempt Dividends (pre-Apr 2020)
             </div>
@@ -385,8 +392,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <Money value={income.exempt_dividend} privacy={privacy} decimals={2} neutralZero />
             </div>
           </div>
-          <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+          <div className="cv-card p-4 space-y-1 min-w-0">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
               <span>Exempt Interest (PPF / Exempt EPF)</span>
               <QualityBadge quality={income.quality} subject="Exempt interest" compact />
             </div>
@@ -459,6 +466,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             "Exempt Div (₹)",
             "Taxable Int (₹)",
             "Exempt Int (₹)",
+            "Unknown Int (₹)",
             "Total (₹)",
           ]}
           tableRows={income.monthly_series.map((m) => [
@@ -467,6 +475,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             privacy ? "₹ •••••" : m.exempt_dividend,
             privacy ? "₹ •••••" : m.taxable_interest ?? "—",
             privacy ? "₹ •••••" : m.exempt_interest ?? "—",
+            privacy ? "₹ •••••" : m.unknown_interest,
             privacy ? "₹ •••••" : m.total,
           ])}
         />
@@ -482,13 +491,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     <th className="num">Payouts</th>
                     <th className="num">Taxable</th>
                     <th className="num">Exempt</th>
+                    <th className="num">Unknown</th>
                     <th className="num">Total</th>
                   </tr>
                 </thead>
                 <tbody>
                   {income.by_instrument.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                      <td colSpan={6} className="text-center py-5 text-[var(--cv-ink-muted)]">
                         No dividend or interest payouts in FY {income.fy}.
                       </td>
                     </tr>
@@ -512,6 +522,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         <td className="num">
                           <Money
                             value={r.exempt_amount}
+                            privacy={privacy}
+                            decimals={2}
+                            neutralZero
+                          />
+                        </td>
+                        <td className="num">
+                          <Money
+                            value={r.unknown_interest}
                             privacy={privacy}
                             decimals={2}
                             neutralZero
@@ -747,7 +765,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {selectedPan && tab !== "income" && gains && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cv-card p-4 space-y-1.5 min-w-0">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
               <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
               <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
@@ -806,7 +824,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </div>
 
           <div className="cv-card p-4 space-y-1 min-w-0">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
               <span>{taxLabels?.stcg_111a_label ?? "Equity STCG (111A)"}</span>
               <InfoTip term="SEC_111A" explanation={taxLabels?.stcg_111a_note} />
             </div>
@@ -833,7 +851,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </div>
 
           <div className="cv-card p-4 space-y-1 min-w-0">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
               <span>{taxLabels?.debt_50aa_label ?? "Debt / 50AA (Slab)"}</span>
               <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
             </div>

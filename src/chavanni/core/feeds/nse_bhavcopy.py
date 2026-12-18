@@ -17,7 +17,6 @@ from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
-from chavanni.core.sgb import effective_sgb_details, sgb_accrued_interest
 
 NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
@@ -111,39 +110,8 @@ def _extract_csv_from_zip(zip_bytes: bytes) -> str:
         return b"".join(chunks).decode("utf-8-sig", errors="replace")
 
 
-def _sgb_clean_price(inst_row: sqlite3.Row | None, r: BhavcopyRow) -> Decimal:
-    """NSE Bhavcopy close, less the accrued SGB coupon when the ISIN's details are known.
-
-    NSE circular CMTR/32540 (9 June 2016) says trading in Sovereign Gold Bonds is inclusive of
-    accrued interest (a dirty price), so the Bhavcopy close contains the coupon accrued since the
-    last half-yearly coupon date. The tranche details come from the built-in table by ISIN, or from
-    the instrument's metadata for an unknown ISIN. The nominal issue price (face value) is only the
-    coupon base; it is never used as the holder's purchase cost.
-    """
-    price = r.close_price
-    if inst_row is None or inst_row["kind"] != "sgb":
-        return price
-    meta: object = None
-    try:
-        raw_meta = inst_row["metadata"]
-        meta = json.loads(raw_meta) if raw_meta else None
-    except (KeyError, IndexError, TypeError, ValueError):
-        meta = None
-    try:
-        raw_isin = inst_row["isin"]
-    except (KeyError, IndexError):
-        raw_isin = None
-    details = effective_sgb_details(
-        str(raw_isin) if raw_isin is not None else None,
-        meta if isinstance(meta, dict) else None,
-    )
-    accrued = sgb_accrued_interest(details, r.trade_date)
-    if accrued > Decimal("0") and price > accrued:
-        return price - accrued
-    return price
-
-
-def _upsert_price(conn: sqlite3.Connection, inst_id: int, inst_row: sqlite3.Row | None, r: BhavcopyRow) -> None:
+def _upsert_price(conn: sqlite3.Connection, inst_id: int, r: BhavcopyRow) -> None:
+    """Store the NSE close and previous close exactly as published; cleaning happens on load."""
     conn.execute(
         """
         INSERT INTO prices (instrument_id, as_of, source, price, prev_close, currency)
@@ -155,7 +123,7 @@ def _upsert_price(conn: sqlite3.Connection, inst_id: int, inst_row: sqlite3.Row 
         (
             inst_id,
             r.trade_date.isoformat(),
-            str(_sgb_clean_price(inst_row, r)),
+            str(r.close_price),
             str(r.prev_close) if r.prev_close is not None else None,
         ),
     )
@@ -353,7 +321,7 @@ def fill_bhavcopy_gaps(
                 inst_row = held[r.isin]
                 if inst_row["kind"] in ("equity", "etf") and r.series not in ("EQ", "BE", "SM", "ST", "BZ"):
                     continue
-                _upsert_price(conn, int(inst_row["id"]), inst_row, r)
+                _upsert_price(conn, int(inst_row["id"]), r)
         out["gaps_filled"].append(key)
 
     # Keep only days still inside the window so the state does not grow forever.
@@ -484,6 +452,6 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 )
 
             if inst_id in matter:
-                _upsert_price(conn, inst_id, inst_row, r)
+                _upsert_price(conn, inst_id, r)
                 prices_upserted += 1
     return prices_upserted

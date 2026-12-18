@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, localcontext
 
-from chavanni.core.ledger.engine import fy_bounds, replay_lots
+from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
 from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent
 from chavanni.core.ledger.quality import (
     EPF_EMPLOYEE_AMOUNT_MISSING,
@@ -86,6 +86,7 @@ class InstrumentIncomeRow:
     taxable_amount: Decimal | None
     exempt_amount: Decimal | None
     quality: Quality = field(default_factory=exact_quality)
+    unknown_interest: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +98,7 @@ class MonthlyIncomePoint:
     taxable_interest: Decimal | None
     exempt_interest: Decimal | None
     total: Decimal
+    unknown_interest: Decimal = ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +117,7 @@ class IncomeReport:
     by_instrument: list[InstrumentIncomeRow]
     events: list[IncomeEventRow]
     quality: Quality = field(default_factory=exact_quality)
+    unknown_interest: Decimal = ZERO
 
 
 def _dividend_payer(inst: Instrument, ev: LedgerEvent) -> str:
@@ -216,6 +219,7 @@ def _compute_income(
         remaining_115bbda[owner_key] = remaining - exempt_part
         allocation_115bbda[event_id] = (taxable_part, exempt_part)
 
+    events_by_id = {ev.id: ev for ev in ledger.events}
     events_out: list[IncomeEventRow] = []
     inst_acc: dict[int, dict[str, object]] = {}
     month_buckets: dict[tuple[int, int], dict[str, object]] = defaultdict(
@@ -226,6 +230,7 @@ def _compute_income(
             "ex_int": ZERO,
             "int_gross": ZERO,
             "unknown_int": False,
+            "unknown_int_amt": ZERO,
         }
     )
     report_reasons: list[QualityReason] = []
@@ -235,8 +240,8 @@ def _compute_income(
     tot_tax_int = ZERO
     tot_ex_int = ZERO
     tot_gross_int = ZERO
+    tot_unknown_int = ZERO
     tot_115bbda = ZERO
-    interest_unknown = False
     saw_pre_2020_company = False
     saw_pre_2020_mf = False
     saw_115bbda = False
@@ -327,16 +332,27 @@ def _compute_income(
             )
             event_reasons: list[QualityReason] = []
             saw_epf_interest = True
-            missing_ids = sorted(epf_state.epf_missing_employee_events) if epf_state else []
+            interest_fy = indian_fy(ev.trade_date)
+            # Estimated only where it matters: a missing contribution split affects its own year
+            # and later years, never earlier years (issue #22 fix round).
+            missing_ids = sorted(
+                mid
+                for mid in (epf_state.epf_missing_employee_events if epf_state else ())
+                if (missing_ev := events_by_id.get(mid)) is not None
+                and indian_fy(missing_ev.trade_date) <= interest_fy
+            )
             if missing_ids:
                 saw_epf_missing = True
                 missing_id = missing_ids[0]
-                missing_ev = next((e for e in ledger.events if e.id == missing_id), None)
+                missing_ev = events_by_id.get(missing_id)
                 when = missing_ev.trade_date.isoformat() if missing_ev is not None else f"#{missing_id}"
                 missing_reason = make_reason(
                     EPF_EMPLOYEE_AMOUNT_MISSING,
                     value=amt,
-                    detail=f"The contribution on {when} has no employee or employer amount.",
+                    detail=(
+                        f"The contribution on {when} has no employee amount; the whole contribution "
+                        "counts as the employee's own."
+                    ),
                     link_path=f"/holdings?instrument={inst.id}&edit_event={missing_id}",
                     link_label="Edit contribution",
                 )
@@ -349,8 +365,9 @@ def _compute_income(
                 rule_section = "10(12) / Rule 9D"
                 rule_status = "not_verified"
                 saw_epf_unknown_split = True
-                interest_unknown = True
+                tot_unknown_int += amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int"] = True
+                month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int_amt"] += amt
                 unknown_reason = make_reason(
                     EPF_SPLIT_UNKNOWN,
                     value=amt,
@@ -414,7 +431,7 @@ def _compute_income(
         entry = inst_acc.setdefault(
             inst.id,
             {"cnt": 0, "total": ZERO, "tax": ZERO, "ex": ZERO, "unknown": False,
-             "reasons": []},
+             "unknown_amt": ZERO, "reasons": []},
         )
         entry["cnt"] = int(entry["cnt"]) + 1
         entry["total"] = Decimal(entry["total"]) + amt
@@ -423,6 +440,8 @@ def _compute_income(
             entry["ex"] = Decimal(entry["ex"]) + ex_amt
         else:
             entry["unknown"] = True
+            entry["unknown_amt"] = Decimal(entry["unknown_amt"]) + amt
+        if event_reasons:
             entry["reasons"] = list(entry["reasons"]) + event_reasons
 
     events_out.sort(key=lambda e: (e.trade_date, e.event_id), reverse=True)
@@ -430,12 +449,16 @@ def _compute_income(
     by_inst: list[InstrumentIncomeRow] = []
     for iid, d in inst_acc.items():
         inst = ledger.instruments[iid]
-        unknown_here = bool(d["unknown"])
-        inst_reasons = list(d["reasons"]) if unknown_here else []
+        inst_reasons = list(d["reasons"])
         inst_q = (
             exact_quality(note="All inputs are known.")
             if not inst_reasons
-            else build_quality(inst_reasons)
+            else build_quality(
+                inst_reasons,
+                figure="income",
+                figure_known=True,
+                cap_unknown=True,
+            )
         )
         by_inst.append(
             InstrumentIncomeRow(
@@ -445,9 +468,10 @@ def _compute_income(
                 kind=inst.kind,
                 events_count=int(d["cnt"]),
                 total_amount=_q2(Decimal(d["total"])),
-                taxable_amount=None if unknown_here else _q2(Decimal(d["tax"])),
-                exempt_amount=None if unknown_here else _q2(Decimal(d["ex"])),
+                taxable_amount=_q2(Decimal(d["tax"])),
+                exempt_amount=_q2(Decimal(d["ex"])),
                 quality=inst_q,
+                unknown_interest=_q2(Decimal(d["unknown_amt"])),
             )
         )
     by_inst.sort(key=lambda r: r.total_amount, reverse=True)
@@ -460,9 +484,8 @@ def _compute_income(
         b = month_buckets[(yr, m)]
         d_val = _q2(Decimal(b["div"]))
         ed_val = _q2(Decimal(b["ex_div"]))
-        unknown_month = bool(b["unknown_int"])
-        ti_val = None if unknown_month else _q2(Decimal(b["tax_int"]))
-        ei_val = None if unknown_month else _q2(Decimal(b["ex_int"]))
+        ti_val = _q2(Decimal(b["tax_int"]))
+        ei_val = _q2(Decimal(b["ex_int"]))
         gross_int = _q2(Decimal(b["int_gross"]))
         monthly.append(
             MonthlyIncomePoint(
@@ -473,6 +496,7 @@ def _compute_income(
                 taxable_interest=ti_val,
                 exempt_interest=ei_val,
                 total=_q2(d_val + ed_val + gross_int),
+                unknown_interest=_q2(Decimal(b["unknown_int_amt"])),
             )
         )
 
@@ -543,7 +567,10 @@ def _compute_income(
             )
         if saw_epf_unknown_split:
             epf_note += (
-                " An EPF interest credit with no recorded tax-year split is shown as unknown."
+                " An EPF interest credit whose balance/composition is not known (no balance on "
+                "record, an opening balance without its taxable part, or a credit after a full "
+                "withdrawal) is listed with an unknown split and left out of the taxable and "
+                "exempt interest totals."
             )
         epf_note += " See docs/tax-rules.md#epf-taxable-interest."
         rule_notes.append(
@@ -553,7 +580,12 @@ def _compute_income(
     report_quality = (
         exact_quality(note="No dividend or interest payouts in this FY.")
         if not events_out and not report_reasons
-        else build_quality(report_reasons)
+        else build_quality(
+            report_reasons,
+            figure="income",
+            figure_known=True,
+            cap_unknown=True,
+        )
     )
     return IncomeReport(
         fy=fy,
@@ -561,8 +593,8 @@ def _compute_income(
         total_income=_q2(tot_div + tot_ex_div + tot_gross_int),
         taxable_dividend=_q2(tot_div),
         exempt_dividend=_q2(tot_ex_div),
-        taxable_interest=None if interest_unknown else _q2(tot_tax_int),
-        exempt_interest=None if interest_unknown else _q2(tot_ex_int),
+        taxable_interest=_q2(tot_tax_int),
+        exempt_interest=_q2(tot_ex_int),
         not_verified=(
             saw_115bbda
             or saw_unknown_payer
@@ -575,6 +607,7 @@ def _compute_income(
         by_instrument=by_inst,
         events=events_out,
         quality=report_quality,
+        unknown_interest=_q2(tot_unknown_int),
     )
 
 
@@ -596,8 +629,19 @@ def export_income_csv(report: IncomeReport) -> str:
             "Taxable Amount (INR)",
             "Exempt Amount (INR)",
             "Tax Classification",
+            "Status",
         ]
     )
+
+    def _status(e: IncomeEventRow) -> str:
+        parts: list[str] = []
+        if e.quality.state != "exact":
+            parts.append(e.quality.state)
+        if e.rule_status == "not_verified":
+            parts.append("not verified")
+        if not parts:
+            parts.append("exact")
+        return "; ".join(dict.fromkeys(parts))
     for e in report.events:
         writer.writerow(
             [
@@ -613,6 +657,7 @@ def export_income_csv(report: IncomeReport) -> str:
                 "unknown" if e.taxable_amount is None else f"{e.taxable_amount:.2f}",
                 "unknown" if e.exempt_amount is None else f"{e.exempt_amount:.2f}",
                 _csv_safe(e.tax_bucket),
+                _status(e),
             ]
         )
     return buf.getvalue()

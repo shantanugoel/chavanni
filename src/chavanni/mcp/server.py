@@ -193,6 +193,7 @@ def _sgb_payload(isin: str | None, metadata: dict) -> dict[str, Any] | None:
         "source_isin": details.source_isin,
         "from_builtin_table": details.from_builtin_table,
         "can_edit": not details.from_builtin_table,
+        "has_user_details": details.has_user_details,
     }
 
 
@@ -1535,6 +1536,7 @@ def create_mcp_server(
             "exempt_interest": (
                 None if rep.exempt_interest is None else f"{rep.exempt_interest:.2f}"
             ),
+            "unknown_interest": f"{rep.unknown_interest:.2f}",
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
             "rule_notes": [
@@ -1553,6 +1555,7 @@ def create_mcp_server(
                     "exempt_amount": (
                         None if r.exempt_amount is None else f"{r.exempt_amount:.2f}"
                     ),
+                    "unknown_interest": f"{r.unknown_interest:.2f}",
                     "quality": quality_payload(r.quality, pan_id=rep_pan_id),
                 }
                 for r in rep.by_instrument[:20]

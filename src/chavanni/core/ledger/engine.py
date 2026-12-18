@@ -68,6 +68,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
@@ -93,6 +94,7 @@ EPF_TAXABLE_THRESHOLD_NO_EMPLOYER = Decimal("500000")
 EPF_TAXABLE_START = date(2021, 4, 1)
 EPF_EMPLOYEE_KEY = "employee_amount"
 EPF_EMPLOYER_KEY = "employer_amount"
+EPF_TAXABLE_CORPUS_KEY = "taxable_corpus"
 
 
 def _epf_nonneg_decimal(value: object) -> Decimal | None:
@@ -158,6 +160,113 @@ def _epf_fund_year_has_no_employer(evs: Sequence[LedgerEvent]) -> dict[str, bool
         zero = both and emplr == ZERO
         out[fy] = out.get(fy, True) and zero
     return out
+
+def _epf_phase(ev: LedgerEvent) -> int:
+    """Same-day EPF order: opening, contribution, interest credit, withdrawal, valuation."""
+    if ev.event_type == "OPENING_LOT":
+        return 0
+    if ev.event_type in ("CONTRIBUTION", "BUY"):
+        return 1
+    if ev.event_type == "INTEREST":
+        return 2
+    if ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
+        return 3
+    if ev.event_type == "VALUATION":
+        return 4
+    return 5
+
+
+def _epf_local_order_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
+    """Content-based same-day order for one EPF account (never entry order or ev.id)."""
+    acc = ledger.accounts.get(ev.account_id)
+    return (ev.trade_date, _epf_phase(ev), event_content_hash(ev, acc))
+
+
+def _epf_account_content(ledger: Ledger, key: tuple[int, int]) -> tuple[object, ...]:
+    account_id, instrument_id = key
+    acc = ledger.accounts.get(account_id)
+    inst = ledger.instruments.get(instrument_id)
+    return (
+        acc.kind if acc is not None else "",
+        acc.institution if acc is not None else "",
+        acc.external_id if acc is not None else "",
+        acc.owner_pan if acc is not None else "",
+        inst.kind if inst is not None else "",
+        inst.name if inst is not None else "",
+        inst.isin if inst is not None else "",
+        inst.ticker if inst is not None else "",
+    )
+
+
+def _epf_person_key(ledger: Ledger, key: tuple[int, int]) -> tuple[str, object]:
+    """EPF limit is per person (PAN), across every EPF account on record."""
+    account_id, _instrument_id = key
+    acc = ledger.accounts.get(account_id)
+    pan = acc.owner_pan if acc is not None else None
+    if pan:
+        return ("pan", pan)
+    return ("account", account_id)
+
+
+def _epf_precompute(
+    ledger: Ledger, keys: Sequence[tuple[int, int]], grouped: Mapping[tuple[int, int], list[LedgerEvent]]
+) -> tuple[
+    dict[int, tuple[Decimal, Decimal, Decimal]],
+    dict[tuple[int, int], set[int]],
+]:
+    """Allocate the per-person annual employee threshold and find missing employee amounts.
+
+    Runs once over every EPF account of a person in a date/phase/content order that does not depend
+    on entry order, so a later contribution changes the same year's earlier threshold headroom and
+    two accounts share one limit (docs/tax-rules.md#epf-taxable-interest).
+    """
+    by_person: dict[tuple[str, object], list[tuple[LedgerEvent, tuple[int, int]]]] = defaultdict(list)
+    for key in keys:
+        person = _epf_person_key(ledger, key)
+        for ev in grouped[key]:
+            by_person[person].append((ev, key))
+    parts: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+    missing_by_person: dict[tuple[str, object], set[int]] = {}
+    for person, items in by_person.items():
+        items.sort(
+            key=lambda item: (
+                item[0].trade_date,
+                _epf_phase(item[0]),
+                _epf_account_content(ledger, item[1]),
+                event_content_hash(item[0], ledger.accounts.get(item[0].account_id)),
+            )
+        )
+        employer_none_by_fy = _epf_fund_year_has_no_employer([ev for ev, _key in items])
+        used: dict[str, Decimal] = {}
+        missing: set[int] = set()
+        for ev, _key in items:
+            if ev.event_type not in ("CONTRIBUTION", "BUY"):
+                continue
+            if ev.trade_date < EPF_TAXABLE_START:
+                parts[ev.id] = (ev.amount, ZERO, ZERO)
+                continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
+                missing.add(ev.id)
+            emp, emplr, _recorded = _epf_contribution_parts(ev)
+            fy = indian_fy(ev.trade_date)
+            threshold = (
+                EPF_TAXABLE_THRESHOLD_NO_EMPLOYER
+                if employer_none_by_fy.get(fy, False)
+                else EPF_TAXABLE_THRESHOLD
+            )
+            prev = used.get(fy, ZERO)
+            headroom = max(ZERO, threshold - prev)
+            emp_exempt = min(emp, headroom)
+            emp_taxable = emp - emp_exempt
+            used[fy] = prev + emp
+            parts[ev.id] = (emp_exempt, emp_taxable, emplr)
+        missing_by_person[person] = missing
+    missing_by_key: dict[tuple[int, int], set[int]] = {}
+    for key in keys:
+        missing_by_key[key] = set(missing_by_person.get(_epf_person_key(ledger, key), set()))
+    return parts, missing_by_key
+
 
 ACQUISITION_EVENTS = frozenset(
     {
@@ -403,6 +512,25 @@ def load_ledger(
                 currency=r["currency"],
             )
         )
+
+    # SGB exchange prices are published dirty (accrued coupon included). Clean them in one place
+    # when loaded for use, using the ISIN tranche table or later-entered user details, so stored
+    # prices stay exactly as published and details saved later apply without another sync.
+    for inst_id, series in list(prices_by_inst.items()):
+        inst = instruments.get(inst_id)
+        if inst is None or inst.kind != "sgb" or not series:
+            continue
+        raw_points = [(p.as_of, p.source, p.price, p.prev_close) for p in series]
+        cleaned, estimated = clean_sgb_exchange_prices(inst.isin, inst.metadata, raw_points)
+        prices_by_inst[inst_id] = [
+            replace(
+                p,
+                price=clean_price,
+                prev_close=clean_prev,
+                sgb_price_estimated=(estimated and p.source in EXCHANGE_PRICE_SOURCES),
+            )
+            for p, (clean_price, clean_prev) in zip(series, cleaned, strict=True)
+        ]
 
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
@@ -1358,13 +1486,19 @@ def _replay(
             account_id = keys[0][0]
             pools[("account", account_id, instrument_id)] = keys
 
+    epf_cash_keys = [key for key in cash_keys if ledger.instruments[key[1]].kind == "epf"]
+    epf_parts, epf_missing_by_key = _epf_precompute(ledger, epf_cash_keys, grouped_events)
+
     for key in cash_keys:
         account_id, instrument_id = key
         evs = grouped_events[key]
-        evs.sort(key=_event_sort_key)
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
+        if inst.kind == "epf":
+            evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
+        else:
+            evs.sort(key=_event_sort_key)
 
         state = CashBalanceState(
             account_id=account_id,
@@ -1373,17 +1507,9 @@ def _replay(
         )
         exempt_corpus = ZERO
         taxable_corpus = ZERO
-        employer_none_by_fy: dict[str, bool] = {}
+        unknown_corpus = ZERO
         if inst.kind == "epf":
-            employer_none_by_fy = _epf_fund_year_has_no_employer(evs)
-            for ev in evs:
-                if (
-                    ev.event_type in ("CONTRIBUTION", "BUY")
-                    and ev.trade_date >= EPF_TAXABLE_START
-                ):
-                    detail = ev.detail if isinstance(ev.detail, dict) else {}
-                    if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
-                        state.epf_missing_employee_events.add(ev.id)
+            state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
@@ -1395,62 +1521,86 @@ def _replay(
                 state.total_contributions += ev.amount
                 if inst.kind == "epf":
                     # See docs/tax-rules.md#epf-taxable-interest
-                    if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
-                        exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
-                        taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
+                    detail = ev.detail if isinstance(ev.detail, dict) else {}
+                    if ev.event_type == "OPENING_LOT":
+                        if ev.trade_date < EPF_TAXABLE_START:
+                            # A balance before 1 April 2021 is all in the non-taxable account.
+                            exempt_corpus += ev.amount
+                        elif EPF_TAXABLE_CORPUS_KEY in detail and _epf_nonneg_decimal(
+                            detail.get(EPF_TAXABLE_CORPUS_KEY)
+                        ) is not None:
+                            tax_c = min(
+                                ev.amount,
+                                _epf_nonneg_decimal(detail.get(EPF_TAXABLE_CORPUS_KEY)) or ZERO,
+                            )
+                            taxable_corpus += tax_c
+                            exempt_corpus += ev.amount - tax_c
+                        else:
+                            # Post-2021 opening balance whose taxable part was not given: the
+                            # composition is unknown, so interest on it cannot be split.
+                            unknown_corpus += ev.amount
                     elif ev.trade_date < EPF_TAXABLE_START:
                         # Contributions before 1 April 2021 belong to the non-taxable account.
                         exempt_corpus += ev.amount
                     else:
-                        emp_amt, emplr_amt, _employee_recorded = _epf_contribution_parts(ev)
-                        fy = indian_fy(ev.trade_date)
-                        prev_emp = state.fy_employee_contrib.get(fy, ZERO)
-                        state.fy_employee_contrib[fy] = prev_emp + emp_amt
-                        threshold = (
-                            EPF_TAXABLE_THRESHOLD_NO_EMPLOYER
-                            if employer_none_by_fy.get(fy, False)
-                            else EPF_TAXABLE_THRESHOLD
+                        emp_ex, emp_tax, emplr_amt = epf_parts.get(
+                            ev.id, (ev.amount, ZERO, ZERO)
                         )
-                        rem_headroom = max(ZERO, threshold - prev_emp)
-                        emp_ex = min(emp_amt, rem_headroom)
-                        emp_tax = emp_amt - emp_ex
                         exempt_corpus += emp_ex + emplr_amt
                         taxable_corpus += emp_tax
+                        fy = indian_fy(ev.trade_date)
+                        state.fy_employee_contrib[fy] = (
+                            state.fy_employee_contrib.get(fy, ZERO) + emp_ex + emp_tax
+                        )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
                 state.manual_valuation = None
                 state.total_withdrawals += ev.amount
                 if inst.kind == "epf":
                     # Unverified reading chosen so tax is not understated: withdrawals reduce the
-                    # non-taxable account first (docs/tax-rules.md#epf-taxable-interest).
-                    w = min(ev.amount, exempt_corpus + taxable_corpus)
+                    # non-taxable account first, then unknown composition, then taxable
+                    # (docs/tax-rules.md#epf-taxable-interest).
+                    w = min(ev.amount, exempt_corpus + unknown_corpus + taxable_corpus)
                     if w > ZERO:
                         from_exempt = min(exempt_corpus, w)
                         exempt_corpus -= from_exempt
                         w -= from_exempt
+                        if w > ZERO:
+                            from_unknown = min(unknown_corpus, w)
+                            unknown_corpus -= from_unknown
+                            w -= from_unknown
                         if w > ZERO:
                             taxable_corpus = max(ZERO, taxable_corpus - min(taxable_corpus, w))
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
-                    tot_c = exempt_corpus + taxable_corpus
-                    if tot_c > ZERO and taxable_corpus > ZERO:
-                        tax_int = (ev.amount * taxable_corpus / tot_c).quantize(Decimal("0.01"))
-                        tax_int = max(ZERO, min(ev.amount, tax_int))
+                    tot_c = exempt_corpus + taxable_corpus + unknown_corpus
+                    if tot_c <= ZERO or unknown_corpus > ZERO:
+                        # No balance/composition to split by, or a full withdrawal before this
+                        # credit: the split is unknown, never 0 taxable (issue #22 fix round).
+                        state.epf_unknown_interest_events.add(ev.id)
+                        state.unknown_interest += ev.amount
+                        unknown_corpus += ev.amount
                     else:
-                        tax_int = ZERO
-                    ex_int = ev.amount - tax_int
-                    state.epf_interest_splits[ev.id] = FyInterestSplit(
-                        taxable=tax_int, exempt=ex_int
-                    )
-                    state.taxable_interest += tax_int
-                    state.exempt_interest += ex_int
-                    taxable_corpus += tax_int
-                    exempt_corpus += ex_int
-                    prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
-                    state.fy_interest[fy] = FyInterestSplit(
-                        taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
-                    )
+                        if taxable_corpus > ZERO:
+                            tax_int = (ev.amount * taxable_corpus / tot_c).quantize(
+                                Decimal("0.01")
+                            )
+                            tax_int = max(ZERO, min(ev.amount, tax_int))
+                        else:
+                            tax_int = ZERO
+                        ex_int = ev.amount - tax_int
+                        state.epf_interest_splits[ev.id] = FyInterestSplit(
+                            taxable=tax_int, exempt=ex_int
+                        )
+                        state.taxable_interest += tax_int
+                        state.exempt_interest += ex_int
+                        taxable_corpus += tax_int
+                        exempt_corpus += ex_int
+                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                        state.fy_interest[fy] = FyInterestSplit(
+                            taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
+                        )
                 else:
                     state.exempt_interest += ev.amount
                     fy = indian_fy(ev.trade_date)

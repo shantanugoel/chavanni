@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -61,7 +61,7 @@ def _isin_ok(isin: str) -> bool:
 
 
 def _date(text: str, fmt: str) -> date:
-    return date.fromisoformat(text) if fmt == "iso" else date.strptime(text, fmt)
+    return date.fromisoformat(text) if fmt == "iso" else datetime.strptime(text, fmt).date()
 
 
 def _pdf_text(path: Path) -> str:
@@ -92,7 +92,7 @@ def _normal_date_token(token: str) -> str | None:
     token = token.strip("| ")
     for fmt in ("%d-%b-%Y", "%d-%b-%y", "%d-%B-%Y", "%d-%B-%y"):
         try:
-            return date.strptime(token, fmt).isoformat()
+            return datetime.strptime(token, fmt).date().isoformat()
         except ValueError:
             continue
     return None

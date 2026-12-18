@@ -22,10 +22,11 @@ from chavanni.core.ledger.mutations import (
     parse_event_date,
     parse_event_decimal,
     validate_epf_amounts,
+    validate_epf_opening_balance,
     validate_event_values,
 )
 
-PARSER_VERSION = "chavanni-csv-v4"
+PARSER_VERSION = "chavanni-csv-v5"
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
@@ -157,6 +158,15 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 total=amount,
                 employee_amount=row.get("employee_amount") or None,
                 employer_amount=row.get("employer_amount") or None,
+            )
+            epf_detail.update(
+                validate_epf_opening_balance(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    total=amount,
+                    trade_date=t_date,
+                    taxable_corpus=row.get("taxable_corpus") or None,
+                )
             )
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
