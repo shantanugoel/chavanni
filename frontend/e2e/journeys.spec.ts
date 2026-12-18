@@ -176,6 +176,27 @@ test("loads pages and ECharts only when needed", async ({ page, appServer }) => 
   expect(requested.some((path) => path.includes("/echarts-"))).toBe(true);
 });
 
+test("loads every page from the navigation", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await expect(page.getByText("Invested Capital")).toBeVisible();
+  const nav = page.getByRole("navigation", { name: "Primary" });
+  const pages: Array<[string, string]> = [
+    ["Holdings", "Positions ("],
+    ["Data Health", "Data Health"],
+    ["Inbox & Sync", "Inbox & Sync"],
+    ["Tax & Income", "Tax & Schedule 112A"],
+    ["Reconcile", "Reconcile statements vs computed ledger"],
+    ["Overlap & Risk", "Look-through, Overlap & Plan Audit"],
+    ["Settings", "Family & PANs"],
+    ["Overview", "Invested Capital"],
+  ];
+  for (const [button, text] of pages) {
+    await nav.getByRole("button", { name: button }).click();
+    await expect(page.getByText(text).first()).toBeVisible();
+  }
+});
+
 test("shows a reload message when a page chunk cannot be loaded", async ({
   page,
   appServer,
