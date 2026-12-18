@@ -73,7 +73,7 @@ from chavanni.core.ledger.mutations import (
     match_ignored_instrument,
     remove_instrument_events,
 )
-from chavanni.core.ledger.quality import folio_parts, normalize_demat_id
+from chavanni.core.ledger.quality import folio_covers, folio_parts, normalize_demat_id
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
@@ -275,7 +275,7 @@ def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqli
         parts = folio_parts(acc.external_id)
         amc_tok = _amc_first_token(acc.institution)
         candidates = conn.execute(
-            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active'"
+            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
         ).fetchall()
         generic_amcs = {"mutual fund", "unknown", ""}
         is_acc_generic = acc.institution.strip().lower() in generic_amcs
@@ -294,23 +294,11 @@ def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqli
                 if cand_parts is None:
                     return cand
             return None
-        base, suffix = parts
-        same_base = [(cand, cp) for cand, cp in eligible if cp is not None and cp[0] == base]
-        if suffix:
-            for cand, cp in same_base:
-                if cp[1] == suffix:
-                    return cand
-            # A full number and the only number without a suffix of the same base are one folio.
-            no_suffix = [cand for cand, cp in same_base if cp[1] == ""]
-            if len(no_suffix) == 1:
-                return no_suffix[0]
-            return None
-        for cand, cp in same_base:
-            if cp[1] == "":
+        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
+        # The replay compares and moves lots between covering folios (fix122d point 3).
+        for cand, cand_parts in eligible:
+            if cand_parts == parts:
                 return cand
-        full_same_base = [cand for cand, cp in same_base if cp[1] != ""]
-        if len(full_same_base) == 1:
-            return full_same_base[0]
     return None
 
 
@@ -522,6 +510,65 @@ def _cross_source_conflicts(
         camt = abs(Decimal(crow["amount"]))
         if abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0:
             found.append(crow)
+    return found
+
+
+def _covering_folio_duplicates(
+    conn: sqlite3.Connection,
+    pan: str,
+    instrument_id: int,
+    incoming: ParsedAccount,
+    ev: ParsedEvent,
+    existing_account_id: int | None = None,
+) -> list[sqlite3.Row]:
+    """Active rows of covering folios that are the same transaction as `ev`.
+
+    A folio number without a suffix and its suffixed folios are separate accounts at import; a
+    transaction that appears once under the short number and once under its full number is the
+    same transaction (fix122d point 3).
+    """
+    if incoming.kind != "mf_folio" or _is_opening_only(ev.detail):
+        return []
+    generic_amcs = {"mutual fund", "unknown", ""}
+    incoming_generic = incoming.institution.strip().lower() in generic_amcs
+    incoming_amc = _amc_first_token(incoming.institution)
+    found: list[sqlite3.Row] = []
+    for crow in conn.execute(
+        """
+        SELECT le.id, le.account_id, le.quantity, le.amount, le.detail,
+               a.institution, a.external_id
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE a.owner_pan = ? AND a.status = 'active' AND a.kind = 'mf_folio'
+          AND le.instrument_id = ? AND le.trade_date = ? AND le.event_type = ?
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.id
+        """,
+        (pan, instrument_id, ev.trade_date.isoformat(), ev.event_type),
+    ):
+        if existing_account_id is not None and int(crow["account_id"]) == existing_account_id:
+            continue
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue
+        cand_generic = str(crow["institution"] or "").strip().lower() in generic_amcs
+        cand_amc = _amc_first_token(str(crow["institution"] or ""))
+        if not (incoming_generic or cand_generic or (incoming_amc and incoming_amc == cand_amc)):
+            continue
+        cand_ext = str(crow["external_id"] or "")
+        if not (
+            folio_covers(incoming.external_id, cand_ext)
+            or folio_covers(cand_ext, incoming.external_id)
+        ):
+            continue
+        if abs(abs(Decimal(crow["quantity"])) - abs(ev.quantity)) > Decimal("0.0000001"):
+            continue
+        if abs(abs(Decimal(crow["amount"])) - abs(ev.amount)) > Decimal("0.01"):
+            continue
+        found.append(crow)
     return found
 
 
@@ -771,6 +818,30 @@ def preview_statement(
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
         )
+        covering_duplicate = False
+        if (
+            status == "new"
+            and eff_pan
+            and inst_row is not None
+            and not is_opening_only
+        ):
+            cover_rows = _covering_folio_duplicates(
+                conn,
+                eff_pan,
+                int(inst_row["id"]),
+                acc,
+                ev,
+                existing_acc_ids.get(ev.account_key),
+            )
+            if cover_rows:
+                crow = cover_rows[0]
+                status = "duplicate"
+                held_id = int(crow["id"])
+                covering_duplicate = True
+                reason = (
+                    f"Same transaction in covering folio {crow['institution']} · "
+                    f"{crow['external_id']} (#{crow['id']})"
+                )
         clashing: list[int] = []
         if (
             status == "new"
@@ -832,7 +903,7 @@ def preview_statement(
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
                 clashing_event_ids=tuple(clashing),
-                held_duplicate=status == "duplicate",
+                held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
             )
         )
@@ -1634,14 +1705,6 @@ def _upsert_account(
     acc, row = _resolve_account(conn, acc, confirmed_pan)
     if row is not None:
         acc_id = int(row["id"])
-        if acc.kind == "mf_folio":
-            new_ext = _preferred_folio_external(str(row["external_id"] or ""), acc.external_id)
-            new_inst = _preferred_institution(str(row["institution"] or ""), acc.institution)
-            if new_ext != row["external_id"] or new_inst != row["institution"]:
-                conn.execute(
-                    "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
-                    (new_ext, new_inst, acc_id),
-                )
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",

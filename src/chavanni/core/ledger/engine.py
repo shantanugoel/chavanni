@@ -1881,6 +1881,17 @@ def _replay(
         if acc is not None and (acc.status == "superseded" or acc.superseded_by is not None):
             continue
         grouped_events[(ev.account_id, ev.instrument_id)].append(ev)
+    # Accounts with a statement snapshot but no event yet (a detailed CAS balance) still take part
+    # in the group: replaying their balance lets covering folios move lots (fix122d point 3).
+    for snap in ledger.snapshots:
+        if snap.as_of > cutoff:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        key = (snap.account_id, snap.instrument_id)
+        if key not in grouped_events:
+            grouped_events[key] = []
 
     open_lots: list[OpenLot] = []
     closed_matches: list[ClosedLotMatch] = []
@@ -2138,6 +2149,55 @@ def _replay(
                 for day in sorted(by_day)
                 for ev in by_day[day]
             ]
+        # Detailed CAS statements have closing balance snapshots but no opening-balance events.
+        # Replay those balances too (only in memory) so covering folios move lots to the more
+        # exact folio and a duplicate transaction does not depend on which file came first
+        # (fix122d point 3). Summary balances already have their opening event and are skipped.
+        existing_statement_keys = {
+            (ev.account_id, ev.instrument_id, ev.trade_date)
+            for ev in events_all
+            if _is_statement_opening(ev)
+        }
+        seen_replay_balances: set[tuple[int, date]] = set()
+        for snap in ledger.snapshots:
+            if snap.instrument_id != instrument_id or snap.account_id not in all_account_ids:
+                continue
+            snap_acc = ledger.accounts[snap.account_id]
+            if _account_role(snap_acc) not in ("numbered_folio", "unnumbered_folio"):
+                continue
+            key = (snap.account_id, snap.as_of)
+            if (snap.account_id, instrument_id, snap.as_of) in existing_statement_keys:
+                continue
+            if key in seen_replay_balances:
+                continue
+            seen_replay_balances.add(key)
+            q = abs(snap.reported_units)
+            amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
+            events_all.append(
+                LedgerEvent(
+                    id=-(1_000_000_000 + snap.id),
+                    event_type="OPENING_LOT",
+                    account_id=snap.account_id,
+                    instrument_id=instrument_id,
+                    trade_date=snap.as_of,
+                    settle_date=None,
+                    quantity=q,
+                    price=(amt / q if q > ZERO else ZERO),
+                    amount=amt,
+                    fees=ZERO,
+                    currency="INR",
+                    related_event_id=None,
+                    source_kind=snap.source_kind,
+                    import_file_id=snap.import_file_id,
+                    dedup_key=f"replay_snapshot:{snap.id}",
+                    occurrence_index=0,
+                    detail={
+                        "opening_balance_only": True,
+                        "replay_snapshot_balance": True,
+                    },
+                    statement_units=q,
+                )
+            )
         events_all = _ordered_replay_events(ledger, events_all)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -2338,6 +2398,33 @@ def _replay(
                         source_aids.extend(
                             other for other in pool_account_ids if other != aid
                         )
+                    elif _account_role(ledger.accounts[aid]) in (
+                        "numbered_folio",
+                        "unnumbered_folio",
+                    ) and ev.event_type in (
+                        "SELL",
+                        "REDEMPTION",
+                        "SWITCH_OUT",
+                        "SWITCH_OUT_MERGER",
+                    ):
+                        # A redemption or switch-out in a more exact folio can use the lots of the
+                        # less exact folios that cover it (fix122d point 3 / note B-2).
+                        target_acc = ledger.accounts[aid]
+                        target_exact = folio_exactness(target_acc.external_id)
+                        donors = [
+                            oid
+                            for oid in all_account_ids
+                            if oid != aid
+                            and _account_role(ledger.accounts[oid])
+                            in ("numbered_folio", "unnumbered_folio")
+                            and folio_exactness(ledger.accounts[oid].external_id)
+                            < target_exact
+                            and folio_covers(
+                                ledger.accounts[oid].external_id, target_acc.external_id
+                            )
+                        ]
+                        donors.sort(key=lambda oid: account_rank.get(oid, 999999))
+                        source_aids.extend(donors)
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -3268,9 +3355,10 @@ def compute_reconcile(
         snap_by_account = {sn.account_id: sn for sn in sns}
         dates = sorted({sn.as_of for sn in sns})
         if kind == "folio":
-            live_accounts = [
-                a for a in ledger.accounts.values() if a.owner_pan == owner and _live(a)
-            ]
+            live_accounts = sorted(
+                (a for a in ledger.accounts.values() if a.owner_pan == owner and _live(a)),
+                key=account_order_key,
+            )
             for sn in sorted(sns, key=lambda x: account_order_key(ledger.accounts[x.account_id])):
                 acc = ledger.accounts[sn.account_id]
                 exact = folio_exactness(acc.external_id)
