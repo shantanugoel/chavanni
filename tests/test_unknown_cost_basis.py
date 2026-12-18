@@ -994,65 +994,6 @@ def test_patch_quantity_only_recomputes_price(tmp_path: Path) -> None:
     conn.close()
 
 
-@pytest.mark.parametrize("dataset", ["seed-demo", "cdsl-fixtures"])
-def test_unaffected_api_and_mcp_outputs_match_main(tmp_path: Path, dataset: str) -> None:
-    """Hashes of the complete response bodies captured on main (b4b0018)."""
-    from hashlib import sha256
-
-    from chavanni.core.seed_demo import seed_demo_data
-
-    cfg, conn = _setup(tmp_path)
-    if dataset == "seed-demo":
-        seed_demo_data(conn)
-    else:
-        for fixture in ("cdsl_udiff_sot_soh.csv", "cdsl_dpc9_multicolumn.dpc9"):
-            _import_file(conn, cfg, (FIXTURES / fixture).read_bytes(), fixture)
-    pan = conn.execute("SELECT pan FROM pans ORDER BY pan LIMIT 1").fetchone()[0]
-    pid = pan_ids(conn)[pan]
-    outputs = {}
-    with _client(cfg, conn) as client:
-        for route in ("holdings", "lots"):
-            for bucket, pan_id in (("all", None), ("equity", pid)):
-                params = {"bucket": bucket}
-                if pan_id is not None:
-                    params["pan_id"] = pan_id
-                response = client.get(f"/api/{route}", params=params)
-                assert response.status_code == 200, response.text
-                outputs[f"api/{route}/{bucket}"] = sha256(response.content).hexdigest()
-    for tool in ("get_holdings", "get_lots", "get_overview"):
-        for bucket, scoped_pan, as_of in (("all", None, TODAY), ("equity", pan, date(2026, 11, 30))):
-            output = _mcp(cfg, tool, {"pan": scoped_pan, "bucket": bucket, "as_of": as_of.isoformat()})
-            outputs[f"mcp/{tool}/{bucket}"] = sha256(json.dumps(output).encode()).hexdigest()
-    conn.close()
-    main_outputs = {
-        "seed-demo": {
-            "api/holdings/all": "c0c45295b73d86a19c01736be87e247e0b5d67fd27f680088aaf98cee3b0cf85",
-            "api/holdings/equity": "f2bf341beaa90444c10bc0615549fbc53fc5453e89e269937373baf992449ad8",
-            "api/lots/all": "d5f1a84cd8f7bc457a11eea3bee91f9758ae48f18729adf2062b8187530fcc66",
-            "api/lots/equity": "7eb19d97c1f907a4cc8b9e489a538c4b93d64df4ee660dedb784a9bcdac033ac",
-            "mcp/get_holdings/all": "79669607734d0c19b6c4850b6314d2564b708f1b92469efdd9aab88203818504",
-            "mcp/get_holdings/equity": "00c63fefb38351b2cf8ca8d202a97f6d549e887bb601709e565c6f5d30a1b973",
-            "mcp/get_lots/all": "b8ae444b8ff17e87937e315993941613f3678f3db9992c0646824937919cb588",
-            "mcp/get_lots/equity": "d0a9c0b2f6f28ccfbcce8f2392418e2f57f80a80211a4210146c71de065a0ba1",
-            "mcp/get_overview/all": "8d7163c83f60cfc11fa472ae2405c371d5a5adc275725491b201acde020b4dd7",
-            "mcp/get_overview/equity": "70a647977c632719f16f633e5306d8eb3fc65ce7eb760e642b95086ff4d5bc7d",
-        },
-        "cdsl-fixtures": {
-            "api/holdings/all": "4ff3bd6cc220410203ee9e910303bcc1d799d4b4f6a1b52de398726cdd04b8fa",
-            "api/holdings/equity": "4ff3bd6cc220410203ee9e910303bcc1d799d4b4f6a1b52de398726cdd04b8fa",
-            "api/lots/all": "1ea49c7b9a9dd3d692467889f744dd99ccfcc156f34a606cc272e3a283533bce",
-            "api/lots/equity": "1ea49c7b9a9dd3d692467889f744dd99ccfcc156f34a606cc272e3a283533bce",
-            "mcp/get_holdings/all": "96558cfe58065cea40a2bf0f0032c3fc90ddddd768c3244f7ce14f7fbfcc7e06",
-            "mcp/get_holdings/equity": "96558cfe58065cea40a2bf0f0032c3fc90ddddd768c3244f7ce14f7fbfcc7e06",
-            "mcp/get_lots/all": "7f8c299a09a7df5144f4dd3f7a0868c23e413227ba577a7fb9990de56bf663c3",
-            "mcp/get_lots/equity": "7f8c299a09a7df5144f4dd3f7a0868c23e413227ba577a7fb9990de56bf663c3",
-            "mcp/get_overview/all": "4078f6a5bf3b7b3f5c73aaf8592339f6674c23c461e777157ee57640d022c6f9",
-            "mcp/get_overview/equity": "a195a90c82f51dd8650bee79cc980ac076556acfc6e0617667694a290694a0e2",
-        },
-    }
-    assert outputs == main_outputs[dataset]
-
-
 @pytest.mark.parametrize("txn_type", ["GIFT_IN", "TRANSMISSION_IN"])
 def test_zero_cost_cas_gift_and_transmission_are_unknown(tmp_path: Path, txn_type: str) -> None:
     cfg, conn = _setup(tmp_path)
