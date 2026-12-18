@@ -253,19 +253,26 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
     return None
 
 
-def _has_active_history(conn: sqlite3.Connection, account_id: int, instrument_id: int) -> bool:
+def _has_active_history(
+    conn: sqlite3.Connection,
+    account_id: int,
+    instrument_id: int,
+    *,
+    exclude_openings_of: int | None = None,
+) -> bool:
     row = conn.execute(
         """
         SELECT 1 FROM ledger_events le
         WHERE le.account_id = ? AND le.instrument_id = ?
           AND le.event_type != 'REVERSAL'
+          AND (? IS NULL OR le.event_type != 'OPENING_LOT' OR le.import_file_id IS NOT ?)
           AND NOT EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         LIMIT 1
         """,
-        (account_id, instrument_id),
+        (account_id, instrument_id, exclude_openings_of, exclude_openings_of),
     ).fetchone()
     return row is not None
 
@@ -2839,10 +2846,13 @@ def _restore_skipped_openings(conn: sqlite3.Connection, undone_id: int, now: str
     ).fetchall()
     restored = 0
     # Check a file's rows together, as preview does before inserting any of them.
+    # An exact match already promoted from the same file belongs to this group.
     for _, rows in itertools.groupby(pending, key=lambda row: row["import_file_id"]):
         due = [
             row for row in rows
-            if not _has_active_history(conn, row["account_id"], row["instrument_id"])
+            if not _has_active_history(
+                conn, row["account_id"], row["instrument_id"], exclude_openings_of=row["import_file_id"],
+            )
             and (
                 row["owner_pan"] is None or _find_other_pan_history_account(
                     conn, row["owner_pan"], row["instrument_id"], row["account_id"], row["kind"],

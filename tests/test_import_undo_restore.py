@@ -1117,16 +1117,25 @@ def test_undo_overlapping_tradebooks_keeps_same_day_pair(tmp_path: Path) -> None
     oracle.close()
 
 
-@pytest.mark.parametrize("price", ["1780", "1800"], ids=["exact-duplicate", "existing-history"])
-def test_undo_overlapping_cas_keeps_holdings_and_reconcile(tmp_path: Path, price: str) -> None:
+@pytest.mark.parametrize(
+    ("price", "split_holding"),
+    [("1780", False), ("1800", False), ("1780", True)],
+    ids=["exact-duplicate", "existing-history", "split-holding"],
+)
+def test_undo_overlapping_cas_keeps_holdings_and_reconcile(
+    tmp_path: Path, price: str, split_holding: bool,
+) -> None:
     cfg, conn = _setup(tmp_path / "overlap")
     oracle_cfg, oracle = _setup(tmp_path / "oracle")
     older, _ = _import_demat_a(conn, cfg)
-    newer_cas = _demat_cas([
+    holdings = [
         (HDFC, "HDFCBANK Ltd", "10", price),
         (INFY, "INFY Ltd", "5", "1900"),
         (RELIANCE, "RELIANCE Ltd", "4", "2900"),
-    ])
+    ]
+    if split_holding:
+        holdings.append((HDFC, "HDFCBANK Ltd", "3", price))
+    newer_cas = _demat_cas(holdings)
     with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=newer_cas):
         raw = DEMAT_A_RAW + b" different export"
         preview, newer = _import(conn, cfg, raw, "newer.pdf")
