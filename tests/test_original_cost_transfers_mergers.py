@@ -1257,6 +1257,45 @@ def test_merger_new_units_from_a_cdsl_credit_keep_old_cost_and_date(tmp_path: Pa
     conn.close()
 
 
+def test_merger_cdsl_credit_undo_and_reimport_restores_old_lots(tmp_path: Path) -> None:
+    cfg, conn = _db(tmp_path, "merger_undo")
+    _seed_pan(conn)
+    old_isin = "INE000T09031"
+    new_isin = "INE000T09032"
+    bo = "1208160044444444"
+    _direct_account(conn, "demat", "CDSL", bo)
+    header = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees,institution\n"
+    _import_chavanni(
+        conn,
+        cfg,
+        (
+            header
+            + f"{bo},{PAN},equity,{old_isin},OLDCO,Old Scheme Ltd,BUY,2017-01-01,100,100,10000,0,CDSL\n"
+            + f"{bo},{PAN},equity,{old_isin},OLDCO,Old Scheme Ltd,SWITCH_OUT_MERGER,2025-06-15,100,0,0,0,CDSL\n"
+        ).encode(),
+        "old-scheme.csv",
+    )
+    credit_raw = _cdsl_udiff(
+        bo,
+        PAN,
+        [("15-06-2025", "S1", new_isin, "NEW SCHEME LTD EQ", "CR", "200.000", "200.000", "", "Corporate Action - Merger")],
+        holding=f"{new_isin}|NEW SCHEME LTD EQ|200.000",
+    )
+    credit_res = _import_cdsl(conn, cfg, credit_raw, "merger-credit.csv")
+    new_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (new_isin,)).fetchone()["id"])
+    new_lots = [lot for lot in replay_lots(load_ledger(conn)).open_lots if lot.instrument_id == new_id]
+    assert len(new_lots) == 1 and new_lots[0].remaining_units == D(200)
+    assert new_lots[0].remaining_cost == D(10000) and new_lots[0].acq_date == _d("2017-01-01")
+    reverse_import(conn, credit_res.import_file_id)
+    assert not [lot for lot in replay_lots(load_ledger(conn)).open_lots if lot.instrument_id == new_id]
+    _import_cdsl(conn, cfg, credit_raw, "merger-credit-again.csv")
+    new_lots = [lot for lot in replay_lots(load_ledger(conn)).open_lots if lot.instrument_id == new_id]
+    assert len(new_lots) == 1 and new_lots[0].remaining_units == D(200)
+    assert new_lots[0].remaining_cost == D(10000) and new_lots[0].acq_date == _d("2017-01-01")
+    assert "fund_scheme_merger" in new_lots[0].transfer_rule_ids
+    conn.close()
+
+
 def test_archive_export_and_import_keeps_transfer_and_merger_cost_and_date(tmp_path: Path) -> None:
     src, sconn = _db(tmp_path, "src")
     _seed_pan(sconn)
