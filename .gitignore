@@ -20,3 +20,6 @@ src/chavanni/web/static/
 master.key
 .docker-data/
 .DS_Store
+
+frontend/test-results/
+frontend/playwright-report/
