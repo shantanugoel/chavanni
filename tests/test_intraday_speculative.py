@@ -20,6 +20,7 @@ from chavanni.core import clock
 from chavanni.core.analytics.returns import (
     portfolio_cashflows,
     portfolio_totals,
+    returns_left_out,
     twr_and_series,
     xirr_for_instrument,
 )
@@ -765,14 +766,19 @@ def test_oversell_same_account_returns_match_main(tmp_path: Path) -> None:
     assert (holding.xirr_pct, holding.xirr_annualised) == (Decimal("0.0"), True)
     assert (totals.xirr.rate_pct, totals.xirr.annualised) == (Decimal("0.0"), True)
     assert (twr.twr_pct, twr.annualised) == (Decimal("0.0"), True)
+    # Reliance has a sale with no matching purchase (50 of the 150 units, #15), so returns leave it
+    # out (#84): its 2024-10-01 flows no longer start a TWR sub-period, and only Infosys is counted.
+    assert totals.xirr_excluded_count == 1 and totals.twr_excluded_count == 1
     assert [
         (p.as_of.isoformat(), p.portfolio_value, p.invested, p.twr_pct, p.benchmark_pct)
         for p in twr.points
-    ] == _flat_twr_points(_A_FLOW_DATES, Decimal("10000.00"))
-    assert portfolio_cashflows(ledger, pan=PAN, current_value=totals.net_worth) == [
+    ] == _flat_twr_points(_A_BASE_DATES, Decimal("10000.00"))
+    left_out = returns_left_out(ledger, pan=PAN)
+    assert left_out.xirr_ids == {reliance}
+    assert portfolio_cashflows(
+        ledger, pan=PAN, current_value=totals.net_worth, exclude_instruments=left_out.xirr_ids
+    ) == [
         (date(2024, 4, 1), Decimal("-10000")),
-        (date(2024, 10, 1), Decimal("-10000")),
-        (date(2024, 10, 1), Decimal("10000")),
         (date(2025, 4, 1), Decimal("10000")),
     ]
     conn.close()
@@ -788,6 +794,8 @@ def test_twr_series_keeps_zero_flow_date_on_cdsl_fixture(
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
     raw = (Path(__file__).parent / "fixtures" / "cdsl_udiff_sot_soh.csv").read_bytes()
+    # Only the credit: the fixture's market sale has no price, and returns leave that instrument out (#84).
+    raw = b"\n".join(line for line in raw.split(b"\n") if b'"DR"' not in line)
     prev = preview_import(conn, raw, "cdsl_udiff_sot_soh.csv")
     commit_import(
         conn,
@@ -804,7 +812,6 @@ def test_twr_series_keeps_zero_flow_date_on_cdsl_fixture(
         for p in series.points
     ] == [
         ("2026-11-23", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
-        ("2026-11-24", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
         ("2026-11-30", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
         ("2026-12-18", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
     ]

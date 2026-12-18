@@ -998,22 +998,31 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
         "total_gain_pct",
         "cost_unknown_count",
         "cost_unknown_value",
-        "xirr_excluded_count",
         "allocation_rows",
         "asset_mix",
-        "lead_sentence",
+        "xirr_pct",
+        "twr_pct",
+        "twr_series",
     ):
         assert ov_after[key] == ov_before[key], key
     assert ov_after["holdings_count"] == 1
     assert ov_after["cost_unknown_count"] == 0
-    assert ov_after["xirr_excluded_count"] == 0
+    # The sold-out instrument has a sale with no matching purchase (#84): returns leave it out and
+    # say so. Its two flows net to zero, so the figures themselves do not move.
+    assert ov_before["xirr_excluded_count"] == 0 and ov_after["xirr_excluded_count"] == 1
+    assert ov_after["twr_excluded_count"] == 1
+    assert [r["code"] for r in ov_after["returns_left_out"]] == ["unmatched_disposal"]
 
     assert hs_after == hs_before
-    assert totals_after == totals_before
     assert totals_after.cost_unknown_count == 0
-    assert totals_after.xirr_excluded_count == 0
+    assert (totals_after.xirr, totals_after.net_worth) == (totals_before.xirr, totals_before.net_worth)
+    assert totals_before.xirr_excluded_count == 0 and totals_after.xirr_excluded_count == 1
 
-    assert mcp_after == mcp_before
+    ignored = {"xirr_excluded_count", "twr_excluded_count", "returns_left_out"}
+    assert {k: v for k, v in mcp_after.items() if k not in ignored} == {
+        k: v for k, v in mcp_before.items() if k not in ignored
+    }
+    assert mcp_after["xirr_excluded_count"] == 1 and mcp_after["twr_excluded_count"] == 1
     assert mcp_after["holdings_count"] == 1
     assert mcp_after["cost_unknown_count"] == 0
 
@@ -1029,7 +1038,9 @@ def test_only_sold_out_unmatched_instrument_leaves_empty_overview_empty(env) -> 
     assert ov["holdings_count"] == 0
     assert ov["cost_unknown_count"] == 0
     assert ov["cost_unknown_value"] is None
-    assert ov["xirr_excluded_count"] == 0
+    # The one instrument has a sale with no matching purchase, so returns leave it out (#84).
+    assert ov["xirr_excluded_count"] == 1 and ov["twr_excluded_count"] == 1
+    assert ov["xirr_pct"] is None and ov["twr_pct"] is None
     assert ov["allocation_rows"] == []
     assert ov["asset_mix"] == []
     assert "unknown cost" not in ov["lead_sentence"]
@@ -1040,7 +1051,7 @@ def test_only_sold_out_unmatched_instrument_leaves_empty_overview_empty(env) -> 
     assert mcp_ov["priced_holdings_count"] == 0
     assert mcp_ov["cost_unknown_count"] == 0
     assert mcp_ov["cost_unknown_value"] is None
-    assert mcp_ov["xirr_excluded_count"] == 0
+    assert mcp_ov["xirr_excluded_count"] == 1
     assert client.get(f"/api/holdings?pan_id={_pid(conn)}").json() == []
 
 

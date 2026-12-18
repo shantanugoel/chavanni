@@ -1,0 +1,498 @@
+"""Issue #84: leave an instrument out of returns when its sale has no price or no purchase.
+
+Three kinds of disposal make an instrument's return a guess:
+
+- a CDSL "Market Sale" debit with no price (`sale_price_unknown`),
+- a zero-amount transfer out that is not a fund merger (`disposal_value_unknown`),
+- a sale larger than the purchases on record (`unmatched_disposal`).
+
+XIRR and TWR then leave that instrument out completely: its current value, its cashflows and its
+value history, in every period, for every scope. The way to check it is by hand: a portfolio with
+the instrument left out must give the same returns as the same portfolio where the instrument was
+never entered. Entering the sale price or amount brings the return back. All PANs, ISINs and
+statements here are made up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from chavanni.core import clock
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.pans import pan_ids
+from chavanni.mcp.server import create_mcp_server
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN1 = "QQQQQ1111Q"  # allow-listed made-up sample PANs
+PAN2 = "AAAAA1111A"
+TODAY = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+TODAY_ISO = "2026-12-10"
+ORIGIN = {"Origin": "https://localhost"}
+
+TCS = "INE467B01029"  # the clean stock
+INFY = "INE009A01021"  # the stock that gets a sale with no purchase, or a transfer out
+FUND = "INF999Z01AB1"  # a clean mutual fund held by the second PAN
+REL = "INE002A01018"  # bought at a broker, sold on the market (CDSL)
+
+PERIODS = ("ALL", "1Y", "6M", "1M")
+BUCKETS = ("all", "stocks", "mutual_funds")
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: TODAY)
+
+
+class Env:
+    def __init__(self, cfg: Config, conn: sqlite3.Connection, client: TestClient) -> None:
+        self.cfg, self.conn, self.client = cfg, conn, client
+
+    def pid(self, pan: str) -> str:
+        return pan_ids(self.conn)[pan]
+
+    def manual(self, **overrides: object) -> dict[str, Any]:
+        body: dict[str, object] = {
+            "pan": PAN1,
+            "account_institution": "Manual",
+            "account_external_id": "MANUAL-1",
+            "kind": "equity",
+            "isin": INFY,
+            "ticker": "INFY",
+            "name": "Infosys Ltd",
+            "event_type": "BUY",
+            "trade_date": "2025-01-10",
+            "quantity": "10",
+            "price": "100",
+            "amount": "1000.00",
+            "fees": "0",
+        }
+        body.update(overrides)
+        r = self.client.post("/api/manual-events", json=body, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def price(self, isin: str, px: str, on: str = "2026-12-09") -> None:
+        row = self.conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()
+        with write_tx(self.conn):
+            self.conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, ?, 'nse_bhavcopy', ?)",
+                (int(row["id"]), on, px),
+            )
+
+    def inst_id(self, isin: str) -> int:
+        return int(self.conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()["id"])
+
+    def overview(self, pan: str | None = None, bucket: str = "all", period: str = "ALL") -> dict[str, Any]:
+        q = f"bucket={bucket}&period={period}" + (f"&pan_id={self.pid(pan)}" if pan else "")
+        r = self.client.get(f"/api/overview?{q}")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def holdings(self, pan: str | None = None, bucket: str = "all") -> list[dict[str, Any]]:
+        q = f"bucket={bucket}" + (f"&pan_id={self.pid(pan)}" if pan else "")
+        r = self.client.get(f"/api/holdings?{q}")
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def mcp(self, tool: str, args: dict[str, Any]) -> Any:
+        res = asyncio.run(create_mcp_server(self.cfg).call_tool(tool, {"as_of": TODAY_ISO, **args}))
+        sc = getattr(res, "structured_content", None)
+        assert isinstance(sc, dict)
+        return sc.get("result", sc)
+
+
+@contextmanager
+def open_env(root: Path) -> Iterator[Env]:
+    cfg = Config.load(data_dir=root / "data", config_dir=root / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    try:
+        with client:
+            yield Env(cfg, conn, client)
+    finally:
+        conn.close()
+
+
+def _clean_portfolio(env: Env) -> None:
+    """TCS 10 @ 100 for PAN1 (now 120) and a fund of 100 units @ 50 for PAN2 (now 60)."""
+    env.manual(isin=TCS, ticker="TCS", name="Tata Consultancy", quantity="10", price="100", amount="1000")
+    env.price(TCS, "120")
+    env.manual(
+        pan=PAN2,
+        account_external_id="MANUAL-2",
+        kind="mutual_fund",
+        isin=FUND,
+        ticker="FUND",
+        name="Example Fund",
+        trade_date="2025-03-10",
+        quantity="100",
+        price="50",
+        amount="5000",
+    )
+    env.price(FUND, "60")
+
+
+def _sale_without_purchase(env: Env, *, sold_out: bool) -> None:
+    """The issue's example: BUY 6 @ 100, SELL 10 @ 150, then (unless sold out) BUY 2 @ 160, now 170."""
+    # The first buy is older than every other event, so the TWR start date must not move either.
+    env.manual(quantity="6", price="100", amount="600", trade_date="2024-11-05")
+    env.manual(
+        event_type="SELL",
+        trade_date="2025-06-10",
+        quantity="10",
+        price="150",
+        amount="1500",
+        confirm_shortfall=True,
+    )
+    if not sold_out:
+        env.manual(trade_date="2026-01-10", quantity="2", price="160", amount="320")
+        env.price(INFY, "170")
+
+
+def _returns(ov: dict[str, Any]) -> dict[str, Any]:
+    """Every return a user is shown on the Overview, including the chart's TWR line."""
+    return {
+        "xirr": (ov["xirr_pct"], ov["xirr_annualised"], ov["xirr_multi_root_warning"]),
+        "twr": (ov["twr_pct"], ov["twr_annualised"], ov["benchmark_twr_pct"]),
+        "twr_line": [(p["as_of"], p["twr_pct"], p["benchmark_pct"]) for p in ov["twr_series"]],
+    }
+
+
+def _xirr_oracle(flows: list[tuple[date, Decimal]]) -> float:
+    """XIRR in percent by bisection on the textbook formula; independent of the app's solver."""
+    t0 = flows[0][0]
+
+    def npv(rate: float) -> float:
+        return sum(float(a) / (1.0 + rate) ** ((d - t0).days / 365.0) for d, a in flows)
+
+    lo, hi = -0.95, 50.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        if npv(lo) * npv(mid) <= 0:
+            hi = mid
+        else:
+            lo = mid
+    return round((lo + hi) / 2 * 100, 1)
+
+
+def test_tcs_alone_is_ten_percent_by_hand() -> None:
+    """Hand check of the clean portfolio: 1000 on 2025-01-10 becomes 1200 on 2026-12-10 (699 days)."""
+    expected = (1.2 ** (365 / 699) - 1) * 100
+    assert round(expected, 1) == 10.0
+    assert _xirr_oracle([(date(2025, 1, 10), Decimal("-1000")), (date(2026, 12, 10), Decimal("1200"))]) == 10.0
+
+
+@pytest.mark.parametrize("sold_out", [False, True], ids=["still-held", "sold-out"])
+def test_unmatched_sale_instrument_is_left_out_of_every_return(tmp_path: Path, sold_out: bool) -> None:
+    """With the instrument left out, every return equals the portfolio where it was never entered."""
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        for e in (base, env):
+            _clean_portfolio(e)
+        _sale_without_purchase(env, sold_out=sold_out)
+
+        for pan in (None, PAN1, PAN2):
+            for bucket in BUCKETS:
+                for period in PERIODS:
+                    want, got = base.overview(pan, bucket, period), env.overview(pan, bucket, period)
+                    assert _returns(got) == _returns(want), (pan, bucket, period)
+
+        # By hand: TCS alone is 10.0 % p.a. (above) for XIRR and for TWR over the whole history.
+        ov = env.overview(PAN1)
+        assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", "10.0")
+
+        # Counted and explained, only where the instrument is in scope.
+        assert ov["xirr_excluded_count"] == 1 and ov["twr_excluded_count"] == 1
+        assert ov["returns_left_out"] == [
+            {
+                "code": "unmatched_disposal",
+                "label": "a sale has no matching earlier purchase",
+                "count": 1,
+                "twr": True,
+            }
+        ]
+        assert env.overview(PAN1, "stocks")["xirr_excluded_count"] == 1
+        for pan, bucket in ((PAN2, "all"), (PAN1, "mutual_funds"), (None, "mutual_funds")):
+            other = env.overview(pan, bucket)
+            assert other["xirr_excluded_count"] == 0 and other["twr_excluded_count"] == 0
+            assert other["returns_left_out"] == []
+        assert env.overview()["xirr_excluded_count"] == 1
+
+        # Net worth still counts what is held; only the returns leave it out.
+        extra = Decimal("0") if sold_out else Decimal("340.00")
+        assert Decimal(ov["net_worth"]) == Decimal(base.overview(PAN1)["net_worth"]) + extra
+        assert ov["holdings_count"] == base.overview(PAN1)["holdings_count"] + (0 if sold_out else 1)
+
+
+def test_holding_says_why_its_xirr_is_missing(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        _clean_portfolio(env)
+        _sale_without_purchase(env, sold_out=False)
+        by_isin = {h["isin"]: h for h in env.holdings(PAN1)}
+        assert by_isin[TCS]["xirr_pct"] == "10.0"
+        assert by_isin[TCS]["xirr_left_out_reasons"] == [] and by_isin[TCS]["xirr_note"] is None
+        infy = by_isin[INFY]
+        assert infy["xirr_pct"] is None
+        assert infy["xirr_left_out_reasons"] == ["unmatched_disposal"]
+        assert infy["xirr_note"] == "Left out of returns: a sale has no matching earlier purchase."
+
+        mcp = {h["isin"]: h for h in env.mcp("get_holdings", {"pan": PAN1})}
+        assert mcp[INFY]["xirr_pct"] is None
+        assert mcp[INFY]["xirr_left_out_reasons"] == ["unmatched_disposal"]
+        assert mcp[INFY]["xirr_note"] == infy["xirr_note"]
+        assert mcp[TCS]["xirr_pct"] == "10.0" and mcp[TCS]["xirr_note"] is None
+
+        lead = env.overview(PAN1)["lead_sentence"]
+        assert "leave out 1 instrument with a sale" in lead
+
+
+def test_sold_out_instrument_detail_and_mcp_overview_say_why(tmp_path: Path) -> None:
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        _clean_portfolio(base)
+        _clean_portfolio(env)
+        _sale_without_purchase(env, sold_out=True)
+        r = env.client.get(f"/api/holdings/{env.inst_id(INFY)}?pan_id={env.pid(PAN1)}")
+        assert r.status_code == 200, r.text
+        detail = r.json()["holding"]
+        assert detail["xirr_pct"] is None
+        assert detail["xirr_left_out_reasons"] == ["unmatched_disposal"]
+
+        # MCP's TWR runs over the financial year so far; it must equal the portfolio without the instrument.
+        ov, want = env.mcp("get_overview", {"pan": PAN1}), base.mcp("get_overview", {"pan": PAN1})
+        assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", want["twr_pct"])
+        assert ov["twr_pct"] is not None
+        assert ov["xirr_excluded_count"] == 1 and ov["twr_excluded_count"] == 1
+        assert ov["returns_left_out"] == [
+            {
+                "code": "unmatched_disposal",
+                "label": "a sale has no matching earlier purchase",
+                "count": 1,
+                "twr": True,
+            }
+        ]
+        assert env.mcp("get_overview", {"pan": PAN2})["xirr_excluded_count"] == 0
+        assert env.mcp("get_overview", {})["xirr_excluded_count"] == 1
+
+
+# --------------------------------------------------------------------------------------
+# A CDSL market sale with no price
+# --------------------------------------------------------------------------------------
+
+ZERODHA_HEADER = (
+    "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,trade_id,"
+    "order_id,order_execution_time\n"
+)
+
+
+def _import(env: Env, raw: bytes, name: str, *, answer: str | None = None) -> None:
+    prev = preview_import(env.conn, raw, name)
+    resolutions = {d.row_index: answer for d in prev.diff_events if d.status == "question"} if answer else {}
+    commit_import(
+        env.conn,
+        env.cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN1 for u in prev.unconfirmed_accounts},
+        conflict_resolutions=resolutions,
+    )
+
+
+def _market_sale_without_price(env: Env) -> int:
+    """Broker buy of 10 REL @ 1000 (2025-01-10); a CDSL "Market Sale" of 4 on 2026-03-24 has no price."""
+    tradebook = (
+        ZERODHA_HEADER
+        + f"RELIANCE,{REL},2025-01-10,NSE,EQ,EQ,buy,false,10,1000.00,T1,9T1,2025-01-10T10:00:00\n"
+    ).encode()
+    _import(env, tradebook, "tb.csv")
+    cdsl = (
+        f'"BO ID","1208160012345678"\n"PAN","{PAN1}"\n"Period","01-11-2026 to 30-11-2026"\n\n'
+        '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit","Quantity",'
+        '"Current Balance","Counter Party BO ID","Description"\n'
+        f'"13-01-2025","2025001","{REL}","SECURITY {REL}","CR","10.000","0","1208160000000000","Market Purchase"\n'
+        f'"24-03-2026","2026002","{REL}","SECURITY {REL}","DR","4.000","0","1208160000000000","Market Sale"\n'
+        "\n"
+        '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
+        '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
+        f'"{REL}","RELIANCE","6.000","0","0","0","6.000","1000.00"\n'
+    ).encode()
+    _import(env, cdsl, "cdsl.csv", answer="add")
+    env.price(REL, "1200")
+    row = env.conn.execute(
+        """
+        SELECT le.id FROM ledger_events le
+        WHERE le.event_type = 'TRANSFER_OUT'
+          AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+        """
+    ).fetchone()
+    return int(row["id"])
+
+
+def test_market_sale_without_price_is_left_out_until_the_price_is_entered(tmp_path: Path) -> None:
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        for e in (base, env):
+            _clean_portfolio(e)
+        sale_id = _market_sale_without_price(env)
+
+        # Left out: the held 6 REL (value 7200), the buy of 10000 and the sale of 4 for an unknown price.
+        ov = env.overview(PAN1)
+        assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", "10.0")
+        assert ov["xirr_excluded_count"] == 1 and ov["twr_excluded_count"] == 1
+        assert [(r["code"], r["count"]) for r in ov["returns_left_out"]] == [("sale_price_unknown", 1)]
+        assert ov["returns_left_out"][0]["label"] == "a sale has no known price"
+        for pan in (None, PAN1):
+            for bucket in ("all", "stocks"):
+                for period in PERIODS:
+                    assert _returns(env.overview(pan, bucket, period)) == _returns(base.overview(pan, bucket, period))
+        rel = next(h for h in env.holdings(PAN1) if h["isin"] == REL)
+        assert rel["xirr_pct"] is None and "sale_price_unknown" in rel["xirr_left_out_reasons"]
+        assert Decimal(ov["net_worth"]) == Decimal(base.overview(PAN1)["net_worth"]) + Decimal("7200")
+
+        # Entering the sale price (4 units at 1100) brings the return back.
+        r = env.client.patch(
+            f"/api/events/{sale_id}",
+            json={"event_type": "SELL", "quantity": "4", "price": "1100", "amount": "4400"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        ov = env.overview(PAN1)
+        assert ov["xirr_excluded_count"] == 0 and ov["twr_excluded_count"] == 0
+        assert ov["returns_left_out"] == []
+        flows = [
+            (date(2025, 1, 10), Decimal("-11000")),  # 10000 REL + 1000 TCS
+            (date(2026, 3, 24), Decimal("4400")),
+            (date(2026, 12, 10), Decimal("8400")),  # 6 REL at 1200 + 10 TCS at 120
+        ]
+        assert float(ov["xirr_pct"]) == pytest.approx(_xirr_oracle(flows), abs=0.1)
+        rel = next(h for h in env.holdings(PAN1) if h["isin"] == REL)
+        assert rel["xirr_pct"] is not None and rel["xirr_left_out_reasons"] == []
+
+
+def test_market_sale_is_left_out_in_the_mcp_overview(tmp_path: Path) -> None:
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        _clean_portfolio(base)
+        _clean_portfolio(env)
+        _market_sale_without_price(env)
+        ov, want = env.mcp("get_overview", {"pan": PAN1}), base.mcp("get_overview", {"pan": PAN1})
+        assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", want["twr_pct"])
+        assert ov["xirr_excluded_count"] == 1 and ov["twr_excluded_count"] == 1
+        assert [(r["code"], r["count"]) for r in ov["returns_left_out"]] == [("sale_price_unknown", 1)]
+
+
+# --------------------------------------------------------------------------------------
+# A transfer out with no value
+# --------------------------------------------------------------------------------------
+
+
+def test_zero_amount_transfer_out_is_left_out_until_its_value_is_entered(tmp_path: Path) -> None:
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        for e in (base, env):
+            _clean_portfolio(e)
+        env.manual(quantity="10", price="100", amount="1000")
+        out = env.manual(
+            event_type="TRANSFER_OUT", trade_date="2026-03-10", quantity="4", price="0", amount="0"
+        )
+        env.price(INFY, "120")
+
+        for pan in (None, PAN1):
+            for period in PERIODS:
+                assert _returns(env.overview(pan, "all", period)) == _returns(base.overview(pan, "all", period))
+        ov = env.overview(PAN1)
+        assert (ov["xirr_pct"], ov["twr_pct"]) == ("10.0", "10.0")
+        assert [(r["code"], r["count"]) for r in ov["returns_left_out"]] == [("disposal_value_unknown", 1)]
+        assert ov["returns_left_out"][0]["label"] == "a transfer out has no known value"
+        infy = next(h for h in env.holdings(PAN1) if h["isin"] == INFY)
+        assert infy["xirr_pct"] is None and infy["xirr_left_out_reasons"] == ["disposal_value_unknown"]
+
+        # Entering what the units were worth (4 at 120) is a known value: the return comes back.
+        r = env.client.patch(
+            f"/api/events/{out['event_id']}", json={"amount": "480", "price": "120"}, headers=ORIGIN
+        )
+        assert r.status_code == 200, r.text
+        ov = env.overview(PAN1)
+        assert ov["xirr_excluded_count"] == 0 and ov["returns_left_out"] == []
+        flows = [
+            (date(2025, 1, 10), Decimal("-2000")),
+            (date(2026, 3, 10), Decimal("480")),
+            (date(2026, 12, 10), Decimal("1920")),  # 6 INFY and 10 TCS at 120
+        ]
+        assert float(ov["xirr_pct"]) == pytest.approx(_xirr_oracle(flows), abs=0.1)
+
+
+def test_only_sales_in_scope_leave_an_instrument_out(tmp_path: Path) -> None:
+    """The same shares sold by PAN2 do not touch PAN1's returns, but do touch the family's."""
+    with open_env(tmp_path / "without") as base, open_env(tmp_path / "with") as env:
+        for e in (base, env):
+            _clean_portfolio(e)
+            e.manual(quantity="10", price="100", amount="1000")
+            e.price(INFY, "120")
+        env.manual(
+            pan=PAN2,
+            account_external_id="MANUAL-2",
+            event_type="SELL",
+            trade_date="2025-06-10",
+            quantity="5",
+            price="150",
+            amount="750",
+            confirm_shortfall=True,
+        )
+        assert env.overview(PAN1)["xirr_excluded_count"] == 0
+        assert _returns(env.overview(PAN1)) == _returns(base.overview(PAN1))
+        assert env.overview(PAN2)["xirr_excluded_count"] == 1
+        fam = env.overview()
+        assert fam["xirr_excluded_count"] == 1 and fam["twr_excluded_count"] == 1
+
+
+def test_entering_the_missing_purchase_brings_the_returns_back(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        _clean_portfolio(env)
+        _sale_without_purchase(env, sold_out=False)
+        assert env.overview(PAN1)["xirr_excluded_count"] == 1
+        # The 4 units sold without a purchase were bought on 2024-10-01 at 90.
+        env.manual(trade_date="2024-10-01", quantity="4", price="90", amount="360")
+        ov = env.overview(PAN1)
+        assert ov["xirr_excluded_count"] == 0 and ov["twr_excluded_count"] == 0
+        assert ov["returns_left_out"] == []
+        flows = [
+            (date(2024, 10, 1), Decimal("-360")),
+            (date(2024, 11, 5), Decimal("-600")),
+            (date(2025, 1, 10), Decimal("-1000")),  # TCS
+            (date(2025, 6, 10), Decimal("1500")),
+            (date(2026, 1, 10), Decimal("-320")),
+            (date(2026, 12, 10), Decimal("1540")),  # 2 INFY at 170 and 10 TCS at 120
+        ]
+        assert float(ov["xirr_pct"]) == pytest.approx(_xirr_oracle(flows), abs=0.1)
+        infy = next(h for h in env.holdings(PAN1) if h["isin"] == INFY)
+        assert infy["xirr_pct"] is not None and infy["xirr_note"] is None
+
+
+def test_a_fund_merger_transfer_out_is_not_an_unvalued_disposal(tmp_path: Path) -> None:
+    import dataclasses
+
+    from chavanni.core.analytics.returns import is_unvalued_transfer_out
+    from chavanni.core.ledger.engine import load_ledger
+
+    with open_env(tmp_path) as env:
+        env.manual()
+        ev = load_ledger(env.conn).events[0]
+        out = dataclasses.replace(ev, event_type="TRANSFER_OUT", amount=Decimal("0"), detail={})
+        assert is_unvalued_transfer_out(out) is True
+        assert is_unvalued_transfer_out(dataclasses.replace(out, detail={"merger": True})) is False
+        assert is_unvalued_transfer_out(dataclasses.replace(out, amount=Decimal("480"))) is False
+        assert is_unvalued_transfer_out(dataclasses.replace(out, event_type="SELL")) is False

@@ -1393,37 +1393,6 @@ def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
     return "other"
 
 
-def instruments_with_unknown_acquisition(ledger: Ledger, *, pan: str | None = None) -> frozenset[int]:
-    """Instruments with any acquisition in scope whose cost or purchase date is unknown.
-
-    Covers lots already sold too, so returns built from every cashflow (XIRR) can leave them out.
-    """
-    key = ("unknown_acq_insts", pan)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    found: set[int] = set()
-    for ev in ledger.events:
-        if ev.event_type not in ACQUISITION_EVENTS or ev.instrument_id in found:
-            continue
-        if ev.trade_date > ledger.as_of:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        if not event_facts(ledger, ev).complete:
-            found.add(ev.instrument_id)
-    result = frozenset(found)
-    ledger.memo[key] = result
-    return result
-
-
-def has_unknown_acquisition(ledger: Ledger, instrument_id: int, *, pan: str | None = None) -> bool:
-    return instrument_id in instruments_with_unknown_acquisition(ledger, pan=pan)
-
-
 # An instrument whose open units sum to no more than this is treated as sold out (dust left by
 # fractional redemptions). Holdings and the unmatched-sales read model share this one rule.
 HELD_UNITS_MIN = Decimal("0.0001")
@@ -1501,9 +1470,10 @@ def compute_holdings(
     bucket: str | None = None,
 ) -> list[HoldingSummary]:
     """Aggregate open lots and cash balances into per-instrument holdings."""
-    from chavanni.core.analytics.returns import xirr_for_instrument
+    from chavanni.core.analytics.returns import XirrResult, returns_left_out, xirr_for_instrument
 
     rep = replay or replay_lots(ledger)
+    left_out = returns_left_out(ledger, rep, pan=pan, bucket=bucket).reasons
     lots_by_inst: dict[int, list[OpenLot]] = defaultdict(list)
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
@@ -1538,7 +1508,11 @@ def compute_holdings(
             cost = sum((s.total_contributions - s.total_withdrawals for s in states), ZERO)
             gain = total_val - cost
             gain_pct = (gain / cost * HUNDRED) if cost > ZERO else None
-            xirr_res = xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
+            xirr_res = (
+                XirrResult(rate_pct=None, annualised=True)
+                if inst_id in left_out
+                else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
+            )
             results.append(
                 HoldingSummary(
                     instrument_id=inst_id,
@@ -1576,6 +1550,7 @@ def compute_holdings(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None
                     ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
+                    xirr_left_out_reasons=left_out.get(inst_id, ()),
                 )
             )
             continue
@@ -1617,10 +1592,11 @@ def compute_holdings(
             if unrealized is not None and cost_basis is not None and cost_basis > ZERO
             else None
         )
-        # XIRR needs every amount and date the money went in, including lots already sold.
+        # XIRR needs every amount and date the money went in, including lots already sold, and a
+        # known price for every sale (`returns_left_out`).
         xirr_res = (
             xirr_for_instrument(ledger, inst_id, pan=pan, current_value=market_val)
-            if market_val is not None and not has_unknown_acquisition(ledger, inst_id, pan=pan)
+            if market_val is not None and inst_id not in left_out
             else None
         )
 
@@ -1662,6 +1638,7 @@ def compute_holdings(
                 cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),
                 quality_note=quality_note,
                 unmatched_sales=unmatched,
+                xirr_left_out_reasons=left_out.get(inst_id, ()),
             )
         )
 

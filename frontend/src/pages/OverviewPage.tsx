@@ -610,6 +610,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 <span>Sync feeds for Nifty 50 TRI</span>
               )}
             </div>
+            {data.twr_excluded_count > 0 && (
+              <div className="text-[12px] text-[var(--cv-warning)]">
+                Leaves out {data.twr_excluded_count} instrument{data.twr_excluded_count === 1 ? "" : "s"}:{" "}
+                {(data.returns_left_out ?? [])
+                  .filter((r) => r.twr)
+                  .map((r) => `${r.count} where ${r.label}`)
+                  .join("; ")}
+              </div>
+            )}
           </div>
 
           <div className="pt-3 sm:pt-0 sm:pl-4 space-y-1">
@@ -625,8 +634,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             {data.xirr_excluded_count > 0 && (
               <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
-                unknown cost or date
+                Leaves out {data.xirr_excluded_count} instrument{data.xirr_excluded_count === 1 ? "" : "s"}:{" "}
+                {(data.returns_left_out ?? []).map((r) => `${r.count} where ${r.label}`).join("; ")}
               </div>
             )}
           </div>
