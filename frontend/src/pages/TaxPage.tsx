@@ -36,6 +36,8 @@ export interface TaxPageProps {
   themeKey: string;
   /** Saves a cost and purchase date for the event that opened a lot (PATCH /api/events/{id}). */
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
+  /** Opens the holding panel (with the tax-class chooser) for a fund on a sale row. */
+  onOpenTaxClass: (instrumentId: number) => void;
 }
 
 function fmtCompactInrAxis(val: number, privacy: boolean): string {
@@ -61,6 +63,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   privacy,
   themeKey,
   onEditEvent,
+  onOpenTaxClass,
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
@@ -171,6 +174,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           return (
             <div>
               <div className="font-semibold">{r.instrument_name}</div>
+              {(r.kind === "mutual_fund" || r.kind === "etf" || (r.isin ?? "").startsWith("INF")) && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTaxClass(r.instrument_id)}
+                  className="mt-0.5 text-[10.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                  aria-label={`Tax class for ${r.instrument_name}`}
+                >
+                  Tax class…
+                </button>
+              )}
               <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
                 <span>
                   {r.holding_days}d · {r.term}
@@ -243,7 +256,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         ),
       },
     ],
-    [privacy]
+    [privacy, onOpenTaxClass]
   );
 
   const renderPanPicker = () => (
@@ -702,7 +715,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           Chavanni doesn&apos;t have an AMFI category for the fund, or the category doesn&apos;t settle
           the class, so it used the class with more tax. A missing category is filled in the next time
           the fund list is fetched, and the section, rate and totals below may change then. If you
-          know the class, set it on the fund&apos;s holding page.
+          know the class, open the fund from a sale row below to set it on the same panel as on the
+          holding page.
         </div>
       )}
 

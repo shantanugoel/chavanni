@@ -699,3 +699,105 @@ def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(env: Env
     assert mine.endswith(",Complete")
     harvest = env.client.get(f"/api/gains/harvest?fy=2025-26&pan_id={env.pan_id()}").json()
     assert any(c["instrument_id"] == fof for c in harvest["gain_harvest_candidates"])
+
+
+# --- Review B fixes -----------------------------------------------------------------------------
+
+
+def test_preview_is_scoped_to_one_pan_and_counts_other_family_sales(env: Env) -> None:
+    inst = _bond(env)
+    sync_amfi_nav(env.conn, raw_text=_nav(BOND_DEBT_HEADING, "900001", BOND_ISIN, BOND_NAME))
+    env.round_trip(PAN, inst, "2023-06-01", "2025-08-01")
+    env.round_trip(PAN_2, inst, "2023-06-01", "2025-09-01")
+    choice = {"before_fy2025_26": "specified_mf", "from_fy2025_26": "other"}
+    pv = env.client.post(
+        f"/api/instruments/{inst}/classification/preview?pan_id={env.pan_id(PAN)}", json=choice
+    ).json()
+    assert [s["pan_id"] for s in pv["sales"]] == [env.pan_id(PAN)]
+    assert [y["pan_id"] for y in pv["years"]] == [env.pan_id(PAN)]
+    assert pv["other_changed_sales"] == 1
+    # No other PAN's id, sale or figures appear anywhere in the response.
+    assert env.pan_id(PAN_2) not in str(pv)
+    bad = env.client.post(f"/api/instruments/{inst}/classification/preview?pan_id=p000000000000", json=choice)
+    assert bad.status_code == 404
+    # Without pan_id the family view still shows both PANs and no "other" count.
+    family = env.client.post(f"/api/instruments/{inst}/classification/preview", json=choice).json()
+    assert len(family["sales"]) == 2 and family["other_changed_sales"] == 0
+
+
+def test_saving_override_deletes_stale_non_user_rows(env: Env) -> None:
+    inst = _bond(env)
+    with write_tx(env.conn):
+        env.conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) "
+            "VALUES (?, '1990-01-01', 'specified_mf', 'amfi_nav')",
+            (inst,),
+        )
+        env.conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) "
+            "VALUES (?, '2025-04-01', 'specified_mf', 'seed')",
+            (inst,),
+        )
+    res = env.client.put(
+        f"/api/instruments/{inst}/classification",
+        json={"before_fy2025_26": "other", "from_fy2025_26": "other"},
+    )
+    assert res.status_code == 200, res.text
+    rows = env.classification_rows()
+    assert [(r[1], r[3], r[4]) for r in rows] == [
+        ("1990-01-01", "other", "user"),
+        ("2025-04-01", "other", "user"),
+    ]
+
+
+def test_preview_shows_gain_before_and_after_grandfathering(env: Env) -> None:
+    inst = _bond(env)
+    sync_amfi_nav(env.conn, raw_text=_nav(BOND_DEBT_HEADING, "900001", BOND_ISIN, BOND_NAME))
+    with write_tx(env.conn):
+        env.conn.execute(
+            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '150', 'test')",
+            (inst,),
+        )
+    env.trade(PAN, inst, "BUY", "2016-05-01", "100000", "1000")
+    env.trade(PAN, inst, "SELL", "2024-09-01", "200000", "1000")
+    choice = {"before_fy2025_26": "equity_oriented", "from_fy2025_26": "equity_oriented"}
+    pv = env.client.post(f"/api/instruments/{inst}/classification/preview", json=choice).json()
+    (sale,) = pv["sales"]
+    # Specified before: gain 1,00,000 with no 112A value. Equity-oriented after: FMV 1,50,000,
+    # gain 50,000.
+    assert (sale["gain"], sale["after_gain"]) == ("100000.00", "50000.00")
+    assert (sale["before_section"], sale["after_section"]) == ("112", "112A")
+    assert env.client.put(f"/api/instruments/{inst}/classification", json=choice).status_code == 200
+    row = env.gains("2024-25")["rows"][0]
+    assert row["gain"] == sale["after_gain"] == "50000.00"
+    assert row["grandfathered"] is True
+
+
+def test_a_fully_sold_fund_can_be_opened_and_overridden(env: Env) -> None:
+    guess = _guessed_fund(env, "INF000C00030")
+    env.round_trip(PAN, guess, "2023-06-01", "2025-08-01")
+    assert guess not in [h["instrument_id"] for h in env.client.get("/api/holdings").json()]
+    detail = env.client.get(f"/api/holdings/{guess}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["holding"]["instrument_id"] == guess
+    assert body["holding"]["units"] == "0.0000"
+    assert body["events"] and body["lots"] == []
+    res = env.client.put(
+        f"/api/instruments/{guess}/classification",
+        json={"before_fy2025_26": "other", "from_fy2025_26": "other"},
+    )
+    assert res.status_code == 200
+    row = env.gains()["rows"][0]
+    assert (row["scheme_basis"], row["scheme_basis_source"], row["section"]) == ("other", "user", "112")
+
+
+def test_preview_does_not_report_a_class_only_change_as_a_tax_change(env: Env) -> None:
+    guess = _guessed_fund(env, "INF000C00031")
+    env.trade(PAN, guess, "BUY", "2022-01-01", "100000")
+    env.trade(PAN, guess, "SELL", "2025-08-01", "130000")  # pre-Apr-2023 lot: 112 under either class
+    pv = env.client.post(
+        f"/api/instruments/{guess}/classification/preview",
+        json={"before_fy2025_26": "other", "from_fy2025_26": "other"},
+    ).json()
+    assert pv["sales"] == [] and pv["unchanged_sales"] == 1 and pv["years"] == []

@@ -375,3 +375,20 @@ def test_equity_metadata_uses_the_ist_date(monkeypatch: pytest.MonkeyPatch) -> N
         )
         is True
     )
+
+
+def test_a_gold_fund_is_never_called_debt_in_the_allocation() -> None:
+    from chavanni.core.ledger.models import classify_asset_label
+
+    assert (
+        classify_asset_label(
+            kind="mutual_fund", scheme_basis="specified_mf", name="Sample Gold Fund", guessed=False
+        )
+        == "Gold & SGB"
+    )
+    assert (
+        classify_asset_label(
+            kind="mutual_fund", scheme_basis="specified_mf", name="Sample Silver Fund", guessed=False
+        )
+        == "Gold & SGB"
+    )

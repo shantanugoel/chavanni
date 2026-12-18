@@ -1377,7 +1377,8 @@ class ChangedSaleDto(BaseModel):
     sell_date: str
     acq_date: str
     units: str
-    gain: str
+    gain: str = Field(description="Gain before saving this choice (with 31-Jan-2018 value where it applies).")
+    after_gain: str = Field(description="Gain after saving this choice (with 31-Jan-2018 value where it applies).")
     before_class: str
     after_class: str
     before_term: str
@@ -1407,3 +1408,10 @@ class ClassPreviewResponse(BaseModel):
     sales: list[ChangedSaleDto]
     years: list[ChangedYearDto]
     unchanged_sales: int
+    other_changed_sales: int = Field(
+        default=0,
+        description=(
+            "Changed sales of other PANs when the preview is scoped to one PAN: a count only, with "
+            "no figures or names. Saving still changes the class for the whole fund."
+        ),
+    )

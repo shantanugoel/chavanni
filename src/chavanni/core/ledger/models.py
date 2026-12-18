@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, UNMATCHED_DISPOSAL
+from chavanni.core.tax.fund_class import is_fof_heading
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -99,15 +100,16 @@ def is_etf_instrument(
     sub_category: str | None = None,
 ) -> bool:
     """Return True if an instrument represents an Exchange Traded Fund (excluding FoFs)."""
-    if kind == "etf":
-        return True
-    if kind not in (None, "mutual_fund", "equity"):
+    if kind not in (None, "mutual_fund", "equity", "etf"):
         return False
 
     meta_text = f"{category or ''} {sub_category or ''} {name or ''}"
-    # Feeder / Fund-of-Funds schemes often include the underlying ETF name ("Gold ETF FoF").
-    if _FOF_RE.search(meta_text):
+    # Feeder / Fund-of-Funds schemes often include the underlying ETF name ("Gold ETF FoF"), and
+    # anything under an AMFI FoF heading is a mutual fund for tax even if an importer called it etf.
+    if _FOF_RE.search(meta_text) or is_fof_heading(category, sub_category):
         return False
+    if kind == "etf":
+        return True
 
     if _ETF_WORD_RE.search(f"{category or ''} {sub_category or ''}"):
         return True
@@ -145,12 +147,12 @@ def classify_asset_label(
     if kind == "equity":
         return "Direct Stocks"
     if kind == "mutual_fund":
+        if "gold" in text or "silver" in text:
+            return "Gold & SGB"
         if scheme_basis == "equity_oriented":
             return "Equity Mutual Funds"
         if scheme_basis == "specified_mf" and not guessed:
             return "Debt & Liquid MFs"
-        if "gold" in text or "silver" in text:
-            return "Gold & SGB"
         return "Hybrid & Other MFs"
     return "Other Assets"
 
@@ -197,6 +199,8 @@ class Instrument:
 
     @property
     def effective_kind(self) -> str:
+        if is_fof_heading(self.category, self.sub_category):
+            return "mutual_fund"
         if is_etf_instrument(
             kind=self.kind,
             name=self.name,
@@ -205,6 +209,9 @@ class Instrument:
             sub_category=self.sub_category,
         ):
             return "etf"
+        if self.kind == "etf":
+            # An importer called it an ETF, but its name says fund of funds: it is a mutual fund.
+            return "mutual_fund"
         return self.kind
 
     @property

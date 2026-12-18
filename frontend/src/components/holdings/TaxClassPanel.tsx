@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
+import { InfoTip } from "../common/InfoTip";
 import { Money } from "../money/Money";
 
 type Classification = components["schemas"]["InstrumentClassificationResponse"];
@@ -14,6 +15,15 @@ export const CLASS_LABELS: Record<string, string> = {
   other: "Other fund",
 };
 
+const CLASS_HELP: Record<string, string> = {
+  equity_oriented:
+    "At least 65% in domestic listed equity shares (or a qualifying equity ETF fund of funds). Long-term gains get the s.112A rate and exemption; short-term gains the s.111A rate.",
+  specified_mf:
+    "A 'specified' fund under s.50AA: from 1 Apr 2025, more than 65% in debt and money-market instruments (or 65% or more in units of such funds). Before 1 Apr 2025 the old test was not more than 35% in domestic equity shares. Units bought on or after 1 Apr 2023 are always short-term at slab rate.",
+  other:
+    "Neither equity-oriented nor specified: long-term gains are taxed under s.112 (12.5% from 23 Jul 2024), short-term gains at slab rate.",
+};
+
 const SOURCE_LABELS: Record<string, string> = {
   user: "set by you",
   amfi: "from the AMFI category",
@@ -25,6 +35,8 @@ interface TaxClassPanelProps {
   instrumentId: number;
   privacy: boolean;
   pans?: PanDto[];
+  /** Opaque pan_id of the selected person, for a PAN-scoped preview. */
+  selectedPan?: string;
   /** Called after a choice is saved or removed, so every page reloads its figures. */
   onChanged: () => Promise<void>;
 }
@@ -32,12 +44,20 @@ interface TaxClassPanelProps {
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
 /** The fund's tax class: who decided it, your own choice, and a preview of what a choice would change. */
-export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, privacy, pans, onChanged }) => {
+export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({
+  instrumentId,
+  privacy,
+  pans,
+  selectedPan,
+  onChanged,
+}) => {
   const [info, setInfo] = useState<Classification | null>(null);
   const [draft, setDraft] = useState<Choice | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewMode, setPreviewMode] = useState<"choice" | "back" | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const summaryRef = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -53,24 +73,30 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
     setInfo(null);
     setDraft(null);
     setPreview(null);
+    setPreviewMode(null);
     void load();
   }, [load]);
 
   const url = `/api/instruments/${instrumentId}/classification`;
 
-  const showPreview = async (choice: Choice | null) => {
+  const showPreview = async (choice: Choice | null, mode: "choice" | "back" = "choice") => {
     setBusy(true);
     setErr(null);
     try {
+      const previewUrl = selectedPan
+        ? `${url}/preview?pan_id=${encodeURIComponent(selectedPan)}`
+        : `${url}/preview`;
       setPreview(
-        await apiJson<Preview>(`${url}/preview`, {
+        await apiJson<Preview>(previewUrl, {
           method: "POST",
           headers: JSON_HEADERS,
           body: choice ? JSON.stringify(choice) : undefined,
         })
       );
+      setPreviewMode(mode);
     } catch (e) {
       setPreview(null);
+      setPreviewMode(null);
       setErr(e instanceof Error ? e.message : "Could not preview.");
     } finally {
       setBusy(false);
@@ -79,7 +105,11 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
 
   const change = (next: Choice) => {
     setDraft(next);
-    void showPreview(next);
+    void showPreview(next, "choice");
+  };
+
+  const focusSummary = () => {
+    window.requestAnimationFrame(() => summaryRef.current?.focus());
   };
 
   const save = async () => {
@@ -90,7 +120,9 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
       setInfo(await apiJson<Classification>(url, { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(draft) }));
       setDraft(null);
       setPreview(null);
+      setPreviewMode(null);
       await onChanged();
+      focusSummary();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not save.");
     } finally {
@@ -105,7 +137,9 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
       setInfo(await apiJson<Classification>(url, { method: "DELETE" }));
       setDraft(null);
       setPreview(null);
+      setPreviewMode(null);
       await onChanged();
+      focusSummary();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not go back to automatic.");
     } finally {
@@ -129,7 +163,7 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
     <label className="flex flex-col gap-1 text-[11px] text-[var(--cv-ink-muted)]">
       {label}
       <select
-        className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12.5px] text-[var(--cv-ink)]"
+        className="px-2 py-2 min-h-[36px] rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12.5px] text-[var(--cv-ink)]"
         value={shown[field]}
         disabled={busy}
         onChange={(e) => change({ ...shown, [field]: e.target.value })}
@@ -169,20 +203,43 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
         <dt className="text-[var(--cv-ink-muted)]">Sold before 1 Apr 2025</dt>
-        <dd>{CLASS_LABELS[info.effective.before_fy2025_26] ?? info.effective.before_fy2025_26}</dd>
+        <dd className="inline-flex items-center gap-1">
+          {CLASS_LABELS[info.effective.before_fy2025_26] ?? info.effective.before_fy2025_26}
+          <InfoTip
+            label={CLASS_LABELS[info.effective.before_fy2025_26] ?? info.effective.before_fy2025_26}
+            explanation={CLASS_HELP[info.effective.before_fy2025_26]}
+          />
+        </dd>
         <dt className="text-[var(--cv-ink-muted)]">Sold from 1 Apr 2025</dt>
-        <dd>{CLASS_LABELS[info.effective.from_fy2025_26] ?? info.effective.from_fy2025_26}</dd>
+        <dd className="inline-flex items-center gap-1">
+          {CLASS_LABELS[info.effective.from_fy2025_26] ?? info.effective.from_fy2025_26}
+          <InfoTip
+            label={CLASS_LABELS[info.effective.from_fy2025_26] ?? info.effective.from_fy2025_26}
+            explanation={CLASS_HELP[info.effective.from_fy2025_26]}
+          />
+        </dd>
       </dl>
-      <p className="text-[var(--cv-ink-muted)] leading-snug">{info.automatic_note}</p>
+      <p className="text-[var(--cv-ink-muted)] leading-snug">
+        The rules split at 1 Apr 2025: before then a fund was &quot;specified&quot; if not more than 35%
+        was in domestic equity shares; from then on only a fund with more than 65% in debt and
+        money-market instruments is specified.
+      </p>
       {info.user_override && (
         <p className="leading-snug">
           Your choice is used instead of the automatic class (
           {CLASS_LABELS[info.automatic.before_fy2025_26]} / {CLASS_LABELS[info.automatic.from_fy2025_26]}).
         </p>
       )}
+      <p className="text-[var(--cv-ink-muted)] leading-snug">
+        {info.user_override ? `Automatic class reason: ${info.automatic_note}` : info.automatic_note}
+      </p>
 
       <details>
-        <summary className="cursor-pointer font-semibold text-[var(--cv-accent)]">
+        <summary
+          ref={summaryRef}
+          tabIndex={0}
+          className="cursor-pointer font-semibold text-[var(--cv-accent)] py-1.5 min-h-[32px] inline-flex items-center"
+        >
           {info.user_override ? "Change your choice" : "Set the class yourself"}
         </summary>
         <div className="mt-2 space-y-2">
@@ -194,12 +251,21 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
             <div role="status" className="space-y-1.5">
               {preview.sales.length === 0 ? (
                 <p className="text-[var(--cv-ink-muted)]">
-                  No sale of this fund changes{preview.unchanged_sales > 0 ? ` (${preview.unchanged_sales} checked)` : ""}.
+                  {previewMode === "back"
+                    ? "No sale changes going back to automatic"
+                    : "No sale of this fund changes"}
+                  {preview.unchanged_sales > 0 ? ` (${preview.unchanged_sales} checked)` : ""}.
                 </p>
               ) : (
                 <>
                   <p className="font-semibold">
-                    {preview.sales.length === 1 ? "1 sale changes" : `${preview.sales.length} sales change`}:
+                    {previewMode === "back"
+                      ? preview.sales.length === 1
+                        ? "Going back to automatic: 1 sale changes:"
+                        : `Going back to automatic: ${preview.sales.length} sales change:`
+                      : preview.sales.length === 1
+                        ? "1 sale changes:"
+                        : `${preview.sales.length} sales change:`}
                   </p>
                   <ul className="space-y-0.5">
                     {preview.years.map((y) => (
@@ -216,8 +282,16 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
                   <ul className="space-y-0.5 text-[11.5px] text-[var(--cv-ink-muted)]">
                     {preview.sales.map((s) => (
                       <li key={`${s.sell_event_id}-${s.lot_id}`}>
+                        {!selectedPan && panLabel(s.pan_id) ? `${panLabel(s.pan_id)} · ` : ""}
                         <span className="font-mono-code">{s.sell_date}</span> · gain{" "}
-                        <Money value={s.gain} privacy={privacy} decimals={2} /> · {s.before_term} {s.before_section}
+                        <Money value={s.gain} privacy={privacy} decimals={2} />
+                        {s.after_gain !== s.gain && (
+                          <>
+                            {" "}
+                            → <Money value={s.after_gain} privacy={privacy} decimals={2} />
+                          </>
+                        )}{" "}
+                        · {s.before_term} {s.before_section}
                         {s.before_tax_rate_pct ? ` ${s.before_tax_rate_pct}%` : " slab"} → {s.after_term}{" "}
                         {s.after_section}
                         {s.after_tax_rate_pct ? ` ${s.after_tax_rate_pct}%` : " slab"}
@@ -229,16 +303,25 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
                   </p>
                 </>
               )}
+              {preview.other_changed_sales > 0 && (
+                <p className="text-[11.5px] font-semibold text-[var(--cv-warning)]">
+                  Saving also changes{" "}
+                  {preview.other_changed_sales === 1
+                    ? "1 sale"
+                    : `${preview.other_changed_sales} sales`}{" "}
+                  of other family members. The class belongs to the fund, not one person.
+                </p>
+              )}
             </div>
           )}
           <div className="flex flex-wrap gap-2">
-            <button type="button" className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50" disabled={busy || !draft} onClick={() => void save()}>
+            <button type="button" className="px-3 py-2 min-h-[36px] rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50" disabled={busy || !draft} onClick={() => void save()}>
               Save my choice
             </button>
             {info.user_override && (
               <button
                 type="button"
-                className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50"
+                className="px-3 py-2 min-h-[36px] rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50"
                 disabled={busy}
                 onClick={() => void backToAutomatic()}
               >
@@ -246,7 +329,15 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
               </button>
             )}
             {info.user_override && (
-              <button type="button" className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50" disabled={busy} onClick={() => void showPreview(null)}>
+              <button
+                type="button"
+                className="px-3 py-2 min-h-[36px] rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[12px] font-semibold disabled:opacity-50"
+                disabled={busy}
+                onClick={() => {
+                  setDraft(null);
+                  void showPreview(null, "back");
+                }}
+              >
                 Preview going back
               </button>
             )}

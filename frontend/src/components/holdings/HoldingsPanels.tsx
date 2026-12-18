@@ -265,7 +265,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   }, [evDraft]);
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
-  const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
+  const isSoldOut = detail !== null && Number(detail.holding.units) === 0;
   // A blank cost or P&L here comes from an unknown lot cost, not from an unmatched sale (which is
   // shown in its own section), so label it by the cost reasons only.
   const costCellQuality = costQualityReasons(
@@ -424,6 +424,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               instrumentId={detail.holding.instrument_id}
               privacy={privacy}
               pans={pans}
+              selectedPan={selectedPan}
               onChanged={onTaxClassChanged}
             />
           )}

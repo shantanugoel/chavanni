@@ -1336,9 +1336,13 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
     found = ledger.memo.get(key)
     if found is None:
         inst = ledger.instruments[instrument_id]
+        # The NAV sync stores AMFI's official scheme name in metadata, keeping the displayed name
+        # the importer gave it. Mixed-category headings read that official name.
+        official = inst.metadata.get("amfi_name") if isinstance(inst.metadata, dict) else None
+        name = official.strip() if isinstance(official, str) and official.strip() else inst.name
         found = automatic_class(
             kind=inst.effective_kind,
-            name=inst.name,
+            name=name,
             category=inst.category,
             sub_category=inst.sub_category,
             ticker=inst.ticker,

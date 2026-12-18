@@ -63,9 +63,11 @@ def user_override(ledger: Ledger, instrument_id: int) -> tuple[str, str] | None:
 def set_user_override(conn: sqlite3.Connection, instrument_id: int, before: str, after: str) -> None:
     check_bases(before, after)
     with write_tx(conn):
+        # Only the user's choice is stored now. Delete every old row for the instrument (whatever
+        # source an older version wrote), so a stale primary-key row can never block the insert.
         conn.execute(
-            "DELETE FROM scheme_classification WHERE instrument_id = ? AND source = ?",
-            (instrument_id, SOURCE_USER),
+            "DELETE FROM scheme_classification WHERE instrument_id = ?",
+            (instrument_id,),
         )
         for row in _rows(instrument_id, before, after):
             conn.execute(
@@ -78,8 +80,8 @@ def set_user_override(conn: sqlite3.Connection, instrument_id: int, before: str,
 def clear_user_override(conn: sqlite3.Connection, instrument_id: int) -> bool:
     with write_tx(conn):
         cur = conn.execute(
-            "DELETE FROM scheme_classification WHERE instrument_id = ? AND source = ?",
-            (instrument_id, SOURCE_USER),
+            "DELETE FROM scheme_classification WHERE instrument_id = ?",
+            (instrument_id,),
         )
     return cur.rowcount > 0
 
@@ -105,6 +107,7 @@ class ChangedSale:
     acq_date: date
     units: Decimal
     gain: Decimal
+    after_gain: Decimal
     before_class: str
     after_class: str
     before_term: str
@@ -134,6 +137,8 @@ class OverridePreview:
     sales: list[ChangedSale]
     years: list[ChangedYear]
     unchanged_sales: int
+    # Changed sales of other PANs when preview is scoped to one PAN: a count only, no figures or names.
+    other_changed_sales: int = 0
 
 
 def _estimated(rep: GainsReport) -> Decimal:
@@ -145,29 +150,38 @@ def _key(r: RealizedGainRow) -> tuple[int, int]:
 
 
 def preview_override(
-    ledger: Ledger, instrument_id: int, choice: tuple[str, str] | None
+    ledger: Ledger,
+    instrument_id: int,
+    choice: tuple[str, str] | None,
+    *,
+    pan: str | None = None,
 ) -> OverridePreview:
-    """Which sales of the instrument change class, term, section or rate, and the tax estimate per year.
+    """Which sales of the instrument change tax outcome, and the tax estimate per year.
 
     Compares the figures the Tax page shows now with those after `choice` (None: after going back to
     the automatic class). The estimate leaves out slab-rate gains because the slab is unknown, so the
-    slab-rate gain is shown separately for each year.
+    slab-rate gain is shown separately for each year. When `pan` is given, only that PAN's sales and
+    figures are returned; changed sales of other PANs are reported as a count only.
     """
     check_overridable(ledger, instrument_id)
     check_bases(*(choice or ()))
     after_ledger = with_override(ledger, instrument_id, choice)
     replay = replay_lots(ledger)
-    pairs = {
-        (m.owner_pan, indian_fy(m.sell_date))
-        for m in replay.closed_matches
-        if m.instrument_id == instrument_id and m.owner_pan
-    }
+    pairs = sorted(
+        {
+            (m.owner_pan, indian_fy(m.sell_date))
+            for m in replay.closed_matches
+            if m.instrument_id == instrument_id and m.owner_pan
+        }
+    )
     sales: list[ChangedSale] = []
     years: list[ChangedYear] = []
     unchanged = 0
-    for pan, fy in sorted(pairs):
-        now = realized_gains(ledger, fy, pan, replay=replay)
-        then = realized_gains(after_ledger, fy, pan, replay=replay)
+    other_changed = 0
+    for sale_pan, fy in pairs:
+        in_scope = pan is None or sale_pan == pan
+        now = realized_gains(ledger, fy, sale_pan, replay=replay)
+        then = realized_gains(after_ledger, fy, sale_pan, replay=replay)
         after_rows = {_key(r): r for r in then.rows}
         changed_here = 0
         for r in now.rows:
@@ -176,18 +190,25 @@ def preview_override(
             a = after_rows.get(_key(r))
             if a is None:
                 continue
-            if (r.term, r.section, r.tax_rate_pct, r.scheme_basis) == (
+            # A sale changes only when its tax outcome changes: a class label with the same term,
+            # section, rate and gain (pre-1-Apr-2023 lots switching other <-> specified_mf) is not a
+            # change in tax.
+            if (r.term, r.section, r.tax_rate_pct, r.gain) == (
                 a.term,
                 a.section,
                 a.tax_rate_pct,
-                a.scheme_basis,
+                a.gain,
             ):
-                unchanged += 1
+                if in_scope:
+                    unchanged += 1
+                continue
+            if not in_scope:
+                other_changed += 1
                 continue
             changed_here += 1
             sales.append(
                 ChangedSale(
-                    pan=pan,
+                    pan=sale_pan,
                     fy=fy,
                     sell_event_id=r.sell_event_id,
                     lot_id=r.lot_id,
@@ -195,6 +216,7 @@ def preview_override(
                     acq_date=r.acq_date,
                     units=r.units,
                     gain=r.gain,
+                    after_gain=a.gain,
                     before_class=r.scheme_basis,
                     after_class=a.scheme_basis,
                     before_term=r.term,
@@ -205,10 +227,10 @@ def preview_override(
                     after_rate_pct=a.tax_rate_pct,
                 )
             )
-        if changed_here:
+        if in_scope and changed_here:
             years.append(
                 ChangedYear(
-                    pan=pan,
+                    pan=sale_pan,
                     fy=fy,
                     changed_sales=changed_here,
                     estimated_tax_before=_estimated(now),
@@ -218,7 +240,13 @@ def preview_override(
                 )
             )
     sales.sort(key=lambda s: (s.sell_date, s.sell_event_id, s.lot_id))
-    return OverridePreview(instrument_id=instrument_id, sales=sales, years=years, unchanged_sales=unchanged)
+    return OverridePreview(
+        instrument_id=instrument_id,
+        sales=sales,
+        years=years,
+        unchanged_sales=unchanged,
+        other_changed_sales=other_changed,
+    )
 
 
 __all__ = [

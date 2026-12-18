@@ -690,6 +690,20 @@ for _resolver, _names in _HEADING_GROUPS:
     for _inner in _names:
         _HEADINGS[heading_key(*_split_heading(_inner))] = _resolver
 
+# Headings that AMFI uses for fund-of-fund schemes: a scheme under one of these is a mutual fund
+# for tax, whatever kind an importer stored, and its holding period is a fund unit's.
+_FOF_HEADINGS = {
+    heading_key(*_split_heading(_inner))
+    for _resolver, _names in _HEADING_GROUPS
+    if _resolver in (_domestic_fof, _overseas)
+    for _inner in _names
+}
+
+
+def is_fof_heading(category: str | None, sub_category: str | None) -> bool:
+    """Is this AMFI category/sub-category a fund-of-funds heading?"""
+    return heading_key(category, sub_category) in _FOF_HEADINGS
+
 
 _NO_CATEGORY_NOTE = (
     "No AMFI category is known for this fund yet, so it gets the class with the most tax (specified fund) "

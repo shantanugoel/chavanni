@@ -1169,8 +1169,16 @@ export interface components {
             acq_date: string;
             /** Units */
             units: string;
-            /** Gain */
+            /**
+             * Gain
+             * @description Gain before saving this choice (with 31-Jan-2018 value where it applies).
+             */
             gain: string;
+            /**
+             * After Gain
+             * @description Gain after saving this choice (with 31-Jan-2018 value where it applies).
+             */
+            after_gain: string;
             /** Before Class */
             before_class: string;
             /** After Class */
@@ -1230,6 +1238,12 @@ export interface components {
             years: components["schemas"]["ChangedYearDto"][];
             /** Unchanged Sales */
             unchanged_sales: number;
+            /**
+             * Other Changed Sales
+             * @description Changed sales of other PANs when the preview is scoped to one PAN: a count only, with no figures or names. Saving still changes the class for the whole fund.
+             * @default 0
+             */
+            other_changed_sales: number;
         };
         /** CommitImportRequest */
         CommitImportRequest: {
@@ -1545,7 +1559,7 @@ export interface components {
             totals_complete: boolean;
             /**
              * Guessed Class Count
-             * @description Sales of this PAN and FY (all asset types) whose fund class is a guess, not verified (no AMFI category known yet). Their tax is shown but may change once the category is known.
+             * @description Sales of this PAN and FY (all asset types) whose fund class is a guess, not verified: no AMFI category is known yet, or the category and name do not settle the class. Their tax is shown but may change once the class is known.
              * @default 0
              */
             guessed_class_count: number;
@@ -1572,7 +1586,7 @@ export interface components {
             ltcg_112a_headroom?: string | null;
             /**
              * Estimate Note
-             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
             /** Estimated Stcg 111A Tax */
@@ -1661,7 +1675,7 @@ export interface components {
             holding_from: string;
             /**
              * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot).
+             * @description Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).
              */
             rule_note?: string | null;
             /** Units */
@@ -1761,7 +1775,7 @@ export interface components {
             scheme_basis: string;
             /**
              * Scheme Basis Source
-             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
              * @default amfi
              */
             scheme_basis_source: string;
@@ -2018,7 +2032,7 @@ export interface components {
             scheme_basis: string;
             /**
              * Scheme Basis Source
-             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
              * @default amfi
              */
             scheme_basis_source: string;
@@ -2074,21 +2088,15 @@ export interface components {
             can_override: boolean;
             /** @description The class Chavanni works out by itself. */
             automatic: components["schemas"]["TaxClassPeriodDto"];
-            /**
-             * Automatic Source
-             * @description amfi | guess | kind. A `guess` is not verified.
-             */
-            automatic_source: string;
+            /** @description Who decided each period's automatic class: amfi | guess | kind. A `guess` is not verified. */
+            automatic_sources: components["schemas"]["TaxClassPeriodDto"];
             /** Automatic Note */
             automatic_note: string;
             /** @description Your own choice, if you made one. It wins over the automatic class and every sync. */
             user_override: components["schemas"]["TaxClassPeriodDto"] | null;
             effective: components["schemas"]["TaxClassPeriodDto"];
-            /**
-             * Effective Source
-             * @description user | amfi | guess | kind: who decided the effective class.
-             */
-            effective_source: string;
+            /** @description user | amfi | guess | kind: who decided each period's effective class. */
+            effective_sources: components["schemas"]["TaxClassPeriodDto"];
             /**
              * Classes
              * @description The classes a choice can take.
@@ -2687,7 +2695,7 @@ export interface components {
             scheme_basis: string;
             /**
              * Scheme Basis Source
-             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
              * @default amfi
              */
             scheme_basis_source: string;
@@ -3064,7 +3072,7 @@ export interface components {
             scheme_basis: string;
             /**
              * Scheme Basis Source
-             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
              * @default amfi
              */
             scheme_basis_source: string;
@@ -3129,7 +3137,7 @@ export interface components {
             ltcg_112a_headroom?: string | null;
             /**
              * Estimate Note
-             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
             /** Stcg Realized */
@@ -3993,7 +4001,9 @@ export interface operations {
     };
     preview_instrument_classification_api_instruments__instrument_id__classification_preview_post: {
         parameters: {
-            query?: never;
+            query?: {
+                pan_id?: string | null;
+            };
             header?: never;
             path: {
                 instrument_id: number;

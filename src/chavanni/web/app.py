@@ -518,12 +518,27 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
 
 
 def _sold_out_holding(
-    ledger: Ledger, instrument_id: int, sales: list[UnmatchedSale]
+    ledger: Ledger,
+    instrument_id: int,
+    sales: list[UnmatchedSale],
+    *,
+    pan: str | None = None,
+    quality_note: str | None = UNMATCHED_SALE_NOTE,
 ) -> HoldingSummary:
-    """Summary for the detail panel of an instrument whose only record is unmatched sales."""
+    """Summary for the detail panel of an instrument that is fully sold out (no open units)."""
     inst = ledger.instruments[instrument_id]
     sold_out_class = scheme_class_on(ledger, instrument_id, ledger.as_of)
-    account_ids = sorted({sale.account_id for sale in sales})
+    if sales:
+        account_ids = sorted({sale.account_id for sale in sales})
+    else:
+        account_ids = sorted(
+            {
+                ev.account_id
+                for ev in ledger.events
+                if ev.instrument_id == instrument_id
+                and (pan is None or ledger.accounts[ev.account_id].owner_pan == pan)
+            }
+        )
     owner_pans = tuple(
         sorted(
             {
@@ -569,7 +584,7 @@ def _sold_out_holding(
         cost_known=True,
         acquired_known=True,
         cost_unknown_units=ZERO,
-        quality_note=UNMATCHED_SALE_NOTE,
+        quality_note=quality_note,
         unmatched_sales=tuple(sales),
     )
 
@@ -1376,12 +1391,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 for s in compute_unmatched_sales(ledger, rep, pan=pan or None)
                 if s.instrument_id == instrument_id
             ]
-            if not sales:
+            if sales:
+                h = _sold_out_holding(ledger, instrument_id, sales, pan=pan)
+            elif any(
+                m.instrument_id == instrument_id
+                and (pan is None or m.owner_pan == pan)
+                for m in rep.closed_matches
+            ):
+                # Fully sold out with matched sales: reachable so its tax class can still be set.
+                h = _sold_out_holding(ledger, instrument_id, [], pan=pan, quality_note=None)
+            else:
                 raise HTTPException(
                     status_code=404,
                     detail="No active holding for this instrument in current scope.",
                 )
-            h = _sold_out_holding(ledger, instrument_id, sales)
         cur_px = h.latest_price
         held_ids = held_instrument_ids(rep, pan=pan or None)
         lots_out: list[LotDto] = []
@@ -1697,14 +1720,19 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         instrument_id: int,
         request: Request,
         conn: DbDep,
+        pan_id: str | None = Query(default=None),
         body: TaxClassChoiceRequest | None = None,
     ) -> ClassPreviewResponse:
         """Which sales change, and by how much, if this choice were saved (no body: back to automatic)."""
         require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
         ledger = _classification_ledger(conn, instrument_id)
         try:
             preview = preview_override(
-                ledger, instrument_id, (body.before_fy2025_26, body.from_fy2025_26) if body else None
+                ledger,
+                instrument_id,
+                (body.before_fy2025_26, body.from_fy2025_26) if body else None,
+                pan=pan,
             )
         except ClassOverrideError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1712,6 +1740,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         return ClassPreviewResponse(
             instrument_id=instrument_id,
             unchanged_sales=preview.unchanged_sales,
+            other_changed_sales=preview.other_changed_sales,
             sales=[
                 ChangedSaleDto(
                     pan_id=ids.get(c.pan, ""),
@@ -1722,6 +1751,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     acq_date=c.acq_date.isoformat(),
                     units=f"{c.units:.4f}",
                     gain=_s(c.gain) or "0.00",
+                    after_gain=_s(c.after_gain) or "0.00",
                     before_class=c.before_class,
                     after_class=c.after_class,
                     before_term=c.before_term,
