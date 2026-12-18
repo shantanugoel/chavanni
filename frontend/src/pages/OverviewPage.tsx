@@ -567,6 +567,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
               <span>Mark-to-market above cost</span>
               <QualityBadge quality={data.gain_quality} subject="Unrealized P&L" compact />
+              {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
+                <span title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid.">
+                  Includes bonus-stripping tax adjustment of{" "}
+                  <Money value={data.bonus_stripping_adjustment} privacy={privacy} compact />
+                </span>
+              )}
             </div>
           </div>
 
@@ -1355,6 +1361,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       />
                     </td>
                   </tr>
+                  {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-ink-muted)]">
+                        Unrealized gain includes a bonus-stripping tax adjustment of{" "}
+                        <Money value={data.bonus_stripping_adjustment} privacy={privacy} /> added to
+                        bonus units' cost; invested stays what was paid.
+                      </td>
+                    </tr>
+                  )}
                   <tr>
                     <td colSpan={5} className="text-[11.5px] font-normal">
                       <QualityBadge

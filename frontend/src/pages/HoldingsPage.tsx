@@ -295,9 +295,23 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "cost_basis",
         accessorFn: (r) => (r.cost_basis !== null ? Number(r.cost_basis) : -1),
         header: "Invested",
-        cell: ({ row }) => (
-          <Money value={row.original.cost_basis} privacy={privacy} />
-        ),
+        cell: ({ row }) => {
+          const h = row.original;
+          return (
+            <span className="inline-flex flex-col items-end">
+              <Money value={h.cost_basis} privacy={privacy} />
+              {Number(h.bonus_stripping_adjustment ?? "0") > 0 && (
+                <span
+                  className="text-[10px] text-[var(--cv-ink-muted)]"
+                  title={h.bonus_stripping_note ?? "Bonus-stripping adjustment added to tax cost"}
+                >
+                  +<Money value={h.bonus_stripping_adjustment} privacy={privacy} decimals={2} /> tax
+                  adjustment
+                </span>
+              )}
+            </span>
+          );
+        },
       },
       {
         id: "market_value",

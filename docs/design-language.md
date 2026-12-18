@@ -42,6 +42,7 @@ All monetary figures and return rates render through `<Money>` and `<ReturnBadge
 | Change / delta | `▲ +₹12,430 (+2.4%)` / `▼ −₹12,430 (−2.4%)` using true minus `−` |
 | Returns | Always labeled `TWR · portfolio` or `XIRR · your money` to 1 decimal place (`p.a.` when annualised) |
 | Unavailable data | `—`, never `₹0` |
+| Bonus-stripping tax adjustment | Shown separately from paid cost/invested: "Bonus-stripping adjustment" with the "Not verified" note on the holding, lot and Tax rows; paid cost stays "Invested" / cost basis, tax cost and average cost include the adjustment |
 | Data quality | One shared `<QualityBadge>` (`components/common/QualityBadge.tsx`) reads the API's `quality` object from `core/ledger/quality.py` (states `exact`, `estimated`, `unknown`, `incomplete`). It names the reason in plain words, says how many items and how much value are affected (or that the amount is not known), and links to the screen that fixes it. Keyboard focus, hover and touch all open the explanation. Exact figures show no badge; unknown values render as `—`, never `₹0`. Never show a statement value or date as a known cost or purchase date |
 | Feed freshness | `Prices as of 16 Dec · Last checked 23:30` (IST; the time alone when it is today). Staleness follows the data date, not the run time |
 | Privacy mask active | Fixed-width `₹ •••••` (percentages stay visible) |

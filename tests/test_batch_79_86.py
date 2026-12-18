@@ -1547,3 +1547,267 @@ def test_partial_statement_balance_shows_added_units_and_note_in_api_and_mcp(tmp
     assert mcp_ev["statement_explained"] == "60"
     assert mcp_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Integration with #123/#62: opening balances, bonus stripping and trade prices
+# --------------------------------------------------------------------------------------
+
+
+def _insert_bonus_action(conn, isin: str, ex: str, record: str | None = None) -> None:
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()
+    if inst_id is None:
+        inst_id = _direct_instrument(conn, "equity", isin, "HDFC Bank Ltd")
+    else:
+        inst_id = int(inst_id[0])
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO corporate_actions (
+                instrument_id, action_kind, ex_date, record_date, allotment_date,
+                ratio_num, ratio_den, source, created_at
+            ) VALUES (?, 'BONUS', ?, ?, NULL, 1, 1, 'manual', '2025-01-01')
+            """,
+            (inst_id, ex, record),
+        )
+
+
+def _lot_snapshot(conn) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    from chavanni.core.tax.gains import realized_gains
+
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    lots = sorted(
+        (
+            ledger.accounts[lot.account_id].institution,
+            ledger.accounts[lot.account_id].external_id,
+            ledger.instruments[lot.instrument_id].isin,
+            lot.event_type,
+            str(lot.remaining_units),
+            str(lot.remaining_cost),
+            str(lot.bonus_stripping_adjustment),
+            lot.cost_known,
+            lot.acquired_known,
+            str(lot.acq_date),
+            lot.bonus_action_id is not None,
+            lot.bonus_stripping_note or "",
+        )
+        for lot in rep.open_lots
+        if lot.instrument_id in ledger.instruments
+        and ledger.instruments[lot.instrument_id].isin == HDFC
+    )
+    gains = realized_gains(ledger, "2025-26", PAN)
+    rows = sorted(
+        (
+            r.sell_date.isoformat(),
+            ledger.accounts[r.account_id].institution,
+            ledger.accounts[r.account_id].external_id,
+            str(r.units),
+            str(r.actual_cost),
+            str(r.gain),
+            str(r.bonus_stripping_loss_ignored),
+            str(r.bonus_stripping_cost_adjustment),
+            str(r.bonus_stripping_unallocated_loss),
+            r.rule_note or "",
+        )
+        for r in gains.rows
+        if r.instrument_id in ledger.instruments
+        and ledger.instruments[r.instrument_id].isin == HDFC
+    )
+    return lots, rows
+
+
+@pytest.mark.parametrize(
+    ("opening_day", "expected_units", "expected_adj_by_ext"),
+    [
+        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600-AAAA1111": Decimal("3333.34")}),
+        ("2025-07-01", Decimal("150"), {"ZERODHA-PRIMARY": Decimal("10000")}),
+        ("2025-06-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
+    ],
+)
+def test_opening_balance_and_bonus_stripping_are_import_order_independent(
+    tmp_path: Path,
+    opening_day: str,
+    expected_units: Decimal,
+    expected_adj_by_ext: dict[str, Decimal],
+) -> None:
+    cas = _demat_cas_model_at(
+        opening_day, [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 150, "100")])]
+    )
+    buy = _zerodha_file([("HDFCBANK", HDFC, "2025-05-10", "buy", "100", "200.00", "B1")])
+    sell = _zerodha_file([("HDFCBANK", HDFC, "2025-07-01", "sell", "100", "100.00", "S1")])
+    specs = [
+        {"raw": f"%PDF-1.4 opening-bonus-{opening_day}".encode(), "name": "cas.pdf", "cas": cas},
+        {"raw": buy, "name": "buy.csv"},
+        {"raw": sell, "name": "sell.csv"},
+    ]
+    expected_signature = None
+    for idx, order in enumerate(itertools.permutations(specs)):
+        cfg, conn = _setup(tmp_path / f"op_{opening_day}_{idx}")
+        _insert_bonus_action(conn, HDFC, ex="2025-06-01", record="2025-06-01")
+        _import_specs(cfg, conn, order, tmp_path)
+        ledger = load_ledger(conn)
+        units = next(
+            (h.units for h in compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC),
+            Decimal("0"),
+        )
+        assert units == expected_units, (opening_day, [s["name"] for s in order])
+        lots, rows = _lot_snapshot(conn)
+        by_ext: dict[str, Decimal] = {}
+        for lot in lots:
+            if lot[3] == "BONUS":
+                by_ext[lot[1]] = by_ext.get(lot[1], Decimal("0")) + Decimal(lot[6])
+        assert by_ext == expected_adj_by_ext, (opening_day, by_ext, lots)
+        assert sum(by_ext.values()) == Decimal("10000")
+        assert len(rows) == 1
+        assert Decimal(rows[0][4]) == Decimal("20000.00")
+        assert Decimal(rows[0][5]) == Decimal("0.00")
+        assert Decimal(rows[0][6]) == Decimal("10000.00")
+        assert Decimal(rows[0][7]) == Decimal("0.00")
+        assert Decimal(rows[0][8]) == Decimal("0.00")
+        if expected_signature is None:
+            expected_signature = (lots, rows)
+        assert (lots, rows) == expected_signature, (opening_day, order, lots, rows)
+        conn.close()
+
+
+def test_same_day_trades_weighted_prices_and_bonus_stripping_across_two_accounts(
+    tmp_path: Path,
+) -> None:
+    header = CHAV_HEADER
+    files = {
+        "a_buy": (
+            header
+            + f"AAA,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,BUY,2025-05-10,100,200,20000,0\n"
+        ).encode(),
+        "b_buy": (
+            header
+            + f"BBB,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,BUY,2025-05-10,50,500,25000,0\n"
+        ).encode(),
+        "a_sell": (
+            header
+            + f"AAA,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,SELL,2025-07-01,100,100,10000,0\n"
+        ).encode(),
+        "b_jul": (
+            header
+            + f"BBB,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,BUY,2025-07-01,10,2000,20000,0\n"
+        ).encode(),
+    }
+    expected_may = Decimal("300")
+    expected_jul = Decimal(30000) / Decimal(110)
+    expected_signature = None
+    for idx, order in enumerate(itertools.permutations(files)):
+        cfg, conn = _setup(tmp_path / f"same_day_{idx}")
+        _insert_bonus_action(conn, HDFC, ex="2025-06-01", record="2025-06-01")
+        for key in order:
+            _import(conn, cfg, files[key], f"{key}.csv")
+        ledger = load_ledger(conn)
+        rep = replay_lots(ledger)
+        holding = next(
+            h for h in compute_holdings(ledger, rep, pan=PAN) if h.isin == HDFC
+        )
+        assert holding.units == Decimal("210")
+        inst_id = int(
+            conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0]
+        )
+        assert price_on(ledger, inst_id, date(2025, 5, 10), pan=PAN).price == expected_may
+        # On the bonus ex-date the earlier trade price is shown per post-bonus unit (1:1 -> half).
+        assert price_on(ledger, inst_id, date(2025, 6, 1), pan=PAN).price == expected_may / 2
+        assert price_on(ledger, inst_id, date(2025, 7, 1), pan=PAN).price == expected_jul
+        lots, rows = _lot_snapshot(conn)
+        bonus_lots = [lot for lot in lots if lot[3] == "BONUS"]
+        adj = {lot[1]: Decimal(lot[6]) for lot in bonus_lots}
+        assert adj == {"AAA": Decimal("6666.66"), "BBB": Decimal("3333.34")}, (order, adj)
+        assert len(rows) == 1
+        assert Decimal(rows[0][4]) == Decimal("20000.00")
+        assert Decimal(rows[0][5]) == Decimal("0.00")
+        assert Decimal(rows[0][6]) == Decimal("10000.00")
+        assert Decimal(rows[0][7]) == Decimal("0.00")
+        assert Decimal(rows[0][8]) == Decimal("0.00")
+        if expected_signature is None:
+            expected_signature = (lots, rows)
+        assert (lots, rows) == expected_signature, (order, lots, rows)
+        conn.close()
+
+
+def test_bonus_stripping_reason_and_statement_note_appear_once_on_web_and_mcp(tmp_path: Path) -> None:
+    import asyncio
+    from typing import Any
+
+    from fastapi.testclient import TestClient
+
+    from chavanni.mcp.server import create_mcp_server
+    from chavanni.web.app import create_app
+    from chavanni.web.auth import create_session, session_cookie_name
+
+    cfg, conn = _setup(tmp_path)
+    _insert_bonus_action(conn, HDFC, ex="2025-06-01", record="2025-06-01")
+    cas = _demat_cas_model_at(
+        "2025-05-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 150, "100")])]
+    )
+    _import(conn, cfg, b"%PDF-1.4 note-bonus-opening", "cas.pdf", cas_model=cas)
+    _import(
+        conn,
+        cfg,
+        _zerodha_file([("HDFCBANK", HDFC, "2025-05-10", "buy", "100", "200.00", "B1")]),
+        "buy.csv",
+    )
+    _import(
+        conn,
+        cfg,
+        _zerodha_file([("HDFCBANK", HDFC, "2025-07-01", "sell", "100", "100.00", "S1")]),
+        "sell.csv",
+    )
+    note = "Statement says 150 units, 100 already in your records."
+    inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+    pan_id = str(conn.execute("SELECT pan_id FROM pans WHERE pan = ?", (PAN,)).fetchone()[0])
+
+    def check_item(item: dict[str, Any], code: str) -> None:
+        reasons = [r["code"] for r in item["quality"]["reasons"]]
+        assert reasons.count(code) == 1, (code, reasons, item)
+        if "quality_reasons" in item:
+            assert item["quality_reasons"].count(code) <= 1, item["quality_reasons"]
+
+    def check_events(events: list[dict[str, Any]]) -> None:
+        matching = [e for e in events if e.get("statement_note") == note]
+        assert len(matching) == 1, [e.get("statement_note") for e in events]
+        assert json.dumps(matching[0]).count(note) == 1
+
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+
+    holdings = client.get(f"/api/holdings?pan_id={pan_id}").json()
+    api_holding = next(h for h in holdings if h["isin"] == HDFC)
+    check_item(api_holding, "bonus_stripping")
+    detail = client.get(f"/api/holdings/{inst_id}?pan_id={pan_id}").json()
+    check_item(detail["holding"], "bonus_stripping")
+    check_events(detail["events"])
+    for lot in detail["lots"]:
+        if lot["event_type"] == "BONUS":
+            check_item(lot, "bonus_stripping")
+    check_events(client.get(f"/api/events?pan_id={pan_id}&limit=1000").json())
+    api_gains = client.get(f"/api/gains?fy=2025-26&pan_id={pan_id}").json()
+    assert len(api_gains["rows"]) == 1
+    check_item(api_gains["rows"][0], "bonus_stripping")
+
+    async def call_tool(tool: str, args: dict[str, Any]) -> Any:
+        res = await create_mcp_server(cfg).call_tool(tool, args)
+        sc = getattr(res, "structured_content", None)
+        assert isinstance(sc, dict)
+        return sc.get("result", sc)
+
+    mcp_holdings = asyncio.run(call_tool("get_holdings", {"pan": PAN}))
+    check_item(next(h for h in mcp_holdings if h["isin"] == HDFC), "bonus_stripping")
+    mcp_lots = asyncio.run(call_tool("get_lots", {"pan": PAN}))
+    bonus_lots = [
+        lot for lot in mcp_lots if Decimal(lot["bonus_stripping_adjustment"]) > 0
+    ]
+    assert bonus_lots
+    for lot in bonus_lots:
+        check_item(lot, "bonus_stripping")
+    check_events(asyncio.run(call_tool("list_events", {"pan": PAN, "limit": 1000})))
+    mcp_gains = asyncio.run(call_tool("get_realized_gains", {"pan": PAN, "fy": "2025-26", "include_rows": True}))
+    assert len(mcp_gains["rows"]) == 1
+    check_item(mcp_gains["rows"][0], "bonus_stripping")
+    conn.close()
