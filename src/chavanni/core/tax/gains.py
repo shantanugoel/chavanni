@@ -63,8 +63,8 @@ from chavanni.core.tax.rules import (
     open_lot_term,
     rule_evidence_for,
     rules_for,
-    section_label,
     rules_payload,
+    section_label,
 )
 
 

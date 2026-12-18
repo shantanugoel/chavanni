@@ -14,7 +14,6 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -22,7 +21,7 @@ from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import SGB_MATURITY_UNKNOWN, TAX_RULE_UNSUPPORTED
 from chavanni.core.sgb import effective_sgb_details
-from chavanni.core.tax.gains import export_schedule_112a_csv, realized_gains
+from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.rules import (
     EVIDENCE_LABELS,
     TAX_RULES,
@@ -562,6 +561,8 @@ def test_gains_api_mcp_csv_and_income_share_rules_and_leaves_out(tmp_path: Path)
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
     pan_id = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == _SGB_PAN)
 
+    labels_resp = client.get("/api/tax-labels?fy=2026-27").json()
+    assert "professional" in labels_resp["rules_disclaimer"].lower()
     gains = client.get(f"/api/gains?fy=2026-27&pan_id={pan_id}").json()
     assert gains["rules_disclaimer"] and "professional" in gains["rules_disclaimer"].lower()
     assert gains["estimate_leaves_out"]
@@ -571,7 +572,6 @@ def test_gains_api_mcp_csv_and_income_share_rules_and_leaves_out(tmp_path: Path)
     assert any("brought-forward" in t.lower() for t in texts)
     assert any("basic exemption" in t.lower() for t in texts)
     assert any("STT" in t for t in texts)
-    rows = {r["instrument_id"]: r for r in gains["rows"]}
     equity_row = next(r for r in gains["rows"] if r["section"] == "112A")
     assert equity_row["section_label"] == "s.198 (s.112A)"
     assert equity_row["rule_ids"] and equity_row["rules"]
@@ -659,3 +659,59 @@ def test_maturity_unknown_incomplete_row_exposes_rule_and_assumptions(tmp_path: 
     assert row.cost_source == "actual"
     assert row.assumptions
     assert row.section_label is None
+
+
+def test_harvest_suggestions_print_same_rule_ids_and_2025_section_numbers(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "hdata", config_dir=tmp_path / "hcfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2016-01-01')",
+            (_SGB_PAN,),
+        )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('demat', 'TestBroker', 'H1', ?, '2016-01-01')",
+                (_SGB_PAN,),
+            ).lastrowid
+        )
+        eq = _equity(conn)
+        _trade(conn, acc, eq, "BUY", date(2024, 1, 1), "100", "100000")
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-18', 'nse_bhavcopy', '2000')",
+            (eq,),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    pan_id = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == _SGB_PAN)
+    harvest = client.get(f"/api/gains/harvest?fy=2026-27&pan_id={pan_id}").json()
+    assert harvest["rules_disclaimer"] and "professional" in harvest["rules_disclaimer"].lower()
+    assert isinstance(harvest["estimate_leaves_out"], list)
+    assert harvest["gain_suggestions"], harvest
+    sug = harvest["gain_suggestions"][0]
+    assert "ltcg_112a_from_2024" in sug["rule_ids"]
+    assert "s.198 (s.112A)" in sug["section_labels"]
+    assert "s.198 (s.112A)" in sug["section_labels"]
+    assert sug["rules"] and all(rule["sentence"] for rule in sug["rules"])
+    assert any(rule["section_label"] == "s.198 (s.112A)" for rule in sug["rules"])
+    assert sug["assumptions"]
+    assert sug["rule_evidence"] in {"verified", "supported", "unverified"}
+
+    mcp = create_mcp_server(cfg)
+    res = asyncio.run(
+        mcp.call_tool("get_tax_harvesting", {"pan": _SGB_PAN, "fy": "2026-27"})
+    )
+    sc = getattr(res, "structured_content", None)
+    mps = sc.get("result", sc) if isinstance(sc, dict) else res
+    assert mps["estimate_leaves_out"] == harvest["estimate_leaves_out"]
+    assert mps["rules_disclaimer"] == harvest["rules_disclaimer"]
+    msug = mps["gain_suggestions"][0]
+    assert msug["rule_ids"] == sug["rule_ids"]
+    assert msug["rules"] == sug["rules"]
+    assert msug["section_labels"] == sug["section_labels"]
+    assert msug["assumptions"] == sug["assumptions"]
