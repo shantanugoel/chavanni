@@ -211,16 +211,32 @@ def ignored_loss_note(
     sale_date: date,
     record_date: date,
     used_ex_date: bool,
-    bonus_units: Decimal,
+    tracked_units: Decimal,
+    moved_units: Decimal = ZERO,
+    moved_loss: Decimal = ZERO,
+    moved_adjustment: Decimal = ZERO,
     split_between: bool = False,
 ) -> str:
+    total_units = tracked_units + moved_units
     text = (
         f"Not verified: the bonus-stripping loss of ₹{_money(loss)} on the sale of "
         f"{sale_date.isoformat()} is ignored under s.94(8) / s.175(9)-(10) and added to the cost "
-        f"of {_plain(bonus_units)} bonus units still held at the end of that day, in proportion "
+        f"of {_plain(total_units)} bonus units still held at the end of that day, in proportion "
         f"to their number ({_date_text(record_date, used_ex_date)}; spreading over several bonus "
         f"lots is not verified — {BONUS_STRIPPING_RULE_REF})."
     )
+    if moved_units > ZERO:
+        text += (
+            f" {_plain(tracked_units)} tracked bonus units carry ₹{_money(loss - moved_loss)}; "
+            f"₹{_money(moved_loss)} for {_plain(moved_units)} moved bonus units is NOT added to "
+            "any lot yet because those units left by transfer and the lot cannot be identified; "
+            "the cost must be checked by hand."
+        )
+    if moved_adjustment > ZERO:
+        text += (
+            f" ₹{_money(moved_adjustment)} of bonus-stripping adjustment already on the moved "
+            "bonus units was not carried across the transfer; check that cost by hand too."
+        )
     if split_between:
         text += (
             " A split or consolidation between the dates is treated as scaling the original and "
@@ -229,37 +245,26 @@ def ignored_loss_note(
     return text
 
 
-def unallocated_loss_note(
+def gone_transfer_note(
     *,
-    loss: Decimal,
-    sale_date: date,
     record_date: date,
     used_ex_date: bool,
     moved_adjustment: Decimal,
+    has_incoming: bool = False,
 ) -> str:
-    text = (
-        f"Not verified: the bonus-stripping loss of ₹{_money(loss)} on the sale of "
-        f"{sale_date.isoformat()} is ignored under s.94(8) / s.175(9)-(10) because bonus units "
-        "from the action left by a transfer and the same PAN has an incoming transfer of this "
-        f"share within the window ({_date_text(record_date, used_ex_date)}). The amount is NOT "
-        "added to any lot yet because the moved bonus lot cannot be identified; the cost must be "
-        f"checked by hand ({BONUS_STRIPPING_RULE_REF})."
-    )
-    if moved_adjustment > ZERO:
-        text += (
-            f" ₹{_money(moved_adjustment)} of bonus-stripping adjustment already on the moved "
-            "bonus units was not carried across the transfer; check that cost by hand too."
+    if has_incoming:
+        why = (
+            "bonus units from this action left by a transfer and none are tracked or still held "
+            "in an account that had an incoming transfer of this share at the end of the day"
         )
-    return text
-
-
-def gone_transfer_note(
-    *, record_date: date, used_ex_date: bool, moved_adjustment: Decimal
-) -> str:
+    else:
+        why = (
+            "bonus units from this action left by a transfer and there is no incoming transfer "
+            "of this share in this PAN on or after the record date"
+        )
     text = (
-        "Not verified: bonus units from this action left by a transfer and there is no incoming "
-        "transfer of this share in this PAN within the window, so they are treated as gone and "
-        f"this loss is allowed ({_date_text(record_date, used_ex_date)}; "
+        f"Not verified: {why}, so they are treated as "
+        f"gone and this loss is allowed ({_date_text(record_date, used_ex_date)}; "
         f"{BONUS_STRIPPING_RULE_REF}). If this was a move between your own accounts, check it."
     )
     if moved_adjustment > ZERO:
@@ -275,40 +280,46 @@ def unknown_loss_note(
     sale_date: date,
     record_date: date,
     used_ex_date: bool,
-    bonus_units: Decimal,
-    moved: bool,
+    tracked_units: Decimal,
+    moved_units: Decimal,
+    reason: str,
     moved_adjustment: Decimal,
 ) -> str:
-    if moved:
+    if tracked_units > ZERO:
         text = (
-            "Not verified: this sale's cost or purchase date is unknown, so whether a "
-            "bonus-stripping loss arose and the cost to add to the bonus units are unknown; the "
-            "bonus units left by a transfer and an incoming transfer is present in this PAN "
-            f"({_date_text(record_date, used_ex_date)}). The unknown cost is not added to any "
-            f"lot; check it by hand ({BONUS_STRIPPING_RULE_REF})."
+            f"Not verified: {reason}, so whether a bonus-stripping loss arose on "
+            f"{sale_date.isoformat()} and the cost to add to the {_plain(tracked_units)} bonus "
+            "units still held are unknown. Those bonus units' cost is marked unknown, never "
+            f"zero ({_date_text(record_date, used_ex_date)}; {BONUS_STRIPPING_RULE_REF})."
         )
     else:
         text = (
-            "Not verified: this sale's cost or purchase date is unknown, so whether a "
-            f"bonus-stripping loss arose on {sale_date.isoformat()} and the cost to add to the "
-            f"{_plain(bonus_units)} bonus units still held are unknown. Those bonus units' cost "
-            f"is marked unknown, never zero ({_date_text(record_date, used_ex_date)}; "
-            f"{BONUS_STRIPPING_RULE_REF})."
+            f"Not verified: {reason}, so whether a bonus-stripping loss arose on "
+            f"{sale_date.isoformat()} is unknown; the {_plain(moved_units)} bonus units left by "
+            "a transfer are not added to any lot, so the cost must be checked by hand "
+            f"({_date_text(record_date, used_ex_date)}; {BONUS_STRIPPING_RULE_REF})."
+        )
+    if moved_units > ZERO and tracked_units > ZERO:
+        text += (
+            f" {_plain(moved_units)} bonus units also left by transfer; their cost part is not "
+            "added to any lot and must be checked by hand."
         )
     if moved_adjustment > ZERO:
         text += (
             f" ₹{_money(moved_adjustment)} of bonus-stripping adjustment already on the moved "
-            "bonus units was not carried across the transfer; check that cost by hand."
+            "bonus units was not carried across the transfer; check that cost by hand too."
         )
     return text
 
 
-def unknown_bonus_cost_note(*, sale_date: date, record_date: date, used_ex_date: bool) -> str:
+def unknown_bonus_cost_note(
+    *, sale_date: date, record_date: date, used_ex_date: bool, reason: str
+) -> str:
     return (
-        "Not verified: a bonus-stripping loss on the original units sold on "
-        f"{sale_date.isoformat()} is unknown because their cost or purchase date is unknown, so "
-        "this bonus lot's cost is unknown, never zero "
-        f"({_date_text(record_date, used_ex_date)}; {BONUS_STRIPPING_RULE_REF})."
+        f"Not verified: a bonus-stripping loss on the original units sold on "
+        f"{sale_date.isoformat()} is unknown because {reason}, so this bonus lot's cost is "
+        f"unknown, never zero ({_date_text(record_date, used_ex_date)}; "
+        f"{BONUS_STRIPPING_RULE_REF})."
     )
 
 
@@ -321,11 +332,10 @@ def bonus_cost_adjustment_note(adjustment: Decimal) -> str:
 
 @dataclass(slots=True)
 class BonusTransferTracker:
-    """Bonus units that left by TRANSFER_OUT, and any adjustment already on them (issue #62/#24)."""
+    """Bonus units that left by TRANSFER_OUT (any date), and adjustment already on them."""
 
     left_units: dict[int, Decimal] = field(default_factory=dict)
     left_adjustment: dict[int, Decimal] = field(default_factory=dict)
-    left_dates: dict[int, list[date]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,6 +367,19 @@ def _has_split_between(actions: list[CorporateAction], start: date, end: date) -
     return any(ca.action_kind == "SPLIT" and start < ca.ex_date <= end for ca in actions)
 
 
+def _sale_at_a_loss(match: ClosedLotMatch) -> bool:
+    """Could this sale be at a loss? False when the cost and sale price are known and not a loss."""
+    if not match.cost_known or not match.sale_price_known:
+        return True
+    cost = match.cost_amount + match.allocated_acq_fees
+    gain = (
+        _q2(match.sale_amount)
+        - _q2(match.allocated_sell_fees)
+        - _q2(cost)
+    )
+    return gain < ZERO
+
+
 def apply_bonus_stripping_day(
     ledger: Ledger,
     *,
@@ -370,43 +393,26 @@ def apply_bonus_stripping_day(
     account_ids: list[int],
     pending_effects: list[BonusEffect],
     tracker: BonusTransferTracker,
-    transfer_in_dates: list[date],
+    transfer_in_events: list[tuple[date, int, Decimal]],
     scheme_class_fn,
 ) -> list[PendingBonusUpdate]:
-    """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62).
-
-    The replay has already applied every action and event of `day`: FIFO matches exist and bonus
-    lots/pending units are the ones still held at the end of the day, whatever order the day's
-    sales were entered in. This function only reads those matches and adjusts the cost of the
-    bonus units still held at the end of the day (credit lots or pending effects); splits,
-    demergers and later sales then follow from the normal replay.
-    """
+    """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62)."""
     _ = owner_pan
-    if not day_match_indices:
-        return []
     inst = ledger.instruments.get(instrument_id)
-    if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
-        return []
-    bonus_actions = sorted(
-        [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
-        key=_effective_sort_key,
-    )
-    if not bonus_actions:
-        return []
 
-    # Record bonus units that left by a transfer today, and carry the "earlier adjustment" note
-    # onto every slice that includes a bonus-stripping adjustment.
+    # Record outgoing bonus-unit transfers whatever the transfer date; whether the instrument is
+    # covered (shares from FY 2022-23) is decided only at the sale.
     for idx in day_match_indices:
         m = closed_matches[idx]
         if (
             m.sell_event_type == "TRANSFER_OUT"
             and m.sale_price_known
             and m.bonus_action_id is not None
+            and m.units > ZERO
         ):
             tracker.left_units[m.bonus_action_id] = (
                 tracker.left_units.get(m.bonus_action_id, ZERO) + m.units
             )
-            tracker.left_dates.setdefault(m.bonus_action_id, []).append(day)
             if m.bonus_stripping_adjustment > ZERO:
                 tracker.left_adjustment[m.bonus_action_id] = (
                     tracker.left_adjustment.get(m.bonus_action_id, ZERO)
@@ -422,15 +428,23 @@ def apply_bonus_stripping_day(
             )
             closed_matches[idx] = m
 
+    if not day_match_indices:
+        return []
+    if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
+        return []
+    bonus_actions = sorted(
+        [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
+        key=_effective_sort_key,
+    )
+    if not bonus_actions:
+        return []
+
     # Bonus units still held at the end of the day, by action: credited open lots and pending
     # (due but not yet allotted) effects.
     bonus_lots_by_action: dict[int, list[OpenLot]] = defaultdict(list)
     for aid in account_ids:
         for lot in lots_by_acc[aid]:
-            if (
-                lot.bonus_action_id is not None
-                and lot.remaining_units > ZERO
-            ):
+            if lot.bonus_action_id is not None and lot.remaining_units > ZERO:
                 bonus_lots_by_action[lot.bonus_action_id].append(lot)
     for lst in bonus_lots_by_action.values():
         lst.sort(key=lambda lot: (lot.account_id, lot.lot_id))
@@ -441,27 +455,42 @@ def apply_bonus_stripping_day(
     for lst in pending_by_action.values():
         lst.sort(key=lambda e: e.account_id)
 
-    def direct_units(action_id: int) -> Decimal:
+    def tracked_units(action_id: int) -> Decimal:
         return sum(
             (lot.remaining_units for lot in bonus_lots_by_action.get(action_id, [])), ZERO
         ) + sum(
             (eff.credited_units for eff in pending_by_action.get(action_id, [])), ZERO
         )
 
-    def held_status(ca: CorporateAction, record_date: date) -> str:
-        if direct_units(ca.id) > ZERO:
-            return "direct"
-        if tracker.left_units.get(ca.id, ZERO) > ZERO:
-            last_left = max(tracker.left_dates.get(ca.id, [day]))
-            incoming = any(
-                record_date < td <= day and td >= last_left
-                for td in transfer_in_dates
-            )
-            return "indirect" if incoming else "gone"
-        return "none"
+    def transfer_counts(ca: CorporateAction) -> tuple[Decimal, Decimal, Decimal]:
+        """(tracked, moved, incoming_units) for one bonus action at the end of this day."""
+        tracked = tracked_units(ca.id)
+        left = tracker.left_units.get(ca.id, ZERO)
+        if left <= ZERO:
+            return tracked, ZERO, ZERO
+        rec, _used = effective_record_date(ca)
+        incoming = [
+            (d, aid, units)
+            for d, aid, units in transfer_in_events
+            if rec <= d <= day and units > ZERO
+        ]
+        incoming_units = sum((units for _d, _aid, units in incoming), ZERO)
+        incoming_accounts = {aid for _d, aid, _units in incoming}
+        held_in_incoming_accounts = sum(
+            (
+                lot.remaining_units
+                for aid in account_ids
+                if aid in incoming_accounts
+                for lot in lots_by_acc[aid]
+                if lot.remaining_units > ZERO
+            ),
+            ZERO,
+        )
+        moved = min(left, incoming_units, held_in_incoming_accounts)
+        return tracked, moved, incoming_units
 
     loss_by_action: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    unknown_by_action: dict[int, tuple[date, date, bool]] = {}
+    unknown_by_action: dict[int, tuple[date, date, bool, str]] = {}
     pending_updates: dict[tuple[int, int], dict[str, object]] = {}
 
     def add_pending(
@@ -483,40 +512,60 @@ def apply_bonus_stripping_day(
             slot["unknown_notes"].append(unknown_note)
 
     actions_for_note = list(ledger.corporate_actions.get(instrument_id, []))
+    seen_transfer_gone: set[tuple[int, int]] = set()
 
     for idx in day_match_indices:
         m = closed_matches[idx]
-        if not (
-            m.sell_event_type not in ("TRANSFER_OUT", "SWITCH_OUT_MERGER")
-            or not m.sale_price_known
-        ) or not m.sale_price_known:
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
-        # Unknown cost or purchase date (finding 5): if the windows and held bonus units make the
-        # rule possibly apply, the ignored loss and the bonus cost are unknown, never zero.
-        if not (m.cost_known and m.acquired_known):
-            chosen: tuple[CorporateAction, date, bool, str] | None = None
-            gone: tuple[CorporateAction, date, bool] | None = None
+        # Unknown cost, purchase date or sale price: mark the bonus units that would carry the
+        # unknown loss as cost unknown, never zero, when the rule could possibly apply.
+        if not (m.cost_known and m.acquired_known and m.sale_price_known):
+            if not _sale_at_a_loss(m):
+                continue
+            chosen: tuple[CorporateAction, date, bool, Decimal, Decimal] | None = None
+            gone: tuple[CorporateAction, date, bool, Decimal, Decimal] | None = None
             for ca in bonus_actions:
                 rec, used_ex = effective_record_date(ca)
                 if not _in_sale_window(m.sell_date, rec):
                     continue
-                if m.acquired_known and not _in_buy_window(m.acq_date, rec, ca):
+                if m.acquired_known:
+                    if not _in_buy_window(m.acq_date, rec, ca):
+                        continue
+                elif m.acq_date < _buy_window_start(rec):
+                    # The record that brought these units in is before the three-month window,
+                    # so they cannot have been bought within it.
                     continue
-                status = held_status(ca, rec)
-                if status in ("direct", "indirect"):
-                    chosen = (ca, rec, used_ex, status)
+                tracked, moved, incoming_units = transfer_counts(ca)
+                if tracked + moved > ZERO:
+                    chosen = (ca, rec, used_ex, tracked, moved)
                     break
-                if status == "gone" and gone is None:
-                    gone = (ca, rec, used_ex)
+                if (
+                    tracked + moved <= ZERO
+                    and tracker.left_units.get(ca.id, ZERO) > ZERO
+                    and gone is None
+                ):
+                    gone = (
+                        ca,
+                        rec,
+                        used_ex,
+                        tracker.left_units.get(ca.id, ZERO),
+                        incoming_units,
+                    )
             if chosen is not None:
-                ca, rec, used_ex, status = chosen
-                moved = status == "indirect"
+                ca, rec, used_ex, tracked, moved = chosen
+                reason = (
+                    "this sale's price is unknown"
+                    if not m.sale_price_known
+                    else "this sale's cost or purchase date is unknown"
+                )
                 note = unknown_loss_note(
                     sale_date=m.sell_date,
                     record_date=rec,
                     used_ex_date=used_ex,
-                    bonus_units=direct_units(ca.id),
-                    moved=moved,
+                    tracked_units=tracked,
+                    moved_units=moved,
+                    reason=reason,
                     moved_adjustment=tracker.left_adjustment.get(ca.id, ZERO),
                 )
                 m = replace(
@@ -524,14 +573,17 @@ def apply_bonus_stripping_day(
                     bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
                 )
                 closed_matches[idx] = m
-                if not moved:
-                    unknown_by_action.setdefault(ca.id, (m.sell_date, rec, used_ex))
+                if tracked > ZERO:
+                    unknown_by_action.setdefault(
+                        ca.id, (m.sell_date, rec, used_ex, reason)
+                    )
             elif gone is not None:
-                ca, rec, used_ex = gone
+                ca, rec, used_ex, _left, t_in = gone
                 note = gone_transfer_note(
                     record_date=rec,
                     used_ex_date=used_ex,
                     moved_adjustment=tracker.left_adjustment.get(ca.id, ZERO),
+                    has_incoming=t_in > ZERO,
                 )
                 m = replace(
                     m,
@@ -548,88 +600,95 @@ def apply_bonus_stripping_day(
         if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
             continue
         loss_q = -outcome.gain
-        chosen: tuple[CorporateAction, date, bool, str] | None = None
-        gone: tuple[CorporateAction, date, bool] | None = None
+        chosen = None
+        gone: tuple[CorporateAction, date, bool, Decimal, Decimal] | None = None
         for ca in bonus_actions:
             rec, used_ex = effective_record_date(ca)
             if not _in_sale_window(m.sell_date, rec):
                 continue
             if not _in_buy_window(m.acq_date, rec, ca):
                 continue
-            status = held_status(ca, rec)
-            if status in ("direct", "indirect"):
-                chosen = (ca, rec, used_ex, status)
+            tracked, moved, incoming_units = transfer_counts(ca)
+            if tracked + moved > ZERO:
+                chosen = (ca, rec, used_ex, tracked, moved)
                 break
-            if status == "gone" and gone is None:
-                gone = (ca, rec, used_ex)
+            if gone is None and tracker.left_units.get(ca.id, ZERO) > ZERO:
+                gone = (
+                    ca,
+                    rec,
+                    used_ex,
+                    tracker.left_units.get(ca.id, ZERO),
+                    incoming_units,
+                )
         if chosen is not None:
-            ca, rec, used_ex, status = chosen
-            if status == "indirect":
-                note = unallocated_loss_note(
-                    loss=loss_q,
-                    sale_date=m.sell_date,
-                    record_date=rec,
-                    used_ex_date=used_ex,
-                    moved_adjustment=tracker.left_adjustment.get(ca.id, ZERO),
-                )
-                m = replace(
-                    m,
-                    bonus_stripping_loss_ignored=loss_q,
-                    bonus_stripping_unallocated_loss=loss_q,
-                    bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
-                )
+            ca, rec, used_ex, tracked, moved = chosen
+            total_units = tracked + moved
+            if moved > ZERO and tracked > ZERO:
+                tracked_part = (
+                    loss_q * tracked / total_units
+                ).quantize(PAISE, rounding=ROUND_FLOOR)
+                if tracked_part > loss_q:
+                    tracked_part = loss_q
+            elif tracked > ZERO:
+                tracked_part = loss_q
             else:
-                units = direct_units(ca.id)
-                split_between = _has_split_between(
-                    actions_for_note, m.acq_date, m.sell_date
-                )
-                note = ignored_loss_note(
-                    loss=loss_q,
-                    sale_date=m.sell_date,
-                    record_date=rec,
-                    used_ex_date=used_ex,
-                    bonus_units=units,
-                    split_between=split_between,
-                )
-                loss_by_action[ca.id] += loss_q
-                m = replace(
-                    m,
-                    bonus_stripping_loss_ignored=loss_q,
-                    bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
-                )
-            closed_matches[idx] = m
-        elif gone is not None:
-            ca, rec, used_ex = gone
-            note = gone_transfer_note(
+                tracked_part = ZERO
+            moved_part = loss_q - tracked_part
+            split_between = _has_split_between(actions_for_note, m.acq_date, m.sell_date)
+            note = ignored_loss_note(
+                loss=loss_q,
+                sale_date=m.sell_date,
                 record_date=rec,
                 used_ex_date=used_ex,
-                moved_adjustment=tracker.left_adjustment.get(ca.id, ZERO),
+                tracked_units=tracked,
+                moved_units=moved,
+                moved_loss=moved_part,
+                moved_adjustment=(
+                    tracker.left_adjustment.get(ca.id, ZERO) if moved > ZERO else ZERO
+                ),
+                split_between=split_between,
             )
+            if tracked_part > ZERO:
+                loss_by_action[ca.id] += tracked_part
             m = replace(
                 m,
+                bonus_stripping_loss_ignored=loss_q,
+                bonus_stripping_unallocated_loss=moved_part,
                 bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
             )
             closed_matches[idx] = m
+        elif gone is not None:
+            ca, rec, used_ex, _left, t_in = gone
+            key = (idx, ca.id)
+            if key not in seen_transfer_gone:
+                seen_transfer_gone.add(key)
+                note = gone_transfer_note(
+                    record_date=rec,
+                    used_ex_date=used_ex,
+                    moved_adjustment=tracker.left_adjustment.get(ca.id, ZERO),
+                    has_incoming=t_in > ZERO,
+                )
+                m = replace(
+                    m,
+                    bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
+                )
+                closed_matches[idx] = m
 
-    # Mark bonus units whose cost becomes unknown, never zero (finding 5).
-    for action_id, (sale_date, rec, used_ex) in unknown_by_action.items():
+    # Mark bonus units whose cost becomes unknown, never zero (finding 5/6).
+    for action_id, (sale_date, rec, used_ex, reason) in unknown_by_action.items():
         lot_note = unknown_bonus_cost_note(
-            sale_date=sale_date, record_date=rec, used_ex_date=used_ex
+            sale_date=sale_date, record_date=rec, used_ex_date=used_ex, reason=reason
         )
         for lot in bonus_lots_by_action.get(action_id, []):
             lot.cost_known = False
             lot.quality_note = _join_notes(lot.quality_note, lot_note)
             lot.bonus_stripping_note = _join_notes(lot.bonus_stripping_note, lot_note)
         for eff in pending_by_action.get(action_id, []):
-            add_pending(
-                action_id,
-                eff.account_id,
-                unknown_note=lot_note,
-            )
+            add_pending(action_id, eff.account_id, unknown_note=lot_note)
 
-    # Add each action's total ignored loss for the day to the bonus units still held at day end,
-    # once, in proportion to their number (paise, last target takes the remainder). Allocating
-    # after looking at every sale of the day makes the result independent of entry order.
+    # Add each action's total tracked share of ignored losses for the day to the tracked bonus
+    # units still held at day end, once, in proportion to their number (paise, floor on
+    # non-last targets and remainder on last; the moved part stays unallocated).
     for action_id, total_loss in loss_by_action.items():
         if total_loss <= ZERO:
             continue
@@ -664,9 +723,7 @@ def apply_bonus_stripping_day(
                         if lot.remaining_units > ZERO
                         else ZERO
                     )
-                    lot.bonus_stripping_note = _join_notes(
-                        lot.bonus_stripping_note, note
-                    )
+                    lot.bonus_stripping_note = _join_notes(lot.bonus_stripping_note, note)
                 else:
                     eff = target
                     assert isinstance(eff, BonusEffect)
@@ -720,62 +777,71 @@ def harvest_loss_ignored_note(
     actions.sort(key=_effective_sort_key)
     acct = ledger.accounts.get(lot.account_id)
     lot_owner = acct.owner_pan if acct is not None else lot.owner_pan
+    if lot_owner is None:
+        return None
+    pan_accounts = {a.id for a in ledger.accounts.values() if a.owner_pan == lot_owner}
     for ca in actions:
         rec, used_ex = effective_record_date(ca)
         if not _in_sale_window(on_date, rec):
             continue
         if not _in_buy_window(lot.acq_date, rec, ca):
             continue
-        bonus_held = any(
-            other.bonus_action_id == ca.id
-            and other.instrument_id == lot.instrument_id
-            and other.remaining_units > ZERO
-            and (
-                (
-                    ledger.accounts.get(other.account_id).owner_pan
-                    if ledger.accounts.get(other.account_id) is not None
-                    else other.owner_pan
-                )
-                == lot_owner
-            )
-            for other in replay.open_lots
+        tracked = sum(
+            (
+                other.remaining_units
+                for other in replay.open_lots
+                if other.bonus_action_id == ca.id
+                and other.instrument_id == lot.instrument_id
+                and other.remaining_units > ZERO
+                and other.account_id in pan_accounts
+            ),
+            ZERO,
+        ) + sum(
+            (
+                eff.credited_units
+                for eff in replay.pending_bonus_credits
+                if eff.action_id == ca.id
+                and eff.credited_units > ZERO
+                and eff.account_id in pan_accounts
+            ),
+            ZERO,
         )
-        if not bonus_held:
-            for eff in replay.pending_bonus_credits:
-                if eff.action_id != ca.id or eff.credited_units <= ZERO:
-                    continue
-                eff_acc = ledger.accounts.get(eff.account_id)
-                eff_owner = eff_acc.owner_pan if eff_acc is not None else None
-                if eff_owner == lot_owner or lot_owner is None:
-                    bonus_held = True
-                    break
-        if not bonus_held and lot_owner:
-            acct_ids = {
-                a.id
-                for a in ledger.accounts.values()
-                if a.owner_pan == lot_owner
-            }
-            transfer_out_dates = [
-                ev.trade_date
-                for ev in ledger.events
-                if ev.instrument_id == lot.instrument_id
-                and ev.event_type == "TRANSFER_OUT"
-                and ev.account_id in acct_ids
-                and rec < ev.trade_date <= on_date
-                and abs(ev.quantity) > ZERO
-            ]
-            if transfer_out_dates:
-                last_left = max(transfer_out_dates)
-                if any(
-                    ev.instrument_id == lot.instrument_id
-                    and ev.event_type == "TRANSFER_IN"
-                    and ev.account_id in acct_ids
-                    and last_left <= ev.trade_date <= on_date
-                    and abs(ev.quantity) > ZERO
-                    for ev in ledger.events
-                ):
-                    bonus_held = True
-        if bonus_held:
+        left = sum(
+            (
+                match.units
+                for match in replay.closed_matches
+                if match.instrument_id == lot.instrument_id
+                and match.sell_event_type == "TRANSFER_OUT"
+                and match.sale_price_known
+                and match.bonus_action_id == ca.id
+                and match.sell_date <= on_date
+                and match.units > ZERO
+            ),
+            ZERO,
+        )
+        incoming = [
+            ev
+            for ev in ledger.events
+            if ev.instrument_id == lot.instrument_id
+            and ev.event_type == "TRANSFER_IN"
+            and ev.account_id in pan_accounts
+            and rec <= ev.trade_date <= on_date
+            and abs(ev.quantity) > ZERO
+        ]
+        incoming_units = sum((abs(ev.quantity) for ev in incoming), ZERO)
+        incoming_accounts = {ev.account_id for ev in incoming}
+        held_in_incoming = sum(
+            (
+                other.remaining_units
+                for other in replay.open_lots
+                if other.instrument_id == lot.instrument_id
+                and other.remaining_units > ZERO
+                and other.account_id in incoming_accounts
+            ),
+            ZERO,
+        )
+        moved = min(left, incoming_units, held_in_incoming)
+        if tracked + moved > ZERO:
             date_text = _date_text(rec, used_ex)
             return (
                 "Not verified: selling this lot at a loss now would have that loss ignored "

@@ -71,6 +71,7 @@ from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
     apply_bonus_stripping_day,
+    bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
     SOURCE_GUESS,
@@ -642,9 +643,15 @@ def _scale_pending_demerger(
     for key, pending in list(awaiting_credit.items()):
         if key[1] != account_id or pending.effect.bonus_stripping_adjustment <= ZERO:
             continue
+        new_adj = pending.effect.bonus_stripping_adjustment * pct
         effect = replace(
             pending.effect,
-            bonus_stripping_adjustment=pending.effect.bonus_stripping_adjustment * pct,
+            bonus_stripping_adjustment=new_adj,
+            bonus_stripping_note=(
+                bonus_cost_adjustment_note(new_adj)
+                if pending.effect.bonus_stripping_note
+                else pending.effect.bonus_stripping_note
+            ),
         )
         effects[effects.index(pending.effect)] = effect
         awaiting_credit[key] = _PendingBonus(effect, pending.scaled, pending.den)
@@ -754,11 +761,14 @@ def _apply_corporate_action(
             return
         for lot in lots:
             if lot.acq_date < ca.ex_date:
+                old_adj = lot.bonus_stripping_adjustment
                 lot.remaining_cost = lot.remaining_cost * pct
                 lot.remaining_fees = lot.remaining_fees * pct
-                lot.bonus_stripping_adjustment = (
-                    lot.bonus_stripping_adjustment * pct
-                )
+                lot.bonus_stripping_adjustment = old_adj * pct
+                if old_adj > ZERO and lot.bonus_stripping_note:
+                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
+                        lot.bonus_stripping_adjustment
+                    )
                 lot.unit_cost = (
                     lot.remaining_cost / lot.remaining_units
                     if lot.remaining_units > ZERO
@@ -1380,12 +1390,18 @@ def _replay(
 
         if len(group_events_by_pool) == 1:
             events_all = group_events_by_pool[0][3]
-        elif any(is_depository_row(ev) for ev in group_events_all):
-            events_all = sorted(
-                group_events_all, key=lambda ev: _deterministic_event_sort_key(ledger, ev)
-            )
         else:
-            events_all = sorted(group_events_all, key=_event_sort_key)
+            # Merge pools day by day without changing the order inside any pool: a depository
+            # row in one account must not change another account's same-day FIFO order.
+            by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+            for _pkey, _p_acc, _pooled, events_pool in group_events_by_pool:
+                for ev in events_pool:
+                    by_day[ev.trade_date].append(ev)
+            events_all = [
+                ev
+                for day in sorted(by_day)
+                for ev in by_day[day]
+            ]
 
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -1394,8 +1410,10 @@ def _replay(
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
-        transfer_in_dates = [
-            ev.trade_date for ev in events_all if ev.event_type == "TRANSFER_IN"
+        transfer_in_events = [
+            (ev.trade_date, ev.account_id, abs(ev.quantity))
+            for ev in events_all
+            if ev.event_type == "TRANSFER_IN" and abs(ev.quantity) > ZERO
         ]
 
         ca_idx = 0
@@ -1632,7 +1650,7 @@ def _replay(
                 account_ids=all_account_ids,
                 pending_effects=pending_effects,
                 tracker=transfer_tracker,
-                transfer_in_dates=transfer_in_dates,
+                transfer_in_events=transfer_in_events,
                 scheme_class_fn=scheme_class_on,
             )
             if updates:
@@ -1994,9 +2012,24 @@ def compute_holdings(
         cost_known = not unknown_cost_lots and not pending_unknown
         acquired_known = all(lot.acquired_known for lot in inst_lots)
         quality_note = _join_notes(
-            *(
-                [lot.quality_note for lot in inst_lots if lot.quality_note and not (lot.cost_known and lot.acquired_known)]
-                + [e.bonus_stripping_note for e in pending_unknown if e.bonus_stripping_note]
+            *list(
+                dict.fromkeys(
+                    n
+                    for n in (
+                        [
+                            lot.quality_note
+                            for lot in inst_lots
+                            if lot.quality_note
+                            and not (lot.cost_known and lot.acquired_known)
+                        ]
+                        + [
+                            e.bonus_stripping_note
+                            for e in pending_unknown
+                            if e.bonus_stripping_note
+                        ]
+                    )
+                    if n
+                )
             )
         )
         if unmatched and quality_note is None:
@@ -2025,9 +2058,23 @@ def compute_holdings(
             else None
         )
         bonus_note = _join_notes(
-            *(
-                [lot.bonus_stripping_note for lot in inst_lots if lot.bonus_stripping_note]
-                + [e.bonus_stripping_note for e in pending_effects if e.bonus_stripping_note]
+            *list(
+                dict.fromkeys(
+                    n
+                    for n in (
+                        [
+                            lot.bonus_stripping_note
+                            for lot in inst_lots
+                            if lot.bonus_stripping_note
+                        ]
+                        + [
+                            e.bonus_stripping_note
+                            for e in pending_effects
+                            if e.bonus_stripping_note
+                        ]
+                    )
+                    if n
+                )
             )
         )
 

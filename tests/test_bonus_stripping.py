@@ -820,6 +820,9 @@ def test_a_demerger_after_the_sale_reduces_the_lot_to_6000(world: World) -> None
     (lot,) = replay_lots(ledger).open_lots
     assert lot.remaining_cost == D("6000")
     assert lot.bonus_stripping_adjustment == D("6000")
+    assert lot.bonus_stripping_note is not None
+    assert "6,000.00" in lot.bonus_stripping_note
+    assert "10,000.00" not in lot.bonus_stripping_note
     world.sell(world.acc_a, inst, "2025-09-01", "100", "6000")
     gains = realized_gains(load_ledger(world.conn, as_of=date(2025, 9, 2)), "2025-26", PAN_A)
     rows = [r for r in gains.rows if r.sell_date == date(2025, 9, 1)]
@@ -978,7 +981,8 @@ def test_bonus_units_transferred_out_with_no_incoming_transfer_are_gone_with_a_n
     assert row.gain == D("-10000.00")
     assert row.bonus_stripping_loss_ignored == D("0.00")
     assert row.rule_note is not None
-    assert "no incoming transfer" in row.rule_note.lower()
+    assert "left by a transfer" in row.rule_note.lower()
+    assert "no incoming transfer" not in row.rule_note.lower()
 
 
 def test_between_record_and_allotment_the_pending_adjustment_is_in_unrealized_gain(
@@ -1229,3 +1233,334 @@ console.log(JSON.stringify(out));
     got = json.loads(result.stdout)
     assert got["gain"] == 800
     assert got["gainPct"] == 5
+
+
+# ---------------------------------------------------------------------------------------
+# Fix check of PR #123 at 691e2e4: moves between accounts, certainty, unknown price, order
+# ---------------------------------------------------------------------------------------
+
+
+def test_all_units_moved_then_all_sold_has_no_bonus_held_so_rule_is_off(world: World) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-10", "200", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "100",
+        "1",
+        detail={"original_acq_date": "2025-06-01", "acquired_known": True},
+    )
+    world.sell(other, inst, "2025-07-01", "200", "20000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    assert len(gains.rows) == 2
+    assert sum((r.gain for r in gains.rows), D(0)) == D("-1.00")
+    assert all(r.bonus_stripping_loss_ignored == D(0) for r in gains.rows)
+    assert all(r.bonus_stripping_unallocated_loss == D(0) for r in gains.rows)
+
+
+def test_partial_move_spreads_the_loss_between_tracked_and_moved_bonus_units(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    # Move 150 (100 originals + 50 bonus) to A2; 50 bonus remain in A1.
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-10", "150", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "50",
+        "1",
+        detail={"original_acq_date": "2025-06-01", "acquired_known": True},
+    )
+    world.sell(other, inst, "2025-07-01", "100", "10000")
+    world.sell(world.acc_a, inst, "2025-07-05", "50", "5000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 6))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    first = next(r for r in gains.rows if r.sell_date == date(2025, 7, 1))
+    second = next(r for r in gains.rows if r.sell_date == date(2025, 7, 5))
+    assert first.gain == D("0.00")
+    assert first.bonus_stripping_loss_ignored == D("10000.00")
+    assert first.bonus_stripping_unallocated_loss == D("5000.00")
+    assert first.rule_note is not None
+    assert "5,000.00" in first.rule_note and "checked by hand" in first.rule_note
+    assert second.cost_of_acquisition == D("5000.00")
+    assert second.gain == D("0.00")
+    # The moved bonus lot in A2 did not receive any adjustment.
+    moved_bonus = [
+        lot
+        for lot in replay_lots(ledger).open_lots
+        if lot.instrument_id == inst and lot.account_id == other
+    ]
+    assert moved_bonus and all(lot.bonus_stripping_adjustment == D(0) for lot in moved_bonus)
+
+
+def test_a_later_gift_of_remaining_bonus_does_not_turn_off_moved_bonus_units(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    # Move 190 (100 originals + 90 bonus) to A2; gift the last 10 bonus units from A1.
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-10", "190", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2025-05-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2025-06-10",
+        "90",
+        "1",
+        detail={"original_acq_date": "2025-06-01", "acquired_known": True},
+    )
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-20", "10", "1")
+    world.sell(other, inst, "2025-07-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    (row,) = gains.rows
+    assert row.gain == D("0.00")
+    assert row.bonus_stripping_loss_ignored == D("10000.00")
+    assert row.bonus_stripping_unallocated_loss == D("10000.00")
+    assert row.rule_note is not None
+    assert "no incoming transfer" not in row.rule_note.lower()
+    assert "90 moved bonus units" in row.rule_note
+    assert "checked by hand" in row.rule_note
+
+
+def test_transfer_in_fy_2021_22_is_recorded_and_share_sale_in_fy_2022_23_is_stripped(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2021-12-10", "100", "20000")
+    _action(world, inst, ex="2022-01-01", record="2022-01-01")
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2022-03-15", "200", "1")
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2022-03-15",
+        "100",
+        "20000",
+        detail={"original_acq_date": "2021-12-10", "acquired_known": True},
+    )
+    world.event(
+        other,
+        inst,
+        "TRANSFER_IN",
+        "2022-03-15",
+        "100",
+        "1",
+        detail={"original_acq_date": "2022-01-01", "acquired_known": True},
+    )
+    world.sell(other, inst, "2022-04-05", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2022, 4, 6))
+    gains = realized_gains(ledger, "2022-23", PAN_A)
+    (row,) = gains.rows
+    assert row.gain == D("0.00")
+    assert row.bonus_stripping_loss_ignored == D("10000.00")
+    assert row.bonus_stripping_unallocated_loss == D("10000.00")
+    assert row.rule_note is not None and "checked by hand" in row.rule_note
+
+
+def test_units_recorded_before_the_three_month_window_do_not_make_bonus_cost_unknown(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    # CDSL credit of units with unknown cost and date, recorded on 2020-05-10.
+    world.event(
+        world.acc_a,
+        inst,
+        "TRANSFER_IN",
+        "2020-05-10",
+        "100",
+        "0",
+        detail={"cdsl_depository_txn": True, "narration": "Off Market Credit"},
+    )
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    (bonus,) = [lot for lot in replay_lots(ledger).open_lots if lot.event_type == "BONUS"]
+    assert bonus.cost_known is True
+    assert bonus.remaining_cost == D(0)
+    world.sell(world.acc_a, inst, "2026-05-01", "100", "15000")
+    later = realized_gains(load_ledger(world.conn, as_of=date(2026, 5, 2)), "2026-27", PAN_A)
+    assert len(later.rows) == 1
+    assert later.rows[0].actual_cost == D("0.00")
+    assert later.rows[0].gain == D("15000.00")
+    assert later.totals_complete
+
+
+def test_known_cost_unknown_date_sold_at_a_gain_does_not_mark_bonus_cost_unknown(
+    world: World,
+) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a,
+        inst,
+        "OPENING_LOT",
+        "2025-05-10",
+        "100",
+        "20000",
+        detail={"acquired_known": False},
+    )
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "30000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    (bonus,) = [lot for lot in replay_lots(ledger).open_lots if lot.event_type == "BONUS"]
+    assert bonus.cost_known is True
+    assert bonus.remaining_cost == D(0)
+    world.sell(world.acc_a, inst, "2026-04-10", "100", "15000")
+    later = realized_gains(load_ledger(world.conn, as_of=date(2026, 4, 11)), "2026-27", PAN_A)
+    assert len(later.rows) == 1
+    assert later.rows[0].actual_cost == D("0.00")
+    assert later.rows[0].gain == D("15000.00")
+    assert later.totals_complete
+
+
+def test_market_sale_with_unknown_price_marks_bonus_cost_unknown(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.event(
+        world.acc_a,
+        inst,
+        "TRANSFER_OUT",
+        "2025-07-01",
+        "100",
+        "0",
+        detail={"cdsl_depository_txn": True, "narration": "Market Sale"},
+    )
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    (bonus,) = [lot for lot in replay_lots(ledger).open_lots if lot.event_type == "BONUS"]
+    assert bonus.cost_known is False
+    assert bonus.bonus_stripping_note is not None
+    assert "price is unknown" in bonus.bonus_stripping_note.lower()
+    first = realized_gains(ledger, "2025-26", PAN_A)
+    assert first.rows == []
+    (inc,) = first.incomplete_rows
+    assert inc.status == "needs_sale_price"
+    assert inc.note is not None and "bonus-stripping" in inc.note.lower()
+    world.sell(world.acc_a, inst, "2026-05-01", "100", "15000")
+    second = realized_gains(load_ledger(world.conn, as_of=date(2026, 5, 2)), "2026-27", PAN_A)
+    assert second.rows == []
+    (bonus_inc,) = second.incomplete_rows
+    assert bonus_inc.status == "needs_cost"
+    assert bonus_inc.actual_cost is None
+    assert not second.totals_complete
+
+
+def test_cdsl_row_in_demat_account_does_not_change_fund_folio_same_day_order(
+    world: World,
+) -> None:
+    with write_tx(world.conn):
+        folio = int(
+            world.conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+                "VALUES ('mf_folio', 'Test AMC', 'F1', ?, '2026-01-01')",
+                (PAN_A,),
+            ).lastrowid
+        )
+    inst = world.instrument("mutual_fund", "Mystery Fund", "INF000Z01011")
+    world.event(
+        folio,
+        inst,
+        "TRANSFER_IN",
+        "2023-05-10",
+        "100",
+        "5000",
+        detail={"original_acq_date": "2023-05-10", "acquired_known": True, "cost_known": True},
+    )
+    world.buy(folio, inst, "2023-05-10", "100", "9000")
+    world.sell(folio, inst, "2023-09-01", "100", "10000")
+    # Same PAN's demat account has a CDSL credit of the same fund on the same day.
+    world.event(
+        world.acc_a,
+        inst,
+        "TRANSFER_IN",
+        "2023-05-10",
+        "50",
+        "0",
+        detail={"cdsl_depository_txn": True, "narration": "Market Purchase"},
+    )
+    ledger = load_ledger(world.conn, as_of=date(2023, 9, 2))
+    gains = realized_gains(ledger, "2023-24", PAN_A)
+    folio_rows = [r for r in gains.rows if r.account_id == folio]
+    assert len(folio_rows) == 1
+    assert folio_rows[0].actual_cost == D("5000.00")
+    assert folio_rows[0].gain == D("5000.00")
+
+
+def test_holding_quality_note_is_not_repeated_for_each_unknown_lot(world: World) -> None:
+    inst = world.instrument()
+    for day in ("2025-05-10", "2025-05-11", "2025-05-12"):
+        world.event(world.acc_a, inst, "TRANSFER_IN", day, "10", "0")
+    ledger = load_ledger(world.conn, as_of=date(2025, 5, 13))
+    (h,) = compute_holdings(ledger)
+    assert h.quality_note is not None
+    assert h.quality_note.count("Units transferred in") == 1
+
+
+def test_estimate_note_counts_a_sale_in_both_split_and_bonus_groups(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    _action(world, inst, ex="2025-06-15", kind="SPLIT", num="5", den="1")
+    world.sell(world.acc_a, inst, "2025-07-01", "500", "10000")
+    gains = _gains(world, "2025-26", date(2025, 7, 2))
+    note = gains.estimate_note
+    assert note is not None
+    assert "split shares" in note
+    assert "bonus stripping" in note
+    assert "counts 1 sale whose holding period" in note
+    assert "counts 1 sale affected by bonus stripping" in note
+
+
+def test_estimate_note_counts_a_sale_in_both_guessed_fund_and_bonus_groups(
+    world: World,
+) -> None:
+    inst = world.instrument("mutual_fund", "Mystery Fund", "INF000Z01012")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    gains = _gains(world, "2025-26", date(2025, 7, 2))
+    note = gains.estimate_note
+    assert note is not None
+    assert "fund class is a guess" in note
+    assert "bonus stripping" in note

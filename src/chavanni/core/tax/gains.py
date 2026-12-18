@@ -291,29 +291,44 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
     One line covers every reason a counted sale is marked not verified: a guessed fund class, split
-    shares, a gold bond treated as not listed, or bonus stripping. A gold bond sale's note says
-    nothing about splits.
+    shares, a gold bond treated as not listed, and bonus stripping. A sale with more than one reason
+    is counted in every group it belongs to.
     """
-    bonus_rows = [
-        r
-        for r in rows
-        if r.term != "EXEMPT"
-        and (
+    def base_note(r: RealizedGainRow) -> str:
+        note = r.rule_note or ""
+        bonus = r.bonus_stripping_note or ""
+        if bonus and note.endswith(bonus):
+            return note[: -len(bonus)].strip()
+        return note
+
+    flagged: list[tuple[RealizedGainRow, str]] = []
+    bonus_sales: set[int] = set()
+    for r in rows:
+        if r.term == "EXEMPT":
+            continue
+        base = base_note(r)
+        if base:
+            flagged.append((r, base))
+        if (
             r.bonus_stripping_note
             or r.bonus_stripping_loss_ignored != ZERO
             or r.bonus_stripping_cost_adjustment != ZERO
-        )
-    ]
-    other_rows = [r for r in rows if r not in bonus_rows]
-    flagged = [r for r in other_rows if r.rule_note and r.term != "EXEMPT"]
+            or r.bonus_stripping_unallocated_loss != ZERO
+        ):
+            bonus_sales.add(r.sell_event_id)
+
     parts: list[str] = []
     if flagged:
-        sales = {r.sell_event_id for r in flagged}
-        guessed = {r.sell_event_id for r in flagged if r.basis_source == SOURCE_GUESS}
+        sales = {r.sell_event_id for r, _base in flagged}
+        guessed = {
+            r.sell_event_id
+            for r, _base in flagged
+            if r.basis_source == SOURCE_GUESS
+        }
         split = {
             r.sell_event_id
-            for r in flagged
-            if r.sell_event_id not in guessed and "split" in (r.rule_note or "").lower()
+            for r, base in flagged
+            if "split" in base.lower()
         }
         other = sales - guessed - split
         n = len(sales)
@@ -352,7 +367,6 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
                 "the tax could be higher and any tax-free room smaller (each sale has its own note). "
                 "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
             )
-    bonus_sales = {r.sell_event_id for r in bonus_rows}
     if bonus_sales:
         m = len(bonus_sales)
         parts.append(

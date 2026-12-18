@@ -139,7 +139,6 @@ class _Row:
 @dataclass
 class _Tracker:
     left_units: dict[int, Decimal] = field(default_factory=dict)
-    left_dates: dict[int, list[date]] = field(default_factory=dict)
 
 
 @dataclass
@@ -168,7 +167,6 @@ def _model(s: Scenario) -> ModelResult:
     action_dates = {action.date, action.allotment}
     dem_dates = {s.demerger.date} if s.demerger else set()
     dates = sorted({e[0] for e in all_events} | action_dates | dem_dates)
-    transfer_in_dates = [t.day for t in s.transfers_in]
 
     def active_lots(account: int | None = None) -> list[_Lot]:
         out = [
@@ -252,7 +250,6 @@ def _model(s: Scenario) -> ModelResult:
                         tracker.left_units[lot.action_id] = (
                             tracker.left_units.get(lot.action_id, D(0)) + take
                         )
-                        tracker.left_dates.setdefault(lot.action_id, []).append(day)
                     qty -= take
                 if qty > 0:
                     raise AssertionError("model transfer out ran out of units")
@@ -301,18 +298,45 @@ def _model(s: Scenario) -> ModelResult:
                 continue
             if not (_add_months(rec, -3) <= r.acq_date < rec and r.acq_date < action.date):
                 continue
-            direct = held_units(action.id)
-            if direct > 0:
+            tracked = held_units(action.id)
+            left = tracker.left_units.get(action.id, D(0))
+            if left > 0:
+                incoming = [
+                    t
+                    for t in s.transfers_in
+                    if rec <= t.day <= day and t.qty > 0
+                ]
+                incoming_units = sum((t.qty for t in incoming), D(0))
+                incoming_accounts = {t.account for t in incoming}
+                held_in_incoming = sum(
+                    (
+                        lot.units
+                        for lot in lots
+                        if lot.units > 0 and lot.account in incoming_accounts
+                    ),
+                    D(0),
+                )
+                moved = min(left, incoming_units, held_in_incoming)
+            else:
+                moved = D(0)
+            if tracked + moved > 0:
+                loss = -(_q2(r.sale) - _q2(r.cost))
+                total_units = tracked + moved
+                if moved > 0 and tracked > 0:
+                    tracked_part = (loss * tracked / total_units).quantize(
+                        PAISE, rounding=ROUND_FLOOR
+                    )
+                elif tracked > 0:
+                    tracked_part = loss
+                else:
+                    tracked_part = D(0)
                 r.gain = D(0)
-                r.ignored = -(_q2(r.sale) - _q2(r.cost))
-                loss_by_action[action.id] = loss_by_action.get(action.id, D(0)) + r.ignored
-            elif tracker.left_units.get(action.id, D(0)) > 0:
-                last_left = max(tracker.left_dates.get(action.id, [day]))
-                incoming = any(rec < td <= day and td >= last_left for td in transfer_in_dates)
-                if incoming:
-                    r.gain = D(0)
-                    r.ignored = -(_q2(r.sale) - _q2(r.cost))
-                    r.unallocated = r.ignored
+                r.ignored = loss
+                r.unallocated = loss - tracked_part
+                if tracked_part > D(0):
+                    loss_by_action[action.id] = (
+                        loss_by_action.get(action.id, D(0)) + tracked_part
+                    )
         for action_id, total in loss_by_action.items():
             if total <= 0:
                 continue
@@ -425,38 +449,42 @@ def _make_scenario(
             sells.append(Sell(acct, day, qty, qty * D(price)))
 
     if transfer:
-        # Move all of A's credited lots to B before any sale; lots keep cost/date as transaction
-        # rows, while the move itself makes the bonus units "moved" for decision 3.
+        # Move originals plus k bonus units to B (own account), and gift g of the remaining
+        # bonus units out of the PAN. k and g vary randomly, including k=0 and k=N.
         acct_a = accounts[0]
         acct_b = accounts[1]
-        # Bought lots: move each buy row as a transfer-in with its cost and date.
+        n_units = int(buys_by_acc.get(acct_a, D(0)))
+        k = rng.randint(0, n_units)
+        g = rng.randint(0, max(0, n_units - k))
         for b in buys:
             if b.account == acct_a:
-                tin.append(TransferIn(acct_b, date(2025, 7, 25), b.qty, b.amount, b.day))
-        # Bonus lots move as bonus credits (small amount to keep cost known; date = allotment).
-        for a in accounts:
-            if a == acct_a and bonus_by_acc.get(a, D(0)) > 0:
-                tin.append(
-                    TransferIn(
-                        acct_b,
-                        date(2025, 7, 25),
-                        bonus_by_acc[a],
-                        D("0.01"),
-                        action.allotment,
-                    )
+                tin.append(TransferIn(acct_b, date(2025, 6, 25), b.qty, b.amount, b.day))
+        if k > 0:
+            tin.append(
+                TransferIn(
+                    acct_b,
+                    date(2025, 6, 25),
+                    D(k),
+                    D("1"),
+                    action.allotment,
                 )
-        total_out = sum((t.qty for t in tin), D(0))
-        tout.append(TransferOut(acct_a, date(2025, 7, 25), total_out, D("1")))
-        # Sell originals + one bonus on one day, leaving the rest of the bonus for after demerger.
-        orig = buys_by_acc.get(acct_a, D(0))
-        bonus = bonus_by_acc.get(acct_a, D(0))
-        if bonus >= 2 and orig >= 1:
-            sale(acct_b, date(2025, 9, 15), orig + 1, rng.randint(30, 500))
-            remaining = total_out - (orig + 1)
-            if remaining > 0:
-                sale(acct_b, date(2025, 12, 15), remaining, rng.randint(30, 500))
-        else:
-            sale(acct_b, date(2025, 9, 15), total_out, rng.randint(30, 500))
+            )
+        moved_qty = sum((t.qty for t in tin), D(0))
+        if moved_qty > 0:
+            tout.append(TransferOut(acct_a, date(2025, 6, 25), moved_qty, D("1")))
+        if g > 0:
+            tout.append(TransferOut(acct_a, date(2025, 6, 27), D(g), D("1")))
+        # Sell the moved originals in B at a loss on 15 Sep, leaving moved bonus units in B
+        # (if any) and tracked bonus units in A (if not gifted).
+        if n_units > 0:
+            avg_cost = sum((b.amount for b in buys if b.account == acct_a), D(0)) / D(n_units)
+            price = max(1, int(avg_cost * D(str(rng.choice([0.3, 0.5, 0.7, 0.9])))))
+            sale(acct_b, date(2025, 9, 15), D(n_units), price)
+        # After the demerger, sell the remaining bonus units held in both accounts.
+        if k > 0:
+            sale(acct_b, date(2025, 12, 15), D(k), rng.randint(30, 500))
+        if n_units - k - g > 0:
+            sale(acct_a, date(2025, 12, 15), D(n_units - k - g), rng.randint(30, 500))
     else:
         # A sale between the record date and the allotment date counts due bonus units as held.
         remaining_by_acc = {a: buys_by_acc.get(a, D(0)) for a in accounts}
@@ -643,3 +671,113 @@ def test_every_same_day_sale_entry_order_gives_the_same_gains_and_tax(
             built.world.conn.close()
     for outcome in outcomes[1:]:
         assert outcome == outcomes[0]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_no_bonus_random_ledgers_match_with_bonus_step_switched_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    import chavanni.core.ledger.engine as engine
+
+    rng = random.Random(300 + seed)
+    sub = tmp_path / f"nobonus{seed}"
+    sub.mkdir()
+    w = World(sub)
+    try:
+        f1 = _create_account(w, "F1")  # ids 3, 4 after World's id 1 and 2
+        f2 = _create_account(w, "F2")
+        inst = w.instrument("mutual_fund", "No Bonus Fund", f"INF{seed:03d}Z01011")
+        # Same-day transfer-in followed by a purchase: order decides FIFO cost, as on main.
+        w.event(
+            f1,
+            inst,
+            "TRANSFER_IN",
+            "2025-05-10",
+            "100",
+            "5000",
+            detail={"original_acq_date": "2025-05-10", "acquired_known": True, "cost_known": True},
+        )
+        w.buy(f1, inst, "2025-05-10", "100", "9000")
+        w.sell(f1, inst, "2025-09-01", "100", "10000")
+        qty2 = rng.randint(20, 100)
+        w.buy(f2, inst, "2025-05-10", str(qty2), str(qty2 * rng.randint(50, 200)))
+        qty_in = rng.randint(10, 50)
+        if seed % 2 == 0:
+            w.event(
+                f2,
+                inst,
+                "TRANSFER_IN",
+                "2025-05-10",
+                str(qty_in),
+                str(qty_in * rng.randint(20, 80)),
+                detail={
+                    "original_acq_date": "2025-05-10",
+                    "acquired_known": True,
+                    "cost_known": True,
+                },
+            )
+        sell2 = rng.randint(1, qty2 + (qty_in if seed % 2 == 0 else 0))
+        w.sell(f2, inst, "2025-08-15", str(sell2), str(sell2 * rng.randint(60, 250)))
+        # A CDSL row in the same PAN's demat account (id 1), same day as the folio events.
+        w.event(
+            w.acc_a,
+            inst,
+            "TRANSFER_IN",
+            "2025-05-10",
+            str(rng.randint(1, 30)),
+            "0",
+            detail={"cdsl_depository_txn": True, "narration": "Market Purchase"},
+        )
+        ledger = load_ledger(w.conn, as_of=date(2026, 3, 31))
+
+        def snapshot() -> tuple:
+            rep = replay_lots(ledger)
+            lots = sorted(
+                (
+                    lot.account_id,
+                    lot.instrument_id,
+                    lot.acq_date,
+                    lot.event_type,
+                    lot.remaining_units,
+                    lot.remaining_cost,
+                    lot.remaining_fees,
+                    lot.cost_known,
+                    lot.acquired_known,
+                    lot.split_date,
+                )
+                for lot in rep.open_lots
+            )
+            matches = sorted(
+                (
+                    m.sell_event_id,
+                    m.lot_id,
+                    m.account_id,
+                    m.units,
+                    m.cost_amount,
+                    m.sale_amount,
+                    m.sell_date,
+                )
+                for m in rep.closed_matches
+            )
+            gains = realized_gains(ledger, "2025-26", PAN_A, replay=rep)
+            rows = sorted(
+                (
+                    r.sell_event_id,
+                    r.lot_id,
+                    r.actual_cost,
+                    r.sale_consideration,
+                    r.gain,
+                    r.bonus_stripping_loss_ignored,
+                    r.bonus_stripping_cost_adjustment,
+                )
+                for r in gains.rows
+            )
+            return lots, matches, rows
+
+        active = snapshot()
+        with monkeypatch.context() as m:
+            m.setattr(engine, "apply_bonus_stripping_day", lambda *a, **k: [])
+            switched_off = snapshot()
+        assert active == switched_off
+    finally:
+        w.conn.close()
