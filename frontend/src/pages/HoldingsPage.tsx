@@ -1034,7 +1034,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         <LedgerTable
           data={lots}
           columns={lotColumns}
-          getRowId={(r) => r.lot_id}
+          getRowId={(r) => `${r.account_id}-${r.lot_id}`}
           selectedRowId={null}
           numericColumnIds={["remaining_units", "remaining_cost", "market_value", "holding_days"]}
           onRowClick={(l) => onSelectInstrument(l.instrument_id)}

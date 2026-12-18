@@ -756,12 +756,15 @@ def statement_balance_adds_nothing(ev: LedgerEvent) -> bool:
     )
 
 
-def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
+def event_facts(
+    _ledger: Ledger, ev: LedgerEvent, *, cutoff: date | None = None
+) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known."""
     if ev.event_type not in ACQUISITION_EVENTS:
         return KNOWN
-    if ev.id in match_own_transfers(_ledger, _ledger.as_of).in_to_out or ev.id in (
-        match_fund_mergers(_ledger, _ledger.as_of).in_to_out
+    cut = cutoff or _ledger.as_of
+    if ev.id in match_own_transfers(_ledger, cut).in_to_out or ev.id in (
+        match_fund_mergers(_ledger, cut).in_to_out
     ):
         # Its lots are the matched outgoing row's original lots, whose own events carry the facts.
         return KNOWN
@@ -3537,7 +3540,7 @@ def _replay_core(
                             statement_explained=opening_explained or ZERO,
                         )
                     acq_date = acquisition_date(facts_event)
-                    facts = event_facts(ledger, facts_event)
+                    facts = event_facts(ledger, facts_event, cutoff=cutoff)
                     statement_original_date: date | None = None
                     if opening_added is not None:
                         raw_statement_date = ev.detail.get("_statement_date")

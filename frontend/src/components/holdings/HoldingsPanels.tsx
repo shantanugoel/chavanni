@@ -888,7 +888,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 </thead>
                 <tbody>
                   {detail.lots.map((l) => (
-                    <tr key={l.lot_id}>
+                    <tr key={`${l.account_id}-${l.lot_id}`}>
                       <td className="font-mono-code text-[11px]">
                         {l.acq_date ?? (
                           <span title={l.recorded_on ? `Recorded on ${l.recorded_on}` : undefined}>
