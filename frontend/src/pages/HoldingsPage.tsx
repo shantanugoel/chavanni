@@ -222,7 +222,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         cell: ({ row }) => {
           if (totalValue === null || totalValue <= 0 || row.original.market_value === null) {
             return (
-              <span className="text-[var(--cv-ink-muted)]" title="Needs a price: share unavailable">
+              <span className="text-[var(--cv-ink-muted)]" title={row.original.market_value === null ? "Needs a price: share unavailable" : "The total value is ₹0"}>
                 —
               </span>
             );
@@ -861,7 +861,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 <tr>
                   <td>Total ({filteredHoldings.length})</td>
                   <td className="num">
-                    {posFilter === "all" && filteredTotals.netWorth !== null ? "100.0%" : "—"}
+                    {posFilter === "all" && (filteredTotals.netWorth ?? 0) > 0 ? "100.0%" : "—"}
                   </td>
                   <td className="num">—</td>
                   <td className="num">—</td>

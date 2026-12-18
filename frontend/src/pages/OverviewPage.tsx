@@ -633,11 +633,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
             </div>
-            {data.unpriced_count > 0 && (
+            {data.xirr_excluded_count > 0 && (
               <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
-                price
+                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
+                unknown cost or date
               </div>
+            )}
+          </div>
             )}
             {data.cost_unknown_count > 0 && (
               <div className="text-[12px] text-[var(--cv-warning)]">
@@ -1373,7 +1375,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     <td className="num">
                       <Money value={data.net_worth} privacy={privacy} />
                     </td>
-                    <td className="num">{data.net_worth !== null ? "100.0%" : "—"}</td>
+                    <td className="num">{Number(data.net_worth ?? 0) > 0 ? "100.0%" : "—"}</td>
                     <td className="num">
                       <Money
                         value={data.total_gain}
