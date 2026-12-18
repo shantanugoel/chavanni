@@ -2356,6 +2356,17 @@ export interface components {
              * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
+            /**
+             * Estimate Leaves Out
+             * @description What the estimated tax leaves out, only entries that can matter for this page; same list in CSV footer and MCP.
+             */
+            estimate_leaves_out?: string[];
+            /**
+             * Rules Disclaimer
+             * @description Statement that no chartered accountant or other tax professional has reviewed these rules.
+             * @default
+             */
+            rules_disclaimer: string;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -2540,6 +2551,16 @@ export interface components {
              * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).
              */
             rule_notes?: string[];
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Section Labels */
+            section_labels?: string[];
             quality: components["schemas"]["QualityDto"];
         };
         /** HarvestWarningDto */
@@ -2920,6 +2941,14 @@ export interface components {
             rule_section: string | null;
             /** Rule Status */
             rule_status: string | null;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /** Assumptions */
+            assumptions?: string[];
             quality: components["schemas"]["QualityDto"];
         };
         /** IncomeResponse */
@@ -2963,6 +2992,11 @@ export interface components {
              * @default 0.00
              */
             unknown_interest: string;
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
         };
         /** IncomeRuleNoteDto */
         IncomeRuleNoteDto: {
@@ -2970,11 +3004,15 @@ export interface components {
             section: string;
             /**
              * Status
-             * @description Evidence status of the rule: verified | not_verified.
+             * @description Evidence status of the rule: verified | supported | not_verified.
              */
             status: string;
             /** Note */
             note: string;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
         };
         /**
          * IncompleteGainRowDto
@@ -3036,7 +3074,7 @@ export interface components {
             section: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost
              */
             status: string;
             /**
@@ -3046,6 +3084,33 @@ export interface components {
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Section Label */
+            section_label?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @default unknown
+             */
+            cost_source: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /**
+             * Unsupported
+             * @default false
+             */
+            unsupported: boolean;
+            /**
+             * Upper Limit
+             * @default false
+             */
+            upper_limit: boolean;
+            /** Unsupported Note */
+            unsupported_note?: string | null;
             /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
             lot_event?: components["schemas"]["RecentEventDto"] | null;
             quality: components["schemas"]["QualityDto"];
@@ -3981,6 +4046,60 @@ export interface components {
             /** Rule Version */
             rule_version: string;
             /**
+             * Rule Ids
+             * @description Rule ids in the one rule table (core/tax/rules.py).
+             */
+            rule_ids?: string[];
+            /**
+             * Section Label
+             * @description Section shown for the FY: from tax year 2026-27 the 2025 Act number with the 1961 Act's in brackets.
+             */
+            section_label?: string | null;
+            /**
+             * Rules
+             * @description The rule entries behind this row, with evidence and plain-language text.
+             */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @description Where the cost came from: actual | 31-Jan-2018 value | user-entered | unknown | nil | Loss moved to the bonus units under the bonus-stripping rule
+             * @default actual
+             */
+            cost_source: string;
+            /**
+             * Assumptions
+             * @description The assumptions behind this row's figures, in plain language.
+             */
+            assumptions?: string[];
+            /**
+             * Rule Evidence
+             * @description Worst evidence level among this row's rules: verified | supported | unverified.
+             */
+            rule_evidence?: string | null;
+            /**
+             * Unsupported
+             * @description True when the app does not compute a rule this row needs (for example pre-23-Jul-2024 indexation).
+             * @default false
+             */
+            unsupported: boolean;
+            /**
+             * Upper Limit
+             * @description True when the unindexed figure is shown as an upper limit.
+             * @default false
+             */
+            upper_limit: boolean;
+            /**
+             * Unsupported Note
+             * @description Plain-language explanation of the unsupported rule.
+             */
+            unsupported_note?: string | null;
+            /**
+             * Loss Not Set Off
+             * @description True when a loss is not set off or carried forward (unverified SGB redemption exemption).
+             * @default false
+             */
+            loss_not_set_off: boolean;
+            /**
              * Rule Note
              * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 value that changed the cost, and/or bonus stripping. Also says 'entered by you' when the 31-Jan-2018 value is a user entry.
              */
@@ -4498,6 +4617,21 @@ export interface components {
             sale_stt: string;
             /** Gain */
             gain: string;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Section Label */
+            section_label?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @default actual
+             */
+            cost_source: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
         };
         /**
          * TaxClassChoiceRequest
@@ -4542,6 +4676,13 @@ export interface components {
              * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
+            /** Estimate Leaves Out */
+            estimate_leaves_out?: string[];
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
             /** Stcg Realized */
             stcg_realized: string;
             /**
@@ -4620,6 +4761,11 @@ export interface components {
             status: string;
             /** Rule Ref */
             rule_ref: string;
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
             /** Stcg 111A Label */
             stcg_111a_label: string;
             /** Stcg 111A Rate Label */
@@ -4644,6 +4790,44 @@ export interface components {
             debt_50aa_label: string;
             /** Debt 50Aa Note */
             debt_50aa_note: string;
+        };
+        /**
+         * TaxRuleDto
+         * @description One dated rule entry from core/tax/rules.py (issue #23).
+         */
+        TaxRuleDto: {
+            /** Id */
+            id: string;
+            /** Section 1961 */
+            section_1961: string | null;
+            /** Section 2025 */
+            section_2025: string | null;
+            /** Section Label */
+            section_label: string | null;
+            /** From Date */
+            from_date: string | null;
+            /** To Date */
+            to_date: string | null;
+            /** Rate */
+            rate: string | null;
+            /**
+             * Evidence
+             * @description verified | supported | unverified
+             */
+            evidence: string;
+            /** Evidence Label */
+            evidence_label: string;
+            /** Anchor */
+            anchor: string;
+            /** Sentence */
+            sentence: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /**
+             * Unsupported
+             * @default false
+             */
+            unsupported: boolean;
         };
         /** TwrPointDto */
         TwrPointDto: {

@@ -657,7 +657,11 @@ def test_schedule_112a_csv_and_mcp_show_the_adjusted_cost_and_gain(world: World)
     assert row.bonus_stripping_cost_adjustment == D("10000.00")
     assert row.rule_note is not None and row.rule_note.startswith("Not verified")
 
-    rows = list(csv.DictReader(io.StringIO(export_schedule_112a_csv(gains))))
+    rows = [
+        row
+        for row in csv.DictReader(io.StringIO(export_schedule_112a_csv(gains)))
+        if not (row.get("PAN") or "").startswith("#")
+    ]
     (csv_row,) = rows
     assert csv_row["Cost of Acquisition (without indexation)"] == "10000.00"
     assert csv_row["Balance (Capital Gain)"] == "40000.00"
