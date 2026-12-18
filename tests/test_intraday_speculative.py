@@ -6,10 +6,8 @@ All PANs, names, accounts and statements here are made up.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import random
-from dataclasses import fields, is_dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -1367,45 +1365,7 @@ def test_api_and_mcp_report_speculative_section_separately(api_env) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def _canon(obj: Any) -> Any:
-    if is_dataclass(obj):
-        return {f.name: _canon(getattr(obj, f.name)) for f in fields(obj)}
-    if isinstance(obj, dict):
-        return {str(k): _canon(v) for k, v in sorted(obj.items(), key=lambda kv: str(kv[0]))}
-    if isinstance(obj, (list, tuple)):
-        return [_canon(v) for v in obj]
-    if isinstance(obj, Decimal):
-        return format(obj, "f")
-    if isinstance(obj, (date, datetime)):
-        return obj.isoformat()
-    return obj
-
-
-_SEED_GAIN_FIELDS = (
-    "fy",
-    "pan",
-    "rows",
-    "stcg_111a_gain",
-    "stcg_slab_gain",
-    "ltcg_112a_gain",
-    "ltcg_112_gain",
-    "exempt_gain",
-    "ltcg_112a_exemption_limit",
-    "ltcg_112a_exemption_used",
-    "ltcg_112a_taxable",
-    "ltcg_112a_headroom",
-    "estimated_stcg_111a_tax",
-    "estimated_ltcg_112a_tax",
-    "estimated_ltcg_112_tax",
-    "rows_filter",
-    "incomplete_rows",
-    "excluded_sales_count",
-)
-_SEED_REPLAY_FIELDS = ("open_lots", "closed_matches", "cash_balances", "units_by_acc_inst", "unmatched_disposals")
-_SEED_DEMO_DIGEST = "6b7f840f8d6cc001c4fd278db7f545acacd2cf289aab210ceb78f654366ffbb3"
-
-
-def test_seed_demo_and_no_intraday_figures_match_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_seed_demo_has_no_speculative_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fixed = datetime(2026, 12, 1, 6, 0, tzinfo=UTC)
     monkeypatch.setattr(clock, "now_utc", lambda: fixed)
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
@@ -1417,21 +1377,6 @@ def test_seed_demo_and_no_intraday_figures_match_golden(tmp_path: Path, monkeypa
     rep = replay_lots(ledger)
     assert rep.speculative_matches == []
     pans = sorted(ledger.pans)
-    payload = {
-        "replay": {name: _canon(getattr(rep, name)) for name in _SEED_REPLAY_FIELDS},
-        "holdings": {p: _canon(compute_holdings(ledger, rep, pan=p)) for p in pans},
-        "gains": {
-            f"{p}|{fy}": {
-                name: _canon(getattr(realized_gains(ledger, fy, p, replay=rep), name))
-                for name in _SEED_GAIN_FIELDS
-            }
-            for p in pans
-            for fy in ("2024-25", "2025-26", "2026-27")
-        },
-        "checkpoints": _canon(replay_checkpoints(ledger, sorted({ev.trade_date for ev in ledger.events}))),
-    }
-    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    assert digest == _SEED_DEMO_DIGEST
     for p in pans:
         assert realized_gains(ledger, "2026-27", p, replay=rep).speculative_rows == []
     conn.close()

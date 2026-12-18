@@ -28,6 +28,7 @@ from chavanni.core.tax.gains import (
     estimate_capital_gains_tax,
     ltcg_112a_headroom,
     realized_gains,
+    set_off_losses,
 )
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
@@ -213,26 +214,25 @@ def _row(section: str, gain: Decimal) -> RealizedGainRow:
     )
 
 
-def _total_tax(rows: list[RealizedGainRow]) -> Decimal:
-    return sum(estimate_capital_gains_tax(rows, LIMIT), Decimal("0"))
+def _cost(rows: list[RealizedGainRow]) -> Decimal:
+    """The estimate, plus the slab-rate gain no loss covers at an assumed 30% (it isn't in the estimate)."""
+    return sum(estimate_capital_gains_tax(rows, LIMIT), set_off_losses(rows, LIMIT).slab_left * 30 / 100)
 
 
 AMOUNTS = [Decimal(v) for v in ("-80000", "-30000", "0", "20000", "90000", "200000")]
 
 
 @pytest.mark.parametrize(("s111a", "slab", "a112a", "b112"), list(product(AMOUNTS, repeat=4)))
-def test_headroom_is_the_most_new_112a_gain_that_adds_no_estimated_tax(
+def test_headroom_is_the_most_new_112a_gain_that_adds_no_tax(
     s111a: Decimal, slab: Decimal, a112a: Decimal, b112: Decimal
 ) -> None:
     rows = [_row(sec, g) for sec, g in (("111A", s111a), ("SLAB", slab), ("112A", a112a), ("112", b112)) if g]
-    headroom = ltcg_112a_headroom(
-        stcg_111a=s111a, stcg_slab=slab, ltcg_112a=a112a, ltcg_112=b112, limit=LIMIT
-    )
+    headroom = ltcg_112a_headroom(rows, LIMIT, Decimal("12.5"))
     assert headroom >= 0
-    base = _total_tax(rows)
+    base = _cost(rows)
     new_gain = _row("112A", headroom)
-    assert _total_tax([*rows, new_gain]) == base
-    assert _total_tax([*rows, replace(new_gain, gain=headroom + Decimal("1"))]) > base
+    assert _cost([*rows, new_gain]) == base
+    assert _cost([*rows, replace(new_gain, gain=headroom + Decimal("1"))]) > base
 
 
 # --- One holding term across Holdings, Lots, Tax and MCP ----------------------------------------
@@ -245,6 +245,10 @@ BOUNDARY_CASES = [
     ("etf-12m", "etf", "other", date(2024, 9, 10), date(2025, 9, 10)),
     # Other non-equity fund sold after 23 Jul 2024: 24 months. 2023-09-15 -> 2025-09-15 spans 731 days.
     ("fund-24m", "mutual_fund", "other", date(2023, 9, 15), date(2025, 9, 15)),
+    # Issue #60: a gold ETF stored as kind `equity` is still a listed unit (36 months before
+    # 23 Jul 2024), and an SGB sold on the exchange is a listed security (12 months).
+    ("gold-etf-as-equity-36m", "equity", "other", date(2020, 3, 1), date(2023, 3, 1)),
+    ("sgb-12m", "sgb", "other", date(2022, 3, 1), date(2023, 3, 1)),
 ]
 
 

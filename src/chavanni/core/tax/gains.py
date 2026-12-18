@@ -5,7 +5,8 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -28,6 +29,7 @@ from chavanni.core.tax.rules import (
     add_months,
     classify_disposal,
     equity_ltcg_exemption,
+    ltcg_112a_rate,
     open_lot_term,
 )
 
@@ -59,6 +61,8 @@ class RealizedGainRow:
     section: str  # 112A | 111A | 112 | 50AA | EXEMPT | SLAB
     tax_rate_pct: Decimal | None
     rule_version: str
+    # Set when the term rests on a reading the docs mark "not verified" (an SGB treated as not listed).
+    rule_note: str | None = None
 
 
 SALE_PRICE_NOTE = (
@@ -253,39 +257,6 @@ def _csv_safe(val: object) -> str:
     return s
 
 
-def _estimate_section_tax(
-    rows: list[RealizedGainRow],
-    section: str,
-    *,
-    exemption: Decimal = ZERO,
-    extra_offset: Decimal = ZERO,
-) -> Decimal:
-    """Estimate tax respecting per-row rate_pct (e.g. pre/post 23-Jul-2024) and loss/exemption offsets."""
-    # See docs/tax-rules.md#loss-set-off and docs/tax-rules.md#section-112a-exemption
-    by_rate: dict[Decimal, Decimal] = defaultdict(Decimal)
-    for r in rows:
-        if r.section == section and r.tax_rate_pct is not None:
-            by_rate[r.tax_rate_pct] += r.gain
-
-    if not by_rate:
-        return ZERO
-
-    # Apply intra-bucket negative rate totals first, then external Sec 70 loss offset & 112A exemption
-    negatives = sum((-g for g in by_rate.values() if g < ZERO), ZERO)
-    total_offset = negatives + max(ZERO, extra_offset) + max(ZERO, exemption)
-
-    positives = sorted(((rate, g) for rate, g in by_rate.items() if g > ZERO), key=lambda x: x[0])
-    tax = ZERO
-    # Apply exemption/offsets to lower-rate bucket first (or proportionally; sequential lowest-rate first is standard)
-    for rate, g in positives:
-        absorbed = min(g, total_offset)
-        total_offset -= absorbed
-        taxable = g - absorbed
-        if taxable > ZERO:
-            tax += taxable * (rate / HUNDRED)
-    return _q2(tax)
-
-
 def _section_totals(rows: list[RealizedGainRow]) -> tuple[Decimal, Decimal, Decimal, Decimal]:
     """Net gain per bucket: (111A STCG, slab STCG incl. 50AA, 112A LTCG, 112 LTCG)."""
     stcg_111a = sum((r.gain for r in rows if r.section == "111A"), ZERO)
@@ -295,75 +266,178 @@ def _section_totals(rows: list[RealizedGainRow]) -> tuple[Decimal, Decimal, Deci
     return stcg_111a, stcg_slab, ltcg_112a, ltcg_112
 
 
-def _set_off_offsets(
-    stcg_111a: Decimal, stcg_slab: Decimal, ltcg_112a: Decimal, ltcg_112: Decimal
-) -> tuple[Decimal, Decimal, Decimal]:
-    """Losses the estimate sets off against other buckets (Section 70).
+# Capital-loss set-off. The Act does not say in what order a loss goes against gains taxed at
+# different rates, so the order is an assumption and is labelled "not verified".
+# See docs/tax-rules.md#loss-set-off
+LOSS_SET_OFF_RULE_STATUS = "not_verified"
+LOSS_SET_OFF_RULE_REF = "docs/tax-rules.md#loss-set-off"
+LOSS_SET_OFF_NOTE = (
+    "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
+    "different rates. Short-term results taxed at the same rate are netted first, and so are "
+    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed gains "
+    "first: equity LTCG (112A), then lower rates before higher ones, and slab-rate gains last. The "
+    "tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
+)
 
-    See docs/tax-rules.md#loss-set-off.
+_SHORT_TERM = ("111A", "SLAB")
+_LONG_TERM = ("112A", "112")
+# Which set-off bucket a row's section belongs to. Exempt rows take no part.
+_BUCKET = {"111A": "111A", "112A": "112A", "112": "112", "SLAB": "SLAB", "50AA": "SLAB"}
+_Group = tuple[str, Decimal | None]  # (bucket, rate_pct); slab gains have no rate
 
-    Returns `(offset_111a, offset_112a, offset_112)`:
-    - 111A gains absorb a net slab/50AA short-term loss;
-    - 112A gains absorb the net short-term loss and a net section 112 loss (before the exemption);
-    - 112 gains absorb the short-term loss left after 112A gains, plus a net 112A loss.
+
+@dataclass(frozen=True, slots=True)
+class SetOff:
+    """Result of setting the year's losses off against its gains (not rounded)."""
+
+    tax_111a: Decimal
+    tax_112a: Decimal
+    tax_112: Decimal
+    ltcg_112a_after_losses: Decimal  # the 112A gain the exemption is applied to
+    # Slab-rate gain left after losses, in the loss order that leaves more of it. Its tax isn't in
+    # the estimate (the slab is unknown), so the headroom checks it separately.
+    slab_left: Decimal
+
+    @property
+    def total_tax(self) -> Decimal:
+        return self.tax_111a + self.tax_112a + self.tax_112
+
+
+def _raw_groups(rows: list[RealizedGainRow]) -> dict[_Group, Decimal]:
+    groups: dict[_Group, Decimal] = defaultdict(Decimal)
+    for r in rows:
+        bucket = _BUCKET.get(r.section)
+        if bucket is not None:
+            groups[(bucket, None if bucket == "SLAB" else r.tax_rate_pct)] += r.gain
+    return groups
+
+
+def _gain_groups(rows: list[RealizedGainRow]) -> dict[_Group, Decimal]:
+    """Net gain per (bucket, rate), netted as Schedule CG of Form ITR-2 does. Negative is a loss.
+
+    The form adds up gains and losses of the same term and rate before any set-off between rates.
+    Sections 112 and 112A share one such group when their rate is the same (12.5%).
     """
-    stcl = max(ZERO, -(stcg_111a + stcg_slab))
-    ltcl_112 = max(ZERO, -ltcg_112)
-    ltcl_112a = max(ZERO, -ltcg_112a)
-    rem_stcl_after_112a = max(ZERO, stcl - max(ZERO, ltcg_112a))
-    offset_111a = max(ZERO, -stcg_slab)
-    return offset_111a, stcl + ltcl_112, rem_stcl_after_112a + ltcl_112a
+    return _net_same_rate_ltcg(_raw_groups(rows))
+
+
+def _net_same_rate_ltcg(groups: Mapping[_Group, Decimal]) -> dict[_Group, Decimal]:
+    """Net a 112A result with a 112 result of the opposite sign at the same rate."""
+    out = defaultdict(Decimal, groups)
+    for bucket, rate in groups:
+        a, b = out[("112A", rate)], out[("112", rate)]
+        if bucket == "112A" and (a > ZERO) != (b > ZERO):
+            used = min(abs(a), abs(b))
+            out[("112A", rate)] -= used if a > ZERO else -used
+            out[("112", rate)] -= used if b > ZERO else -used
+    return out
+
+
+def _set_off(groups: dict[_Group, Decimal], limit: Decimal) -> SetOff:
+    """The one place that holds the order in which losses are set off. Not verified.
+
+    `groups` are already netted within each rate (`_gain_groups`). Each net loss then goes against
+    the lowest-taxed eligible gain first. The order of the gains:
+
+    1. 112A gains, lower rate first. The exemption comes after the losses. A loss against the
+       112A gain saves the 112A rate on the part above the exemption and nothing on the part the
+       exemption covers, and that covered part is the last part a loss reaches. Once the taxed
+       part is used up, the rest of the 112A gain is taxed at zero, so the whole 112A gain is the
+       lowest-taxed (its rate is no higher than any other rate in the rule table).
+    2. 112 and 111A gains by rate, lowest first (long-term before short-term at the same rate).
+    3. Slab-rate gains, taxed at the highest slab, last.
+
+    A short-term loss (111A or slab) can use any gain, a long-term loss (112 or 112A) only
+    long-term gains, so which kind goes first can change the result: a short-term loss that takes
+    the lowest-taxed long-term gain can leave a long-term loss with nothing to use, and a
+    long-term loss that goes first can push a short-term loss onto a cheaper gain than it would
+    take otherwise. Both orders are tried and the one with more tax is used, so the estimate is
+    never lower than either (and, checked by brute force on small cases, never lower than any
+    mix of the two). Losses come before the 112A exemption.
+    """
+    short_loss = sum((-g for (b, _), g in groups.items() if g < 0 and b in _SHORT_TERM), ZERO)
+    long_loss = sum((-g for (b, _), g in groups.items() if g < 0 and b in _LONG_TERM), ZERO)
+    infinity = Decimal("Infinity")
+    pools = sorted(
+        ((b, rate) for (b, rate), g in groups.items() if g > 0),
+        key=lambda p: (p[0] != "112A", infinity if p[1] is None else p[1], p[0] not in _LONG_TERM),
+    )
+
+    def run(losses: list[tuple[Decimal, tuple[str, ...]]]) -> SetOff:
+        left = {p: groups[p] for p in pools}
+        for loss, buckets in losses:
+            for pool in pools:
+                if pool[0] in buckets and loss > ZERO:
+                    used = min(loss, left[pool])
+                    left[pool] -= used
+                    loss -= used
+
+        def tax(bucket: str) -> Decimal:
+            return sum((g * rate / HUNDRED for (b, rate), g in left.items() if b == bucket and rate), ZERO)
+
+        # The 112A exemption takes the lowest-rate gain first, so the dearer gain stays taxed.
+        exemption = max(ZERO, limit)
+        tax_112a = after_losses = ZERO
+        for pool in (p for p in pools if p[0] == "112A"):
+            covered = min(exemption, left[pool])
+            exemption -= covered
+            after_losses += left[pool]
+            tax_112a += (left[pool] - covered) * (pool[1] or ZERO) / HUNDRED
+        slab_left = sum((g for (b, _), g in left.items() if b == "SLAB"), ZERO)
+        return SetOff(tax("111A"), tax_112a, tax("112"), after_losses, slab_left)
+
+    anything = (*_SHORT_TERM, *_LONG_TERM)
+    short_first = run([(short_loss, anything), (long_loss, _LONG_TERM)])
+    long_first = run([(long_loss, _LONG_TERM), (short_loss, anything)])
+
+    result = long_first if long_first.total_tax > short_first.total_tax else short_first
+    return replace(result, slab_left=max(short_first.slab_left, long_first.slab_left))
+
+
+def set_off_losses(rows: list[RealizedGainRow], limit: Decimal) -> SetOff:
+    """Set the losses of `rows` off against their gains and apply the 112A exemption `limit`."""
+    return _set_off(_gain_groups(rows), limit)
 
 
 def estimate_capital_gains_tax(
     rows: list[RealizedGainRow], limit: Decimal
 ) -> tuple[Decimal, Decimal, Decimal]:
-    """Estimated tax `(111A, 112A, 112)` after Section 70 set-off and the 112A exemption `limit`."""
-    offset_111a, offset_112a, offset_112 = _set_off_offsets(*_section_totals(rows))
-    return (
-        _estimate_section_tax(rows, "111A", extra_offset=offset_111a),
-        _estimate_section_tax(rows, "112A", exemption=limit, extra_offset=offset_112a),
-        _estimate_section_tax(rows, "112", extra_offset=offset_112),
-    )
+    """Estimated tax `(111A, 112A, 112)` after loss set-off and the 112A exemption `limit`."""
+    so = set_off_losses(rows, limit)
+    return _q2(so.tax_111a), _q2(so.tax_112a), _q2(so.tax_112)
 
 
-def ltcg_112a_headroom(
-    *,
-    stcg_111a: Decimal,
-    stcg_slab: Decimal,
-    ltcg_112a: Decimal,
-    ltcg_112: Decimal,
-    limit: Decimal,
-) -> Decimal:
-    """Most new Section 112A gain that can be realized without raising the estimated tax.
+def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal, rate_pct: Decimal) -> Decimal:
+    """Most new 112A gain, taxed at `rate_pct`, that can be realized without more tax.
 
-    See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#loss-set-off.
+    "More tax" is a higher estimate, or more slab-rate gain left after losses: its tax isn't in the
+    estimate, but a new gain that takes a loss away from it still costs the user money.
 
-    It follows the set-off that `estimate_capital_gains_tax` applies, so it adds no rule of its own.
-    With A = net 112A gain, B = net 112 gain, STCL = net short-term loss (111A + slab), and
-    L112 = net 112 loss (B < 0):
-
-    1. 112A room. New 112A gains are set off first against a net 112A loss (they net inside 112A),
-       then against STCL and L112, then against the exemption:
-           room_112a = limit + STCL + L112 - A
-       (A is negative when 112A is a net loss, so the loss adds to the room.)
-    2. Losses that section 112 gains already use. The estimate gives 112 gains
-           offset_112 = max(0, STCL - max(0, A)) + max(0, -A)
-       and they use `used = min(max(0, B), offset_112)` of it. Each rupee of new 112A gain takes
-       one rupee from `offset_112`, so once more than `offset_112 - used` is realized, the 112 gain
-       loses its set-off and the estimate rises. If `used` is 0 there is no such limit.
-
-           headroom = max(0, min(room_112a, offset_112 - used))   (second term only when used > 0)
-
-    Examples: no gains -> limit; net 112A gain of 50,000 -> limit - 50,000; net 112A loss of
-    50,000 -> limit + 50,000; net STCL of 30,000 and no LTCG -> limit + 30,000.
+    It is found from `_set_off` itself, so it cannot disagree with the estimate: adding a 112A gain
+    never lowers the tax and, past the headroom, raises it. New 112A gains go first in the set-off
+    order, so they also take losses from other gains; the headroom stops where that raises the tax.
     """
-    _, offset_112a, offset_112 = _set_off_offsets(stcg_111a, stcg_slab, ltcg_112a, ltcg_112)
-    room = limit + offset_112a - ltcg_112a
-    used_by_112 = min(max(ZERO, ltcg_112), offset_112)
-    if used_by_112 > ZERO:
-        room = min(room, offset_112 - used_by_112)
-    return _q2(max(ZERO, room))
+    # See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#loss-set-off
+    raw = _raw_groups(rows)
+    base = _set_off(_net_same_rate_ltcg(raw), limit)
+    losses = sum((-g for g in raw.values() if g < 0), ZERO)
+    new_group: _Group = ("112A", rate_pct)
+
+    def tax_unchanged(paise: int) -> bool:
+        more = defaultdict(Decimal, raw)
+        more[new_group] += Decimal(paise) / 100
+        so = _set_off(_net_same_rate_ltcg(more), limit)
+        return so.total_tax <= base.total_tax and so.slab_left <= base.slab_left
+
+    # Above the exemption plus every loss, the new gain is taxed whatever the set-off does.
+    low, high = 0, int((max(ZERO, limit) + losses) * 100) + 100
+    while low < high:
+        mid = (low + high + 1) // 2
+        if tax_unchanged(mid):
+            low = mid
+        else:
+            high = mid - 1
+    return Decimal(low) / 100
 
 
 def realized_gains(
@@ -480,12 +554,12 @@ def realized_gains(
             # cost or date. The sale stays visible and out of the totals.
             known_decision = (
                 classify_disposal(
-                    kind=inst.kind,
+                    kind=inst.effective_kind,
                     scheme_basis=basis,
                     acq_date=m.acq_date,
                     sell_date=m.sell_date,
                     sell_event_type=m.sell_event_type,
-                    is_sgb_primary=m.is_sgb_primary,
+                    lot_event_type=m.lot_event_type,
                 )
                 if m.acquired_known
                 else None
@@ -528,12 +602,12 @@ def realized_gains(
             continue
 
         decision = classify_disposal(
-            kind=inst.kind,
+            kind=inst.effective_kind,
             scheme_basis=basis,
             acq_date=m.acq_date,
             sell_date=m.sell_date,
             sell_event_type=m.sell_event_type,
-            is_sgb_primary=m.is_sgb_primary,
+            lot_event_type=m.lot_event_type,
         )
 
         actual_cost = m.cost_amount + m.allocated_acq_fees
@@ -591,6 +665,7 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
+                rule_note=decision.not_verified_note,
             )
         )
 
@@ -650,26 +725,14 @@ def realized_gains(
     stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
     exempt = sum((r.gain for r in rows if r.term == "EXEMPT"), ZERO)
 
-    # Section 70 intra-head loss set-off: net STCL can offset LTCG; net 112 LTCL can offset 112A LTCG
-    # See docs/tax-rules.md#loss-set-off and docs/tax-rules.md#section-112a-exemption
-    net_stcg = stcg_111a + stcg_slab
-    stcl_offset = -net_stcg if net_stcg < ZERO else ZERO
-    ltcl_112_offset = -ltcg_112 if ltcg_112 < ZERO else ZERO
-
-    eff_112a = ltcg_112a - min(max(ZERO, ltcg_112a), stcl_offset + ltcl_112_offset)
-
+    # Loss set-off and the 112A exemption: one function holds the order (the headroom and the
+    # estimate both use it). See docs/tax-rules.md#loss-set-off and docs/tax-rules.md#section-112a-exemption
     limit = equity_ltcg_exemption(fy)
-    if eff_112a > ZERO:
-        exemption_used = min(eff_112a, limit)
-        taxable_112a = max(ZERO, eff_112a - limit)
-    else:
-        exemption_used = ZERO
-        taxable_112a = ZERO
-    headroom = ltcg_112a_headroom(
-        stcg_111a=stcg_111a, stcg_slab=stcg_slab, ltcg_112a=ltcg_112a, ltcg_112=ltcg_112, limit=limit
-    )
-
-    est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
+    so = set_off_losses(rows, limit)
+    exemption_used = min(so.ltcg_112a_after_losses, limit)
+    taxable_112a = so.ltcg_112a_after_losses - exemption_used
+    headroom = ltcg_112a_headroom(rows, limit, ltcg_112a_rate(fy))
+    est_stcg_111a, est_ltcg_112a, est_ltcg_112 = (_q2(so.tax_111a), _q2(so.tax_112a), _q2(so.tax_112))
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
     listed_speculative = [
@@ -879,11 +942,10 @@ def tax_harvesting(
         unrealized = _q2(mkt_val - cost)
         days = (eval_date - lot.acq_date).days
         term = open_lot_term(
-            kind=inst.kind,
+            kind=inst.effective_kind,
             scheme_basis=basis,
             acq_date=lot.acq_date,
             on_date=eval_date,
-            is_sgb_primary=lot.is_sgb_primary,
         ).term
 
         cand = HarvestCandidate(

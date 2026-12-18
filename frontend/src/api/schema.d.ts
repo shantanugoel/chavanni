@@ -1484,6 +1484,21 @@ export interface components {
              * @description Note that speculative matching is not verified, is taxed at slab rates outside the capital-gains estimate, and that a speculation loss only sets off speculation profit.
              */
             speculative_note: string;
+            /**
+             * Loss Set Off Rule Status
+             * @description Evidence status of the order in which losses are set off against gains: not_verified.
+             */
+            loss_set_off_rule_status: string;
+            /**
+             * Loss Set Off Rule Ref
+             * @description Reference to the documented rule for the loss set-off order.
+             */
+            loss_set_off_rule_ref: string;
+            /**
+             * Loss Set Off Note
+             * @description The order the tax estimate and the 112A headroom use to set capital losses off against gains, and that it is not verified.
+             */
+            loss_set_off_note: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2501,6 +2516,11 @@ export interface components {
             tax_rate_pct: string | null;
             /** Rule Version */
             rule_version: string;
+            /**
+             * Rule Note
+             * @description Set when the term rests on a reading marked not verified (an SGB treated as not listed).
+             */
+            rule_note?: string | null;
         };
         /** ReassignPanRequest */
         ReassignPanRequest: {

@@ -345,7 +345,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: () => (
           <span className="inline-flex items-center gap-1">
             <span>XIRR</span>
-            <InfoTip term="XIRR" align="right" />
+            <InfoTip term="XIRR" />
           </span>
         ),
         cell: ({ row }) => (
@@ -516,11 +516,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <span className="inline-flex flex-col items-end">
               <Money value={row.original.amount} privacy={privacy} decimals={2} />
               {!row.original.acquired_known && (
-                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} align="right" />
+                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} />
               )}
             </span>
           ) : (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact align="right" />
+            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
           ),
       },
       { accessorKey: "source_kind", header: "Source" },

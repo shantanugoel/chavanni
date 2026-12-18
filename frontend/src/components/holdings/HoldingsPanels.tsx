@@ -346,7 +346,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
-                  <QualityBadge {...costCellQuality} align="right" />
+                  <QualityBadge {...costCellQuality} />
                 ) : (
                   <Money
                     value={detail.holding.unrealized_gain}
@@ -369,7 +369,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.cost_basis === null ? (
-                  <QualityBadge {...costCellQuality} align="left" />
+                  <QualityBadge {...costCellQuality} />
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
                 )}
@@ -454,7 +454,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             <div className="p-2.5 rounded-[6px] border border-[var(--cv-gold)]/40 bg-[var(--cv-gold-soft)]/50 text-[12px] flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 text-[var(--cv-ink)]">
                 <span>31 Jan 2018 FMV</span>
-                <InfoTip term="GRANDFATHERING" align="left" />
+                <InfoTip term="GRANDFATHERING" />
               </span>
               <span className="font-semibold font-mono-code">₹{detail.fmv_2018_01_31}</span>
             </div>
@@ -582,7 +582,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                       </td>
                       <td className="num">
                         {l.remaining_cost === null ? (
-                          <QualityBadge reasons={l.quality_reasons} note={l.quality_note} compact align="right" />
+                          <QualityBadge reasons={l.quality_reasons} note={l.quality_note} compact />
                         ) : (
                           <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
                         )}
@@ -883,11 +883,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                         {ev.cost_known ? (
                           <Money value={ev.amount} privacy={privacy} decimals={2} />
                         ) : (
-                          <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} compact align="right" />
+                          <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} compact />
                         )}
                         {ev.cost_known && !ev.acquired_known && (
                           <span className="block mt-0.5">
-                            <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} align="right" />
+                            <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} />
                           </span>
                         )}
                       </td>

@@ -65,6 +65,8 @@ class TaxRuleDecision:
     rate_pct: Decimal | None  # None means slab rate
     holding_days: int
     ltcg_threshold_days: int
+    # Set when the decision rests on a reading the docs mark "not verified".
+    not_verified_note: str | None = None
 
 
 def equity_ltcg_exemption(fy: str) -> Decimal:
@@ -76,6 +78,46 @@ def equity_ltcg_exemption(fy: str) -> Decimal:
     return EQUITY_LTCG_EXEMPTION_OLD
 
 
+def ltcg_112a_rate(fy: str) -> Decimal:
+    """Rate on a new Section 112A gain booked in an FY (for FY 2024-25, from 23 Jul 2024)."""
+    # See docs/tax-rules.md#section-112a-exemption
+    if _fy_start_year(fy) >= 2024:
+        return LTCG_112A_RATE_FROM_BUDGET_2024
+    return LTCG_112A_RATE_BEFORE_BUDGET_2024
+
+
+SGB_LISTED_NOTE = (
+    "Not verified: a gold bond held in demat is treated as listed, so it is long-term after 12 "
+    "months (docs/tax-rules.md#holding-periods)."
+)
+SGB_NOT_LISTED_NOTE = (
+    "Not verified: a bond that was not bought on the exchange may be held only as an RBI "
+    "certificate, which is treated as not listed (docs/tax-rules.md#holding-periods)."
+)
+
+
+def _sgb_redemption_exempt(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
+    """Redemption of a bond subscribed at issue is exempt. Differences 1 to 3 in the docs are #23."""
+    # See docs/tax-rules.md#sgb-redemption-exemption
+    return kind == "sgb" and lot_event_type == "SGB_ISSUE" and sell_event_type == "REDEMPTION"
+
+
+def _is_listed(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
+    """Is the asset a security listed on a recognised stock exchange?
+
+    Shares and ETFs are. A bond bought or sold on the exchange has to be in demat, so it is listed.
+    Any other redeemed bond (subscribed at issue, or carried in as an opening balance or transfer)
+    may be held only as an RBI certificate, so it is treated as not listed. Fund units and
+    everything else are not listed.
+    """
+    # See docs/tax-rules.md#holding-periods
+    if kind in ("equity", "etf"):
+        return True
+    if kind == "sgb":
+        return sell_event_type == "SELL" or lot_event_type == "BUY"
+    return False
+
+
 def classify_disposal(
     *,
     kind: str,
@@ -83,14 +125,19 @@ def classify_disposal(
     acq_date: date,
     sell_date: date,
     sell_event_type: str,
-    is_sgb_primary: bool,
+    lot_event_type: str,
 ) -> TaxRuleDecision:
-    """Classify a closed lot match under Indian Income-tax rules."""
+    """Classify a closed lot match under Indian Income-tax rules.
+
+    `kind` is the instrument's effective kind (`Instrument.effective_kind`): an ETF is often stored
+    as `equity`. The holding period comes from three facts only: listed or not, unit or not, and
+    equity-oriented or not (the table in docs/tax-rules.md#holding-periods).
+    """
     days = (sell_date - acq_date).days
 
     # Sovereign Gold Bonds: RBI maturity redemption of primary subscription is exempt
     # See docs/tax-rules.md#sgb-redemption-exemption
-    if kind == "sgb" and is_sgb_primary and sell_event_type == "REDEMPTION":
+    if _sgb_redemption_exempt(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type):
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="EXEMPT",
@@ -101,13 +148,44 @@ def classify_disposal(
         )
 
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
+    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
+    not_verified_note = None
+    if kind == "sgb":
+        not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
 
-    # Listed Indian Equity, Equity ETF, Equity-oriented Mutual Fund (>12 calendar months)
+    # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
+    # from 23 Jul 2024: always short-term, slab rate.
+    # See docs/tax-rules.md#section-50aa-specified-mutual-fund
+    if (scheme_basis == "specified_mf" and acq_date >= SECTION_50AA_CUTOFF) or (
+        kind == "sgb" and not listed and post_budget_24
+    ):
+        return TaxRuleDecision(
+            rule_version=RULE_VERSION,
+            section="50AA",
+            term="STCG",
+            rate_pct=None,  # Slab rate
+            holding_days=days,
+            ltcg_threshold_days=999999,
+            not_verified_note=not_verified_note,
+        )
+
+    # Holding period in months: "more than" this many months is long-term.
+    # See docs/tax-rules.md#holding-periods
+    equity_oriented = scheme_basis == "equity_oriented"
+    # A listed asset that is neither a share nor a gold bond is a unit (a gold, debt or overseas
+    # ETF), even when it was stored as `equity` and its name doesn't say it is an ETF.
+    if equity_oriented or (listed and (kind == "sgb" or post_budget_24)):
+        months = 12
+    else:
+        months = 24 if post_budget_24 and not listed else 36
+    anniv = add_months(acq_date, months)
+    threshold = (anniv - acq_date).days
+    long_term = sell_date > anniv
+
+    # Listed equity, equity ETF, equity-oriented mutual fund
     # See docs/tax-rules.md#section-111a-stcg, docs/tax-rules.md#section-112a-exemption
-    if scheme_basis == "equity_oriented":
-        anniv = add_months(acq_date, 12)
-        threshold = (anniv - acq_date).days
-        if sell_date > anniv:
+    if equity_oriented:
+        if long_term:
             return TaxRuleDecision(
                 rule_version=RULE_VERSION,
                 section="112A",
@@ -125,48 +203,9 @@ def classify_disposal(
             ltcg_threshold_days=threshold,
         )
 
-    # Specified Mutual Fund (Section 50AA — debt/liquid <=35% equity)
-    # See docs/tax-rules.md#section-50aa-specified-mutual-fund
-    if scheme_basis == "specified_mf":
-        if acq_date >= SECTION_50AA_CUTOFF:
-            return TaxRuleDecision(
-                rule_version=RULE_VERSION,
-                section="50AA",
-                term="STCG",
-                rate_pct=None,  # Slab rate
-                holding_days=days,
-                ltcg_threshold_days=999999,
-            )
-        months = 24 if post_budget_24 else 36
-        anniv = add_months(acq_date, months)
-        threshold = (anniv - acq_date).days
-        if sell_date > anniv:
-            return TaxRuleDecision(
-                rule_version=RULE_VERSION,
-                section="112",
-                term="LTCG",
-                rate_pct=LTCG_112_RATE_FROM_BUDGET_2024 if post_budget_24 else LTCG_112_RATE_BEFORE_BUDGET_2024,
-                holding_days=days,
-                ltcg_threshold_days=threshold,
-            )
-        return TaxRuleDecision(
-            rule_version=RULE_VERSION,
-            section="SLAB",
-            term="STCG",
-            rate_pct=None,
-            holding_days=days,
-            ltcg_threshold_days=threshold,
-        )
-
-    # Other assets: post-23-Jul-2024 listed ETFs & listed SGB secondary sales are >12m; unlisted >24m
-    # See docs/tax-rules.md#holding-periods and docs/tax-rules.md#section-112-ltcg
-    is_listed_12m = post_budget_24 and (
-        kind == "etf" or (kind == "sgb" and sell_event_type == "SELL")
-    )
-    months = 12 if is_listed_12m else (24 if post_budget_24 else 36)
-    anniv = add_months(acq_date, months)
-    threshold = (anniv - acq_date).days
-    if sell_date > anniv:
+    # Everything else: s.112 long-term, or slab-rate short-term
+    # See docs/tax-rules.md#section-112-ltcg
+    if long_term:
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="112",
@@ -174,6 +213,7 @@ def classify_disposal(
             rate_pct=LTCG_112_RATE_FROM_BUDGET_2024 if post_budget_24 else LTCG_112_RATE_BEFORE_BUDGET_2024,
             holding_days=days,
             ltcg_threshold_days=threshold,
+            not_verified_note=not_verified_note,
         )
     return TaxRuleDecision(
         rule_version=RULE_VERSION,
@@ -182,6 +222,7 @@ def classify_disposal(
         rate_pct=None,
         holding_days=days,
         ltcg_threshold_days=threshold,
+        not_verified_note=not_verified_note,
     )
 
 
@@ -191,12 +232,12 @@ def open_lot_term(
     scheme_basis: str,
     acq_date: date,
     on_date: date,
-    is_sgb_primary: bool,
 ) -> TaxRuleDecision:
     """Term an open lot would have if sold on `on_date`.
 
     Holdings, Lots, MCP and tax harvesting all use this so that a lot shows the same term as the
-    Tax page would give the same sale: it is `classify_disposal` for a market sale.
+    Tax page would give the same sale: it is `classify_disposal` for a market sale, where how the
+    lot was acquired makes no difference.
     """
     return classify_disposal(
         kind=kind,
@@ -204,7 +245,7 @@ def open_lot_term(
         acq_date=acq_date,
         sell_date=on_date,
         sell_event_type="SELL",
-        is_sgb_primary=is_sgb_primary,
+        lot_event_type="BUY",
     )
 
 

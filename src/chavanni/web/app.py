@@ -117,6 +117,9 @@ from chavanni.core.settings import (
     set_app_settings,
 )
 from chavanni.core.tax.gains import (
+    LOSS_SET_OFF_NOTE,
+    LOSS_SET_OFF_RULE_REF,
+    LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
@@ -378,11 +381,10 @@ def _lot_figures(
     if lot.acquired_known:
         days = (ledger.as_of - lot.acq_date).days
         term = open_lot_term(
-            kind=ledger.instruments[lot.instrument_id].kind,
+            kind=ledger.instruments[lot.instrument_id].effective_kind,
             scheme_basis=scheme_basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
-            is_sgb_primary=lot.is_sgb_primary,
         ).term
     known = lot.cost_known
     return {
@@ -1733,6 +1735,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     section=r.section,
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
+                    rule_note=r.rule_note,
                 )
                 for r in rep.rows
             ],
@@ -1796,6 +1799,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             speculative_rule_status=SPECULATIVE_RULE_STATUS,
             speculative_rule_ref=SPECULATIVE_RULE_REF,
             speculative_note=SPECULATIVE_NOTE,
+            loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
+            loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
+            loss_set_off_note=LOSS_SET_OFF_NOTE,
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",

@@ -19,6 +19,9 @@ pan OLDPN1234A
 pan NOPAN0000N
 pan AAAPZ5454Q
 pan AAAPZ9999Q
+pan AAAPZ6060Q
+pan AAAPZ6161Q
+pan AAAPZ6262Q
 
 # The WebAuthn user name for the single owner (not a real host).
 host chavanni.local
