@@ -1,0 +1,1144 @@
+"""Importable ledger export and its importer (issue #33).
+
+The export is one zip containing a manifest with a format version and CSV files for every table
+whose rows make up the portfolio and its history. Column lists and spreadsheet-safe cell escaping
+come from `core/export_format.py`, shared with the CSV importer. Importing the same file twice adds
+nothing, and an import is only accepted into an empty database; every row is checked before the
+single transaction that writes it, so a refused archive leaves nothing behind.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import sqlite3
+import zipfile
+import zlib
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from chavanni.core.db.connect import SCHEMA_VERSION, write_tx
+from chavanni.core.export_format import (
+    ARCHIVE_FILES,
+    EVENT_COLUMNS,
+    EXPORT_FORMAT_VERSION_TEXT,
+    EXPORT_PARSER_VERSION,
+    EXPORT_SOURCE_KIND,
+    MANIFEST_COLUMNS,
+    MANIFEST_FILE,
+    TABLE_COLUMNS,
+    detail_json_value,
+    escape_csv_cell,
+    scalar_text,
+    unescape_csv_cell,
+)
+from chavanni.core.ingest.models import (
+    DiffEvent,
+    ImportPreview,
+    ImportResult,
+    IngestionError,
+    ParsedAccount,
+    ParsedEvent,
+    ParsedInstrument,
+    ParsedSnapshot,
+)
+from chavanni.core.ledger.user_actions import (
+    ACTION_KINDS,
+    action_checksum,
+    commit_checksum,
+    content_checksum,
+    record_checksum,
+)
+from chavanni.core.settings import ALLOWED_SETTING_KEYS, normalize_setting_value
+
+MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+EXPORT_MARKER_PREFIX = "imported_ledger_export:"
+
+_TABLE_ORDER: dict[str, str] = {
+    "pans": "pan",
+    "accounts": "id",
+    "instruments": "id",
+    "import_files": "id",
+    "import_file_coverage": "import_file_id, account_id",
+    "statement_snapshots": "id",
+    "prices": "instrument_id, as_of, source",
+    "corporate_actions": "id",
+    "scheme_classification": "instrument_id, effective_from",
+    "nav_2018_01_31": "instrument_id",
+    "mf_portfolio_holdings": "id",
+    "dismissed_notes": "note_key",
+    "app_settings": "key",
+    "import_commits": "seq",
+    "user_actions": "seq",
+    "saved_records": "scope",
+}
+
+# DB table name -> (archive filename, DB columns). `ledger_events` is handled separately because
+# its CSV also carries readable account/instrument columns for the shared importer list.
+_TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "pans": ("pans.csv", TABLE_COLUMNS["pans.csv"]),
+    "accounts": ("accounts.csv", TABLE_COLUMNS["accounts.csv"]),
+    "instruments": ("instruments.csv", TABLE_COLUMNS["instruments.csv"]),
+    "import_files": ("import_files.csv", TABLE_COLUMNS["import_files.csv"]),
+    "import_file_coverage": (
+        "import_file_coverage.csv",
+        TABLE_COLUMNS["import_file_coverage.csv"],
+    ),
+    "statement_snapshots": (
+        "statement_snapshots.csv",
+        TABLE_COLUMNS["statement_snapshots.csv"],
+    ),
+    "prices": ("prices.csv", TABLE_COLUMNS["prices.csv"]),
+    "corporate_actions": ("corporate_actions.csv", TABLE_COLUMNS["corporate_actions.csv"]),
+    "scheme_classification": (
+        "scheme_classification.csv",
+        TABLE_COLUMNS["scheme_classification.csv"],
+    ),
+    "nav_2018_01_31": ("nav_2018_01_31.csv", TABLE_COLUMNS["nav_2018_01_31.csv"]),
+    "mf_portfolio_holdings": (
+        "mf_portfolio_holdings.csv",
+        TABLE_COLUMNS["mf_portfolio_holdings.csv"],
+    ),
+    "dismissed_notes": ("dismissed_notes.csv", TABLE_COLUMNS["dismissed_notes.csv"]),
+    "app_settings": ("app_settings.csv", TABLE_COLUMNS["app_settings.csv"]),
+    "import_commits": ("import_commits.csv", TABLE_COLUMNS["import_commits.csv"]),
+    "user_actions": ("user_actions.csv", TABLE_COLUMNS["user_actions.csv"]),
+    "saved_records": ("saved_records.csv", TABLE_COLUMNS["saved_records.csv"]),
+}
+_DB_COLUMNS_EVENTS = (
+    "id",
+    "event_type",
+    "account_id",
+    "instrument_id",
+    "trade_date",
+    "settle_date",
+    "quantity",
+    "price",
+    "amount",
+    "fees",
+    "currency",
+    "related_event_id",
+    "source_kind",
+    "import_file_id",
+    "dedup_key",
+    "occurrence_index",
+    "detail",
+    "created_at",
+    "origin",
+)
+
+
+@dataclass(slots=True)
+class ExportArchive:
+    format_version: int
+    exported_at: str
+    schema_version: str
+    tables: dict[str, list[dict[str, Any]]]
+
+
+def export_marker_key(file_sha256: str) -> str:
+    return f"{EXPORT_MARKER_PREFIX}{file_sha256}"
+
+
+def _csv_text(columns: tuple[str, ...], rows: list[dict[str, Any]]) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(columns)
+    for row in rows:
+        writer.writerow([escape_csv_cell(row.get(c)) for c in columns])
+    return buf.getvalue()
+
+
+def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT le.*, a.owner_pan AS pan, a.external_id AS account, a.kind AS account_kind,
+               a.institution AS institution, i.kind AS inst_kind, i.isin AS isin,
+               i.amfi_code AS amfi_code, i.exchange AS exchange, i.ticker AS ticker,
+               i.name AS name
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        JOIN instruments i ON i.id = le.instrument_id
+        ORDER BY le.id ASC
+        """
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        detail_text = str(r["detail"] or "{}")
+        detail = detail_json_value(detail_text)
+        wide: dict[str, Any] = {
+            "format_version": EXPORT_FORMAT_VERSION_TEXT,
+            "id": r["id"],
+            "account_id": r["account_id"],
+            "pan": r["pan"] or "",
+            "account": r["account"] or "",
+            "account_kind": r["account_kind"] or "",
+            "institution": r["institution"] or "",
+            "kind": r["inst_kind"] or "",
+            "isin": r["isin"] or "",
+            "amfi_code": r["amfi_code"] or "",
+            "exchange": r["exchange"] or "",
+            "ticker": r["ticker"] or "",
+            "name": r["name"] or "",
+            "instrument_id": r["instrument_id"],
+            "related_event_id": r["related_event_id"],
+            "event_type": r["event_type"],
+            "trade_date": r["trade_date"],
+            "settle_date": r["settle_date"],
+            "quantity": r["quantity"],
+            "price": r["price"],
+            "amount": r["amount"],
+            "fees": r["fees"],
+            "currency": r["currency"],
+            "source_kind": r["source_kind"],
+            "import_file_id": r["import_file_id"],
+            "dedup_key": r["dedup_key"],
+            "occurrence_index": r["occurrence_index"],
+            "detail_json": detail_text,
+            "created_at": r["created_at"],
+            "origin": r["origin"],
+        }
+        for key in (
+            "employee_amount",
+            "employer_amount",
+            "taxable_corpus",
+            "cost_known",
+            "acquired_known",
+            "original_acq_date",
+            "stt",
+        ):
+            wide[key] = scalar_text(detail[key]) if key in detail else ""
+        out.append(wide)
+    return out
+
+
+def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
+    """Build the complete importable ledger zip in memory."""
+    manifest = _csv_text(
+        MANIFEST_COLUMNS,
+        [
+            {
+                "format_version": EXPORT_FORMAT_VERSION_TEXT,
+                "exported_at": datetime.now(UTC).isoformat(),
+                "schema_version": str(SCHEMA_VERSION),
+            }
+        ],
+    )
+    files: dict[str, str] = {MANIFEST_FILE: manifest}
+    event_rows = _event_rows(conn)
+    files["ledger_events.csv"] = _csv_text(EVENT_COLUMNS, event_rows)
+    for table, (filename, columns) in _TABLES.items():
+        if table == "app_settings":
+            allowed = sorted(ALLOWED_SETTING_KEYS)
+            placeholders = ",".join("?" for _ in allowed)
+            rows = conn.execute(
+                f"SELECT {', '.join(columns)} FROM app_settings "
+                f"WHERE key IN ({placeholders}) ORDER BY {_TABLE_ORDER[table]}",
+                allowed,
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT {', '.join(columns)} FROM {table} ORDER BY {_TABLE_ORDER[table]}"
+            ).fetchall()
+        files[filename] = _csv_text(columns, [dict(r) for r in rows])
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name in (MANIFEST_FILE, "ledger_events.csv", *[f for f, _ in _TABLES.values() if f not in ("ledger_events.csv",)]):
+            info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            zf.writestr(info, files.get(name, ""))
+    return buf.getvalue()
+
+
+def export_ledger_csv(conn: sqlite3.Connection, pan: str | None = None) -> str:
+    """Events-only CSV download with the same shared columns and cell escaping as the archive."""
+    rows = _event_rows(conn)
+    if pan is not None:
+        rows = [r for r in rows if str(r["pan"]) == pan]
+    reversed_ids = {
+        int(r["related_event_id"])
+        for r in rows
+        if r["event_type"] == "REVERSAL" and r["related_event_id"] is not None
+    }
+    active = [
+        r for r in rows if r["event_type"] != "REVERSAL" and int(r["id"]) not in reversed_ids
+    ]
+    # The download is a current-state event CSV; keep the same shared column list so the universal
+    # CSV importer can read it back (including formula-escaped cells).
+    return _csv_text(EVENT_COLUMNS, active)
+
+
+def _opt(value: str) -> str | None:
+    return value if value != "" else None
+
+
+def _parse_archive_csv(
+    zf: zipfile.ZipFile,
+    filename: str,
+    columns: tuple[str, ...],
+) -> list[dict[str, str]]:
+    if filename not in {i.filename for i in zf.infolist()}:
+        raise IngestionError(f"The ledger archive is missing {filename}.")
+    try:
+        with zf.open(filename) as fh:
+            raw = fh.read(MAX_UNCOMPRESSED_BYTES + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+        raise IngestionError(
+            f"The ledger archive is damaged and {filename} could not be read ({exc}). Nothing was saved."
+        ) from exc
+    if len(raw) > MAX_UNCOMPRESSED_BYTES:
+        raise IngestionError(
+            f"The ledger archive expands to more than {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB; "
+            "it was refused. Nothing was saved."
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise IngestionError(f"{filename} in the ledger archive is not valid UTF-8.") from exc
+    reader = csv.reader(io.StringIO(text, newline=""))
+    try:
+        header = next(reader)
+    except StopIteration as exc:
+        raise IngestionError(f"{filename} has no column header row.") from exc
+    if tuple(header) != columns:
+        missing = [c for c in columns if c not in header]
+        unknown = [c for c in header if c not in columns]
+        parts = []
+        if missing:
+            parts.append("missing column(s): " + ", ".join(missing))
+        if unknown:
+            parts.append("unknown column(s): " + ", ".join(unknown))
+        if not parts:
+            parts.append("the columns are in a different order")
+        raise IngestionError(f"{filename} has the wrong columns ({'; '.join(parts)}).")
+    out: list[dict[str, str]] = []
+    for line_no, row in enumerate(reader, start=2):
+        if not row or not any(cell != "" for cell in row):
+            continue
+        if len(row) != len(columns):
+            raise IngestionError(
+                f"{filename} line {line_no}: expected {len(columns)} columns, got {len(row)}."
+            )
+        out.append({col: unescape_csv_cell(cell) for col, cell in zip(columns, row, strict=True)})
+    return out
+
+
+def _need_int(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> int | None:
+    if value == "" and nullable:
+        return None
+    if not value.isascii() or not value.lstrip("+-").isdigit():
+        raise IngestionError(f"{file} line {line}: {col} must be a whole number.")
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise IngestionError(f"{file} line {line}: {col} must be a whole number.") from exc
+
+
+def _need_decimal(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
+    if value == "" and nullable:
+        return None
+    try:
+        number = Decimal(value)
+    except InvalidOperation as exc:
+        raise IngestionError(f"{file} line {line}: {col} is not a decimal number.") from exc
+    if not number.is_finite():
+        raise IngestionError(f"{file} line {line}: {col} is not a finite number.")
+    return value
+
+
+def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
+    if value == "" and nullable:
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError as exc:
+        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.") from exc
+    return value
+
+
+def _need_json(file: str, line: int, col: str, value: str, *, kind: type | None = None) -> str:
+    try:
+        parsed = json.loads(value or "null")
+    except json.JSONDecodeError as exc:
+        raise IngestionError(f"{file} line {line}: {col} is not valid JSON.") from exc
+    if kind is not None and not isinstance(parsed, kind):
+        raise IngestionError(f"{file} line {line}: {col} has the wrong JSON shape.")
+    return value
+
+
+def _parse_manifest(zf: zipfile.ZipFile) -> tuple[int, str, str]:
+    rows = _parse_archive_csv(zf, MANIFEST_FILE, MANIFEST_COLUMNS)
+    if len(rows) != 1:
+        raise IngestionError("The ledger archive manifest must contain exactly one row.")
+    row = rows[0]
+    version_text = row["format_version"]
+    if version_text != EXPORT_FORMAT_VERSION_TEXT:
+        raise IngestionError(
+            f"Unknown ledger export format version '{version_text}'. This version of Chavanni "
+            f"reads format version {EXPORT_FORMAT_VERSION_TEXT}."
+        )
+    return int(version_text), row["exported_at"], row["schema_version"]
+
+
+def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
+    """Validate and parse an export zip completely, before any database write."""
+    if not raw_bytes:
+        raise IngestionError("The ledger archive is empty.")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise IngestionError(
+            "The ledger archive is damaged or not a valid zip file. Nothing was saved."
+        ) from exc
+    with zf:
+        infos = zf.infolist()
+        names: set[str] = set()
+        total = 0
+        for info in infos:
+            name = info.filename
+            if (
+                not name
+                or "/" in name
+                or "\\" in name
+                or name in (".", "..", ".." + name)
+                or Path(name).name != name
+            ):
+                raise IngestionError(
+                    f"The ledger archive contains an unsafe entry name '{name}' and was refused."
+                )
+            if name not in ARCHIVE_FILES:
+                raise IngestionError(
+                    f"The ledger archive contains an unexpected entry '{name}' and was refused."
+                )
+            if name in names:
+                raise IngestionError(f"The ledger archive contains duplicate entry '{name}'.")
+            names.add(name)
+            if info.flag_bits & 0x1:
+                raise IngestionError(
+                    f"The ledger archive entry '{name}' is password-protected; exports are plain zip files."
+                )
+            if info.file_size < 0 or info.file_size > MAX_UNCOMPRESSED_BYTES:
+                raise IngestionError(
+                    f"The ledger archive entry '{name}' is too large; it was refused. Nothing was saved."
+                )
+            total += info.file_size
+            if total > MAX_UNCOMPRESSED_BYTES:
+                raise IngestionError(
+                    f"The ledger archive expands to more than {MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB; "
+                    "it was refused. Nothing was saved."
+                )
+        missing_files = sorted(ARCHIVE_FILES - names)
+        if missing_files:
+            raise IngestionError(
+                "The ledger archive is missing file(s): "
+                + ", ".join(missing_files)
+                + ". It may be damaged or from another program."
+            )
+        try:
+            version, exported_at, schema_version = _parse_manifest(zf)
+            tables: dict[str, list[dict[str, Any]]] = {}
+            for table, (filename, columns) in _TABLES.items():
+                raw_rows = _parse_archive_csv(zf, filename, columns)
+                tables[table] = _convert_table(table, filename, raw_rows)
+            event_source = _parse_archive_csv(zf, "ledger_events.csv", EVENT_COLUMNS)
+            tables["ledger_events"] = _convert_events(event_source)
+        except IngestionError:
+            raise
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+            raise IngestionError(
+                f"The ledger archive is damaged and could not be read ({exc}). Nothing was saved."
+            ) from exc
+    _validate_archive_references(tables)
+    return ExportArchive(
+        format_version=version,
+        exported_at=exported_at,
+        schema_version=schema_version,
+        tables=tables,
+    )
+
+
+def _convert_table(
+    table: str, file: str, raw_rows: list[dict[str, str]]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(raw_rows, start=2):
+        def i(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> int | None:
+            return _need_int(file, _n, col, _row[col], nullable=nullable)
+
+        def d(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> str | None:
+            return _need_date(file, _n, col, _row[col], nullable=nullable)
+
+        def dec(col: str, nullable: bool = False, _n: int = index, _row: dict[str, str] = row) -> str | None:
+            return _need_decimal(file, _n, col, _row[col], nullable=nullable)
+
+        if table == "pans":
+            rec = {
+                "pan": row["pan"],
+                "label": row["label"],
+                "is_primary": i("is_primary"),
+                "created_at": row["created_at"],
+                "pan_id": _opt(row["pan_id"]),
+            }
+        elif table == "accounts":
+            rec = {
+                "id": i("id"),
+                "kind": row["kind"],
+                "institution": row["institution"],
+                "external_id": row["external_id"],
+                "owner_pan": _opt(row["owner_pan"]),
+                "holding_pattern": row["holding_pattern"],
+                "owner_confirmed_at": _opt(row["owner_confirmed_at"]),
+                "status": row["status"],
+                "superseded_by": i("superseded_by", nullable=True),
+                "created_at": row["created_at"],
+            }
+        elif table == "instruments":
+            rec = {
+                "id": i("id"),
+                "kind": row["kind"],
+                "isin": _opt(row["isin"]),
+                "amfi_code": _opt(row["amfi_code"]),
+                "ticker": _opt(row["ticker"]),
+                "exchange": _opt(row["exchange"]),
+                "name": row["name"],
+                "amc": _opt(row["amc"]),
+                "category": _opt(row["category"]),
+                "sub_category": _opt(row["sub_category"]),
+                "plan_type": _opt(row["plan_type"]),
+                "option_type": _opt(row["option_type"]),
+                "sector": _opt(row["sector"]),
+                "market_cap": _opt(row["market_cap"]),
+                "ter": dec("ter", nullable=True),
+                "currency": row["currency"],
+                "metadata": _need_json(file, index, "metadata", row["metadata"], kind=dict),
+            }
+        elif table == "import_files":
+            rec = {
+                "id": i("id"),
+                "sha256": row["sha256"],
+                "filename": row["filename"],
+                "parser_version": row["parser_version"],
+                "source_kind": row["source_kind"],
+                "imported_at": row["imported_at"],
+                "status": row["status"],
+                "summary": _need_json(file, index, "summary", row["summary"], kind=dict),
+            }
+        elif table == "import_file_coverage":
+            rec = {
+                "import_file_id": i("import_file_id"),
+                "account_id": i("account_id"),
+                "coverage_start": d("coverage_start", nullable=True),
+                "coverage_end": d("coverage_end", nullable=True),
+            }
+        elif table == "statement_snapshots":
+            rec = {
+                "id": i("id"),
+                "import_file_id": i("import_file_id"),
+                "account_id": i("account_id"),
+                "instrument_id": i("instrument_id"),
+                "as_of": d("as_of"),
+                "reported_units": dec("reported_units"),
+                "reported_value": dec("reported_value", nullable=True),
+                "source_kind": row["source_kind"],
+            }
+        elif table == "prices":
+            rec = {
+                "instrument_id": i("instrument_id"),
+                "as_of": d("as_of"),
+                "source": row["source"],
+                "price": dec("price"),
+                "prev_close": dec("prev_close", nullable=True),
+                "currency": row["currency"],
+            }
+        elif table == "corporate_actions":
+            rec = {
+                "id": i("id"),
+                "instrument_id": i("instrument_id"),
+                "action_kind": row["action_kind"],
+                "ex_date": d("ex_date"),
+                "record_date": d("record_date", nullable=True),
+                "allotment_date": d("allotment_date", nullable=True),
+                "ratio_num": dec("ratio_num"),
+                "ratio_den": dec("ratio_den"),
+                "detail": _need_json(file, index, "detail", row["detail"], kind=dict),
+                "source": row["source"],
+                "created_at": row["created_at"],
+                "replaces_id": i("replaces_id", nullable=True),
+                "retired_at": _opt(row["retired_at"]),
+                "retired_reason": _opt(row["retired_reason"]),
+            }
+        elif table == "scheme_classification":
+            rec = {
+                "instrument_id": i("instrument_id"),
+                "effective_from": d("effective_from"),
+                "effective_to": d("effective_to", nullable=True),
+                "basis": row["basis"],
+                "source": row["source"],
+            }
+        elif table == "nav_2018_01_31":
+            rec = {
+                "instrument_id": i("instrument_id"),
+                "fmv": dec("fmv"),
+                "source": row["source"],
+            }
+        elif table == "mf_portfolio_holdings":
+            rec = {
+                "id": i("id"),
+                "scheme_id": i("scheme_id"),
+                "month": row["month"],
+                "holding_isin": row["holding_isin"],
+                "holding_name": row["holding_name"],
+                "weight": dec("weight"),
+                "asset_type": row["asset_type"],
+                "sector": _opt(row["sector"]),
+                "market_cap": _opt(row["market_cap"]),
+                "is_hedged": i("is_hedged"),
+                "source": row["source"],
+            }
+        elif table == "dismissed_notes":
+            rec = {
+                "note_key": row["note_key"],
+                "action": row["action"],
+                "until_date": d("until_date", nullable=True),
+                "updated_at": row["updated_at"],
+            }
+        elif table == "app_settings":
+            key = row["key"]
+            if key not in ALLOWED_SETTING_KEYS:
+                raise IngestionError(
+                    f"{file} line {index}: unsupported setting key '{key}' in the archive."
+                )
+            try:
+                clean_value = normalize_setting_value(key, row["value"])
+            except ValueError as exc:
+                raise IngestionError(f"{file} line {index}: {exc}") from exc
+            rec = {"key": key, "value": clean_value, "updated_at": row["updated_at"]}
+        elif table == "import_commits":
+            content = _need_json(file, index, "content", row["content"])
+            if content_checksum(content) != row["content_sha"]:
+                raise IngestionError(f"{file} line {index}: content_sha does not match content.")
+            seq = i("seq")
+            file_id = i("import_file_id")
+            if commit_checksum(seq, file_id, row["instruments"], row["content_sha"]) != row["checksum"]:
+                raise IngestionError(f"{file} line {index}: checksum does not match the row.")
+            rec = {
+                "seq": seq,
+                "import_file_id": file_id,
+                "instruments": row["instruments"],
+                "content": content,
+                "content_sha": row["content_sha"],
+                "checksum": row["checksum"],
+            }
+        elif table == "user_actions":
+            kind = row["kind"]
+            if kind not in ACTION_KINDS:
+                raise IngestionError(f"{file} line {index}: unknown user action kind '{kind}'.")
+            content = _need_json(file, index, "content", row["content"])
+            if content_checksum(content) != row["content_sha"]:
+                raise IngestionError(f"{file} line {index}: content_sha does not match content.")
+            seq = i("seq")
+            after = i("after_commit")
+            instrument_id = i("instrument_id")
+            if (
+                action_checksum(seq, after, kind, instrument_id, row["content_sha"])
+                != row["checksum"]
+            ):
+                raise IngestionError(f"{file} line {index}: checksum does not match the row.")
+            rec = {
+                "seq": seq,
+                "after_commit": after,
+                "kind": kind,
+                "instrument_id": instrument_id,
+                "content": content,
+                "content_sha": row["content_sha"],
+                "checksum": row["checksum"],
+            }
+        elif table == "saved_records":
+            scope = row["scope"]
+            n = i("n")
+            last = i("last")
+            if record_checksum("count", scope, n, last) != row["checksum"]:
+                raise IngestionError(f"{file} line {index}: checksum does not match the row.")
+            rec = {"scope": scope, "n": n, "last": last, "checksum": row["checksum"]}
+        else:  # pragma: no cover - guarded by the table list
+            raise IngestionError(f"Unsupported table {table}.")
+        out.append(rec)
+    return out
+
+
+def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
+    file = "ledger_events.csv"
+    out: list[dict[str, Any]] = []
+    for index, row in enumerate(rows, start=2):
+        if row["format_version"] != EXPORT_FORMAT_VERSION_TEXT:
+            raise IngestionError(
+                f"{file} line {index}: unknown format version '{row['format_version']}'."
+            )
+        detail_text = row["detail_json"] or "{}"
+        _need_json(file, index, "detail_json", detail_text, kind=dict)
+        qty = _need_decimal(file, index, "quantity", row["quantity"])
+        price = _need_decimal(file, index, "price", row["price"])
+        amount = _need_decimal(file, index, "amount", row["amount"])
+        fees = _need_decimal(file, index, "fees", row["fees"])
+        rec = {
+            "id": _need_int(file, index, "id", row["id"]),
+            "event_type": row["event_type"],
+            "account_id": _need_int(file, index, "account_id", row["account_id"]),
+            "instrument_id": _need_int(file, index, "instrument_id", row["instrument_id"]),
+            "trade_date": _need_date(file, index, "trade_date", row["trade_date"]),
+            "settle_date": _need_date(file, index, "settle_date", row["settle_date"], nullable=True),
+            "quantity": qty,
+            "price": price,
+            "amount": amount,
+            "fees": fees,
+            "currency": row["currency"],
+            "related_event_id": _need_int(
+                file, index, "related_event_id", row["related_event_id"], nullable=True
+            ),
+            "source_kind": row["source_kind"],
+            "import_file_id": _need_int(
+                file, index, "import_file_id", row["import_file_id"], nullable=True
+            ),
+            "dedup_key": row["dedup_key"],
+            "occurrence_index": _need_int(file, index, "occurrence_index", row["occurrence_index"]),
+            "detail": detail_text,
+            "created_at": row["created_at"],
+            "origin": _opt(row["origin"]),
+        }
+        if rec["event_type"] == "REVERSAL" and rec["related_event_id"] is None:
+            raise IngestionError(f"{file} line {index}: a REVERSAL row needs related_event_id.")
+        out.append(rec)
+    return out
+
+
+def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> None:
+    pans = {r["pan"] for r in tables["pans"]}
+    accounts = {r["id"] for r in tables["accounts"]}
+    instruments = {r["id"] for r in tables["instruments"]}
+    import_files = {r["id"] for r in tables["import_files"]}
+    events = {r["id"] for r in tables["ledger_events"]}
+    for acc in tables["accounts"]:
+        if acc["owner_pan"] is not None and acc["owner_pan"] not in pans:
+            raise IngestionError(
+                "The ledger archive is damaged: an account names an unknown owner_pan."
+            )
+        if acc["superseded_by"] is not None and acc["superseded_by"] not in accounts:
+            raise IngestionError(
+                "The ledger archive is damaged: an account names an unknown superseded_by."
+            )
+    for ev in tables["ledger_events"]:
+        if ev["account_id"] not in accounts:
+            raise IngestionError(
+                "The ledger archive is damaged: a ledger event names an unknown account_id."
+            )
+        if ev["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a ledger event names an unknown instrument_id."
+            )
+        if ev["import_file_id"] is not None and ev["import_file_id"] not in import_files:
+            raise IngestionError(
+                "The ledger archive is damaged: a ledger event names an unknown import_file_id."
+            )
+        if ev["related_event_id"] is not None and ev["related_event_id"] not in events:
+            raise IngestionError(
+                "The ledger archive is damaged: a reversal names an unknown related_event_id."
+            )
+    for snap in tables["statement_snapshots"]:
+        if (
+            snap["account_id"] not in accounts
+            or snap["instrument_id"] not in instruments
+            or snap["import_file_id"] not in import_files
+        ):
+            raise IngestionError(
+                "The ledger archive is damaged: a statement snapshot names a missing row."
+            )
+    for row in tables["corporate_actions"]:
+        if row["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a corporate action names an unknown instrument."
+            )
+    for row in tables["scheme_classification"]:
+        if row["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a tax class override names an unknown instrument."
+            )
+    for row in tables["nav_2018_01_31"]:
+        if row["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a 2018 FMV names an unknown instrument."
+            )
+    for row in tables["mf_portfolio_holdings"]:
+        if row["scheme_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a portfolio row names an unknown scheme."
+            )
+    for row in tables["prices"]:
+        if row["instrument_id"] not in instruments:
+            raise IngestionError(
+                "The ledger archive is damaged: a price names an unknown instrument."
+            )
+
+
+def build_export_preview(
+    conn: sqlite3.Connection,
+    archive: ExportArchive,
+    raw_bytes: bytes,
+    filename: str,
+) -> ImportPreview:
+    """An ImportPreview for a ledger archive, with rows ready for a single import commit."""
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+    existing = conn.execute(
+        "SELECT value FROM app_settings WHERE key = ?", (export_marker_key(sha),)
+    ).fetchone()
+    already = existing is not None
+
+    acc_by_id = {int(r["id"]): r for r in archive.tables["accounts"]}
+    inst_by_id = {int(r["id"]): r for r in archive.tables["instruments"]}
+    ledger_rows = archive.tables["ledger_events"]
+    reversal_targets = {
+        int(r["related_event_id"])
+        for r in ledger_rows
+        if r["event_type"] == "REVERSAL" and r["related_event_id"] is not None
+    }
+    active_rows = [
+        r
+        for r in ledger_rows
+        if r["event_type"] != "REVERSAL" and int(r["id"]) not in reversal_targets
+    ]
+    diff_events: list[DiffEvent] = []
+    for row_index, row in enumerate(active_rows):
+        acc = acc_by_id[int(row["account_id"])]
+        inst = inst_by_id[int(row["instrument_id"])]
+        account_key = f"{acc['kind']}:{acc['institution']}:{acc['external_id']}:{acc['id']}"
+        instrument_key = str(inst["isin"] or inst["ticker"] or inst["name"])
+        detail = json.loads(row["detail"] or "{}")
+        parsed_event = ParsedEvent(
+            account_key=account_key,
+            instrument_key=instrument_key,
+            event_type=row["event_type"],
+            trade_date=date.fromisoformat(row["trade_date"]),
+            settle_date=date.fromisoformat(row["settle_date"]) if row["settle_date"] else None,
+            quantity=Decimal(row["quantity"]),
+            price=Decimal(row["price"]),
+            amount=Decimal(row["amount"]),
+            fees=Decimal(row["fees"]),
+            currency=row["currency"],
+            dedup_key=row["dedup_key"],
+            occurrence_index=int(row["occurrence_index"]),
+            detail=detail if isinstance(detail, dict) else {},
+            description=str(detail.get("description", "")) if isinstance(detail, dict) else "",
+        )
+        diff_events.append(
+            DiffEvent(
+                status="new",
+                reason="From ledger export archive",
+                account_key=account_key,
+                account_label=f"{acc['institution']} · {acc['external_id']}",
+                instrument_key=instrument_key,
+                instrument_name=inst["name"],
+                isin=inst["isin"],
+                event_type=row["event_type"],
+                trade_date=parsed_event.trade_date,
+                quantity=parsed_event.quantity,
+                price=parsed_event.price,
+                amount=parsed_event.amount,
+                fees=parsed_event.fees,
+                dedup_key=parsed_event.dedup_key,
+                occurrence_index=parsed_event.occurrence_index,
+                event=parsed_event,
+                row_index=row_index,
+                conflicting_event_id=None,
+            )
+        )
+
+    accounts = [
+        ParsedAccount(
+            account_key=f"{r['kind']}:{r['institution']}:{r['external_id']}:{r['id']}",
+            kind=r["kind"],
+            institution=r["institution"],
+            external_id=r["external_id"],
+            detected_pan=r["owner_pan"],
+            holding_pattern=r["holding_pattern"],
+        )
+        for r in archive.tables["accounts"]
+    ]
+    instruments = {
+        str(r["id"]): ParsedInstrument(
+            instrument_key=str(r["isin"] or r["ticker"] or r["name"]),
+            kind=r["kind"],
+            isin=r["isin"],
+            amfi_code=r["amfi_code"],
+            ticker=r["ticker"],
+            exchange=r["exchange"],
+            name=r["name"],
+            amc=r["amc"],
+            category=r["category"],
+            sub_category=r["sub_category"],
+            plan_type=r["plan_type"],
+            option_type=r["option_type"],
+            currency=r["currency"],
+        )
+        for r in archive.tables["instruments"]
+    }
+    snapshots = [
+        ParsedSnapshot(
+            account_key=f"{acc_by_id[int(r['account_id'])]['kind']}:"
+            f"{acc_by_id[int(r['account_id'])]['institution']}:"
+            f"{acc_by_id[int(r['account_id'])]['external_id']}:{r['account_id']}",
+            instrument_key=str(r["instrument_id"]),
+            as_of=date.fromisoformat(r["as_of"]),
+            reported_units=Decimal(r["reported_units"]),
+            reported_value=Decimal(r["reported_value"]) if r["reported_value"] is not None else None,
+        )
+        for r in archive.tables["statement_snapshots"]
+    ]
+    counts = {table: len(rows) for table, rows in archive.tables.items()}
+    warnings = [
+        f"Chavanni ledger archive format v{archive.format_version}: "
+        f"{len(active_rows)} current events, {counts['accounts']} accounts, "
+        f"{counts['instruments']} instruments, {counts['corporate_actions']} corporate actions, "
+        f"{counts['scheme_classification']} tax-class rows. It can only be imported into an empty database."
+    ]
+    return ImportPreview(
+        file_sha256=sha,
+        filename=filename,
+        source_kind=EXPORT_SOURCE_KIND,
+        parser_version=EXPORT_PARSER_VERSION,
+        already_imported=already,
+        existing_import_id=None,
+        accounts=accounts,
+        instruments=instruments,
+        unconfirmed_accounts=[],
+        diff_events=diff_events,
+        snapshots=snapshots,
+        warnings=warnings,
+        settled_depository=[],
+        depository_groups=[],
+        export_archive=archive,
+    )
+
+
+def _is_empty_database(conn: sqlite3.Connection) -> bool:
+    for table in (
+        "pans",
+        "accounts",
+        "instruments",
+        "ledger_events",
+        "statement_snapshots",
+        "corporate_actions",
+        "scheme_classification",
+        "import_files",
+        "prices",
+        "nav_2018_01_31",
+        "mf_portfolio_holdings",
+        "dismissed_notes",
+    ):
+        if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
+            return False
+    from chavanni.core.settings import DEFAULT_SETTINGS
+
+    for row in conn.execute("SELECT key, value FROM app_settings"):
+        if DEFAULT_SETTINGS.get(str(row["key"])) != str(row["value"]):
+            return False
+    return True
+
+
+def _insert_rows(
+    conn: sqlite3.Connection, table: str, columns: tuple[str, ...], rows: list[dict[str, Any]]
+) -> None:
+    if not rows:
+        return
+    sql = (
+        f"INSERT INTO {table} ({', '.join(columns)}) "
+        f"VALUES ({', '.join('?' for _ in columns)})"
+    )
+    conn.executemany(sql, [tuple(row[c] for c in columns) for row in rows])
+
+
+def commit_ledger_export(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    archive: ExportArchive,
+) -> ImportResult:
+    """Write a validated ledger archive into an empty database in one transaction."""
+    marker = export_marker_key(preview.file_sha256)
+    existing = conn.execute("SELECT value FROM app_settings WHERE key = ?", (marker,)).fetchone()
+    if existing is not None or preview.already_imported:
+        return ImportResult(
+            import_file_id=0,
+            file_sha256=preview.file_sha256,
+            already_imported=True,
+            inserted_events=0,
+            skipped_duplicates=len(preview.diff_events),
+            inserted_snapshots=0,
+            warnings=preview.warnings,
+        )
+    now = datetime.now(UTC).isoformat()
+    tables = archive.tables
+    inserted_events = len(tables["ledger_events"])
+    inserted_snapshots = len(tables["statement_snapshots"])
+    try:
+        with write_tx(conn):
+            if not _is_empty_database(conn):
+                raise IngestionError(
+                    "This ledger export can only be imported into an empty database. Nothing was "
+                    "saved."
+                )
+            _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
+            accounts = [dict(r) for r in tables["accounts"]]
+            for row in accounts:
+                row["superseded_by"] = None
+            _insert_rows(conn, "accounts", TABLE_COLUMNS["accounts.csv"], accounts)
+            for row in tables["accounts"]:
+                if row["superseded_by"] is not None:
+                    conn.execute(
+                        "UPDATE accounts SET superseded_by = ? WHERE id = ?",
+                        (row["superseded_by"], row["id"]),
+                    )
+            _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], tables["instruments"])
+            _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])
+            _insert_rows(
+                conn,
+                "import_file_coverage",
+                TABLE_COLUMNS["import_file_coverage.csv"],
+                tables["import_file_coverage"],
+            )
+            _insert_rows(conn, "ledger_events", _DB_COLUMNS_EVENTS, tables["ledger_events"])
+            _insert_rows(
+                conn,
+                "statement_snapshots",
+                TABLE_COLUMNS["statement_snapshots.csv"],
+                tables["statement_snapshots"],
+            )
+            _insert_rows(conn, "prices", TABLE_COLUMNS["prices.csv"], tables["prices"])
+            _insert_rows(
+                conn,
+                "corporate_actions",
+                TABLE_COLUMNS["corporate_actions.csv"],
+                tables["corporate_actions"],
+            )
+            _insert_rows(
+                conn,
+                "scheme_classification",
+                TABLE_COLUMNS["scheme_classification.csv"],
+                tables["scheme_classification"],
+            )
+            _insert_rows(
+                conn,
+                "nav_2018_01_31",
+                TABLE_COLUMNS["nav_2018_01_31.csv"],
+                tables["nav_2018_01_31"],
+            )
+            _insert_rows(
+                conn,
+                "mf_portfolio_holdings",
+                TABLE_COLUMNS["mf_portfolio_holdings.csv"],
+                tables["mf_portfolio_holdings"],
+            )
+            _insert_rows(
+                conn,
+                "dismissed_notes",
+                TABLE_COLUMNS["dismissed_notes.csv"],
+                tables["dismissed_notes"],
+            )
+            for row in tables["app_settings"]:
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (row["key"], row["value"], row["updated_at"]),
+                )
+            _insert_rows(
+                conn, "import_commits", TABLE_COLUMNS["import_commits.csv"], tables["import_commits"]
+            )
+            _insert_rows(
+                conn, "user_actions", TABLE_COLUMNS["user_actions.csv"], tables["user_actions"]
+            )
+            _insert_rows(
+                conn, "saved_records", TABLE_COLUMNS["saved_records.csv"], tables["saved_records"]
+            )
+            # Keep AUTOINCREMENT numbers ahead of the restored rows so future actions/commits
+            # never reuse an origin number that an imported row already owns.
+            for table in ("import_commits", "user_actions"):
+                row = conn.execute(
+                    f"SELECT COALESCE(MAX(seq), 0) FROM {table}"
+                ).fetchone()
+                max_seq = int(row[0]) if row is not None else 0
+                if max_seq <= 0:
+                    continue
+                seq_row = conn.execute(
+                    "SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)
+                ).fetchone()
+                if seq_row is None:
+                    conn.execute(
+                        "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, max_seq)
+                    )
+                elif int(seq_row[0]) < max_seq:
+                    conn.execute(
+                        "UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (max_seq, table)
+                    )
+            conn.execute(
+                """
+                INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (marker, str(archive.format_version), now),
+            )
+    except sqlite3.IntegrityError as exc:
+        raise IngestionError(
+            f"The ledger archive is inconsistent and was refused ({exc}). Nothing was saved."
+        ) from exc
+    except sqlite3.DatabaseError as exc:
+        raise IngestionError(
+            f"The ledger archive could not be imported ({exc}). Nothing was saved."
+        ) from exc
+    except ValueError as exc:
+        raise IngestionError(
+            f"The ledger archive contains a value that cannot be stored ({exc}). Nothing was saved."
+        ) from exc
+    return ImportResult(
+        import_file_id=0,
+        file_sha256=preview.file_sha256,
+        already_imported=False,
+        inserted_events=inserted_events,
+        skipped_duplicates=0,
+        inserted_snapshots=inserted_snapshots,
+        warnings=preview.warnings,
+    )
+
+
+def is_export_zip(raw_bytes: bytes, filename: str = "") -> bool:
+    """True when the bytes look like the ledger export zip (not an xlsx or other zip)."""
+    if not raw_bytes.startswith(b"PK\x03\x04"):
+        return False
+    if filename.lower().endswith(".xlsx"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            names = set(zf.namelist())
+        return MANIFEST_FILE in names and "ledger_events.csv" in names
+    except (zipfile.BadZipFile, OSError, ValueError):
+        return False
+
+
+__all__ = [
+    "EXPORT_MARKER_PREFIX",
+    "MAX_UNCOMPRESSED_BYTES",
+    "ExportArchive",
+    "build_export_preview",
+    "commit_ledger_export",
+    "export_ledger_archive",
+    "export_ledger_csv",
+    "export_marker_key",
+    "is_export_zip",
+    "parse_ledger_export",
+]

@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal, DecimalException, localcontext
+from typing import Any
 
+from chavanni.core.export_format import (
+    EVENT_COLUMNS,
+    EXPORT_FORMAT_VERSION_TEXT,
+    unescape_csv_cell,
+)
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -63,6 +71,13 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         raise IngestionError("Chavanni CSV is empty or missing a header row.")
 
     headers = {str(h).strip().lower() for h in reader.fieldnames if h}
+    is_export_csv = "format_version" in headers
+    if is_export_csv:
+        missing = [c for c in EVENT_COLUMNS if c not in headers]
+        if missing:
+            raise IngestionError(
+                "Chavanni export CSV is missing column(s): " + ", ".join(missing) + "."
+            )
     if "trade_date" not in headers:
         raise IngestionError("Chavanni CSV missing required 'trade_date' column.")
     if not (headers & {"name", "ticker", "isin"}):
@@ -74,12 +89,35 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     warnings: list[str] = []
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
 
-    for row_num, raw in enumerate(reader, start=2):
-        row = {str(k).strip().lower(): str(v or "").strip() for k, v in raw.items() if k}
-        if not any(row.values()):
-            continue
+    def _detail_bool(value: str, field: str) -> bool | None:
+        text = (value or "").strip().lower()
+        if text == "":
+            return None
+        if text in ("true", "1", "yes"):
+            return True
+        if text in ("false", "0", "no"):
+            return False
+        raise ValueError(f"{field} must be true or false.")
 
-        ev_type = (row.get("event_type") or "BUY").upper()
+    for row_num, raw in enumerate(reader, start=2):
+        if is_export_csv:
+            row = {
+                str(k).strip().lower(): unescape_csv_cell(str(v or ""))
+                for k, v in raw.items()
+                if k
+            }
+        else:
+            row = {str(k).strip().lower(): str(v or "").strip() for k, v in raw.items() if k}
+        if not any(value.strip() for value in row.values()):
+            continue
+        if is_export_csv and row.get("format_version") != EXPORT_FORMAT_VERSION_TEXT:
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: unknown format version "
+                f"'{row.get('format_version', '')}'. This version reads format version "
+                f"{EXPORT_FORMAT_VERSION_TEXT}."
+            )
+
+        ev_type = (row.get("event_type") or "BUY").strip().upper()
         if ev_type not in ALLOWED_EVENT_TYPES:
             raise IngestionError(f"Chavanni CSV row {row_num}: unsupported event_type '{ev_type}'.")
 
@@ -124,7 +162,7 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
             )
 
         try:
-            t_date = parse_event_date(row.get("trade_date", ""))
+            t_date = parse_event_date(row.get("trade_date", "").strip())
             qty_raw = row.get("quantity", "").strip()
             if not qty_raw and ev_type in QUANTITY_REQUIRED_EVENT_TYPES:
                 raise ValueError("Fill in the quantity: it is missing or blank.")
@@ -152,22 +190,72 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 amount,
                 amount_derived=amount_derived,
             )
+            detail: dict[str, Any] = {}
+            detail_raw = (row.get("detail_json") or row.get("detail") or "").strip()
+            if detail_raw:
+                try:
+                    parsed_detail = json.loads(detail_raw)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("detail_json is not valid JSON.") from exc
+                if not isinstance(parsed_detail, dict):
+                    raise ValueError("detail_json must be a JSON object.")
+                detail.update(parsed_detail)
+            employee_amount = (row.get("employee_amount") or "").strip() or (
+                str(detail["employee_amount"]) if detail.get("employee_amount") is not None else None
+            )
+            employer_amount = (row.get("employer_amount") or "").strip() or (
+                str(detail["employer_amount"]) if detail.get("employer_amount") is not None else None
+            )
+            taxable_corpus = (row.get("taxable_corpus") or "").strip() or (
+                str(detail["taxable_corpus"]) if detail.get("taxable_corpus") is not None else None
+            )
             epf_detail = validate_epf_amounts(
                 event_type=ev_type,
                 instrument_kind=inst_kind,
                 total=amount,
-                employee_amount=row.get("employee_amount") or None,
-                employer_amount=row.get("employer_amount") or None,
+                employee_amount=employee_amount,
+                employer_amount=employer_amount,
             )
-            epf_detail.update(
-                validate_epf_opening_balance(
-                    event_type=ev_type,
-                    instrument_kind=inst_kind,
-                    total=amount,
-                    trade_date=t_date,
-                    taxable_corpus=row.get("taxable_corpus") or None,
-                )
+            opening_detail = validate_epf_opening_balance(
+                event_type=ev_type,
+                instrument_kind=inst_kind,
+                total=amount,
+                trade_date=t_date,
+                taxable_corpus=taxable_corpus,
             )
+            if not is_export_csv:
+                detail.update(epf_detail)
+                detail.update(opening_detail)
+            settle_raw = (row.get("settle_date") or "").strip()
+            settle_date: date | None = None
+            if settle_raw:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", settle_raw):
+                    raise ValueError("settle_date must be a date written YYYY-MM-DD.")
+                settle_date = date.fromisoformat(settle_raw)
+            for flag in ("cost_known", "acquired_known"):
+                flag_value = _detail_bool(row.get(flag, ""), flag)
+                if flag_value is not None:
+                    if is_export_csv and isinstance(detail.get(flag), bool):
+                        pass
+                    else:
+                        detail[flag] = flag_value
+            acquired_raw = (row.get("original_acq_date") or "").strip() or (
+                str(detail["original_acq_date"])
+                if detail.get("original_acq_date") is not None
+                else ""
+            )
+            if acquired_raw:
+                if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", acquired_raw):
+                    raise ValueError("original_acq_date must be a date written YYYY-MM-DD.")
+                date.fromisoformat(acquired_raw)
+                if not is_export_csv or "original_acq_date" not in detail:
+                    detail["original_acq_date"] = acquired_raw
+            stt_raw = (row.get("stt") or "").strip() or (
+                str(detail["stt"]) if detail.get("stt") is not None else ""
+            )
+            if stt_raw:
+                if not is_export_csv or "stt" not in detail:
+                    detail["stt"] = stt_raw
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 
@@ -186,14 +274,15 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 instrument_key=inst_key,
                 event_type=ev_type,
                 trade_date=t_date,
-                settle_date=None,
+                settle_date=settle_date,
                 quantity=qty,
                 price=price,
                 amount=amount,
                 fees=fees,
+                currency=(row.get("currency") or "INR").strip() or "INR",
                 dedup_key=dkey,
                 occurrence_index=occ,
-                detail=epf_detail,
+                detail=detail,
                 description=f"CSV {ev_type} {name}",
             )
         )

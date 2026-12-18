@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-import csv
 import fcntl
 import hashlib
 import hmac
-import io
 import json
 import logging
 import math
@@ -136,6 +134,8 @@ from chavanni.core.ledger.quality import (
     returns_quality,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
+from chavanni.core.ledger_export import export_ledger_archive
+from chavanni.core.ledger_export import export_ledger_csv as build_ledger_csv
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.permissions import (
@@ -173,7 +173,6 @@ from chavanni.core.tax.gains import (
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
-    _csv_safe,
     export_schedule_112a_csv,
     harvest_decimal_text,
     realized_gains,
@@ -4167,52 +4166,28 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
-        ledger = ledger_cache.get()
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(
-            [
-                "id",
-                "trade_date",
-                "event_type",
-                "owner_pan",
-                "account",
-                "instrument",
-                "isin",
-                "kind",
-                "quantity",
-                "price",
-                "amount",
-                "fees",
-                "source_kind",
-            ]
-        )
-        for ev in ledger.events:
-            acc = ledger.accounts[ev.account_id]
-            inst = ledger.instruments[ev.instrument_id]
-            if pan and acc.owner_pan != pan:
-                continue
-            writer.writerow(
-                [
-                    ev.id,
-                    ev.trade_date.isoformat(),
-                    _csv_safe(ev.event_type),
-                    _csv_safe(acc.owner_pan or ""),
-                    _csv_safe(f"{acc.institution} · {acc.external_id}"),
-                    _csv_safe(inst.name),
-                    _csv_safe(inst.isin or ""),
-                    _csv_safe(inst.kind),
-                    str(ev.quantity),
-                    str(ev.price),
-                    str(ev.amount),
-                    str(ev.fees),
-                    _csv_safe(ev.source_kind),
-                ]
-            )
         return PlainTextResponse(
-            content=buf.getvalue(),
+            content=build_ledger_csv(conn, pan),
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.csv"'},
+        )
+
+    @app.get("/api/export/ledger.zip", tags=["portfolio"])
+    def export_ledger_zip(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+    ) -> Response:
+        require_full_session(request, conn, cfg)
+        if pan_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="A complete ledger archive covers the whole household; clear the person filter to export it.",
+            )
+        return Response(
+            content=export_ledger_archive(conn),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.zip"'},
         )
 
     # --- Network Streamable HTTP MCP (/mcp, Bearer-token protected) ---

@@ -1,0 +1,289 @@
+"""Shared format definition for the importable ledger export (issue #33).
+
+Both the exporter (`core/ledger_export.py`) and the importers (`core/ingest/parsers/chavanni_csv.py`
+and the archive importer) use the column lists and escaping rules here, so an export column can
+never be written with one name and read with another.
+"""
+
+from __future__ import annotations
+
+import json
+
+EXPORT_FORMAT_VERSION = 1
+EXPORT_FORMAT_VERSION_TEXT = str(EXPORT_FORMAT_VERSION)
+EXPORT_PARSER_VERSION = f"chavanni-export-v{EXPORT_FORMAT_VERSION}"
+EXPORT_SOURCE_KIND = "chavanni_export"
+
+MANIFEST_FILE = "manifest.csv"
+MANIFEST_COLUMNS = ("format_version", "exported_at", "schema_version")
+
+# The one shared event column list used by both the CSV download and `ledger_events.csv` in the
+# zip archive. Names follow the universal Chavanni CSV parser (`pan`, `account`, `name`, ...),
+# unlike the old ad-hoc export that wrote `owner_pan` and `instrument`.
+EVENT_COLUMNS = (
+    "format_version",
+    "id",
+    "account_id",
+    "pan",
+    "account",
+    "account_kind",
+    "institution",
+    "kind",
+    "isin",
+    "amfi_code",
+    "exchange",
+    "ticker",
+    "name",
+    "instrument_id",
+    "related_event_id",
+    "event_type",
+    "trade_date",
+    "settle_date",
+    "quantity",
+    "price",
+    "amount",
+    "fees",
+    "currency",
+    "source_kind",
+    "import_file_id",
+    "dedup_key",
+    "occurrence_index",
+    "employee_amount",
+    "employer_amount",
+    "taxable_corpus",
+    "cost_known",
+    "acquired_known",
+    "original_acq_date",
+    "stt",
+    "detail_json",
+    "created_at",
+    "origin",
+)
+
+# Columns exported for every other table in the zip archive, in one place for writer and reader.
+TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "pans.csv": ("pan", "label", "is_primary", "created_at", "pan_id"),
+    "accounts.csv": (
+        "id",
+        "kind",
+        "institution",
+        "external_id",
+        "owner_pan",
+        "holding_pattern",
+        "owner_confirmed_at",
+        "status",
+        "superseded_by",
+        "created_at",
+    ),
+    "instruments.csv": (
+        "id",
+        "kind",
+        "isin",
+        "amfi_code",
+        "ticker",
+        "exchange",
+        "name",
+        "amc",
+        "category",
+        "sub_category",
+        "plan_type",
+        "option_type",
+        "sector",
+        "market_cap",
+        "ter",
+        "currency",
+        "metadata",
+    ),
+    "import_files.csv": (
+        "id",
+        "sha256",
+        "filename",
+        "parser_version",
+        "source_kind",
+        "imported_at",
+        "status",
+        "summary",
+    ),
+    "import_file_coverage.csv": (
+        "import_file_id",
+        "account_id",
+        "coverage_start",
+        "coverage_end",
+    ),
+    "ledger_events.csv": EVENT_COLUMNS,
+    "statement_snapshots.csv": (
+        "id",
+        "import_file_id",
+        "account_id",
+        "instrument_id",
+        "as_of",
+        "reported_units",
+        "reported_value",
+        "source_kind",
+    ),
+    "prices.csv": ("instrument_id", "as_of", "source", "price", "prev_close", "currency"),
+    "corporate_actions.csv": (
+        "id",
+        "instrument_id",
+        "action_kind",
+        "ex_date",
+        "record_date",
+        "allotment_date",
+        "ratio_num",
+        "ratio_den",
+        "detail",
+        "source",
+        "created_at",
+        "replaces_id",
+        "retired_at",
+        "retired_reason",
+    ),
+    "scheme_classification.csv": (
+        "instrument_id",
+        "effective_from",
+        "effective_to",
+        "basis",
+        "source",
+    ),
+    "nav_2018_01_31.csv": ("instrument_id", "fmv", "source"),
+    "mf_portfolio_holdings.csv": (
+        "id",
+        "scheme_id",
+        "month",
+        "holding_isin",
+        "holding_name",
+        "weight",
+        "asset_type",
+        "sector",
+        "market_cap",
+        "is_hedged",
+        "source",
+    ),
+    "dismissed_notes.csv": ("note_key", "action", "until_date", "updated_at"),
+    "app_settings.csv": ("key", "value", "updated_at"),
+    "import_commits.csv": (
+        "seq",
+        "import_file_id",
+        "instruments",
+        "content",
+        "content_sha",
+        "checksum",
+    ),
+    "user_actions.csv": (
+        "seq",
+        "after_commit",
+        "kind",
+        "instrument_id",
+        "content",
+        "content_sha",
+        "checksum",
+    ),
+    "saved_records.csv": ("scope", "n", "last", "checksum"),
+}
+
+ARCHIVE_FILES = frozenset({MANIFEST_FILE, *TABLE_COLUMNS})
+
+# Every table in the schema is in exactly one of these lists; a test checks that a new migration
+# cannot add a table that is not classified here.
+EXPORTED_TABLES = frozenset(
+    {
+        "pans",
+        "accounts",
+        "instruments",
+        "import_files",
+        "import_file_coverage",
+        "ledger_events",
+        "statement_snapshots",
+        "prices",
+        "corporate_actions",
+        "scheme_classification",
+        "nav_2018_01_31",
+        "mf_portfolio_holdings",
+        "dismissed_notes",
+        "app_settings",
+        "import_commits",
+        "user_actions",
+        "saved_records",
+    }
+)
+# Feed rows are exported too, so a reloaded portfolio keeps identical figures without a sync.
+REBUILT_FROM_FEED_TABLES: frozenset[str] = frozenset()
+LEFT_OUT_TABLES: dict[str, str] = {
+    "job_runs": "Operational job history; feeds and backups rebuild their own runs after import.",
+    "secrets": (
+        "Saved CAS passwords are encrypted with the master key; use the encrypted full backup "
+        "(database, master key and raw statements) to restore them, not the plain ledger export."
+    ),
+    "webauthn_credentials": (
+        "Passkeys are authentication state tied to the address the app runs at; the encrypted full "
+        "backup includes them."
+    ),
+    "sessions": "Browser sessions are temporary authentication state and are not exported.",
+    "recovery_keys": "Recovery keys are authentication state; the encrypted full backup includes them.",
+    "bootstrap_tokens": "One-time bootstrap tokens are temporary authentication state.",
+    "mcp_tokens": "MCP Bearer tokens are authentication state; the encrypted full backup includes them.",
+}
+
+# Cell values in CSV exports that a spreadsheet could run as a formula are prefixed with one
+# apostrophe, and a value that already starts with one gets another so the import can reverse it
+# without losing anything.
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def escape_csv_cell(value: object) -> str:
+    """Make a CSV cell spreadsheet-safe while keeping a lossless inverse for the importer."""
+    text = "" if value is None else str(value)
+    if not text:
+        return text
+    if text.startswith("'"):
+        return "'" + text
+    if text[0] in _FORMULA_STARTS or text.lstrip(" ").startswith(tuple("=+-@")):
+        return "'" + text
+    return text
+
+
+def unescape_csv_cell(value: str) -> str:
+    """Inverse of `escape_csv_cell`."""
+    return value[1:] if value.startswith("'") else value
+
+
+def detail_json_value(detail_text: str | None) -> dict[str, object]:
+    """Parse a stored event detail object for the explicit export columns."""
+    try:
+        parsed = json.loads(detail_text or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def scalar_text(value: object) -> str:
+    """A detail value as CSV text: booleans as true/false, null/absent as empty, others plain."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (str, int)):
+        return str(value)
+    if isinstance(value, float):
+        return repr(value)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+__all__ = [
+    "ARCHIVE_FILES",
+    "EVENT_COLUMNS",
+    "EXPORTED_TABLES",
+    "EXPORT_FORMAT_VERSION",
+    "EXPORT_FORMAT_VERSION_TEXT",
+    "EXPORT_PARSER_VERSION",
+    "EXPORT_SOURCE_KIND",
+    "LEFT_OUT_TABLES",
+    "MANIFEST_COLUMNS",
+    "MANIFEST_FILE",
+    "REBUILT_FROM_FEED_TABLES",
+    "TABLE_COLUMNS",
+    "detail_json_value",
+    "escape_csv_cell",
+    "scalar_text",
+    "unescape_csv_cell",
+]
