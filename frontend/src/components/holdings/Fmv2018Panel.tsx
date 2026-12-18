@@ -37,6 +37,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   const [focusActionTick, setFocusActionTick] = useState(0);
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const handledEditSignalRef = useRef(0);
 
   useEffect(() => {
     setEditing(false);
@@ -45,11 +46,15 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
   }, [instrumentId, fmv, privacy]);
 
   useEffect(() => {
-    if (editSignal > 0) {
-      setValue(privacy ? "" : fmv ?? "");
-      setErr(null);
-      setEditing(true);
+    if (editSignal === 0) {
+      handledEditSignalRef.current = 0;
+      return;
     }
+    if (editSignal <= handledEditSignalRef.current) return;
+    handledEditSignalRef.current = editSignal;
+    setValue(privacy ? "" : fmv ?? "");
+    setErr(null);
+    setEditing(true);
   }, [editSignal, fmv, privacy]);
 
   useEffect(() => {
@@ -163,7 +168,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       {fmv === null && !editing && canEnter && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            Enter the value per share or unit as you hold it today; it is kept as entered by you.
+            Enter the value per share as you hold it today (or per unit for ETFs/funds); it is kept as entered by you.
           </span>
           <button
             ref={actionRef}

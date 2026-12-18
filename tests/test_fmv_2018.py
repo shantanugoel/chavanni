@@ -23,8 +23,8 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.historical_mf import seed_2018_fmvs_offline
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger import fmv_2018 as fmv_mod
+from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     listed_fmv_2018,
@@ -393,7 +393,7 @@ def test_pre_2018_lot_with_changed_isin_gets_no_shipped_value_and_is_marked_miss
 
 
 def client_gains_quality(rep, ledger, row) -> list[dict]:
-    from chavanni.core.ledger.quality import realized_row_quality, quality_payload
+    from chavanni.core.ledger.quality import quality_payload, realized_row_quality
 
     return quality_payload(realized_row_quality(ledger, row))["reasons"]
 
@@ -477,7 +477,7 @@ def test_user_value_is_refused_below_one_paise_and_for_kinds_where_the_rule_does
     tmp_path: Path,
 ) -> None:
     cfg, conn = _setup(tmp_path)
-    acc = _account(conn)
+    _account(conn)
     equity = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
     fund = _instrument(
         conn,
@@ -494,6 +494,14 @@ def test_user_value_is_refused_below_one_paise_and_for_kinds_where_the_rule_does
             "INSERT INTO instruments (kind, isin, name, category, sub_category) "
             "VALUES ('mutual_fund', 'INF000C00099', 'Test Liquid Fund', 'Debt Scheme', 'Liquid Fund')"
         )
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('etf', 'INF732E01011', 'Nifty BeES')"
+        )
+        nifty_etf = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('etf', 'INF732E01102', 'Gold BeES')"
+        )
+        gold_etf = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
         liquid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
         conn.execute(
             "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020150101', 'SGB 2016-I')"
@@ -528,7 +536,13 @@ def test_user_value_is_refused_below_one_paise_and_for_kinds_where_the_rule_does
             ).status_code
             == 200
         )
-        for inst in (liquid, sgb, epf, custom):
+        assert (
+            client.put(
+                f"/api/instruments/{nifty_etf}/fmv-2018", json={"fmv": "100"}, headers=ORIGIN
+            ).status_code
+            == 200
+        )
+        for inst in (liquid, gold_etf, sgb, epf, custom):
             r = client.put(
                 f"/api/instruments/{inst}/fmv-2018", json={"fmv": "100"}, headers=ORIGIN
             )

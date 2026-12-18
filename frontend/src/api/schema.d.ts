@@ -2203,7 +2203,7 @@ export interface components {
             instrument_id: number;
             /**
              * Fmv
-             * @description Per share/unit 31-Jan-2018 value, or null when none is known.
+             * @description Per share/unit 31-Jan-2018 value, or null when none is known; entered precision is kept.
              */
             fmv: string | null;
             /** Source */
@@ -2587,6 +2587,12 @@ export interface components {
              * @default false
              */
             fmv_2018_entered_by_user: boolean;
+            /**
+             * Fmv 2018 Applicable
+             * @description True when this instrument has or had a pre-1-Feb-2018 lot under section 112A, including a fully sold-out holding, so the 31-Jan-2018 value form is shown.
+             * @default false
+             */
+            fmv_2018_applicable: boolean;
         };
         /** HoldingDto */
         HoldingDto: {
@@ -3971,9 +3977,14 @@ export interface components {
             rule_version: string;
             /**
              * Rule Note
-             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping.
+             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 value that changed the cost, and/or bonus stripping. Also says 'entered by you' when the 31-Jan-2018 value is a user entry.
              */
             rule_note?: string | null;
+            /**
+             * Fmv 2018 Source
+             * @description Source of the 31-Jan-2018 value used for this row (user means entered by you).
+             */
+            fmv_2018_source?: string | null;
             /**
              * Bonus Stripping Loss Ignored
              * @description Loss on this sale ignored under bonus stripping (#62).

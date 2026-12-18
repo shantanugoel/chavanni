@@ -11,7 +11,7 @@ CREATE TABLE nav_2018_01_31_v5 (
 ) STRICT;
 
 INSERT INTO nav_2018_01_31_v5 (instrument_id, fmv, source)
-SELECT instrument_id, fmv, source FROM nav_2018_01_31;
+SELECT instrument_id, fmv, source FROM nav_2018_01_31 ORDER BY rowid;
 
 DROP TABLE nav_2018_01_31;
 

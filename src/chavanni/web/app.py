@@ -133,8 +133,8 @@ from chavanni.core.ledger.quality import (
     gains_report_quality,
     harvest_suggestion_quality,
     holding_quality,
-    instrument_fmv_2018_applicable,
     incomplete_row_quality,
+    instrument_fmv_2018_applicable,
     lot_quality,
     mismatch_reasons,
     provenance_dates,
@@ -239,7 +239,6 @@ from chavanni.web.schemas import (
     EventUpdateRequest,
     Fmv2018Request,
     Fmv2018Response,
-    SqliteId,
     FreshnessChipDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -2020,7 +2019,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     @app.get("/api/holdings/{instrument_id}", response_model=HoldingDetailResponse, tags=["portfolio"])
     def get_holding_detail(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2206,7 +2205,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def patch_sgb_details(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: SgbDetailsUpdateRequest,
         request: Request,
         conn: DbDep,
@@ -2470,7 +2469,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def remove_instrument(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: RemoveInstrumentRequest,
         request: Request,
         conn: DbDep,
@@ -2532,7 +2531,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         require_full_session(request, conn, cfg)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2543,7 +2542,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def preview_instrument_classification(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2609,7 +2608,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_classification(
-        instrument_id: int, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+        instrument_id: SqliteId, body: TaxClassChoiceRequest, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
         require_full_session(request, conn, cfg)
@@ -2627,7 +2626,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Go back to the automatic class."""
         require_full_session(request, conn, cfg)

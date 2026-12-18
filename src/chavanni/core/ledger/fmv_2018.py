@@ -33,7 +33,7 @@ FMV_DATA_SHA256 = "dc03c3427f8ba83579c7511accdefb726fe1191747e3568874ed94feede7c
 USER_SOURCE = "user"
 EXCHANGE_SOURCES = frozenset({"nse_bse_low", "nse_high", "bse_high"})
 DUAL_LISTING_VALUE_NOTE = (
-    "31-Jan-2018 value is the lower of the NSE and BSE highs (not verified). "
+    "Not verified: the 31-Jan-2018 value is the lower of the NSE and BSE highs. "
     "(docs/tax-rules.md#grandfathering-31-jan-2018)"
 )
 USER_VALUE_NOTE = "31-Jan-2018 value entered by you."
@@ -139,7 +139,40 @@ def fmv_2018_value_allowed(ledger, instrument_id: int) -> tuple[bool, str | None
     if kind in ("mutual_fund", "etf"):
         from chavanni.core.ledger.engine import scheme_class_on
 
-        if scheme_class_on(ledger, instrument_id, ledger.as_of).basis == "equity_oriented":
+        decision = scheme_class_on(ledger, instrument_id, ledger.as_of)
+        if decision.basis == "equity_oriented":
+            return True, None
+        # Without an AMFI category the classifier guesses specified_mf (the tax-safe default).
+        # For a plain equity-looking ETF/fund, still allow the value's form; reject names that
+        # clearly name a non-equity or foreign fund.
+        text = f"{inst.name} {inst.ticker or ''} {inst.category or ''} {inst.sub_category or ''}".lower()
+        non_equity_words = (
+            "gold",
+            "silver",
+            "liquid",
+            "debt",
+            "bond",
+            "gilt",
+            "g-sec",
+            "gsec",
+            "overnight",
+            "treasury",
+            "sovereign",
+            "sgb",
+            "international",
+            "overseas",
+            "foreign",
+            "global",
+            "nasdaq",
+            "hang seng",
+            "s&p",
+            "dow jones",
+            "ftse",
+            "nikkei",
+            "china",
+            "japan",
+        )
+        if decision.source == "guess" and not any(w in text for w in non_equity_words):
             return True, None
         return False, (
             "The 31-Jan-2018 value applies only to listed shares, equity ETFs/funds and "

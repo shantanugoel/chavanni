@@ -20,10 +20,10 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.fmv_2018 import (
     DUAL_LISTING_VALUE_NOTE,
-    USER_SOURCE as FMV_USER_SOURCE,
     USER_VALUE_NOTE,
     unverified_rule_note,
 )
+from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
