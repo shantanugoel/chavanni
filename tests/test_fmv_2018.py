@@ -396,6 +396,47 @@ def client_gains_quality(rep, ledger, row) -> list[dict]:
     return quality_payload(realized_row_quality(ledger, row))["reasons"]
 
 
+def test_shipped_list_is_never_used_for_a_mutual_fund_that_is_not_exchange_traded(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    # This ISIN is in the shipped list as an ETF, but the instrument is an ordinary equity fund.
+    inst = _instrument(conn, "INF732E01011", kind="mutual_fund", name="Test Equity Fund - Direct Growth")
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE instruments SET category = 'Equity Scheme', sub_category = 'Large Cap Fund' WHERE id = ?",
+            (inst,),
+        )
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    ledger = load_ledger(conn)
+    assert listed_fmv_for_isin("INF732E01011") is not None
+    assert inst not in ledger.nav_2018
+    rep = realized_gains(ledger, FY, PAN)
+    row = rep.rows[0]
+    assert row.fmv_2018_total is None
+    assert row.gain == Decimal("29000.00")
+    assert any(
+        r["code"] == "fmv_2018_missing" for r in client_gains_quality(rep, ledger, row)
+    )
+
+    # Its own stored NAV (seeded by the historical feed) is what applies instead.
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '500.00', 'casparser_isin')",
+            (inst,),
+        )
+    ledger2 = load_ledger(conn)
+    assert ledger2.nav_2018[inst] == Decimal("500.00")
+    assert ledger2.nav_2018_source[inst] == "casparser_isin"
+    rep2 = realized_gains(ledger2, FY, PAN)
+    row2 = rep2.rows[0]
+    assert row2.fmv_2018_total == Decimal("5000.00")
+    assert row2.gain == Decimal("25000.00")
+    conn.close()
+
+
 def test_split_after_31_jan_2018_still_gets_no_value_even_with_the_shipped_list(
     tmp_path: Path,
 ) -> None:
