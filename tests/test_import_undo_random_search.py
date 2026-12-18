@@ -30,6 +30,7 @@ statements are made up.
 
 from __future__ import annotations
 
+import dataclasses
 import random
 import re
 import shutil
@@ -102,11 +103,14 @@ UNASKED: list[tuple[int, str, str]] = []
 # And every answer such a replay gave, told or not (a row kept beside a row the user then deleted has
 # nothing to be told about): (commit, row or group, answer). The expected result answers them the same.
 DEFAULTED: list[tuple[int, str, str]] = []
+# For a conflict among those, the origin of the row the answer was about: (commit, row) -> origin.
+ABOUT: dict[tuple[int, str], str] = {}
 
 
 def note_replay(replay) -> None:  # type: ignore[no-untyped-def]
     UNASKED.extend((f, k, d.kind) for (f, k), d in zip(replay.unasked, replay.decisions, strict=True))
     DEFAULTED.extend(replay.defaults)
+    ABOUT.update({(seq, original): origin for seq, original, _, origin in replay.revised})
 
 
 @pytest.fixture(autouse=True)
@@ -638,6 +642,7 @@ class Run:
         self.log.append(f"undo {name}")
         UNASKED.clear()
         DEFAULTED.clear()
+        ABOUT.clear()
         result = reverse_import(self.conn, inst["fid"])
         inst["alive"] = False
         self.ops.append(("undo", inst))
@@ -645,6 +650,8 @@ class Run:
         for seq, key, answer in DEFAULTED:
             inst_id, n = self.book.commits[seq]
             self.decided[(self.insts[inst_id]["name"], n, key)] = answer
+            if (seq, key) in ABOUT:
+                self.partner_of[((inst_id, n), key)] = self.book.handle({"origin": ABOUT[(seq, key)]})
         for _, _, kind in UNASKED:
             assert ANSWERED[kind] in {a for _, _, a in DEFAULTED}, (kind, DEFAULTED)
             STATS[f"decided: {kind}"] += 1
@@ -762,20 +769,26 @@ class Run:
             shown[name] = [(d.row_index, d.status) for d in p.diff_events]
         return shown
 
-    def wrong_partner(self, conn, book: Book, which: tuple, name: str, prev) -> None:  # type: ignore[no-untyped-def]
-        """The expected result never gives an answer about a row it was not given for: a conflict whose
-        partner is not the one answered (or the same row as it) must have been decided by an undo."""
-        decided = self.decisions_about(name, which[1])
-        for d in prev.diff_events:
-            if d.status != "conflict" or d.conflicting_event_id is None or str(d.row_index) in decided:
+    def right_partner(self, conn, book: Book, which: tuple, name: str, prev) -> None:  # type: ignore[no-untyped-def]
+        """The expected result gives an answer about the row it was given for: that row (or one that is
+        the same row), whichever clashing row the preview shows first. An answer about a row that is
+        not here must have been decided by an undo."""
+        for n, d in enumerate(prev.diff_events):
+            if d.status != "conflict" or d.conflicting_event_id is None:
                 continue
-            row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)).fetchone()
             saved = self.partner_of.get((which, str(d.row_index)))
-            if saved is None or book.handle(row) not in self.same_as(saved):
+            here = [] if saved is None else [
+                (book.handle(row) != saved, int(row["id"]))
+                for row in conn.execute(ACTIVE)
+                if book.handle(row) in self.same_as(saved)
+            ]
+            if not here:
                 self.problem = (
-                    f"row {d.row_index} of {name} (commit {which}) clashes with {book.handle(row)} but was answered "
-                    f"about {saved}, and no undo decided it"
+                    f"row {d.row_index} of {name} (commit {which}) clashes with row {d.conflicting_event_id} but was "
+                    f"answered about {saved}, which is not here, and no undo decided it"
                 )
+                continue
+            prev.diff_events[n] = dataclasses.replace(d, conflicting_event_id=min(here)[1])
 
     def row_of(self, conn, book: Book, name: tuple):  # type: ignore[no-untyped-def]
         """The active row a change made on `name` goes to here: the row of that name or one that is
@@ -806,7 +819,7 @@ class Run:
                         op[1]["how"],
                         reparse=op[0] == "reparse",
                         decided=self.decisions_about(name, which[1]),
-                        check=lambda prev, which=which, name=name: self.wrong_partner(conn, book, which, name, prev),
+                        check=lambda prev, which=which, name=name: self.right_partner(conn, book, which, name, prev),
                     )
                     book.committed(fid, (op[1]["id"], op[2] if op[0] == "reparse" else 0))
             elif op[0] == "add":

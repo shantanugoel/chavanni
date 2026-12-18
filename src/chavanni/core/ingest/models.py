@@ -158,6 +158,9 @@ class DiffEvent:
     event: ParsedEvent
     row_index: int = 0
     conflicting_event_id: int | None = None
+    # Every row it clashes with, `conflicting_event_id` first. An undo looks here for the row an
+    # answer was about.
+    clashing_event_ids: tuple[int, ...] = ()
     # A duplicate the preview matched to ledger rows; the commit checks they are still there.
     held_duplicate: bool = False
     # The active ledger row a duplicate is the same row as (the one it matched by dedup key).

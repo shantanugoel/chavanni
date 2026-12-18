@@ -58,6 +58,18 @@ def _import(conn, cfg, raw: bytes, name: str, *, resolution: str | None = None, 
     ).import_file_id
 
 
+def _import_about(conn, cfg, raw: bytes, name: str, answer: str, *, about: str) -> int:  # type: ignore[no-untyped-def]
+    """Import a file of one row, after checking which row (by price) its conflict question is about."""
+    (diff,) = preview_import(conn, raw, name).diff_events
+    if diff.conflicting_event_id is None:  # the account's PAN is asked first
+        probe = preview_import(conn, raw, name)
+        pans = {u.account_key: PAN for u in probe.unconfirmed_accounts}
+        (diff,) = preview_import(conn, raw, name, pan_confirmations=pans).diff_events
+    row = conn.execute("SELECT price FROM ledger_events WHERE id = ?", (diff.conflicting_event_id,)).fetchone()
+    assert Decimal(row["price"]) == Decimal(about)
+    return _import(conn, cfg, raw, name, resolution=answer)
+
+
 def _active(conn: sqlite3.Connection, isin: str) -> list[dict]:
     """The rows of an instrument that count, oldest first, with their detail read."""
     rows = []
@@ -643,6 +655,76 @@ def test_an_answer_still_applies_when_the_row_it_was_given_for_is_there(tmp_path
     result = reverse_import(conn, other)
     assert _units_and_cost(conn) == (20, 30000)
     assert not result.decisions
+    conn.close()
+
+
+def _buy(qty: int, price: str) -> bytes:
+    amount = Decimal(qty) * Decimal(price)
+    line = f"BROKERX,{PAN},equity,{INFY},INFY,Infosys Ltd,BUY,2024-04-10,{qty},{price},{amount},0\n"
+    return (CHAV_HEADER + line).encode()
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("skip", [("10", "100"), ("5", "105")]),
+        ("keep_both", [("10", "100"), ("5", "105"), ("5", "105.10")]),
+        ("replace_existing", [("10", "100"), ("5", "105.10")]),
+    ],
+)
+def test_an_answer_stays_with_its_row_when_an_undo_brings_back_an_earlier_clashing_row(
+    tmp_path: Path, answer: str, expected: list[tuple[str, str]]
+) -> None:
+    """c was answered about f1's row. Undo x: f0's row, which x had replaced, is back and is now the
+    first row c clashes with. The answer is still about f1's row, and f0's trade is not touched."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, _buy(10, "100"), "f0.csv")
+    _import(conn, cfg, _buy(5, "105"), "f1.csv", resolution="keep_both")
+    x = _import_about(conn, cfg, _buy(10, "100.10"), "x.csv", "replace_existing", about="100")
+    _import_about(conn, cfg, _buy(5, "105.10"), "c.csv", answer, about="105")
+    result = reverse_import(conn, x)
+    held = sorted(((r["quantity"], r["price"]) for r in _active(conn, INFY)), key=lambda r: Decimal(r[1]))
+    assert held == expected
+    assert not result.decisions
+    conn.close()
+
+
+@pytest.mark.parametrize("answer", ["skip", "keep_both", "replace_existing"])
+def test_an_answer_about_another_accounts_row_stays_when_a_same_account_row_comes_back(
+    tmp_path: Path, answer: str
+) -> None:
+    """The row answered about is in another account of the PAN; the one that comes back is in c's own."""
+    cfg, conn = _setup_ledger(tmp_path)
+    own = zerodha(("INFY", INFY, "2024-04-10", "buy", "3", "90.00", ""))
+    _import(conn, cfg, own, "f0.csv")
+    x = _import(conn, cfg, zerodha(("INFY", INFY, "2024-04-10", "buy", "3", "90.10", "")), "x.csv", resolution="replace_existing")
+    _import(conn, cfg, _buy(5, "105"), "f1.csv")
+    # Delete x's row, so that c clashes only with the other account's row.
+    delete_events(conn, [_one(conn, INFY, lambda r: r["price"] in ("90.10", "90.1"))])
+    _import_about(
+        conn, cfg, zerodha(("INFY", INFY, "2024-04-10", "buy", "5", "105.10", "")), "c.csv", answer, about="105"
+    )
+    result = reverse_import(conn, x)
+    held = sorted(Decimal(r["price"]) for r in _active(conn, INFY))
+    assert held == [
+        Decimal("90"),
+        *([Decimal("105")] if answer != "replace_existing" else []),
+        *([Decimal("105.10")] if answer != "skip" else []),
+    ]
+    assert not result.decisions
+    conn.close()
+
+
+def test_keep_both_does_not_become_replace_when_the_row_it_was_about_is_gone(tmp_path: Path) -> None:
+    """The user said c is not x's trade, and x had replaced f0's row as the same trade. Undo x: c must
+    not replace the row that came back; both stay, and the user is told."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, _buy(10, "100"), "f0.csv")
+    x = _import(conn, cfg, _buy(10, "100.10"), "x.csv", resolution="replace_existing")
+    _import(conn, cfg, _buy(5, "105"), "c.csv", resolution="keep_both")
+    result = reverse_import(conn, x)
+    assert _units_and_cost(conn) == (15, 1525)
+    assert [d.kind for d in result.decisions] == ["kept_both"]
     conn.close()
 
 

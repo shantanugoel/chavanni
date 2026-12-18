@@ -759,6 +759,7 @@ def preview_statement(
                         "(closing balance saved for Reconcile only)"
                     )
 
+        clashing: list[int] = []
         if (
             status == "new"
             and acc_id is not None
@@ -769,6 +770,7 @@ def preview_statement(
             if srows:
                 srow = srows[0]
                 status = "conflict"
+                clashing = [int(r["id"]) for r in srows]
                 conflicting_id = int(srow["id"])
                 reason = (
                     f"Same-day {ev.event_type} exists (#{srow['id']}: "
@@ -778,14 +780,15 @@ def preview_statement(
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
         if (
-            status == "new"
+            status in ("new", "conflict")
             and eff_pan
             and inst_row is not None
             and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
             crows = _cross_source_conflicts(conn, eff_pan, int(inst_row["id"]), acc_id, ev)
-            if crows:
+            clashing += [int(r["id"]) for r in crows]
+            if crows and status == "new":
                 crow = crows[0]
                 status = "conflict"
                 conflicting_id = int(crow["id"])
@@ -815,6 +818,7 @@ def preview_statement(
                 event=ev,
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
+                clashing_event_ids=tuple(clashing),
                 held_duplicate=status == "duplicate",
                 held_event_id=held_id,
             )
@@ -3010,42 +3014,45 @@ class _Replay:
         # (row or group, what was done given the units still added, its preview rows, other rows of
         # the replay it is about)
         pending: list[tuple[str, str, Callable[[Decimal], UndoDecision], tuple[int, ...], list[int]]] = []
-        for diff in preview.diff_events:
+        for n, diff in enumerate(preview.diff_events):
             if diff.status != "conflict":
                 continue
             original = str(keep[diff.row_index])
             action = c.resolutions.get(original)
+            # An answer was about one row: it applies to that row (or one that is the same row), also
+            # when another clashing row comes before it now, and to nothing else.
+            about = self._answered_row(c.partners.get(original), diff.clashing_event_ids)
+            if action is not None and about is not None:
+                preview.diff_events[n] = dataclasses.replace(diff, conflicting_event_id=about)
+                resolutions[diff.row_index] = action
+                continue
+            # Against another row nobody was asked.
             partner = self.db.execute(
                 "SELECT le.origin, le.event_type, le.trade_date, le.quantity, "
                 "f.filename FROM ledger_events le LEFT JOIN import_files f ON f.id = le.import_file_id "
                 "WHERE le.id = ?",
                 (diff.conflicting_event_id,),
             ).fetchone()
-            # An answer was about one row: it applies to that row (or one that is the same row) and to
-            # nothing else. Against another row nobody was asked.
-            if action is not None and not self._is_same_row(c.partners.get(original), partner["origin"]):
-                action = None
-            if action is None:
-                # A duplicate then, a conflict now (or a conflict with another row): it only replaces
-                # a row that was not beside it when the import finished.
-                # The partner is beside the row if it is, or is the same row as, one that was.
-                was_beside = bool(
-                    c.beside.get(original, frozenset())
-                    & {partner["origin"], *self._same.get(partner["origin"], ())}
+            # A duplicate then, a conflict now (or a conflict with another row): it only replaces a row
+            # that was not beside it when the import finished, and never when the user had chosen to
+            # keep both. The partner is beside the row if it is, or is the same row as, one that was.
+            kept = action == "keep_both" or bool(
+                c.beside.get(original, frozenset())
+                & {partner["origin"], *self._same.get(partner["origin"], ())}
+            )
+            action = "keep_both" if kept else "replace_existing"
+            self.revised.append((c.seq, original, action, partner["origin"]))
+            pending.append(
+                (
+                    original,
+                    action,
+                    lambda _left, event=diff.event, partner=partner, kept=kept: _conflict_decision(
+                        c, file_row["filename"], parsed, event, partner, kept_both=kept
+                    ),
+                    (diff.row_index,),
+                    [int(diff.conflicting_event_id)] if kept else [],
                 )
-                action = "keep_both" if was_beside else "replace_existing"
-                self.revised.append((c.seq, original, action, partner["origin"]))
-                pending.append(
-                    (
-                        original,
-                        action,
-                        lambda _left, event=diff.event, partner=partner, kept=was_beside: _conflict_decision(
-                            c, file_row["filename"], parsed, event, partner, kept_both=kept
-                        ),
-                        (diff.row_index,),
-                        [int(diff.conflicting_event_id)] if was_beside else [],
-                    )
-                )
+            )
             resolutions[diff.row_index] = action
         # A group that was never asked, or no longer needs an answer, keeps its rows ("add"). What was
         # done is told for each kind of row (credits and sales are not one number of units).
@@ -3174,11 +3181,19 @@ class _Replay:
                 (pan, status, superseded_by, account_id),
             )
 
-    def _is_same_row(self, saved: str | None, now: str | None) -> bool:
-        """Whether two origins name one row (or rows recorded as the same row)."""
-        return saved is not None and now is not None and (
-            saved == now or saved in self._same.get(now, ())
-        )
+    def _answered_row(self, saved: str | None, clashing: tuple[int, ...]) -> int | None:
+        """Which of the clashing rows an answer was about: the row itself, else one that is the same."""
+        if saved is None:
+            return None
+        origins = {
+            e: self.db.execute("SELECT origin FROM ledger_events WHERE id = ?", (e,)).fetchone()[0]
+            for e in clashing
+        }
+        for wanted in ({saved}, set(self._same.get(saved, ()))):
+            for e, origin in origins.items():
+                if origin in wanted:
+                    return e
+        return None
 
     def _resolve(self, origin: str | None) -> int | None:
         """The active row of the replay that has this origin, or is recorded as the same row.
