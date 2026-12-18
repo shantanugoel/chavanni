@@ -67,6 +67,48 @@ SALE_PRICE_NOTE = (
 )
 
 
+# See docs/tax-rules.md#intraday-speculative
+SPECULATIVE_RULE_STATUS = "not_verified"
+SPECULATIVE_RULE_REF = "docs/tax-rules.md#intraday-speculative"
+SPECULATIVE_NOTE = (
+    "Not verified: matching same-day buys and sells in the same account before FIFO is not "
+    "prescribed by the Income-tax Act, Rules or any circular (docs/tax-rules.md#intraday-speculative). "
+    "Speculation income is taxed at slab rates and is not included in the capital-gains tax estimate "
+    "because Chavanni does not know your slab. A speculation loss can be set off only against "
+    "speculation profit, so it never reduces capital gains."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SpeculativeGainRow:
+    """One same-day intraday match in an account (issue #16, not verified).
+
+    ``gain = sale_amount - sale_fees - buy_amount - buy_fees``. STT is split and shown separately,
+    never deducted from the gain here (same convention as capital-gains rows). The row is kept out
+    of every capital-gains total, tax estimate, 112A headroom, harvesting and Schedule 112A CSV.
+    """
+
+    buy_event_id: int
+    sell_event_id: int
+    account_id: int
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    scheme_basis: str
+    buy_date: date
+    sell_date: date
+    units: Decimal
+    buy_amount: Decimal
+    buy_fees: Decimal
+    buy_stt: Decimal
+    sale_amount: Decimal
+    sale_fees: Decimal
+    sale_stt: Decimal
+    gain: Decimal
+
+
 @dataclass(frozen=True, slots=True)
 class IncompleteGainRow:
     """A sale (one FIFO slice or unmatched units) whose gain can't be worked out. It is listed,
@@ -144,6 +186,12 @@ class GainsReport:
     # `incomplete_rows` follows `rows_filter`; `excluded_sales_count` counts the whole PAN.
     incomplete_rows: list[IncompleteGainRow] = field(default_factory=list)
     excluded_sales_count: int = 0
+    # Same-day speculative/intraday matches (issue #16): separate from all capital-gains figures.
+    # `speculative_rows` follows `rows_filter`; `speculative_gain` and `speculative_rows_count`
+    # cover the whole PAN.
+    speculative_rows: list[SpeculativeGainRow] = field(default_factory=list)
+    speculative_gain: Decimal = ZERO
+    speculative_rows_count: int = 0
 
     @property
     def totals_complete(self) -> bool:
@@ -334,6 +382,44 @@ def realized_gains(
     fy_start, fy_end = fy_bounds(fy)
     rep = replay or replay_lots(ledger)
 
+    # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
+    # reported in their own section and never enter any capital-gains row or total below.
+    speculative_all: list[SpeculativeGainRow] = []
+    for sm in rep.speculative_matches:
+        if sm.owner_pan != pan:
+            continue
+        if sm.trade_date < fy_start or sm.trade_date > fy_end:
+            continue
+        inst = ledger.instruments[sm.instrument_id]
+        acc = ledger.accounts[sm.account_id]
+        speculative_all.append(
+            SpeculativeGainRow(
+                buy_event_id=sm.buy_event_id,
+                sell_event_id=sm.sell_event_id,
+                account_id=sm.account_id,
+                account_label=f"{acc.institution} · {acc.external_id}",
+                instrument_id=sm.instrument_id,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                kind=inst.kind,
+                scheme_basis=scheme_basis_on(ledger, sm.instrument_id, sm.trade_date),
+                buy_date=sm.trade_date,
+                sell_date=sm.trade_date,
+                units=sm.units,
+                buy_amount=_q2(sm.buy_amount),
+                buy_fees=_q2(sm.buy_fees),
+                buy_stt=_q2(sm.buy_stt),
+                sale_amount=_q2(sm.sale_amount),
+                sale_fees=_q2(sm.sale_fees),
+                sale_stt=_q2(sm.sale_stt),
+                gain=_q2(sm.sale_amount - sm.sale_fees - sm.buy_amount - sm.buy_fees),
+            )
+        )
+    speculative_all.sort(
+        key=lambda r: (r.sell_date, r.sell_event_id, r.buy_event_id, r.instrument_id)
+    )
+    speculative_gain = sum((r.gain for r in speculative_all), ZERO)
+
     rows: list[RealizedGainRow] = []
     incomplete: list[IncompleteGainRow] = []
     for m in rep.closed_matches:
@@ -510,7 +596,6 @@ def realized_gains(
 
     # Taxable disposals with no matching purchase on or before their date (issue #15): list the
     # unmatched units as incomplete, never invent a cost or count them as a zero-cost sale.
-    events_by_id = {ev.id: ev for ev in ledger.events}
     for ud in rep.unmatched_disposals:
         if not ud.taxable:
             continue
@@ -521,19 +606,15 @@ def realized_gains(
             continue
         inst = ledger.instruments[ud.instrument_id]
         basis = scheme_basis_on(ledger, ud.instrument_id, ud.date)
-        ev = events_by_id.get(ud.event_id)
         sale_consideration: Decimal | None = None
         transfer_expenses = ZERO
         stt = ZERO
-        if ev is not None and ud.sale_price_known:
-            total_qty = abs(ev.quantity)
-            if total_qty > ZERO:
-                frac = ud.units / total_qty
-                sale_consideration = _q2(ev.amount * frac)
-                transfer_expenses = _q2(ev.fees * frac)
-                stt = _q2(Decimal(str(ev.detail.get("stt", "0"))) * frac)
-            else:
-                sale_consideration = _q2(ev.amount)
+        if ud.sale_price_known:
+            # Use the conserved remainders recorded by the replay; never recompute from the source
+            # event or the earlier slices lose their paise rounding difference (issue #16).
+            sale_consideration = _q2(ud.sale_amount)
+            transfer_expenses = _q2(ud.sell_fees)
+            stt = _q2(ud.stt)
         reasons = [UNMATCHED_DISPOSAL]
         if not ud.sale_price_known:
             reasons.append(SALE_PRICE_UNKNOWN)
@@ -591,6 +672,9 @@ def realized_gains(
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
+    listed_speculative = [
+        r for r in speculative_all if ledger.instruments[r.instrument_id].matches_bucket(bucket)
+    ]
     incomplete.sort(
         key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id is None, r.lot_id or 0)
     )
@@ -617,6 +701,9 @@ def realized_gains(
         rows_filter=bucket or "all",
         incomplete_rows=listed_incomplete,
         excluded_sales_count=len({r.sell_event_id for r in incomplete}),
+        speculative_rows=listed_speculative,
+        speculative_gain=_q2(speculative_gain),
+        speculative_rows_count=len(speculative_all),
     )
 
 

@@ -116,6 +116,9 @@ from chavanni.core.settings import (
     set_app_settings,
 )
 from chavanni.core.tax.gains import (
+    SPECULATIVE_NOTE,
+    SPECULATIVE_RULE_REF,
+    SPECULATIVE_RULE_STATUS,
     _csv_safe,
     export_schedule_112a_csv,
     realized_gains,
@@ -217,6 +220,7 @@ from chavanni.web.schemas import (
     SettingsSummaryResponse,
     SettledDepositoryRowDto,
     SignOutOthersResponse,
+    SpeculativeGainRowDto,
     TaxHarvestResponse,
     TwrPointDto,
     UnconfirmedAccountDto,
@@ -1715,6 +1719,34 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 )
                 for r in rep.incomplete_rows
             ],
+            speculative_rows=[
+                SpeculativeGainRowDto(
+                    buy_event_id=r.buy_event_id,
+                    sell_event_id=r.sell_event_id,
+                    account_label=r.account_label,
+                    instrument_id=r.instrument_id,
+                    instrument_name=r.instrument_name,
+                    isin=r.isin,
+                    kind=r.kind,
+                    scheme_basis=r.scheme_basis,
+                    buy_date=r.buy_date.isoformat(),
+                    sell_date=r.sell_date.isoformat(),
+                    units=f"{r.units:.4f}",
+                    buy_amount=_s(r.buy_amount) or "0.00",
+                    buy_fees=_s(r.buy_fees) or "0.00",
+                    buy_stt=_s(r.buy_stt) or "0.00",
+                    sale_amount=_s(r.sale_amount) or "0.00",
+                    sale_fees=_s(r.sale_fees) or "0.00",
+                    sale_stt=_s(r.sale_stt) or "0.00",
+                    gain=_s(r.gain) or "0.00",
+                )
+                for r in rep.speculative_rows
+            ],
+            speculative_gain=_s(rep.speculative_gain) or "0.00",
+            speculative_rows_count=rep.speculative_rows_count,
+            speculative_rule_status=SPECULATIVE_RULE_STATUS,
+            speculative_rule_ref=SPECULATIVE_RULE_REF,
+            speculative_note=SPECULATIVE_NOTE,
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",

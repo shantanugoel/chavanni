@@ -960,7 +960,9 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
     totals_before = portfolio_totals(ledger_before, hs_before, pan=PAN)
 
     # Add a sold-out instrument with an unmatched sale. Both legs land on the same day for the
-    # same cash amount so this test isolates the holdings/totals bug from event cashflows.
+    # same cash amount so this test isolates the holdings/totals bug from event cashflows. The
+    # same-day buy is an intraday match (#16) and the 50-unit remainder is unmatched (#15); the
+    # real cashflows still net to zero, so returns stay unchanged.
     _add_manual(
         client,
         event_type="BUY",

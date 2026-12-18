@@ -661,8 +661,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
       {selectedPan && tab !== "income" && rowsFiltered && (
         <p className="text-[12px] text-[var(--cv-ink-muted)]">
-          The asset filter only limits the rows listed below. Totals, estimated tax and tax-free
-          room cover all of this PAN&apos;s assets.
+          The asset filter only limits the rows listed below. Totals, the speculative total,
+          estimated tax and tax-free room cover all of this PAN&apos;s assets.
         </p>
       )}
 
@@ -712,6 +712,163 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             ) : undefined
           }
         />
+      )}
+
+      {tab === "realized" && selectedPan && gains && gains.speculative_rows_count > 0 && (
+        <section className="space-y-2" aria-labelledby="speculative-heading">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="speculative-heading" className="text-[14px] font-semibold flex flex-wrap items-center gap-2">
+              <span>
+                Speculative / intraday ({gains.speculative_rows.length}
+                {gains.speculative_rows.length !== gains.speculative_rows_count
+                  ? ` of ${gains.speculative_rows_count}`
+                  : ""}
+                )
+              </span>
+              <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
+                Not verified
+              </span>
+              <InfoTip term="INTRADAY_SPECULATIVE" align="left" />
+            </h3>
+            <div className="text-[12px] text-[var(--cv-ink-muted)]">
+              {rowsFiltered ? "All-assets profit / loss total: " : "Profit / loss total: "}
+              <Money value={gains.speculative_gain} privacy={privacy} decimals={2} signed showArrow />
+            </div>
+          </div>
+          <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
+            Chavanni matches same-day buys and sells of the same share or ETF in the same account
+            before FIFO. No Act, Rule or circular prescribes that matching, so this section is{" "}
+            <strong>not verified</strong>. See{" "}
+            <a
+              href="https://github.com/shantanugoel/chavanni/blob/main/docs/tax-rules.md#intraday-speculative"
+              target="_blank"
+              rel="noreferrer"
+              className="underline text-[var(--cv-accent)]"
+            >
+              docs/tax-rules.md#intraday-speculative
+            </a>
+            . Speculation income is taxed at slab rates and is not included in the capital-gains
+            estimate above; Chavanni doesn&apos;t know your slab. A speculation loss can be set off
+            only against speculation profit, so it never reduces capital gains.
+          </p>
+          <div className="cv-card overflow-x-auto">
+            <table className="cv-ledger-table">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Instrument</th>
+                  <th>Account</th>
+                  <th className="num">Units</th>
+                  <th className="num">Buy value (₹)</th>
+                  <th className="num">Buy fees (₹)</th>
+                  <th className="num">Sale value (₹)</th>
+                  <th className="num">Sale fees (₹)</th>
+                  <th className="num">STT (₹)</th>
+                  <th className="num">Gain (₹)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gains.speculative_rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                      No speculative matches in the selected asset filter.
+                    </td>
+                  </tr>
+                ) : gains.speculative_rows.map((r) => (
+                  <tr key={`${r.buy_event_id}-${r.sell_event_id}`}>
+                    <td className="font-mono-code text-[12px] whitespace-nowrap">{r.sell_date}</td>
+                    <td className="font-semibold">{r.instrument_name}</td>
+                    <td className="text-[12px]">{r.account_label}</td>
+                    <td className="num">{Number(r.units).toFixed(3)}</td>
+                    <td className="num">
+                      <Money value={r.buy_amount} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money value={r.buy_fees} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money value={r.sale_amount} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money value={r.sale_fees} privacy={privacy} decimals={2} />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={Number(r.buy_stt) + Number(r.sale_stt)}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num font-semibold">
+                      <Money value={r.gain} privacy={privacy} decimals={2} signed showArrow />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              {gains.speculative_rows.length > 0 && (
+                <tfoot>
+                  <tr>
+                    <td>Total ({gains.speculative_rows.length})</td>
+                    <td />
+                    <td />
+                    <td className="num">—</td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce((s, r) => s + Number(r.buy_amount), 0)}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce((s, r) => s + Number(r.buy_fees), 0)}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce((s, r) => s + Number(r.sale_amount), 0)}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce((s, r) => s + Number(r.sale_fees), 0)}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce(
+                          (s, r) => s + Number(r.buy_stt) + Number(r.sale_stt),
+                          0
+                        )}
+                        privacy={privacy}
+                        decimals={2}
+                      />
+                    </td>
+                    <td className="num">
+                      <Money
+                        value={gains.speculative_rows.reduce((s, r) => s + Number(r.gain), 0)}
+                        privacy={privacy}
+                        decimals={2}
+                        signed
+                        showArrow
+                      />
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+          <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
+            Gain (₹) is before STT; STT is shown separately and is never deducted from this gain
+            (same convention as capital-gains rows).
+          </p>
+        </section>
       )}
 
       {tab === "realized" && selectedPan && incompleteRows.length > 0 && (

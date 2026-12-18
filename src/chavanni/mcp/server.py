@@ -47,9 +47,13 @@ from chavanni.core.settings import (
     touch_mcp_token,
 )
 from chavanni.core.tax.gains import (
+    SPECULATIVE_NOTE,
+    SPECULATIVE_RULE_REF,
+    SPECULATIVE_RULE_STATUS,
     GainsReport,
     HarvestCandidate,
     IncompleteGainRow,
+    SpeculativeGainRow,
     realized_gains,
     tax_harvesting,
 )
@@ -223,6 +227,14 @@ def _format_gains_report(
         "excluded_sales_count": rep.excluded_sales_count,
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [_format_incomplete_row(r, masked) for r in rep.incomplete_rows[:limit]],
+        "speculative_gain": f"{rep.speculative_gain:.2f}",
+        "speculative_rows_count": rep.speculative_rows_count,
+        "speculative_rows": [
+            _format_speculative_row(r, masked) for r in rep.speculative_rows[:limit]
+        ],
+        "speculative_rule_status": SPECULATIVE_RULE_STATUS,
+        "speculative_rule_ref": SPECULATIVE_RULE_REF,
+        "speculative_note": SPECULATIVE_NOTE,
     }
     if not rep.totals_complete:
         out["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
@@ -273,6 +285,30 @@ def _format_incomplete_row(r: IncompleteGainRow, masked_pan: str) -> dict[str, A
         "gain": None,
         "term": r.term,
         "section": r.section,
+    }
+
+
+def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str, Any]:
+    return {
+        "buy_event_id": r.buy_event_id,
+        "sell_event_id": r.sell_event_id,
+        "owner_pan": masked_pan,
+        "account_label": r.account_label,
+        "instrument_id": r.instrument_id,
+        "instrument_name": r.instrument_name,
+        "isin": r.isin,
+        "kind": r.kind,
+        "scheme_basis": r.scheme_basis,
+        "buy_date": r.buy_date.isoformat(),
+        "sell_date": r.sell_date.isoformat(),
+        "units": f"{r.units:.4f}",
+        "buy_amount": f"{r.buy_amount:.2f}",
+        "buy_fees": f"{r.buy_fees:.2f}",
+        "buy_stt": f"{r.buy_stt:.2f}",
+        "sale_amount": f"{r.sale_amount:.2f}",
+        "sale_fees": f"{r.sale_fees:.2f}",
+        "sale_stt": f"{r.sale_stt:.2f}",
+        "gain": f"{r.gain:.2f}",
     }
 
 
@@ -753,6 +789,24 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     x["lot_id"] or 0,
                 ),
             )[:safe_limit],
+            "speculative_gain": f"{sum((r.speculative_gain for r in reps), ZERO):.2f}",
+            "speculative_rows_count": sum(r.speculative_rows_count for r in reps),
+            "speculative_rows": sorted(
+                (
+                    _format_speculative_row(sr, mask_pan(r.pan))
+                    for r in reps
+                    for sr in r.speculative_rows
+                ),
+                key=lambda x: (
+                    x["sell_date"],
+                    x["sell_event_id"],
+                    x["buy_event_id"],
+                    x["instrument_id"],
+                ),
+            )[:safe_limit],
+            "speculative_rule_status": SPECULATIVE_RULE_STATUS,
+            "speculative_rule_ref": SPECULATIVE_RULE_REF,
+            "speculative_note": SPECULATIVE_NOTE,
             "by_pan": [_format_gains_report(r, include_rows=False, limit=safe_limit) for r in reps],
         }
         if not out["totals_complete"]:

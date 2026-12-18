@@ -42,6 +42,11 @@ export const GLOSSARY = {
     explanation:
       "Computed as Σ min(wA, wB) across common underlying equity stocks between two mutual fund schemes, excluding hedged equity / arbitrage positions. Above 40% signals redundant holdings.",
   },
+  INTRADAY_SPECULATIVE: {
+    term: "Speculative / intraday (not verified)",
+    explanation:
+      "Same-day buys and sells of the same share or ETF in one account are treated as speculative business income, not capital gains (1961 Act s.43(5), s.73; 2025 Act s.66(31), s.113). Matching same-day trades before FIFO is not prescribed by any Act, Rule or circular, so it is not verified. Speculation income is taxed at slab rates and is not included in the capital-gains estimate; a speculation loss can be set off only against speculation profit, so it never reduces capital gains.",
+  },
   IFOS: {
     term: "IFOS (Income from Other Sources)",
     explanation:

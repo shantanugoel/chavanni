@@ -7,6 +7,8 @@ import re
 import sqlite3
 from bisect import bisect_right
 from collections import defaultdict, deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -32,6 +34,7 @@ from chavanni.core.ledger.models import (
     ReconcileRow,
     ReplayResult,
     SchemeClassRow,
+    SpeculativeMatch,
     StatementSnapshot,
     UnmatchedDisposal,
     UnmatchedSale,
@@ -522,7 +525,8 @@ def _apply_corporate_action(
 
 
 def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
-    # Same-day buys sort before sells; see docs/tax-rules.md#intraday-speculative
+    # Same-day buys sort before sells. Intraday matching (match_same_day_trades) owns the
+    # speculative rule; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":
         prio = 0
     elif ev.event_type in ACQUISITION_EVENTS:
@@ -535,6 +539,227 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
     # An event restored by import undo is a new row; it keeps the original row's position.
     position = int(ev.detail.get("restored_root") or ev.id)
     return (ev.trade_date, prio, exec_time, position, ev.id)
+
+
+PAISE = Decimal("0.01")
+
+
+def _stt_from_detail(detail: Mapping[str, object]) -> Decimal:
+    raw = detail.get("stt")
+    if raw is None or raw == "":
+        return ZERO
+    return Decimal(str(raw))
+
+
+@dataclass(frozen=True, slots=True)
+class FillRemainder:
+    """The part of a BUY or SELL fill that is not matched same-day (issue #16)."""
+
+    units: Decimal
+    amount: Decimal
+    fees: Decimal
+    stt: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class SameDayMatchResult:
+    """Speculative same-day matches plus the delivered remainder of every matched fill."""
+
+    matches: tuple[SpeculativeMatch, ...] = ()
+    remainders: dict[int, FillRemainder] = field(default_factory=dict)
+
+
+def _split_fill_value(total: Decimal, slice_units: Sequence[Decimal]) -> list[Decimal]:
+    """Split a fill amount/fee/STT across slices by quantity, losing no paise.
+
+    Every slice except the last is rounded to paise; the last slice (the delivered remainder when
+    there is one, otherwise the last intraday pair slice) takes the rounding difference, so the
+    slices always add up to ``total`` exactly.
+    """
+    total_qty = sum(slice_units, ZERO)
+    if not slice_units:
+        return []
+    if len(slice_units) == 1:
+        return [total]
+    out: list[Decimal] = []
+    allocated = ZERO
+    for units in slice_units[:-1]:
+        part = (total * units / total_qty).quantize(PAISE)
+        out.append(part)
+        allocated += part
+    out.append(total - allocated)
+    return out
+
+
+# See docs/tax-rules.md#intraday-speculative
+def match_same_day_trades(
+    events: Sequence[LedgerEvent],
+    *,
+    instrument_kind: str,
+    accounts: Mapping[int, Account],
+) -> SameDayMatchResult:
+    """Match a day's BUY and SELL fills in the same account and instrument (issue #16).
+
+    # See docs/tax-rules.md#intraday-speculative
+
+    The rule lives here so it can be changed in one place:
+
+    - Only equity and ETF instruments, by ``effective_kind``, take part. Mutual funds, SGBs and
+      everything else stay on plain FIFO.
+    - For one account, one instrument and one trade date, the day's BUY fills and SELL fills are
+      matched up to the smaller total quantity, whatever their order. Matched units are
+      speculative / intraday and never touch older lots or become a lot.
+    - Only the net remainder goes through normal FIFO: a net sell consumes the oldest lots, and a
+      net buy becomes a new lot dated that trade day at the day's remaining buy cost.
+    - It never matches across accounts or brokers.
+
+    Within a day both sides are taken in ``_event_sort_key`` order (execution time, then position,
+    then id). The earliest buy fills and earliest sell fills are matched first, so when buys exceed
+    sells the intraday cost comes from the earliest buy fills and the latest buy fill(s) — including
+    the remainder of a partly matched fill — become the new lot. Each fill's amount, fees and STT
+    are split across its intraday slices and its delivered remainder in that order; non-last slices
+    are rounded to paise and the last slice takes the rounding difference (see
+    ``_split_fill_value``). Every matched event gets a remainder entry, with zero units when fully
+    matched, so the replay skips it for FIFO.
+    """
+    if instrument_kind not in ("equity", "etf"):
+        return SameDayMatchResult()
+
+    by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
+    for ev in events:
+        if ev.event_type in ("BUY", "SELL") and abs(ev.quantity) > ZERO:
+            by_day[(ev.account_id, ev.instrument_id, ev.trade_date)].append(ev)
+
+    matches: list[SpeculativeMatch] = []
+    remainders: dict[int, FillRemainder] = {}
+    for (account_id, instrument_id, day), day_events in sorted(
+        by_day.items(), key=lambda item: (item[0][2], item[0][0], item[0][1])
+    ):
+        buys = sorted(
+            (ev for ev in day_events if ev.event_type == "BUY"), key=_event_sort_key
+        )
+        sells = sorted(
+            (ev for ev in day_events if ev.event_type == "SELL"), key=_event_sort_key
+        )
+        if not buys or not sells:
+            continue
+        total_buy = sum((abs(ev.quantity) for ev in buys), ZERO)
+        total_sell = sum((abs(ev.quantity) for ev in sells), ZERO)
+        match_qty = min(total_buy, total_sell)
+        if match_qty <= ZERO:
+            continue
+
+        # Earliest fills on each side are matched first.
+        buy_match: dict[int, Decimal] = {}
+        remaining = match_qty
+        for ev in buys:
+            take = min(abs(ev.quantity), remaining)
+            if take > ZERO:
+                buy_match[ev.id] = take
+            remaining -= take
+            if remaining <= ZERO:
+                break
+        sell_match: dict[int, Decimal] = {}
+        remaining = match_qty
+        for ev in sells:
+            take = min(abs(ev.quantity), remaining)
+            if take > ZERO:
+                sell_match[ev.id] = take
+            remaining -= take
+            if remaining <= ZERO:
+                break
+
+        buy_ids = [ev.id for ev in buys if ev.id in buy_match]
+        sell_ids = [ev.id for ev in sells if ev.id in sell_match]
+        buy_by_id = {ev.id: ev for ev in buys}
+        sell_by_id = {ev.id: ev for ev in sells}
+        pairs: list[tuple[LedgerEvent, LedgerEvent, Decimal]] = []
+        bi = si = 0
+        buy_left = buy_match[buy_ids[0]]
+        sell_left = sell_match[sell_ids[0]]
+        while bi < len(buy_ids) and si < len(sell_ids):
+            units = min(buy_left, sell_left)
+            pairs.append((buy_by_id[buy_ids[bi]], sell_by_id[sell_ids[si]], units))
+            buy_left -= units
+            sell_left -= units
+            if buy_left <= ZERO:
+                bi += 1
+                if bi < len(buy_ids):
+                    buy_left = buy_match[buy_ids[bi]]
+            if sell_left <= ZERO:
+                si += 1
+                if si < len(sell_ids):
+                    sell_left = sell_match[sell_ids[si]]
+
+        buy_parts: dict[int, list[tuple[int, Decimal]]] = defaultdict(list)
+        sell_parts: dict[int, list[tuple[int, Decimal]]] = defaultdict(list)
+        for pair_idx, (buy_ev, sell_ev, units) in enumerate(pairs):
+            buy_parts[buy_ev.id].append((pair_idx, units))
+            sell_parts[sell_ev.id].append((pair_idx, units))
+
+        def allocate_side(
+            fills: Sequence[LedgerEvent],
+            parts: Mapping[int, list[tuple[int, Decimal]]],
+        ) -> tuple[
+            dict[int, tuple[Decimal, Decimal, Decimal, Decimal]],
+            dict[int, FillRemainder],
+        ]:
+            allocations: dict[int, tuple[Decimal, Decimal, Decimal, Decimal]] = {}
+            side_remainders: dict[int, FillRemainder] = {}
+            for fill in fills:
+                entries = parts.get(fill.id)
+                if not entries:
+                    continue
+                slice_units = [units for _, units in entries]
+                delivered = abs(fill.quantity) - sum(slice_units, ZERO)
+                if delivered > ZERO:
+                    slice_units.append(delivered)
+                amounts = _split_fill_value(fill.amount, slice_units)
+                fees = _split_fill_value(fill.fees, slice_units)
+                stts = _split_fill_value(_stt_from_detail(fill.detail), slice_units)
+                for i, (pair_idx, units) in enumerate(entries):
+                    allocations[pair_idx] = (units, amounts[i], fees[i], stts[i])
+                if delivered > ZERO:
+                    side_remainders[fill.id] = FillRemainder(
+                        units=delivered,
+                        amount=amounts[-1],
+                        fees=fees[-1],
+                        stt=stts[-1],
+                    )
+                else:
+                    side_remainders[fill.id] = FillRemainder(ZERO, ZERO, ZERO, ZERO)
+            return allocations, side_remainders
+
+        buy_alloc, buy_remainders = allocate_side(buys, buy_parts)
+        sell_alloc, sell_remainders = allocate_side(sells, sell_parts)
+        remainders.update(buy_remainders)
+        remainders.update(sell_remainders)
+
+        account = accounts.get(account_id)
+        owner_pan = account.owner_pan if account is not None else None
+        for pair_idx, (buy_ev, sell_ev, units) in enumerate(pairs):
+            bq, ba, bf, bstt = buy_alloc[pair_idx]
+            sq, sa, sf, sstt = sell_alloc[pair_idx]
+            assert bq == sq == units
+            matches.append(
+                SpeculativeMatch(
+                    buy_event_id=buy_ev.id,
+                    sell_event_id=sell_ev.id,
+                    account_id=account_id,
+                    instrument_id=instrument_id,
+                    owner_pan=owner_pan,
+                    trade_date=day,
+                    units=units,
+                    buy_amount=ba,
+                    buy_fees=bf,
+                    buy_stt=bstt,
+                    sale_amount=sa,
+                    sale_fees=sf,
+                    sale_stt=sstt,
+                )
+            )
+
+    return SameDayMatchResult(matches=tuple(matches), remainders=remainders)
 
 
 Checkpoint = tuple[Decimal, Decimal, Decimal | None, Decimal]
@@ -662,6 +887,7 @@ def _replay(
 
     open_lots: list[OpenLot] = []
     closed_matches: list[ClosedLotMatch] = []
+    speculative_matches: list[SpeculativeMatch] = []
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
@@ -806,6 +1032,15 @@ def _replay(
                 events_all.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
             else:
                 events_all.sort(key=_event_sort_key)
+        # Same-day matching owns the speculative/intraday rule (issue #16). It is per account,
+        # so #14 pan pooling does not net trades across accounts or brokers.
+        intraday = match_same_day_trades(
+            events_all,
+            instrument_kind=ledger.instruments[instrument_id].effective_kind,
+            accounts=ledger.accounts,
+        )
+        speculative_matches.extend(intraday.matches)
+        remainders = intraday.remainders
         has_depository = any(is_depository_row(ev) for ev in events_all)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -829,7 +1064,15 @@ def _replay(
                 aid = ev.account_id
                 if ev.event_type in ACQUISITION_EVENTS:
                     lots = lots_by_acc[aid]
-                    qty = abs(ev.quantity)
+                    remainder = remainders.get(ev.id) if ev.event_type == "BUY" else None
+                    if remainder is not None:
+                        qty = remainder.units
+                        amount = remainder.amount
+                        fees = remainder.fees
+                    else:
+                        qty = abs(ev.quantity)
+                        amount = ev.amount
+                        fees = ev.fees
                     if qty <= ZERO:
                         continue
                     # An original acquisition date (a merger or transfer, or a purchase date the
@@ -851,7 +1094,7 @@ def _replay(
                                     and ca.ratio_num > ZERO
                                 ):
                                     split_factor *= ca.ratio_num / ca.ratio_den
-                    unit_cost = ev.amount / qty if qty > ZERO else ZERO
+                    unit_cost = amount / qty if qty > ZERO else ZERO
                     new_lot = OpenLot(
                         lot_id=ev.id,
                         account_id=aid,
@@ -862,8 +1105,8 @@ def _replay(
                         original_units=qty,
                         remaining_units=qty,
                         unit_cost=unit_cost,
-                        remaining_cost=ev.amount,
-                        remaining_fees=ev.fees,
+                        remaining_cost=amount,
+                        remaining_fees=fees,
                         post_2018_split_factor=split_factor,
                         # See docs/tax-rules.md#sgb-redemption-exemption
                         is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
@@ -886,15 +1129,23 @@ def _replay(
                     else:
                         lots.append(new_lot)
                 elif ev.event_type in DISPOSAL_EVENTS:
-                    qty_to_close = abs(ev.quantity)
+                    remainder = remainders.get(ev.id) if ev.event_type == "SELL" else None
+                    if remainder is not None:
+                        qty_to_close = remainder.units
+                        total_sell_qty = qty_to_close
+                        total_sale_amt = remainder.amount
+                        total_sell_fees = remainder.fees
+                        total_stt = remainder.stt
+                    else:
+                        qty_to_close = abs(ev.quantity)
+                        total_sell_qty = qty_to_close
+                        total_sale_amt = ev.amount
+                        total_sell_fees = ev.fees
+                        total_stt = _stt_from_detail(ev.detail)
                     if qty_to_close <= ZERO:
                         continue
-                    total_sell_qty = qty_to_close
-                    total_sale_amt = ev.amount
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
                     sale_price_known = not is_market_sale(ev.event_type, ev.detail)
-                    total_sell_fees = ev.fees
-                    total_stt = Decimal(str(ev.detail.get("stt", "0")))
 
                     # FIFO per account first, then this PAN's other live accounts (broker before
                     # demat) when the disposal exceeds its own account's units.
@@ -991,6 +1242,9 @@ def _replay(
                                 event_type=ev.event_type,
                                 taxable=taxable,
                                 sale_price_known=sale_price_known,
+                                sale_amount=sale_amt_rem,
+                                sell_fees=sell_fees_rem,
+                                stt=stt_rem,
                             )
                         )
 
@@ -1019,6 +1273,7 @@ def _replay(
             cash_balances=cash_balances,
             units_by_acc_inst=units_by_acc_inst,
             unmatched_disposals=unmatched_disposals,
+            speculative_matches=speculative_matches,
         ),
         cp_out,
     )

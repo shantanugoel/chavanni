@@ -1295,6 +1295,10 @@ def test_readonly_folder_with_sidecars_refuses_cleanly(
         assert "read-only" in captured.err.lower()
         assert "sidecar" in captured.err.lower()
         # The read-only-folder explanation is passed through, not wrapped in "migrate first" advice.
+        assert captured.err.count("Nothing was changed.") == 1
+        assert "Make the folder writable" in captured.err
+        assert "chavanni migrate" in captured.err
+        assert "Could not open database" not in captured.err
         assert "Run `chavanni migrate` first" not in captured.err
         assert "Could not read PANs" not in captured.err
         assert _folder_state(data, cfg) == before
@@ -1709,3 +1713,227 @@ def test_nonservice_commands_inspect_the_database_once(
     cli_main.main(["secret", "set", "cas_password_test"])
     capsys.readouterr()
     assert calls == 1
+
+
+# --- Issue #90: inspection follow-ups: doubled error text, v0 torn-read fallback, one inspect ---
+
+
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY])
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_sqlite_open_error_on_writable_folder_is_reported_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    code: int,
+    command: list[str],
+) -> None:
+    import chavanni.core.db.connect as connect_mod
+
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    # A sidecar makes inspection use SQLite even though the schema is current.
+    (data / "chavanni.db-wal").write_bytes(b"")
+    before = _folder_state(data, cfg)
+    real_connect = sqlite3.connect
+
+    def failing_connect(database: object, *args: object, **kwargs: object) -> sqlite3.Connection:
+        if isinstance(database, str) and database.startswith("file:"):
+            exc = sqlite3.OperationalError("simulated SQLite open error on a writable folder")
+            exc.sqlite_errorcode = code
+            raise exc
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(connect_mod.sqlite3, "connect", failing_connect)
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main.main(command)
+    assert exc_info.value.code != 0
+    err = capsys.readouterr().err
+    assert err.count("Nothing was changed.") == 1
+    assert "Could not read" in err
+    assert "writable" in err.lower()
+    assert "immutable" in err.lower()
+    assert "Could not open database" not in err
+    assert _folder_state(data, cfg) == before
+
+
+def _make_v0_delete_database(db_path: Path, *, with_table: bool) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("CREATE TABLE stray (x TEXT) STRICT")
+        if with_table:
+            conn.execute("INSERT INTO stray VALUES ('made-up')")
+        else:
+            conn.execute("DROP TABLE stray")
+    finally:
+        conn.close()
+    assert db_path.stat().st_size >= 512
+    assert sorted(p.name for p in db_path.parent.iterdir()) == [db_path.name]
+
+
+@pytest.mark.parametrize("with_table", [False, True])
+def test_v0_schema_count_database_error_falls_back_to_sqlite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_table: bool
+) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_delete_database(db, with_table=with_table)
+    before = _tree_state(db.parent)
+    real_run_read_only = migrate_mod.run_read_only
+    calls: list[dict[str, object]] = []
+
+    def flaky_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        if kwargs.get("immutable_if_clean"):
+            raise sqlite3.DatabaseError("simulated torn v0 read")
+        return real_run_read_only(path, operation, **kwargs)
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", flaky_run_read_only)
+    state = inspect_database(db)
+    assert state.exists and state.version == 0
+    assert state.is_new is (not with_table)
+    assert len(calls) == 2
+    assert calls[0].get("immutable_if_clean") is True
+    assert not calls[1].get("immutable_if_clean")
+    assert _tree_state(db.parent) == before
+
+
+def test_v0_schema_count_database_error_after_concurrent_upgrade_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_delete_database(db, with_table=True)
+    real_run_read_only = migrate_mod.run_read_only
+
+    def racing_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        if kwargs.get("immutable_if_clean"):
+            other = sqlite3.connect(str(db), isolation_level=None)
+            try:
+                other.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            finally:
+                other.close()
+            raise sqlite3.DatabaseError("database disk image is malformed")
+        return real_run_read_only(path, operation, **kwargs)
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", racing_run_read_only)
+    state = inspect_database(db)
+    assert state.exists and not state.is_new and state.version == SCHEMA_VERSION
+
+
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_v0_schema_count_database_error_listing_falls_back_and_refuses_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _make_v0_delete_database(db, with_table=True)
+    before = _folder_state(data, cfg)
+    real_run_read_only = migrate_mod.run_read_only
+
+    def flaky_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        if kwargs.get("immutable_if_clean"):
+            raise sqlite3.DatabaseError("simulated torn v0 read")
+        return real_run_read_only(path, operation, **kwargs)
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", flaky_run_read_only)
+    with pytest.raises(SystemExit) as exc_info:
+        cli_main.main(command)
+    assert exc_info.value.code != 0
+    err = capsys.readouterr().err
+    assert "schema version 0" in err
+    assert "chavanni migrate" in err
+    assert "Could not open database" not in err
+    assert _folder_state(data, cfg) == before
+
+
+def test_v0_schema_count_error_when_fallback_also_fails_refuses_once_without_changing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_delete_database(db, with_table=True)
+    before = _tree_state(db.parent)
+
+    def always_failing_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        if kwargs.get("immutable_if_clean"):
+            raise sqlite3.DatabaseError("simulated torn v0 read")
+        raise sqlite3.DatabaseError("disk I/O error")
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", always_failing_run_read_only)
+    with pytest.raises(MigrationError) as exc_info:
+        inspect_database(db)
+    message = str(exc_info.value)
+    assert message.count("Nothing was changed.") == 1
+    assert "disk I/O error" in message
+    assert _tree_state(db.parent) == before
+
+
+@pytest.mark.parametrize("command", [["pans"], ["secret", "list"], ["mcp-token", "list"]])
+def test_current_schema_listing_inspects_the_database_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: list[str],
+) -> None:
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    calls: list[Path] = []
+    real_inspect = cli_main.inspect_database
+
+    def counting_inspect(path: Path) -> object:
+        calls.append(path)
+        return real_inspect(path)
+
+    monkeypatch.setattr(cli_main, "inspect_database", counting_inspect)
+    cli_main.main(command)
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.out + captured.err
+    assert calls == [db]
+
+
+@pytest.mark.parametrize("with_table", [False, True])
+def test_v0_wal_schema_count_error_without_a_race_refuses_without_creating_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_table: bool
+) -> None:
+    """A SQLite error on an unchanged WAL-mode v0 file is not a race: refuse, create nothing.
+
+    Falling back to plain `?mode=ro` would leave `-shm`/`-wal` beside it (PR #105 review).
+    """
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_wal_database(db, with_table=with_table)
+    before = _tree_state(db.parent)
+    calls: list[dict[str, object]] = []
+
+    def failing_run_read_only(path: Path, operation: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        raise sqlite3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(migrate_mod, "run_read_only", failing_run_read_only)
+    with pytest.raises(MigrationError) as exc_info:
+        inspect_database(db)
+    message = str(exc_info.value)
+    assert "database disk image is malformed" in message
+    assert message.count("Nothing was changed.") == 1
+    assert len(calls) == 1 and calls[0].get("immutable_if_clean") is True
+    assert _tree_state(db.parent) == before
+    assert sorted(p.name for p in db.parent.iterdir()) == [db.name]
+
+
+def test_corrupt_v0_wal_file_in_writable_folder_is_refused_without_sidecars(tmp_path: Path) -> None:
+    """A real corrupt page 1 behind a valid v0 WAL header: refused, folder byte-identical."""
+    db = tmp_path / "data" / "chavanni.db"
+    _make_v0_wal_database(db, with_table=True)
+    raw = bytearray(db.read_bytes())
+    for i in range(100, 512):
+        raw[i] = 0xA5
+    db.write_bytes(bytes(raw))
+    before = _tree_state(db.parent)
+    with pytest.raises(MigrationError) as exc_info:
+        inspect_database(db)
+    assert str(exc_info.value).count("Nothing was changed.") == 1
+    assert _tree_state(db.parent) == before
+    assert sorted(p.name for p in db.parent.iterdir()) == [db.name]

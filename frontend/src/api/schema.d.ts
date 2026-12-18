@@ -1436,6 +1436,37 @@ export interface components {
              * @default all
              */
             rows_filter: string;
+            /**
+             * Speculative Rows
+             * @description Speculative/intraday same-day matches, kept out of 111A/112A/STCG/LTCG totals, the tax estimate, 112A headroom, harvesting and the Schedule 112A CSV. Follows rows_filter.
+             */
+            speculative_rows: components["schemas"]["SpeculativeGainRowDto"][];
+            /**
+             * Speculative Gain
+             * @description Net speculative/intraday profit or loss for this PAN and FY (all assets). Taxed at slab rates; not included in the capital-gains tax estimate.
+             */
+            speculative_gain: string;
+            /**
+             * Speculative Rows Count
+             * @description Number of speculative/intraday matches for this PAN and FY (all assets), before rows_filter. `speculative_rows` follows rows_filter.
+             * @default 0
+             */
+            speculative_rows_count: number;
+            /**
+             * Speculative Rule Status
+             * @description Evidence status of same-day-before-FIFO matching: not_verified.
+             */
+            speculative_rule_status: string;
+            /**
+             * Speculative Rule Ref
+             * @description Reference to the documented rule for speculative/intraday matching.
+             */
+            speculative_rule_ref: string;
+            /**
+             * Speculative Note
+             * @description Note that speculative matching is not verified, is taxed at slab rates outside the capital-gains estimate, and that a speculation loss only sets off speculation profit.
+             */
+            speculative_note: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2728,6 +2759,48 @@ export interface components {
         SignOutOthersResponse: {
             /** Signed Out */
             signed_out: number;
+        };
+        /**
+         * SpeculativeGainRowDto
+         * @description One same-day speculative/intraday match (issue #16, not verified).
+         */
+        SpeculativeGainRowDto: {
+            /** Buy Event Id */
+            buy_event_id: number;
+            /** Sell Event Id */
+            sell_event_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
+            /** Buy Date */
+            buy_date: string;
+            /** Sell Date */
+            sell_date: string;
+            /** Units */
+            units: string;
+            /** Buy Amount */
+            buy_amount: string;
+            /** Buy Fees */
+            buy_fees: string;
+            /** Buy Stt */
+            buy_stt: string;
+            /** Sale Amount */
+            sale_amount: string;
+            /** Sale Fees */
+            sale_fees: string;
+            /** Sale Stt */
+            sale_stt: string;
+            /** Gain */
+            gain: string;
         };
         /** TaxHarvestResponse */
         TaxHarvestResponse: {

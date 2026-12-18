@@ -191,8 +191,7 @@ def main(argv: list[str] | None = None) -> None:
         # Read-only listings must not create lock folders or files, even when the data folder is
         # missing. They never take the shared database lock and refuse a missing database first.
         try:
-            state = _refuse_an_existing_older_schema(cfg)
-            _require_existing_database(cfg, state=state)
+            _require_existing_database(cfg)
             _run_command(args, cfg)
         except (
             MigrationError,
@@ -265,13 +264,15 @@ def _is_readonly_listing(args: argparse.Namespace) -> bool:
     )
 
 
-def _require_existing_database(cfg: Config, *, state: DatabaseInspection | None = None) -> None:
-    if state is None:
-        state = inspect_database(cfg.db_path)
+def _require_existing_database(cfg: Config) -> None:
+    """Refuse a listing unless an existing database is at the current schema (one inspection)."""
+    state = inspect_database(cfg.db_path)
     if not state.exists or state.is_new:
         raise SchemaVersionError(
             f"No database yet at {cfg.db_path}; run `chavanni migrate` first."
         )
+    if state.version != SCHEMA_VERSION:
+        raise _existing_schema_error(cfg, state.version)
 
 
 def _prepare_nonservice_database(
@@ -478,7 +479,6 @@ def _run_command(
 
     if args.command == "mcp-token":
         if args.tok_cmd == "list":
-            _require_existing_database(cfg)
             rows = run_read_only(cfg.db_path, list_mcp_tokens)
             for r in rows:
                 status = "REVOKED" if r["revoked_at"] else "ACTIVE"
@@ -528,8 +528,8 @@ def _run_command(
         return
 
     if args.command == "pans":
-        # A listing command must never upgrade the schema (or create a missing database).
-        _require_existing_database(cfg)
+        # A listing command never upgrades the schema (or creates a missing database); main()
+        # already checked the schema with one inspection before calling this.
         try:
             rows = run_read_only(
                 cfg.db_path,
@@ -664,7 +664,6 @@ def _run_command(
 
     if args.command == "secret":
         if args.secret_cmd == "list":
-            _require_existing_database(cfg)
             for name in run_read_only(cfg.db_path, list_secret_names):
                 print(name)
             return

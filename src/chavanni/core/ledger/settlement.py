@@ -408,8 +408,9 @@ def apply_settlement(
             continue
         remainder = qty - settled
         detail = ev.detail
-        if "stt" in detail:
-            detail = {**detail, "stt": str(Decimal(str(detail["stt"])) * remainder / qty)}
+        raw_stt = detail.get("stt")
+        if raw_stt is not None and raw_stt != "":
+            detail = {**detail, "stt": str(Decimal(str(raw_stt)) * remainder / qty)}
         effective.append(
             replace(
                 ev,
