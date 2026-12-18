@@ -27,6 +27,8 @@ COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
 # A depository debit that says it was a market sale but gives no price (issue #14).
 SALE_PRICE_UNKNOWN = "sale_price_unknown"
+# A taxable sale larger than the units bought on or before its date (issue #15).
+UNMATCHED_DISPOSAL = "unmatched_disposal"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -38,6 +40,9 @@ OPENING_BALANCE_NOTE = (
 )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
 USER_NOTE = "Cost or purchase date entered by you."
+UNMATCHED_SALE_NOTE = (
+    "No earlier purchase on record — an earlier statement may be missing."
+)
 
 _BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
 # `-`, `_` and whitespace are equal separators in statement narrations (issue #14).

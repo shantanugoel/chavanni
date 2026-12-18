@@ -8,7 +8,9 @@ import { InfoTip } from "../common/InfoTip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
+import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
+import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   changedEventFields,
   derivedPriceHint,
@@ -225,6 +227,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const [ignoreOnImport, setIgnoreOnImport] = useState(true);
   const [mutBusy, setMutBusy] = useState(false);
   const [mutErr, setMutErr] = useState<string | null>(null);
+  const [editShortfall, setEditShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+    payload: EventEditPayload;
+    eventId: number;
+  } | null>(null);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -234,7 +242,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setRemoveConfirmOpen(false);
     setIgnoreOnImport(true);
     setMutErr(null);
+    setEditShortfall(null);
   }, [detail?.holding.instrument_id]);
+
+  const unmatchedSales = detail?.holding.unmatched_sales ?? [];
 
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
@@ -362,6 +373,35 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   ? "Term, XIRR and tax wait for the date."
                   : "Gain, XIRR and tax stay empty until you enter what you paid."}{" "}
                 Use “Enter cost &amp; date” on a lot below.
+              </p>
+            </div>
+          )}
+
+          {unmatchedSales.length > 0 && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+            >
+              <div className="font-semibold text-[var(--cv-warning)]">
+                Sales with no matching purchase ({unmatchedSales.length})
+              </div>
+              <ul className="space-y-1">
+                {unmatchedSales.map((sale) => (
+                  <li key={sale.event_id}>
+                    <span className="font-mono-code">{sale.sell_date}</span> ·{" "}
+                    {Number(sale.units).toLocaleString("en-IN", {
+                      maximumFractionDigits: 4,
+                    })}{" "}
+                    units ({sale.event_type}) · {sale.account_label}
+                    <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">
+                      {sale.cause}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+                These units are left out of gain totals. Import the earlier statement or add the
+                purchase in the transactions list below.
               </p>
             </div>
           )}
@@ -600,16 +640,26 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                       e.preventDefault();
                       setMutBusy(true);
                       setMutErr(null);
+                      setEditShortfall(null);
+                      const payload = original
+                        ? changedEventFields(eventFormValues(original), evDraft)
+                        : evDraft;
                       try {
-                        const payload = original
-                          ? changedEventFields(eventFormValues(original), evDraft)
-                          : evDraft;
                         await onEditEvent(editingEvId, payload);
                         setEditingEvId(null);
                       } catch (err) {
-                        setMutErr(
-                          err instanceof Error ? err.message : "Failed to update transaction"
-                        );
+                        if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+                          setEditShortfall({
+                            shortfalls: err.shortfalls,
+                            message: err.message,
+                            payload,
+                            eventId: editingEvId,
+                          });
+                        } else {
+                          setMutErr(
+                            err instanceof Error ? err.message : "Failed to update transaction"
+                          );
+                        }
                       } finally {
                         setMutBusy(false);
                       }
@@ -696,6 +746,33 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                         {hint}
                       </p>
                     )}
+                    {editShortfall && editShortfall.eventId === editingEvId && (
+                      <ShortfallNotice
+                        shortfalls={editShortfall.shortfalls}
+                        message={editShortfall.message}
+                        busy={mutBusy}
+                        confirmLabel="Record anyway"
+                        onConfirm={async () => {
+                          setMutBusy(true);
+                          setMutErr(null);
+                          try {
+                            await onEditEvent(editShortfall.eventId, {
+                              ...editShortfall.payload,
+                              confirm_shortfall: true,
+                            });
+                            setEditShortfall(null);
+                            setEditingEvId(null);
+                          } catch (err) {
+                            setMutErr(
+                              err instanceof Error ? err.message : "Failed to update transaction"
+                            );
+                          } finally {
+                            setMutBusy(false);
+                          }
+                        }}
+                        onCancel={() => setEditShortfall(null)}
+                      />
+                    )}
                     <div className="flex items-center gap-2">
                       <button
                         type="submit"
@@ -708,6 +785,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                         type="button"
                         onClick={() => {
                           setMutErr(null);
+                          setEditShortfall(null);
                           setEditingEvId(null);
                         }}
                         className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
@@ -806,6 +884,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                               title="Edit transaction"
                               onClick={() => {
                                 setMutErr(null);
+                                setEditShortfall(null);
                                 setConfirmDeleteEvId(null);
                                 setCostEntryEvId(null);
                                 setEditingEvId(ev.id);
@@ -927,7 +1006,7 @@ export interface ManualEventPanelProps {
   pans: PanDto[];
   prefill?: ManualPrefill | null;
   onClose: () => void;
-  onAddManualEvent: (payload: Record<string, string>) => Promise<void>;
+  onAddManualEvent: (payload: Record<string, string | boolean>) => Promise<void>;
 }
 
 export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
@@ -939,6 +1018,11 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 }) => {
   const [busy, setBusy] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [manualShortfall, setManualShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+    payload: Record<string, string | boolean>;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -969,6 +1053,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   useEffect(() => {
     if (open) {
       setFormErr(null);
+      setManualShortfall(null);
       setSearchResults([]);
       setCustomPanMode(pans.length === 0);
       if (prefill) {
@@ -1021,17 +1106,12 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     return null;
   }, [mForm.quantity, mForm.price]);
 
-  const submitManual = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const sendManual = async (payload: Record<string, string | boolean>) => {
     setBusy(true);
     setFormErr(null);
     try {
-      const q = Number(mForm.quantity || "1");
-      const p = Number(mForm.price || "0");
-      const amt =
-        mForm.amount ||
-        (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
-      await onAddManualEvent({ ...mForm, amount: amt });
+      await onAddManualEvent(payload);
+      setManualShortfall(null);
       setMForm((prev) => ({
         ...prev,
         name: "",
@@ -1042,10 +1122,29 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       }));
       onClose();
     } catch (err) {
-      setFormErr(err instanceof Error ? err.message : "Failed to save event");
+      if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+        setManualShortfall({
+          shortfalls: err.shortfalls,
+          message: err.message,
+          payload,
+        });
+      } else {
+        setFormErr(err instanceof Error ? err.message : "Failed to save event");
+      }
     } finally {
       setBusy(false);
     }
+  };
+
+  const submitManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setManualShortfall(null);
+    const q = Number(mForm.quantity || "1");
+    const p = Number(mForm.price || "0");
+    const amt =
+      mForm.amount ||
+      (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
+    await sendManual({ ...mForm, amount: amt });
   };
 
   return (
@@ -1306,6 +1405,19 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
               ₹{computedAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
+        )}
+
+        {manualShortfall && (
+          <ShortfallNotice
+            shortfalls={manualShortfall.shortfalls}
+            message={manualShortfall.message}
+            busy={busy}
+            confirmLabel="Record anyway"
+            onConfirm={() =>
+              sendManual({ ...manualShortfall.payload, confirm_shortfall: true })
+            }
+            onCancel={() => setManualShortfall(null)}
+          />
         )}
 
         {formErr && (

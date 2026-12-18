@@ -78,12 +78,18 @@ from chavanni.core.ledger.models import (
     is_etf_instrument,
 )
 from chavanni.core.ledger.mutations import (
+    ShortfallRequiredError,
+    check_new_shortfalls,
     delete_events,
     edit_event,
     format_event_decimal,
     list_ignored_instruments,
+    parse_event_date,
+    parse_event_decimal,
     remove_ignored_instrument,
     remove_instrument_events,
+    unmatched_units_by_key,
+    validate_event_values,
 )
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
 from chavanni.core.ledger.settlement import find_possible_double_counts
@@ -208,6 +214,7 @@ from chavanni.web.schemas import (
     TwrPointDto,
     UnconfirmedAccountDto,
     UnderlyingStockDto,
+    UnmatchedSaleDto,
 )
 from chavanni.web.security_headers import (
     RejectPanQueryMiddleware,
@@ -389,6 +396,20 @@ def _holding_quality(h) -> dict[str, object]:
         "cost_unknown_units": f"{h.cost_unknown_units:.4f}",
         "quality_reasons": list(h.quality_reasons),
         "quality_note": h.quality_note,
+        "unmatched_sales": [
+            UnmatchedSaleDto(
+                event_id=s.event_id,
+                instrument_id=h.instrument_id,
+                instrument_name=h.name,
+                account_id=s.account_id,
+                account_label=s.account_label,
+                sell_date=s.sell_date.isoformat(),
+                units=f"{s.units:.4f}",
+                event_type=s.event_type,
+                cause=s.cause,
+            )
+            for s in h.unmatched_sales
+        ],
     }
 
 
@@ -1387,10 +1408,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                confirm_shortfall=body.confirm_shortfall,
             )
         except KeyError as exc:
             detail = str(exc.args[0]) if exc.args else str(exc)
             raise HTTPException(status_code=404, detail=detail) from exc
+        except ShortfallRequiredError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail()) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RecentEventDto(**updated)
@@ -1569,7 +1593,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 IncompleteGainRowDto(
                     sell_event_id=r.sell_event_id,
                     lot_id=r.lot_id,
-                    event_id=r.lot_id if r.lot_id > 0 else None,
+                    event_id=r.lot_id if r.lot_id is not None and r.lot_id > 0 else None,
                     account_label=r.account_label,
                     instrument_id=r.instrument_id,
                     instrument_name=r.instrument_name,
@@ -1590,7 +1614,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     quality_reasons=list(r.reasons),
                     quality_note=r.note,
                     lot_event=(
-                        _event_dto(ledger, lot_events[r.lot_id]) if r.lot_id in lot_events else None
+                        _event_dto(ledger, lot_events[r.lot_id])
+                        if r.lot_id is not None and r.lot_id in lot_events
+                        else None
                     ),
                 )
                 for r in rep.incomplete_rows
@@ -1991,104 +2017,107 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         if not inst_name:
             raise HTTPException(status_code=400, detail="Instrument name is required.")
         try:
-            trade_d = date.fromisoformat(body.trade_date.strip())
+            trade_d = parse_event_date(body.trade_date)
+            qty_d = parse_event_decimal("quantity", body.quantity)
+            px_d = parse_event_decimal("price", body.price)
+            amt_d = parse_event_decimal("amount", body.amount)
+            fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
+            validate_event_values(ev_type, qty_d, px_d, amt_d)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail="trade_date must be YYYY-MM-DD.") from exc
-        try:
-            qty_d = Decimal(str(body.quantity).strip())
-            px_d = Decimal(str(body.price).strip())
-            amt_d = Decimal(str(body.amount).strip())
-            fees_d = Decimal(str(body.fees).strip() or "0")
-        except InvalidOperation as exc:
-            raise HTTPException(status_code=400, detail="Quantity, price, amount, and fees must be valid numbers.") from exc
-        for fld_name, val_d in (("quantity", qty_d), ("price", px_d), ("amount", amt_d), ("fees", fees_d)):
-            if not val_d.is_finite() or val_d < ZERO:
-                raise HTTPException(status_code=400, detail=f"{fld_name} must be finite and non-negative.")
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         ext_id = body.account_external_id or f"MANUAL-{pan[-4:]}"
         acc_kind = "fixed_income" if kind in ("epf", "ppf", "custom") else "demat"
 
-        with write_tx(conn):
-            if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
-                is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
-                conn.execute(
-                    "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
-                    (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
-                )
-            acc = conn.execute(
-                "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'",
-                (acc_kind, body.account_institution, ext_id),
-            ).fetchone()
-            if acc is None:
-                acc_id = int(
+        try:
+            with write_tx(conn):
+                if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
+                    is_first = conn.execute("SELECT count(*) FROM pans").fetchone()[0] == 0
                     conn.execute(
-                        """
-                        INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
-                        VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
-                        """,
-                        (acc_kind, body.account_institution, ext_id, pan, now, now),
-                    ).lastrowid
-                )
-            else:
-                acc_id = int(acc["id"])
-
-            inst = None
-            if body.isin:
-                inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
-            if inst is None and body.ticker:
-                inst = conn.execute(
-                    "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
-                    (body.ticker.upper(), kind),
+                        "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
+                        (pan, f"Member {pan[-4:]}", 1 if is_first else 0, now),
+                    )
+                acc = conn.execute(
+                    "SELECT id FROM accounts WHERE kind = ? AND institution = ? AND external_id = ? AND status = 'active'",
+                    (acc_kind, body.account_institution, ext_id),
                 ).fetchone()
-            if inst is None:
-                inst_id = int(
+                if acc is None:
+                    acc_id = int(
+                        conn.execute(
+                            """
+                            INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at)
+                            VALUES (?, ?, ?, ?, 'single', ?, 'active', ?)
+                            """,
+                            (acc_kind, body.account_institution, ext_id, pan, now, now),
+                        ).lastrowid
+                    )
+                else:
+                    acc_id = int(acc["id"])
+
+                inst = None
+                if body.isin:
+                    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
+                if inst is None and body.ticker:
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
+                        (body.ticker.upper(), kind),
+                    ).fetchone()
+                if inst is None:
+                    inst_id = int(
+                        conn.execute(
+                            """
+                            INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)
+                            VALUES (?, ?, ?, ?, ?, 'INR')
+                            """,
+                            (
+                                kind,
+                                body.isin.upper() if body.isin else None,
+                                body.ticker.upper() if body.ticker else None,
+                                "NSE" if kind in ("equity", "etf", "sgb") else None,
+                                inst_name,
+                            ),
+                        ).lastrowid
+                    )
+                    basis = "equity_oriented" if kind in ("equity", "etf") else "other"
+                    conn.execute(
+                        "INSERT OR IGNORE INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'manual')",
+                        (inst_id, basis),
+                    )
+                else:
+                    inst_id = int(inst["id"])
+
+                before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
+                    None if body.confirm_shortfall else unmatched_units_by_key(conn, inst_id)
+                )
+                dkey = hashlib.sha256(
+                    f"MANUAL|{acc_id}|{inst_id}|{ev_type}|{trade_d.isoformat()}|{qty_d}|{amt_d}|{now}".encode()
+                ).hexdigest()[:32]
+                ev_id = int(
                     conn.execute(
                         """
-                        INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)
-                        VALUES (?, ?, ?, ?, ?, 'INR')
+                        INSERT INTO ledger_events (
+                            event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                            currency, source_kind, dedup_key, occurrence_index, detail, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?)
                         """,
                         (
-                            kind,
-                            body.isin.upper() if body.isin else None,
-                            body.ticker.upper() if body.ticker else None,
-                            "NSE" if kind in ("equity", "etf", "sgb") else None,
-                            inst_name,
+                            ev_type,
+                            acc_id,
+                            inst_id,
+                            trade_d.isoformat(),
+                            str(qty_d),
+                            str(px_d),
+                            str(amt_d),
+                            str(fees_d),
+                            dkey,
+                            now,
                         ),
                     ).lastrowid
                 )
-                basis = "equity_oriented" if kind in ("equity", "etf") else "other"
-                conn.execute(
-                    "INSERT OR IGNORE INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'manual')",
-                    (inst_id, basis),
-                )
-            else:
-                inst_id = int(inst["id"])
-
-            dkey = hashlib.sha256(
-                f"MANUAL|{acc_id}|{inst_id}|{ev_type}|{trade_d.isoformat()}|{qty_d}|{amt_d}|{now}".encode()
-            ).hexdigest()[:32]
-            ev_id = int(
-                conn.execute(
-                    """
-                    INSERT INTO ledger_events (
-                        event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                        currency, source_kind, dedup_key, occurrence_index, detail, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?)
-                    """,
-                    (
-                        ev_type,
-                        acc_id,
-                        inst_id,
-                        trade_d.isoformat(),
-                        str(qty_d),
-                        str(px_d),
-                        str(amt_d),
-                        str(fees_d),
-                        dkey,
-                        now,
-                    ),
-                ).lastrowid
-            )
+                if before_unmatched is not None:
+                    check_new_shortfalls(conn, inst_id, before_unmatched)
+        except ShortfallRequiredError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail()) from exc
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 
     @app.post("/api/corporate-actions", tags=["portfolio"])

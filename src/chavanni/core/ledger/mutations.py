@@ -7,12 +7,18 @@ import json
 import re
 import secrets
 import sqlite3
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
+from chavanni.core.ledger.engine import DISPOSAL_EVENTS as DISPOSAL_EVENT_TYPES
+from chavanni.core.ledger.engine import (
+    load_ledger,
+    replay_lots,
+)
 from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.quality import (
     ACQUIRED_KNOWN_KEY,
@@ -130,6 +136,9 @@ def delete_events(
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
 ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN"})
 _BUY_SELL_EVENT_TYPES = frozenset({"BUY", "SELL"})
+# Unit-based events need a positive quantity; amount-only events (dividends, contributions,
+# interest, valuations, withdrawals) do not.
+QUANTITY_REQUIRED_EVENT_TYPES = ACQUISITION_EVENT_TYPES | DISPOSAL_EVENT_TYPES
 MAX_INTEGER_DIGITS = 15
 MAX_DECIMAL_PLACES = 8
 _PRICE_QUANTUM = Decimal("0.00000001")
@@ -243,6 +252,179 @@ def _parse_plain_decimal(
     if val_d == ZERO:
         val_d = ZERO
     return val_d
+
+
+def parse_event_decimal(
+    fld_name: str, value: object, *, stored: Decimal | None = None
+) -> Decimal:
+    """Parse one user-entered event number with the shared strict plain-decimal rules."""
+    return _parse_plain_decimal(fld_name, value, stored=stored)
+
+
+def check_event_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
+    """Apply the shared integer/decimal digit limits to a derived number."""
+    return _check_decimal_bounds(fld_name, value)
+
+
+def parse_event_date(value: object, *, field_name: str = "trade_date") -> date:
+    """Parse a strict YYYY-MM-DD trade date and refuse dates after today in IST."""
+    trade_d = _parse_strict_date(value, field_name)
+    if trade_d > today_ist():
+        raise ValueError("The trade date can't be after today.")
+    return trade_d
+
+
+def _require_positive_quantity(event_type: str, quantity: Decimal) -> None:
+    if event_type in QUANTITY_REQUIRED_EVENT_TYPES and quantity <= ZERO:
+        if event_type in _BUY_SELL_EVENT_TYPES:
+            raise ValueError("The quantity must be greater than zero for a buy or sell.")
+        raise ValueError(f"The quantity must be greater than zero for {event_type}.")
+
+
+def validate_event_values(
+    event_type: str,
+    quantity: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    *,
+    price_derived: bool = False,
+    amount_derived: bool = False,
+    type_changed: bool = False,
+) -> None:
+    """Shared semantic checks for manual entry, Chavanni CSV rows and event edits (issue #15).
+
+    Unit-based events need a positive quantity. BUY and SELL keep quantity x price = amount within
+    the fixed #74 rounding tolerance, and a non-zero amount needs a positive price.
+    """
+    ev_type = event_type.strip().upper()
+    _require_positive_quantity(ev_type, quantity)
+    if ev_type not in _BUY_SELL_EVENT_TYPES:
+        return
+    if price_derived and price == ZERO and amount > ZERO:
+        raise ValueError(
+            "The price would round to zero. Increase the amount or decrease the quantity."
+        )
+    if amount > ZERO and price == ZERO:
+        raise ValueError("The price must be greater than zero when the amount is not zero.")
+    if amount_derived and amount == ZERO and quantity > ZERO and price > ZERO:
+        raise ValueError("The amount would round to zero. Increase the quantity or price.")
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 100
+            expected_amount = quantity * price
+            tolerance = _buy_sell_tolerance(quantity, price)
+            agrees = abs(expected_amount - amount) <= tolerance
+    except DecimalException as exc:
+        raise ValueError(
+            "The numbers are too large to calculate. Check the quantity, price and amount."
+        ) from exc
+    if not agrees:
+        if type_changed:
+            raise ValueError(f"Give the amount (or price) too when changing to {ev_type}.")
+        raise ValueError(
+            "The amount doesn't match quantity × price. Change one of them, or leave "
+            "the amount empty so it can be calculated from quantity × price."
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Shortfall:
+    """Units that would be sold with no matching purchase on or before the sale date."""
+
+    instrument_id: int
+    instrument_name: str
+    account_id: int
+    account_label: str
+    trade_date: date
+    units: Decimal
+
+
+class ShortfallRequiredError(ValueError):
+    """Raised when a manual add/edit would create new unmatched disposal units (HTTP 409)."""
+
+    def __init__(self, shortfalls: list[Shortfall]) -> None:
+        self.shortfalls = tuple(shortfalls)
+        if len(self.shortfalls) == 1:
+            s = self.shortfalls[0]
+            message = (
+                f"Recording this would leave {format_event_decimal(s.units, 4)} units of "
+                f"{s.instrument_name} sold on {s.trade_date.isoformat()} in {s.account_label} "
+                "with no matching purchase on or before that date. Add the earlier purchase or "
+                "import the missing statement. To record it anyway, confirm the shortfall."
+            )
+        else:
+            message = (
+                f"Recording this would leave {len(self.shortfalls)} sales with no matching "
+                "purchase on or before their dates. Add the earlier purchases or import the "
+                "missing statements. To record them anyway, confirm the shortfall."
+            )
+        super().__init__(message)
+
+    def detail(self) -> dict[str, object]:
+        return {
+            "message": str(self),
+            "shortfalls": [
+                {
+                    "instrument_id": s.instrument_id,
+                    "instrument_name": s.instrument_name,
+                    "account_id": s.account_id,
+                    "account_label": s.account_label,
+                    "trade_date": s.trade_date.isoformat(),
+                    "units_short": format_event_decimal(s.units, 4),
+                }
+                for s in self.shortfalls
+            ],
+        }
+
+
+def unmatched_units_by_key(
+    conn: sqlite3.Connection, instrument_id: int
+) -> dict[tuple[int, int, date], Decimal]:
+    """Unmatched disposal units for one instrument keyed by (account, instrument, date)."""
+    ledger = load_ledger(conn, instrument_ids=[instrument_id])
+    rep = replay_lots(ledger)
+    out: dict[tuple[int, int, date], Decimal] = {}
+    for ud in rep.unmatched_disposals:
+        key = (ud.account_id, ud.instrument_id, ud.date)
+        out[key] = out.get(key, ZERO) + ud.units
+    return out
+
+
+def check_new_shortfalls(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    before: dict[tuple[int, int, date], Decimal],
+) -> None:
+    """Raise ShortfallRequiredError if replay now has more unmatched units than `before`."""
+    ledger = load_ledger(conn, instrument_ids=[instrument_id])
+    rep = replay_lots(ledger)
+    after: dict[tuple[int, int, date], Decimal] = {}
+    for ud in rep.unmatched_disposals:
+        key = (ud.account_id, ud.instrument_id, ud.date)
+        after[key] = after.get(key, ZERO) + ud.units
+    shortfalls: list[Shortfall] = []
+    for (account_id, inst_id, trade_date), units in after.items():
+        if units <= before.get((account_id, inst_id, trade_date), ZERO):
+            continue
+        inst = ledger.instruments.get(inst_id)
+        acc = ledger.accounts.get(account_id)
+        shortfalls.append(
+            Shortfall(
+                instrument_id=inst_id,
+                instrument_name=inst.name if inst is not None else f"Instrument #{inst_id}",
+                account_id=account_id,
+                account_label=(
+                    f"{acc.institution} · {acc.external_id}"
+                    if acc is not None
+                    else f"Account #{account_id}"
+                ),
+                trade_date=trade_date,
+                units=units,
+            )
+        )
+    if shortfalls:
+        shortfalls.sort(key=lambda s: (s.trade_date, s.account_label, s.instrument_name))
+        raise ShortfallRequiredError(shortfalls)
 
 
 def _check_decimal_bounds(fld_name: str, value: Decimal) -> Decimal:
@@ -374,6 +556,7 @@ def edit_event(
     fees: str | None = None,
     cost_known: bool | None = None,
     acquired_on: str | None = None,
+    confirm_shortfall: bool = False,
 ) -> dict[str, object]:
     """Reverse an active event and append a corrected replacement row atomically.
 
@@ -405,6 +588,10 @@ def edit_event(
     statement recorded; only an explicit empty string clears it (whitespace-only is an invalid date).
     A BUY's acquisition date is its trade date: switching to BUY or changing a BUY's trade date sets
     acquired_known true and drops any stale original_acq_date.
+
+    If the edit would create new unmatched disposal units (a back-dated BUY/SELL edit or a larger
+    sale than the holding on that date), it is refused unless `confirm_shortfall` is true. The check
+    replays the ledger before and after the append inside the write transaction and rolls back.
     """
     row = conn.execute(
         """
@@ -431,9 +618,7 @@ def edit_event(
     type_changed = ev_type != stored_event_type
 
     if trade_date is not None:
-        trade_d = _parse_strict_date(trade_date, "trade_date")
-        if trade_d > today_ist():
-            raise ValueError("The trade date can't be after today.")
+        trade_d = parse_event_date(trade_date)
     else:
         try:
             trade_d = date.fromisoformat(str(row["trade_date"]))
@@ -460,8 +645,7 @@ def edit_event(
     fees_d, fees_changed = _effective("fees", fees, stored_fees_d)
     px_d, px_changed = _effective("price", price, stored_px_d)
 
-    if ev_type in _BUY_SELL_EVENT_TYPES and qty_d <= ZERO:
-        raise ValueError("The quantity must be greater than zero for a buy or sell.")
+    _require_positive_quantity(ev_type, qty_d)
 
     price_derived = False
     amount_derived = False
@@ -491,34 +675,15 @@ def edit_event(
             "The numbers are too large to calculate. Check the quantity, price and amount."
         ) from exc
 
-    if ev_type in _BUY_SELL_EVENT_TYPES:
-        if price_derived and px_d == ZERO and amt_d > ZERO:
-            raise ValueError(
-                "The price would round to zero. Increase the amount or decrease the quantity."
-            )
-        if amt_d > ZERO and px_d == ZERO:
-            raise ValueError("The price must be greater than zero when the amount is not zero.")
-        if amount_derived and amt_d == ZERO and qty_d > ZERO and px_d > ZERO:
-            raise ValueError(
-                "The amount would round to zero. Increase the quantity or price."
-            )
-        try:
-            with localcontext() as ctx:
-                ctx.prec = 100
-                expected_amount = qty_d * px_d
-                tolerance = _buy_sell_tolerance(qty_d, px_d)
-                agrees = abs(expected_amount - amt_d) <= tolerance
-        except DecimalException as exc:
-            raise ValueError(
-                "The numbers are too large to calculate. Check the quantity, price and amount."
-            ) from exc
-        if not agrees:
-            if type_changed and not (qty_changed or px_changed or amt_changed):
-                raise ValueError(f"Give the amount (or price) too when changing to {ev_type}.")
-            raise ValueError(
-                "The amount doesn't match quantity × price. Change one of them, or leave "
-                "the amount empty so it can be calculated from quantity × price."
-            )
+    validate_event_values(
+        ev_type,
+        qty_d,
+        px_d,
+        amt_d,
+        price_derived=price_derived,
+        amount_derived=amount_derived,
+        type_changed=type_changed and not (qty_changed or px_changed or amt_changed),
+    )
 
     try:
         old_detail = json.loads(row["detail"] or "{}")
@@ -674,6 +839,11 @@ def edit_event(
         if still_active is None:
             raise KeyError(f"Active event #{event_id} not found.")
 
+        inst_id = int(still_active["instrument_id"])
+        before_unmatched: dict[tuple[int, int, date], Decimal] | None = None
+        if not confirm_shortfall:
+            before_unmatched = unmatched_units_by_key(conn, inst_id)
+
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)
         cur = conn.execute(
             """
@@ -702,6 +872,8 @@ def edit_event(
             ),
         )
         new_id = int(cur.lastrowid)
+        if before_unmatched is not None:
+            check_new_shortfalls(conn, inst_id, before_unmatched)
 
     facts = (
         acquisition_facts(ev_type, new_detail, amt_d, fees_d)

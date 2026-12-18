@@ -183,14 +183,14 @@ def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
 
 
 _HEADROOM_UNKNOWN_NOTE = (
-    "ltcg_112a_headroom is null: some sales need a cost, purchase date or sale price "
-    "(excluded_sales_count), and each may hold a gain or a loss, so the Section 112A room left is "
-    "unknown until they are entered."
+    "ltcg_112a_headroom is null: some sales need a cost, purchase date or sale price, or an "
+    "earlier purchase on record (excluded_sales_count), and each may hold a gain or a loss, so "
+    "the Section 112A room left is unknown until they are resolved."
 )
 
 
 def _headroom(value: Decimal, complete: bool) -> str | None:
-    """The 112A room left as text, or None while sales with an unknown cost, date or price are left out (#13)."""
+    """The 112A room left as text, or None while any sale is left out (#13, #15)."""
     return f"{value:.2f}" if complete else None
 
 
@@ -217,7 +217,7 @@ def _format_gains_report(
         "estimated_ltcg_112a_tax": f"{rep.estimated_ltcg_112a_tax:.2f}",
         "estimated_ltcg_112_tax": f"{rep.estimated_ltcg_112_tax:.2f}",
         "rows_count": len(rep.rows),
-        # Sales whose lot has an unknown cost or purchase date: listed, never in the totals above.
+        # Sales with an unknown cost/date/price or no matching purchase: listed, never in the totals.
         "excluded_sales_count": rep.excluded_sales_count,
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [_format_incomplete_row(r, masked) for r in rep.incomplete_rows[:limit]],
@@ -453,6 +453,20 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "acquired_known": h.acquired_known,
                 "quality_reasons": list(h.quality_reasons),
                 "quality_note": h.quality_note,
+                "unmatched_sales": [
+                    {
+                        "event_id": s.event_id,
+                        "instrument_id": h.instrument_id,
+                        "instrument_name": h.name,
+                        "account_id": s.account_id,
+                        "account_label": s.account_label,
+                        "sell_date": s.sell_date.isoformat(),
+                        "units": f"{s.units:.4f}",
+                        "event_type": s.event_type,
+                        "cause": s.cause,
+                    }
+                    for s in h.unmatched_sales
+                ],
             }
             for h in hs
         ]

@@ -10,8 +10,9 @@ from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
 QUALITY_REASONS_DESC = (
     "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
-    "`purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market "
-    "sale lists no price). Codes follow the planned data-quality model (#17)."
+    "`purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market "
+    "sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase "
+    "on record). Codes follow the planned data-quality model (#17)."
 )
 
 
@@ -216,6 +217,22 @@ class OverviewResponse(BaseModel):
     )
 
 
+class UnmatchedSaleDto(BaseModel):
+    """A taxable sale larger than the units held on or before its date (issue #15)."""
+
+    event_id: int
+    instrument_id: int
+    instrument_name: str
+    account_id: int
+    account_label: str
+    sell_date: str
+    units: str
+    event_type: str
+    cause: str = Field(
+        default="No earlier purchase on record — an earlier statement may be missing."
+    )
+
+
 class HoldingDto(BaseModel):
     instrument_id: int
     isin: str | None
@@ -251,6 +268,10 @@ class HoldingDto(BaseModel):
     cost_unknown_units: str = "0.0000"
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    unmatched_sales: list[UnmatchedSaleDto] = Field(
+        default_factory=list,
+        description="Taxable sales of this instrument not covered by an earlier purchase on record.",
+    )
 
 
 class LotDto(BaseModel):
@@ -382,10 +403,12 @@ class RealizedGainRowDto(BaseModel):
 
 
 class IncompleteGainRowDto(BaseModel):
-    """A sale left out of every total because the lot's cost or purchase date is unknown."""
+    """A sale left out of every total because its cost, date, price or earlier purchase is unknown."""
 
     sell_event_id: int
-    lot_id: int
+    lot_id: int | None = Field(
+        default=None, description="None for a sale with no matching purchase on record."
+    )
     event_id: int | None = Field(description="Event to edit to enter the cost and purchase date.")
     account_label: str
     instrument_id: int
@@ -406,7 +429,10 @@ class IncompleteGainRowDto(BaseModel):
     term: str | None
     section: str | None
     status: str = Field(
-        description="needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date"
+        description=(
+            "needs_sale_price | needs_cost | needs_purchase_date | "
+            "needs_cost_and_purchase_date | needs_earlier_purchase"
+        )
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
@@ -422,13 +448,24 @@ class GainsResponse(BaseModel):
     rows: list[RealizedGainRowDto]
     incomplete_rows: list[IncompleteGainRowDto] = Field(
         default_factory=list,
-        description="Sales that need a cost or purchase date. Listed, never counted in totals; follows rows_filter.",
+        description=(
+            "Sales that need a cost, purchase date, sale price or earlier purchase. Listed, "
+            "never counted in totals; follows rows_filter."
+        ),
     )
     excluded_sales_count: int = Field(
-        default=0, description="Sales of this PAN and FY left out of every total below (all asset types)."
+        default=0,
+        description=(
+            "Sales of this PAN and FY left out of every total below (all asset types): unknown "
+            "cost/date/price, or an unmatched sale with no earlier purchase on record."
+        ),
     )
     totals_complete: bool = Field(
-        default=True, description="False while any sale is left out because its cost or purchase date is unknown."
+        default=True,
+        description=(
+            "False while any sale is left out because its cost, date or price is unknown, or because "
+            "it has no matching purchase on record."
+        ),
     )
     stcg_111a_gain: str
     stcg_slab_gain: str
@@ -442,7 +479,7 @@ class GainsResponse(BaseModel):
         default=None,
         description=(
             "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
-            "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+            "excluded_sales_count > 0: a left-out sale may hold a gain or a loss."
         ),
     )
     estimated_stcg_111a_tax: str
@@ -720,6 +757,13 @@ class ManualEventRequest(BaseModel):
     price: str = "1"
     amount: str
     fees: str = "0"
+    confirm_shortfall: bool = Field(
+        default=False,
+        description=(
+            "True records the entry even when it creates unmatched sale units (a shortfall). "
+            "Without it the API refuses with HTTP 409 and a structured shortfall body."
+        ),
+    )
 
 
 class CorporateActionRequest(BaseModel):
@@ -942,7 +986,7 @@ class EventUpdateRequest(BaseModel):
       (prices rounded to 4 decimals, units rounded to 3 decimals), otherwise HTTP 400;
     - changing another event type to BUY or SELL without enough fields to resolve a mismatch is
       refused with HTTP 400;
-    - quantity must be greater than zero on BUY and SELL;
+    - quantity must be greater than zero on unit-based events (acquisitions and disposals);
     - a non-zero amount requires a price greater than zero; a derived price that would round to zero
       is refused when the amount is non-zero, and a derived amount that would round to zero while
       quantity and price are non-zero is refused too.
@@ -951,7 +995,9 @@ class EventUpdateRequest(BaseModel):
     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
     Unicode digits, inner whitespace and non-finite values are refused. Negative zero is stored and
     returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
-    after today in IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; only an explicit
+    after today in IST. An edit that would create new unmatched disposal units is refused with
+    HTTP 409 unless confirm_shortfall is true, writing nothing. acquired_on applies only to
+    OPENING_LOT and TRANSFER_IN; only an explicit
     empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
     other event type, even when empty. A BUY's acquisition date is its trade date: switching to BUY
     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
@@ -1004,6 +1050,14 @@ class EventUpdateRequest(BaseModel):
             "date stays the date the units were recorded. Only an explicit empty string clears it; "
             "whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any "
             "other event type, even when empty."
+        ),
+    )
+    confirm_shortfall: bool = Field(
+        default=False,
+        description=(
+            "True accepts an edit that creates new unmatched disposal units (for example a larger "
+            "sale or a back-dated change that leaves a later sale short). Otherwise HTTP 409 with "
+            "the shortfall rows; nothing is written."
         ),
     )
 

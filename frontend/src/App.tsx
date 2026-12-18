@@ -18,6 +18,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
+import { apiJson } from "./lib/api";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
@@ -43,20 +44,6 @@ type SessionDto = components["schemas"]["SessionDto"];
 type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 
-async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, init);
-  if (!res.ok) {
-    let msg = `Request failed (${res.status})`;
-    try {
-      const body = await res.json();
-      if (body?.detail) msg = String(body.detail);
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
-  }
-  return (await res.json()) as T;
-}
 
 const TAB_LOADING_LABELS: Record<NavTab, string> = {
   overview: "Loading portfolio & computing returns…",

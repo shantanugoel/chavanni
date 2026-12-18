@@ -141,7 +141,7 @@ def test_chavanni_csv_rejects_malformed_inputs() -> None:
             b"account,pan,kind,name,event_type,trade_date,quantity,price,amount\n"
             b"A1,ABCDE1234F,equity,HDFC Bank,BUY,2026-04-10,NaN,100,100\n"
         )
-    with pytest.raises(IngestionError, match=">= 0"):
+    with pytest.raises(IngestionError, match="negative"):
         parse_chavanni_csv(
             b"account,pan,kind,name,event_type,trade_date,quantity,price,amount\n"
             b"A1,ABCDE1234F,equity,HDFC Bank,BUY,2026-04-10,1,100,-50\n"

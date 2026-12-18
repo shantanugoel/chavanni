@@ -727,7 +727,7 @@ def _replay_state(conn: sqlite3.Connection) -> dict[str, list[tuple[object, ...]
             (isin[m.instrument_id], m.acq_date, m.sell_date, m.units, m.cost_amount, m.sale_amount)
             for m in rep.closed_matches
         ),
-        "unmatched": sorted((d, q) for _, _, d, q in rep.unmatched_disposals),
+        "unmatched": sorted((ud.date, ud.units) for ud in rep.unmatched_disposals),
     }
 
 

@@ -129,11 +129,11 @@ def compute_risk_notes(
                     title=f"Tax-free LTCG room unknown ({label})",
                     body=(
                         f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
-                        f"need{'s' if n == 1 else ''} a cost or purchase date, so the Section 112A room "
-                        "left is unknown until you enter them."
+                        f"need{'s' if n == 1 else ''} a cost, purchase date or earlier purchase on "
+                        "record, so the Section 112A room left is unknown until they are resolved."
                     ),
                     link_path=f"/tax?pan_id={pid}",
-                    link_label="Enter cost & date",
+                    link_label="Review sales",
                 )
             )
         elif g.ltcg_112a_headroom > Decimal("5000"):

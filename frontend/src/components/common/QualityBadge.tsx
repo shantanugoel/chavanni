@@ -15,9 +15,11 @@ export interface QualityBadgeProps {
 }
 
 export function qualityLabel(reasons: readonly string[] | null | undefined): string | null {
+  const unmatched = !!reasons?.includes("unmatched_disposal");
   const price = !!reasons?.includes("sale_price_unknown");
   const cost = !!reasons?.includes("cost_unknown");
   const when = !!reasons?.includes("purchase_date_unknown");
+  if (unmatched) return "No matching purchase";
   if (price) return "Sale price unknown";
   if (cost && when) return "Cost & date unknown";
   if (cost) return "Cost unknown";
@@ -26,9 +28,13 @@ export function qualityLabel(reasons: readonly string[] | null | undefined): str
 }
 
 export function qualityExplanation(reasons: readonly string[] | null | undefined, note?: string | null): string {
+  const unmatched = !!reasons?.includes("unmatched_disposal");
   const price = !!reasons?.includes("sale_price_unknown");
   const cost = !!reasons?.includes("cost_unknown");
   const when = !!reasons?.includes("purchase_date_unknown");
+  if (unmatched) {
+    return `${note ? `${note} ` : "No earlier purchase on record — an earlier statement may be missing. "}Gain and tax are left out instead of guessed. Add the earlier purchase or import the missing statement.`;
+  }
   if (price) {
     const also =
       cost && when

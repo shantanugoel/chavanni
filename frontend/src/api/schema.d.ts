@@ -1256,7 +1256,7 @@ export interface components {
          *       (prices rounded to 4 decimals, units rounded to 3 decimals), otherwise HTTP 400;
          *     - changing another event type to BUY or SELL without enough fields to resolve a mismatch is
          *       refused with HTTP 400;
-         *     - quantity must be greater than zero on BUY and SELL;
+         *     - quantity must be greater than zero on unit-based events (acquisitions and disposals);
          *     - a non-zero amount requires a price greater than zero; a derived price that would round to zero
          *       is refused when the amount is non-zero, and a derived amount that would round to zero while
          *       quantity and price are non-zero is refused too.
@@ -1265,7 +1265,9 @@ export interface components {
          *     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
          *     Unicode digits, inner whitespace and non-finite values are refused. Negative zero is stored and
          *     returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
-         *     after today in IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; only an explicit
+         *     after today in IST. An edit that would create new unmatched disposal units is refused with
+         *     HTTP 409 unless confirm_shortfall is true, writing nothing. acquired_on applies only to
+         *     OPENING_LOT and TRANSFER_IN; only an explicit
          *     empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
          *     other event type, even when empty. A BUY's acquisition date is its trade date: switching to BUY
          *     or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
@@ -1308,6 +1310,12 @@ export interface components {
              * @description Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade date stays the date the units were recorded. Only an explicit empty string clears it; whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any other event type, even when empty.
              */
             acquired_on?: string | null;
+            /**
+             * Confirm Shortfall
+             * @description True accepts an edit that creates new unmatched disposal units (for example a larger sale or a back-dated change that leaves a later sale short). Otherwise HTTP 409 with the shortfall rows; nothing is written.
+             * @default false
+             */
+            confirm_shortfall: boolean;
         };
         /** FreshnessChipDto */
         FreshnessChipDto: {
@@ -1334,18 +1342,18 @@ export interface components {
             rows: components["schemas"]["RealizedGainRowDto"][];
             /**
              * Incomplete Rows
-             * @description Sales that need a cost or purchase date. Listed, never counted in totals; follows rows_filter.
+             * @description Sales that need a cost, purchase date, sale price or earlier purchase. Listed, never counted in totals; follows rows_filter.
              */
             incomplete_rows?: components["schemas"]["IncompleteGainRowDto"][];
             /**
              * Excluded Sales Count
-             * @description Sales of this PAN and FY left out of every total below (all asset types).
+             * @description Sales of this PAN and FY left out of every total below (all asset types): unknown cost/date/price, or an unmatched sale with no earlier purchase on record.
              * @default 0
              */
             excluded_sales_count: number;
             /**
              * Totals Complete
-             * @description False while any sale is left out because its cost or purchase date is unknown.
+             * @description False while any sale is left out because its cost, date or price is unknown, or because it has no matching purchase on record.
              * @default true
              */
             totals_complete: boolean;
@@ -1367,7 +1375,7 @@ export interface components {
             ltcg_112a_taxable: string;
             /**
              * Ltcg 112A Headroom
-             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
+             * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a left-out sale may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
             /** Estimated Stcg 111A Tax */
@@ -1518,11 +1526,16 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            /**
+             * Unmatched Sales
+             * @description Taxable sales of this instrument not covered by an earlier purchase on record.
+             */
+            unmatched_sales?: components["schemas"]["UnmatchedSaleDto"][];
         };
         /** IgnoredInstrumentDto */
         IgnoredInstrumentDto: {
@@ -1690,13 +1703,16 @@ export interface components {
         };
         /**
          * IncompleteGainRowDto
-         * @description A sale left out of every total because the lot's cost or purchase date is unknown.
+         * @description A sale left out of every total because its cost, date, price or earlier purchase is unknown.
          */
         IncompleteGainRowDto: {
             /** Sell Event Id */
             sell_event_id: number;
-            /** Lot Id */
-            lot_id: number;
+            /**
+             * Lot Id
+             * @description None for a sale with no matching purchase on record.
+             */
+            lot_id?: number | null;
             /**
              * Event Id
              * @description Event to edit to enter the cost and purchase date.
@@ -1739,12 +1755,12 @@ export interface components {
             section: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase
              */
             status: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -1923,7 +1939,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -1969,6 +1985,12 @@ export interface components {
              * @default 0
              */
             fees: string;
+            /**
+             * Confirm Shortfall
+             * @description True records the entry even when it creates unmatched sale units (a shortfall). Without it the API refuses with HTTP 409 and a structured shortfall body.
+             * @default false
+             */
+            confirm_shortfall: boolean;
         };
         /** McpTokenCreateRequest */
         McpTokenCreateRequest: {
@@ -2402,7 +2424,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date) and/or `sale_price_unknown` (a depository market sale lists no price). Codes follow the planned data-quality model (#17).
+             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2758,6 +2780,33 @@ export interface components {
             total_pct: string;
             /** Fund Names */
             fund_names: string[];
+        };
+        /**
+         * UnmatchedSaleDto
+         * @description A taxable sale larger than the units held on or before its date (issue #15).
+         */
+        UnmatchedSaleDto: {
+            /** Event Id */
+            event_id: number;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Sell Date */
+            sell_date: string;
+            /** Units */
+            units: string;
+            /** Event Type */
+            event_type: string;
+            /**
+             * Cause
+             * @default No earlier purchase on record — an earlier statement may be missing.
+             */
+            cause: string;
         };
         /** ValidationError */
         ValidationError: {

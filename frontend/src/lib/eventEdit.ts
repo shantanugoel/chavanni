@@ -21,6 +21,8 @@ export interface EventEditPayload {
   cost_known?: boolean;
   /** Real purchase date of an opening balance or transfer in; "" clears it. */
   acquired_on?: string;
+  /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
+  confirm_shortfall?: boolean;
 }
 
 /** The fields shown in the edit transaction form. */

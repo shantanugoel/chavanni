@@ -6,8 +6,7 @@ import csv
 import io
 import re
 from collections import defaultdict
-from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.ingest.models import (
     IngestionError,
@@ -17,8 +16,14 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
+from chavanni.core.ledger.mutations import (
+    check_event_decimal_bounds,
+    parse_event_date,
+    parse_event_decimal,
+    validate_event_values,
+)
 
-PARSER_VERSION = "chavanni-csv-v2"
+PARSER_VERSION = "chavanni-csv-v3"
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
@@ -45,32 +50,6 @@ ALLOWED_EVENT_TYPES = frozenset(
         "RSU_VEST",
     }
 )
-
-
-def _parse_date(val: str, row_num: int) -> date:
-    s = val.strip()
-    if not s:
-        raise IngestionError(f"Chavanni CSV row {row_num}: missing trade_date.")
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
-        try:
-            return datetime.strptime(s[:11].strip(), fmt).date()
-        except ValueError:
-            continue
-    try:
-        return date.fromisoformat(s[:10])
-    except ValueError as exc:
-        raise IngestionError(f"Chavanni CSV row {row_num}: invalid trade_date '{s}'.") from exc
-
-
-def _parse_non_neg_decimal(val: str, field: str, row_num: int, default: str) -> Decimal:
-    raw = val.replace(",", "").strip() or default
-    try:
-        dec = Decimal(raw)
-    except InvalidOperation as exc:
-        raise IngestionError(f"Chavanni CSV row {row_num}: invalid {field} '{val}'.") from exc
-    if not dec.is_finite() or dec < Decimal("0"):
-        raise IngestionError(f"Chavanni CSV row {row_num}: {field} must be finite and >= 0.")
-    return dec
 
 
 def parse_chavanni_csv(data: bytes) -> ParsedStatement:
@@ -141,14 +120,27 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                 name=name,
             )
 
-        t_date = _parse_date(row.get("trade_date", ""), row_num)
-        qty = _parse_non_neg_decimal(row.get("quantity", ""), "quantity", row_num, "1")
-        if qty == Decimal("0") and ev_type not in ("DIVIDEND", "CONTRIBUTION", "INTEREST", "VALUATION"):
-            raise IngestionError(f"Chavanni CSV row {row_num}: quantity must be > 0 for {ev_type}.")
-        price = _parse_non_neg_decimal(row.get("price", ""), "price", row_num, "0")
-        default_amt = str((qty * price).quantize(Decimal("0.01")))
-        amount = _parse_non_neg_decimal(row.get("amount", ""), "amount", row_num, default_amt)
-        fees = _parse_non_neg_decimal(row.get("fees", ""), "fees", row_num, "0")
+        try:
+            t_date = parse_event_date(row.get("trade_date", ""))
+            qty = parse_event_decimal("quantity", row.get("quantity", "").strip() or "1")
+            price = parse_event_decimal("price", row.get("price", "").strip() or "0")
+            amount_raw = row.get("amount", "").strip()
+            if amount_raw:
+                amount = parse_event_decimal("amount", amount_raw)
+            else:
+                try:
+                    with localcontext() as ctx:
+                        ctx.prec = 60
+                        amount = (qty * price).quantize(Decimal("0.01"))
+                except DecimalException as exc:
+                    raise ValueError(
+                        "Could not calculate the amount from quantity × price. Check the numbers."
+                    ) from exc
+                amount = check_event_decimal_bounds("amount", amount)
+            fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
+            validate_event_values(ev_type, qty, price, amount)
+        except ValueError as exc:
+            raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 
         dkey = compute_dedup_key(
             event_type=ev_type,

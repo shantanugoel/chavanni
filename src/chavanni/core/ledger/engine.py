@@ -33,11 +33,14 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     SchemeClassRow,
     StatementSnapshot,
+    UnmatchedDisposal,
+    UnmatchedSale,
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     COST_KNOWN_KEY,
     KNOWN,
+    UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
     is_opening_balance,
@@ -661,7 +664,7 @@ def _replay(
     closed_matches: list[ClosedLotMatch] = []
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
-    unmatched_disposals: list[tuple[int, int, date, Decimal]] = []
+    unmatched_disposals: list[UnmatchedDisposal] = []
 
     # A PAN's demat and broker accounts hold the same shares (issue #14). When a PAN has more
     # than one live account for an instrument, equity, ETF and SGB accounts are replayed together
@@ -972,7 +975,24 @@ def _replay(
                             qty_to_close -= take
 
                     if qty_to_close > ZERO:
-                        unmatched_disposals.append((aid, instrument_id, ev.trade_date, qty_to_close))
+                        # Non-taxable transfers and mergers still show as unmatched units for the
+                        # holding, but only taxable sales make the tax year incomplete (issue #15).
+                        taxable = (
+                            ev.event_type not in ("TRANSFER_OUT", "SWITCH_OUT_MERGER")
+                            or not sale_price_known
+                        )
+                        unmatched_disposals.append(
+                            UnmatchedDisposal(
+                                account_id=aid,
+                                instrument_id=instrument_id,
+                                date=ev.trade_date,
+                                units=qty_to_close,
+                                event_id=ev.id,
+                                event_type=ev.event_type,
+                                taxable=taxable,
+                                sale_price_known=sale_price_known,
+                            )
+                        )
 
             if n_cps and day in cps_set:
                 for aid in account_ids:
@@ -1168,6 +1188,29 @@ def compute_holdings(
             continue
         lots_by_inst[lot.instrument_id].append(lot)
 
+    unmatched_by_inst: dict[int, list[UnmatchedSale]] = defaultdict(list)
+    for ud in rep.unmatched_disposals:
+        if not ud.taxable:
+            continue
+        acc = ledger.accounts.get(ud.account_id)
+        if acc is None or (pan and acc.owner_pan != pan):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        unmatched_by_inst[ud.instrument_id].append(
+            UnmatchedSale(
+                event_id=ud.event_id,
+                account_id=acc.id,
+                account_label=f"{acc.institution} · {acc.external_id}",
+                sell_date=ud.date,
+                units=ud.units,
+                event_type=ud.event_type,
+                cause=UNMATCHED_SALE_NOTE,
+            )
+        )
+    for sales in unmatched_by_inst.values():
+        sales.sort(key=lambda s: (s.sell_date, s.event_id))
+
     cash_by_inst: dict[int, list[CashBalanceState]] = defaultdict(list)
     for (_, inst_id), state in rep.cash_balances.items():
         if pan and state.owner_pan != pan:
@@ -1224,6 +1267,7 @@ def compute_holdings(
                     account_ids=tuple(sorted({s.account_id for s in states})),
                     owner_pans=tuple(sorted({s.owner_pan for s in states if s.owner_pan})),
                     scheme_basis="other",
+                    unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
                 )
             )
             continue
@@ -1306,6 +1350,7 @@ def compute_holdings(
                 acquired_known=acquired_known,
                 cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),
                 quality_note=quality_note,
+                unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
             )
         )
 

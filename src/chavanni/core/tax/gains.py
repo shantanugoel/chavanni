@@ -16,7 +16,13 @@ from chavanni.core.ledger.engine import (
     scheme_basis_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
-from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, SALE_PRICE_UNKNOWN
+from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    SALE_PRICE_UNKNOWN,
+    UNMATCHED_DISPOSAL,
+    UNMATCHED_SALE_NOTE,
+)
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
     add_months,
@@ -63,16 +69,17 @@ SALE_PRICE_NOTE = (
 
 @dataclass(frozen=True, slots=True)
 class IncompleteGainRow:
-    """A sale (one FIFO slice of it) whose gain can't be worked out because the lot's cost or
-    purchase date is unknown. It is listed, but left out of every total and tax estimate.
+    """A sale (one FIFO slice or unmatched units) whose gain can't be worked out. It is listed,
+    but left out of every total and tax estimate.
 
-    `acq_date`, `section`, `term` and `holding_days` are None when the purchase date is unknown;
-    `actual_cost` is None when the cost is unknown; `sale_consideration` is None when the sale price
-    is unknown (a CDSL market-sale debit, which lists no price).
+    `lot_id` is None when no earlier purchase matched the sale at all. `acq_date`, `section`,
+    `term` and `holding_days` are None when the purchase date is unknown; `actual_cost` is None
+    when the cost is unknown; `sale_consideration` is None when the sale price is unknown (a
+    CDSL market-sale debit, which lists no price).
     """
 
     sell_event_id: int
-    lot_id: int
+    lot_id: int | None
     account_id: int
     account_label: str
     instrument_id: int
@@ -96,7 +103,10 @@ class IncompleteGainRow:
 
     @property
     def status(self) -> str:
-        """`needs_sale_price`, `needs_cost`, `needs_purchase_date` or `needs_cost_and_purchase_date`."""
+        """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date` or
+        `needs_cost_and_purchase_date`."""
+        if UNMATCHED_DISPOSAL in self.reasons:
+            return "needs_earlier_purchase"
         if SALE_PRICE_UNKNOWN in self.reasons:
             return "needs_sale_price"
         cost = COST_UNKNOWN in self.reasons
@@ -498,6 +508,62 @@ def realized_gains(
             )
         )
 
+    # Taxable disposals with no matching purchase on or before their date (issue #15): list the
+    # unmatched units as incomplete, never invent a cost or count them as a zero-cost sale.
+    events_by_id = {ev.id: ev for ev in ledger.events}
+    for ud in rep.unmatched_disposals:
+        if not ud.taxable:
+            continue
+        acc = ledger.accounts.get(ud.account_id)
+        if acc is None or acc.owner_pan != pan:
+            continue
+        if ud.date < fy_start or ud.date > fy_end:
+            continue
+        inst = ledger.instruments[ud.instrument_id]
+        basis = scheme_basis_on(ledger, ud.instrument_id, ud.date)
+        ev = events_by_id.get(ud.event_id)
+        sale_consideration: Decimal | None = None
+        transfer_expenses = ZERO
+        stt = ZERO
+        if ev is not None and ud.sale_price_known:
+            total_qty = abs(ev.quantity)
+            if total_qty > ZERO:
+                frac = ud.units / total_qty
+                sale_consideration = _q2(ev.amount * frac)
+                transfer_expenses = _q2(ev.fees * frac)
+                stt = _q2(Decimal(str(ev.detail.get("stt", "0"))) * frac)
+            else:
+                sale_consideration = _q2(ev.amount)
+        reasons = [UNMATCHED_DISPOSAL]
+        if not ud.sale_price_known:
+            reasons.append(SALE_PRICE_UNKNOWN)
+        incomplete.append(
+            IncompleteGainRow(
+                sell_event_id=ud.event_id,
+                lot_id=None,
+                account_id=ud.account_id,
+                account_label=f"{acc.institution} · {acc.external_id}",
+                instrument_id=ud.instrument_id,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                kind=inst.kind,
+                scheme_basis=basis,
+                acq_date=None,
+                sell_date=ud.date,
+                holding_days=None,
+                units=ud.units,
+                actual_cost=None,
+                sale_consideration=sale_consideration,
+                transfer_expenses=transfer_expenses,
+                stt=stt,
+                term=None,
+                section=None,
+                possibly_112a=basis == "equity_oriented",
+                reasons=tuple(reasons),
+                note=UNMATCHED_SALE_NOTE,
+            )
+        )
+
     rows.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
 
     stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
@@ -525,7 +591,7 @@ def realized_gains(
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
-    incomplete.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
+    incomplete.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id or 0))
     listed_incomplete = [
         r for r in incomplete if ledger.instruments[r.instrument_id].matches_bucket(bucket)
     ]
@@ -553,6 +619,7 @@ def realized_gains(
 
 
 _STATUS_LABELS = {
+    "needs_earlier_purchase": "Needs earlier purchase",
     "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",
@@ -662,7 +729,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{ir.transfer_expenses:.2f}",
                 "",
                 "",
-                ir.lot_id,
+                ir.lot_id if ir.lot_id is not None else "",
                 ir.sell_event_id,
                 "",
                 _STATUS_LABELS[ir.status],

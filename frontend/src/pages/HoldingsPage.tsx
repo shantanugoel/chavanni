@@ -14,6 +14,8 @@ import {
   type EventFormValues,
 } from "../lib/eventEdit";
 import { Money, ReturnBadge } from "../components/money/Money";
+import { ShortfallNotice } from "../components/common/ShortfallNotice";
+import { ApiError, type Shortfall } from "../lib/api";
 import { eventTypePillClass } from "./OverviewPage";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
@@ -106,6 +108,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   const [actionBusy, setActionBusy] = useState(false);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [editShortfall, setEditShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+    payload: Partial<EventFormValues>;
+    eventId: number;
+  } | null>(null);
 
   const totalValue = useMemo(
     () => holdings.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0),
@@ -153,6 +161,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Holding",
         cell: ({ row }) => {
           const h = row.original;
+          const unmatchedSales = h.unmatched_sales ?? [];
           return (
             <div className="min-w-[165px]">
               <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
@@ -160,6 +169,20 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 {h.plan_type === "regular" && (
                   <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0">
                     Regular
+                  </span>
+                )}
+                {unmatchedSales.length > 0 && (
+                  <span
+                    title={unmatchedSales
+                      .map(
+                        (s) =>
+                          `${s.units} units sold on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                      )
+                      .join("\n")}
+                    className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0"
+                  >
+                    {unmatchedSales.length} unmatched sale
+                    {unmatchedSales.length === 1 ? "" : "s"}
                   </span>
                 )}
               </div>
@@ -527,6 +550,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   setConfirmDeleteEvId(null);
                   setActionErr(null);
                   setActionMsg(null);
+                  setEditShortfall(null);
                   setEditingEv(ev);
                   setEditDraft(eventFormValues(ev));
                 }}
@@ -775,9 +799,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 e.preventDefault();
                 setActionBusy(true);
                 setActionErr(null);
+                setEditShortfall(null);
+                const original = eventFormValues(editingEv);
+                const payload = changedEventFields(original, editDraft);
                 try {
-                  const original = eventFormValues(editingEv);
-                  const payload = changedEventFields(original, editDraft);
                   await onEditEvent(editingEv.id, payload);
                   setActionMsg(
                     eventEditSavedMessage(
@@ -789,9 +814,18 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   );
                   setEditingEv(null);
                 } catch (err) {
-                  setActionErr(
-                    err instanceof Error ? err.message : "Failed to update transaction"
-                  );
+                  if (err instanceof ApiError && err.status === 409 && err.shortfalls.length > 0) {
+                    setEditShortfall({
+                      shortfalls: err.shortfalls,
+                      message: err.message,
+                      payload,
+                      eventId: editingEv.id,
+                    });
+                  } else {
+                    setActionErr(
+                      err instanceof Error ? err.message : "Failed to update transaction"
+                    );
+                  }
                 } finally {
                   setActionBusy(false);
                 }
@@ -882,6 +916,43 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   {editHint}
                 </p>
               )}
+              {editShortfall && editShortfall.eventId === editingEv.id && (
+                <ShortfallNotice
+                  shortfalls={editShortfall.shortfalls}
+                  message={editShortfall.message}
+                  busy={actionBusy}
+                  confirmLabel="Record anyway"
+                  onConfirm={async () => {
+                    setActionBusy(true);
+                    setActionErr(null);
+                    try {
+                      const original = eventFormValues(editingEv);
+                      const payload = {
+                        ...editShortfall.payload,
+                        confirm_shortfall: true,
+                      };
+                      await onEditEvent(editShortfall.eventId, payload);
+                      setActionMsg(
+                        eventEditSavedMessage(
+                          original,
+                          { ...original, ...editShortfall.payload },
+                          editShortfall.eventId,
+                          editingEv.instrument_name
+                        )
+                      );
+                      setEditShortfall(null);
+                      setEditingEv(null);
+                    } catch (err) {
+                      setActionErr(
+                        err instanceof Error ? err.message : "Failed to update transaction"
+                      );
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                  onCancel={() => setEditShortfall(null)}
+                />
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
@@ -895,6 +966,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   onClick={() => {
                     setEditingEv(null);
                     setActionErr(null);
+                    setEditShortfall(null);
                   }}
                   className="px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule)] text-[12px]"
                 >

@@ -499,17 +499,17 @@ def capture_state(
         dep_tuple = tuple(sorted(dep_states, key=repr))
 
         unmatched: list[tuple[object, ...]] = []
-        for aid, inst_id, d, qty in rep.unmatched_disposals:
-            if inst_id != iid:
+        for ud in rep.unmatched_disposals:
+            if ud.instrument_id != iid:
                 continue
-            acc = ledger.accounts.get(aid)
+            acc = ledger.accounts.get(ud.account_id)
             if acc is None or acc.owner_pan != pan:
                 continue
             unmatched.append(
                 (
                     f"{acc.institution} · {acc.external_id}",
-                    d.isoformat(),
-                    dec_text(qty),
+                    ud.date.isoformat(),
+                    dec_text(ud.units),
                 )
             )
         snapshots[group_key] = GroupSnapshot(

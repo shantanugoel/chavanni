@@ -377,7 +377,7 @@ def test_buy_sell_edit_rules_keep_quantity_times_price_equal_amount(demo) -> Non
 
     # Quantity 0 on BUY and SELL is refused; negative already is.
     for kind in ("BUY", "SELL"):
-        e = _manual(client, event_type=kind, quantity="5")
+        e = _manual(client, event_type=kind, quantity="5", price="100", amount="500")
         before = _rows(conn)
         for qty in ("0", "0.0000", "-1"):
             r = _patch(client, e, {"quantity": qty})
@@ -584,7 +584,7 @@ def test_seeded_patch_payload_property(demo) -> None:
 
         r = _patch(client, event_id, body)
         assert r.status_code != 500, (body, r.text)
-        assert r.status_code in (200, 400, 404, 422), (body, r.status_code, r.text)
+        assert r.status_code in (200, 400, 404, 409, 422), (body, r.status_code, r.text)
 
         count_now = _rows(conn)
         if r.status_code == 200:
@@ -827,14 +827,29 @@ def test_event_type_switch_to_buy_checks_final_invariant(demo) -> None:
     b = r.json()
     assert b["event_type"] == "BUY" and b["price"] == "100.00" and b["amount"] == "1000.00"
 
-    # An inconsistent existing BUY cannot be stored by changing only fees/date.
-    bad_buy = _manual(
-        client,
-        event_type="BUY",
-        quantity="10",
-        price="100",
-        amount="5000",
-    )
+    # An inconsistent existing BUY (such as an old imported row) cannot be stored by changing
+    # only fees/date. Manual entry now refuses inconsistent BUY rows, so insert one directly.
+    from chavanni.core.db.connect import write_tx
+
+    seed_row = conn.execute(
+        "SELECT account_id, instrument_id FROM ledger_events WHERE id = ?", (b["id"],)
+    ).fetchone()
+    with write_tx(conn):
+        bad_buy = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (
+                    'BUY', ?, ?, '2025-01-10', NULL, '10', '100', '5000', '0', 'INR', 'manual',
+                    'inconsistent-buy-test', 0, '{}', '2025-01-10T00:00:00+00:00'
+                )
+                """,
+                (seed_row["account_id"], seed_row["instrument_id"]),
+            ).lastrowid
+        )
     before = _rows(conn)
     r = _patch(client, bad_buy, {"fees": "1"})
     assert r.status_code == 400, r.text

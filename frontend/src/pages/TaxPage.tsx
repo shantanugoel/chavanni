@@ -430,6 +430,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
   const excludedCount = (tab === "harvest" ? harvest?.excluded_sales_count : gains?.excluded_sales_count) ?? 0;
   const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
+  const hasUnmatchedSales = incompleteRows.some((r) => r.status === "needs_earlier_purchase");
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
@@ -560,9 +561,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               ? "1 sale is left out of these totals."
               : `${gains.excluded_sales_count} sales are left out of these totals.`}
           </strong>{" "}
-          Chavanni doesn&apos;t know what was paid for the units sold, or when they were bought, so
-          it can&apos;t work out the gain or whether it is short or long term. Gains, estimated tax
-          and tax-free room below are incomplete until you enter the cost and purchase date
+          Chavanni can&apos;t work out the gain for every sale: it doesn&apos;t know what was paid
+          for the units sold, when they were bought, or which earlier purchase they came from.
+          {hasUnmatchedSales
+            ? " At least one sale has no earlier purchase on record — an earlier statement may be missing."
+            : ""}{" "}
+          Gains, estimated tax and tax-free room below are incomplete until you resolve them
           {tab === "realized" ? " in the list below" : " on the Realized gains tab"}. The 112A CSV
           lists these sales with a status and no gain.
         </div>
@@ -584,8 +588,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             {gains.ltcg_112a_headroom == null ? (
               <div className="text-[11px] text-[var(--cv-warning)]">
-                Tax-free room left: unknown until {excludedLabel} get{excludedCount === 1 ? "s" : ""} a
-                cost or purchase date
+                Tax-free room left: unknown until {excludedLabel}{" "}
+                {excludedCount === 1 ? "is" : "are"} resolved (missing cost, date or earlier purchase)
               </div>
             ) : (
               <>
@@ -713,14 +717,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {tab === "realized" && selectedPan && incompleteRows.length > 0 && (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
           <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
-            Sales that need a cost, date or price ({incompleteRows.length})
+            Sales that need a cost, date, price or earlier purchase ({incompleteRows.length})
           </h3>
           <p className="text-[12px] text-[var(--cv-ink-muted)]">
-            These units came from a statement that listed what you held but not what you paid, when
-            you bought them, or the sale price. Enter what is missing from your contract notes or
-            broker statement to add the sale to your gains. A sale your depository statement shows
-            without a price needs the broker&apos;s tradebook: import it and the sale is recorded with
-            its real price.
+            These sales are left out of your gain totals and tax estimate. Some units came from a
+            statement that listed what you held but not what you paid, when you bought them, or the
+            sale price; enter what is missing from your contract notes or broker statement. A sale
+            with no earlier purchase on record may need an earlier statement imported, or the
+            missing purchase added in Holdings. A sale your depository statement shows without a
+            price needs the broker&apos;s tradebook.
           </p>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto) => {
@@ -735,6 +740,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         Sold <span className="font-mono-code">{r.sell_date}</span> · {r.account_label}
                         {r.acq_date ? ` · bought ${r.acq_date}` : ""}
                       </div>
+                      {r.status === "needs_earlier_purchase" && (
+                        <div className="text-[11.5px] text-[var(--cv-warning)] mt-0.5">
+                          {r.quality_note ||
+                            "No earlier purchase on record — an earlier statement may be missing."}
+                        </div>
+                      )}
                     </div>
                     <div className="text-[12.5px] tabular-nums text-right">
                       <div>{Number(r.units).toFixed(3)} units</div>
@@ -748,7 +759,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       </div>
                     </div>
                     <QualityBadge reasons={r.quality_reasons} note={r.quality_note} align="right" />
-                    {r.status === "needs_sale_price" ? (
+                    {r.status === "needs_earlier_purchase" ? (
+                      <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
+                        Import the earlier statement or add the purchase in Holdings
+                      </span>
+                    ) : r.status === "needs_sale_price" ? (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import your broker&apos;s tradebook for the price
                       </span>
@@ -798,9 +813,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               {harvest.ltcg_112a_headroom == null ? (
                 <>
                   The tax-free room left for Section 112A gains in FY {selectedFy} is unknown:{" "}
-                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost or purchase
-                  date, and each may be a gain or a loss. Enter them on the Realized gains tab. Until
-                  then no gain-harvesting candidates are listed, because selling could add to the tax.
+                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost, purchase
+                  date or earlier purchase on record, and each may be a gain or a loss. Resolve them
+                  on the Realized gains tab. Until then no gain-harvesting candidates are listed,
+                  because selling could add to the tax.
                 </>
               ) : harvestHeadroomNum <= 0 ? (
                 <>
@@ -850,7 +866,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       <tr>
                         <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
                           {harvest.ltcg_112a_headroom == null
-                            ? "Tax-free room unknown until every sale has a cost and date, so no lots are listed."
+                            ? "Tax-free room unknown until every sale has a cost, date or earlier purchase, so no lots are listed."
                             : harvestHeadroomNum <= 0
                             ? "No tax-free room left, so no lots are listed."
                             : "No open LTCG equity lots eligible."}
