@@ -1,8 +1,8 @@
 """A database made by the previous release (schema v1) must be refused until it is migrated.
 
 The v1 database here is built from `001_initial.sql` alone, which is the file `main` shipped, and
-filled with imports committed under the old schema: no `import_duplicate_rows`, no `commit_seq`.
-All PANs and statements are made up.
+filled with imports committed under the old schema: they left no stored copy of what they held
+(no `import_commits` table). All PANs and statements are made up.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from chavanni.cli import main as cli_main
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, SchemaVersionError, connect_rw
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import reverse_import
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from test_import_undo_shared_rows import (
@@ -24,6 +25,7 @@ from test_import_undo_shared_rows import (
     R_BUY2,
     R_INFY,
     R_REL,
+    R_SELL,
     _import,
     _setup,
     _state,
@@ -32,7 +34,7 @@ from test_import_undo_shared_rows import (
 
 FIRST = tradebook(R_BUY1, R_BUY2)
 SECOND = tradebook(R_BUY2, R_INFY)  # R_BUY2 is a duplicate of FIRST's row
-THIRD = tradebook(R_BUY1, R_REL)  # R_BUY1 is a duplicate of FIRST's row
+THIRD = tradebook(R_REL)  # an instrument no old import touched
 
 
 def _units(conn: sqlite3.Connection) -> dict[str, Decimal]:
@@ -64,8 +66,6 @@ def _make_v1_database_with_committed_imports(root: Path) -> Config:
         conn.execute(
             f'INSERT OR REPLACE INTO main."{table}" ({columns}) SELECT {columns} FROM built."{table}"'
         )
-    # Imports of the old release had no commit sequence.
-    conn.execute("UPDATE import_files SET summary = json_remove(summary, '$.commit_seq')")
     conn.execute("DETACH DATABASE built")
     conn.execute("PRAGMA user_version = 1")
     conn.close()
@@ -76,28 +76,19 @@ def test_schema_v1_database_is_refused_until_migrated_and_then_works(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert SCHEMA_VERSION == 2
-    assert "import_duplicate_rows" not in (MIGRATIONS_DIR / "001_initial.sql").read_text(
-        encoding="utf-8"
-    )
+    assert "import_commits" not in (MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8")
     cfg = _make_v1_database_with_committed_imports(tmp_path)
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
 
-    # The old database holds the two imports; the old schema has no duplicate-row table.
+    # The old database holds the two imports and has no table of stored imports.
     raw = sqlite3.connect(str(cfg.db_path))
     assert raw.execute("PRAGMA user_version").fetchone()[0] == 1
     assert (
-        raw.execute(
-            "SELECT count(*) FROM sqlite_master WHERE name = 'import_duplicate_rows'"
-        ).fetchone()[0]
+        raw.execute("SELECT count(*) FROM sqlite_master WHERE name = 'import_commits'").fetchone()[0]
         == 0
     )
-    assert (
-        raw.execute(
-            "SELECT count(*) FROM import_files WHERE status = 'committed' AND json_extract(summary, '$.commit_seq') IS NULL"
-        ).fetchone()[0]
-        == 2
-    )
+    assert raw.execute("SELECT count(*) FROM import_files WHERE status = 'committed'").fetchone()[0] == 2
     raw.close()
     before_bytes = cfg.db_path.read_bytes()
 
@@ -123,35 +114,31 @@ def test_schema_v1_database_is_refused_until_migrated_and_then_works(
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
-    assert conn.execute("SELECT count(*) FROM import_duplicate_rows").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM import_commits").fetchone()[0] == 0
     assert _state(conn) == figures_before
 
-    # Overlapping imports and undo work on the migrated database.
+    first_id = conn.execute("SELECT id FROM import_files WHERE filename = 'first.csv'").fetchone()[0]
+    second_id = conn.execute("SELECT id FROM import_files WHERE filename = 'second.csv'").fetchone()[0]
+
+    # An import that left no stored copy can't be undone, and neither can one that shares an
+    # instrument with it. The refusal says so and changes nothing.
+    rows_before = conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0]
+    with pytest.raises(IngestionError, match="Nothing was changed"):
+        reverse_import(conn, first_id)
+    _, same_instrument = _import(conn, cfg, tradebook(R_SELL), "again.csv")
+    with pytest.raises(IngestionError, match="Nothing was changed"):
+        reverse_import(conn, same_instrument.import_file_id)
+    assert conn.execute("SELECT count(*) FROM import_files WHERE status = 'reversed'").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM ledger_events").fetchone()[0] == rows_before + 1
+
+    # Imports committed after the migration are stored in full: undo removes exactly their rows.
     _, third = _import(conn, cfg, THIRD, "third.csv")
-    assert _units(conn) == {**units_before, "INE002A01018": Decimal("4")}
-    assert conn.execute("SELECT count(*) FROM import_duplicate_rows").fetchone()[0] == 1  # R_BUY1
-
-    # First import was committed before the migration: it left no duplicate-row records, so undoing
-    # it behaves as on `main` (R_BUY2, also in SECOND, goes). R_BUY1 stays, THIRD also contains it.
-    first_id = conn.execute("SELECT id FROM import_files WHERE filename = 'first.csv'").fetchone()[
-        0
-    ]
-    reverse_import(conn, first_id)
-    assert _units(conn) == {
-        "INE040A01034": Decimal("10"),
-        "INE009A01021": Decimal("5"),
-        "INE002A01018": Decimal("4"),
-    }
-
-    # Imports committed after the migration are covered in full: undoing THIRD removes its rows.
+    assert _units(conn)["INE002A01018"] == Decimal("4")
     reverse_import(conn, third.import_file_id)
-    assert _units(conn) == {"INE009A01021": Decimal("5")}
-    second_id = conn.execute(
-        "SELECT id FROM import_files WHERE filename = 'second.csv'"
-    ).fetchone()[0]
-    reverse_import(conn, second_id)
-    assert _units(conn) == {}
-    # Everything can be imported again.
-    _import(conn, cfg, FIRST, "first.csv")
-    assert _units(conn) == {"INE040A01034": Decimal("14")}
+    assert "INE002A01018" not in _units(conn)
+    reverse_import(conn, third.import_file_id)  # a second undo does nothing
+    assert "INE002A01018" not in _units(conn)
+    _import(conn, cfg, THIRD, "third.csv")  # and the file can be imported again
+    assert _units(conn)["INE002A01018"] == Decimal("4")
+    assert second_id != first_id
     conn.close()

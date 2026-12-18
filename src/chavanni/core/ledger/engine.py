@@ -233,10 +233,6 @@ def load_ledger(
     settled = apply_settlement(live_events, accounts)
     events = settled.events
 
-    if any("restored_root" in ev.detail for ev in events):
-        # Place appended copies at their recorded positions in the source files.
-        events.sort(key=lambda ev: (ev.trade_date, *_event_position(ev)))
-
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
     for r in conn.execute(
         f"""
@@ -488,22 +484,7 @@ def _apply_corporate_action(
                 )
 
 
-def _event_position(ev: LedgerEvent) -> tuple[int, int, int, int]:
-    """Where the event's source row sits among same-day rows.
-
-    A row appended at import sits at its own id. A copy appended by undo sits where its source row
-    was: after the last event written before that row (`restored_root`), then by the order of the
-    commits (`restored_commit`) and the row's index in its file.
-    """
-    return (
-        int(ev.detail.get("restored_root") or ev.id),
-        int(ev.detail.get("restored_commit") or 0),
-        int(ev.detail.get("restored_row_index") or 0),
-        ev.id,
-    )
-
-
-def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int, int, int]:
+def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int]:
     # Same-day buys sort before sells. Intraday matching (match_same_day_trades) owns the
     # speculative rule; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":
@@ -515,7 +496,7 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int, int, int
     else:
         prio = 3
     exec_time = str(ev.detail.get("order_execution_time") or "")
-    return (ev.trade_date, prio, exec_time, *_event_position(ev))
+    return (ev.trade_date, prio, exec_time, ev.id)
 
 
 PAISE = Decimal("0.01")
@@ -792,7 +773,7 @@ def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[obje
     also use stable content instead of ids, so import order and row order cannot change FIFO lots
     or tax. Pure non-CDSL groups keep `_event_sort_key()` exactly as on main.
     """
-    trade_date, prio, exec_time, *_ = _event_sort_key(ev)
+    trade_date, prio, exec_time, _ev_id = _event_sort_key(ev)
     acc = ledger.accounts.get(ev.account_id)
     if is_depository_row(ev):
         if acc is not None:

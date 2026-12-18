@@ -223,20 +223,19 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         # Import file records for Freshness chips & Reconcile
         floor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0]
 
-        def demo_summary(commit_seq: int) -> str:
-            return json.dumps({"ledger_id_floor": floor, "commit_seq": commit_seq})
+        demo_summary = json.dumps({"ledger_id_floor": floor})
 
         imp_cas = conn.execute(
             "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) VALUES ('demo_cas_sha', 'cams_kfintech_family_cas.pdf', ?, 'cas_cams', ?, 'committed', ?)",
-            (CAS_PARSER_VERSION, (today - timedelta(days=4)).isoformat() + "T10:00:00+00:00", demo_summary(1)),
+            (CAS_PARSER_VERSION, (today - timedelta(days=4)).isoformat() + "T10:00:00+00:00", demo_summary),
         ).lastrowid
         imp_zrd = conn.execute(
             "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) VALUES ('demo_zrd_sha', 'zerodha_tradebook_2026.csv', ?, 'zerodha_tradebook', ?, 'committed', ?)",
-            (ZERODHA_PARSER_VERSION, (today - timedelta(days=6)).isoformat() + "T10:00:00+00:00", demo_summary(2)),
+            (ZERODHA_PARSER_VERSION, (today - timedelta(days=6)).isoformat() + "T10:00:00+00:00", demo_summary),
         ).lastrowid
         imp_cdsl = conn.execute(
             "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) VALUES ('demo_cdsl_sha', 'cdsl_easi_dpc9.txt', ?, 'cdsl_dpc9', ?, 'committed', ?)",
-            (CDSL_DPC9_PARSER_VERSION, (today - timedelta(days=42)).isoformat() + "T10:00:00+00:00", demo_summary(3)),
+            (CDSL_DPC9_PARSER_VERSION, (today - timedelta(days=42)).isoformat() + "T10:00:00+00:00", demo_summary),
         ).lastrowid
 
         events_added = 0

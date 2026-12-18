@@ -122,10 +122,13 @@ def _state(conn: sqlite3.Connection) -> dict[str, object]:
         for m in rep.speculative_matches
     )
     return {
-        # In replay order: same-day buys keep their order, which decides FIFO and intraday matching.
+        # In replay order within each instrument: same-day buys keep their order, which decides
+        # FIFO and intraday matching. Rows of different instruments never affect one another.
         "events": [
             (isin[ev.instrument_id], ev.trade_date, ev.event_type, ev.quantity, ev.price, ev.amount)
-            for ev in sorted(ledger.events, key=_event_sort_key)
+            for ev in sorted(
+                sorted(ledger.events, key=_event_sort_key), key=lambda ev: isin[ev.instrument_id]
+            )
         ],
         "lots": sorted(
             (isin[lot.instrument_id], lot.acq_date, lot.event_type, lot.remaining_units, lot.remaining_cost)
@@ -787,5 +790,19 @@ def test_one_trade_in_four_files_is_never_counted_twice_reliance(tmp_path: Path)
     steps = (
         "import f4, import f2, import f0, undo f2, import f1, import f2, undo f0, import f0, "
         "undo f1, undo f0"
+    )
+    _run_sequence(tmp_path, files, steps)
+
+
+def test_search_sequence_that_followed_chains_of_replacements_wrongly(tmp_path: Path) -> None:
+    """f0..f2 hold INFY at 1800.00, f3 and f4 at 1805.00; found by random search (seed 701785)."""
+    row = "INFY,INE009A01021,2026-04-12,NSE,EQ,buy,5,{price},\n"
+    files = {
+        f"f{idx}": HEADER + row.format(price="1800.00" if idx < 3 else "1805.00").encode() + b"\n" * idx
+        for idx in range(5)
+    }
+    steps = (
+        "import f0, import f2, import f4, import f3, undo f2, import f1, import f2, undo f1, "
+        "undo f4, import f4, undo f4"
     )
     _run_sequence(tmp_path, files, steps)

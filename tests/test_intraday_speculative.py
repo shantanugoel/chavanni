@@ -1506,7 +1506,6 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
     def fill_sort_key(ev: LedgerEvent) -> tuple[Any, ...]:
         return (
             str(ev.detail.get("order_execution_time") or ""),
-            int(ev.detail.get("restored_root") or ev.id),
             ev.id,
         )
 

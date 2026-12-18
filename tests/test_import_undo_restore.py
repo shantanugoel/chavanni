@@ -182,12 +182,15 @@ def test_undo_replace_existing_restores_state_after_a(tmp_path: Path) -> None:
     assert _units(conn, HDFC) == Decimal("10")
     assert _cost(conn, HDFC) == Decimal("16000.00")
 
-    # The restored copy keeps A's import id, so A's import list count is whole again.
-    restored = conn.execute(
-        "SELECT * FROM ledger_events WHERE json_extract(detail, '$.restored_from') IS NOT NULL"
+    # The brought-back row belongs to A's import again, so A's import list count is whole.
+    active = conn.execute(
+        """
+        SELECT le.import_file_id FROM ledger_events le
+        WHERE le.event_type = 'BUY' AND NOT EXISTS (
+            SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+        """
     ).fetchall()
-    assert len(restored) == 1
-    assert restored[0]["import_file_id"] == res_a.import_file_id
+    assert [r[0] for r in active] == [res_a.import_file_id] * 2
     conn.close()
 
 

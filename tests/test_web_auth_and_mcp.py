@@ -90,7 +90,7 @@ def test_web_auth_boundaries_and_portfolio_endpoints(tmp_path: Path) -> None:
     # Preview -> Commit -> Reverse over HTTP
     z_csv = (
         b"symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
-        b"TCS,INE467B01029,2026-10-05,NSE,buy,5,4100.00,Z99\n"
+        b"ZZTEST,INE0ZZ901010,2026-10-05,NSE,buy,5,4100.00,Z99\n"
     )
     prev_r = client.post(
         "/api/imports/preview",

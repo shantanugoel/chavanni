@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date
@@ -157,8 +158,8 @@ class DiffEvent:
     event: ParsedEvent
     row_index: int = 0
     conflicting_event_id: int | None = None
-    # Internal commit metadata for duplicates backed by existing ledger history.
-    record_duplicate: bool = False
+    # A duplicate the preview matched to ledger rows; the commit checks they are still there.
+    held_duplicate: bool = False
     # Depository rows (issue #14): how many units broker trades already settle, and for a
     # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")
@@ -281,4 +282,99 @@ class ReverseImportResult:
 
     import_file_id: int
     reversed_events: int  # events of this import that the undo removed
-    restored_events: int  # shared or previously replaced events that are now active
+    restored_events: int  # events brought back because another surviving import also holds them
+
+
+def _opt_date(text: object) -> date | None:
+    return date.fromisoformat(str(text)) if text else None
+
+
+def statement_to_json(
+    accounts: list[ParsedAccount],
+    instruments: dict[str, ParsedInstrument],
+    events: list[ParsedEvent],
+    snapshots: list[ParsedSnapshot],
+) -> dict[str, Any]:
+    """A parsed statement as JSON with exact Decimal and date text, for replaying an import."""
+    return {
+        "accounts": [
+            {
+                **dataclasses.asdict(a),
+                "holder_names": list(a.holder_names),
+                "coverage_start": a.coverage_start.isoformat() if a.coverage_start else None,
+                "coverage_end": a.coverage_end.isoformat() if a.coverage_end else None,
+            }
+            for a in accounts
+        ],
+        "instruments": {k: dataclasses.asdict(i) for k, i in instruments.items()},
+        "events": [
+            {
+                **dataclasses.asdict(e),
+                "trade_date": e.trade_date.isoformat(),
+                "settle_date": e.settle_date.isoformat() if e.settle_date else None,
+                "quantity": str(e.quantity),
+                "price": str(e.price),
+                "amount": str(e.amount),
+                "fees": str(e.fees),
+            }
+            for e in events
+        ],
+        "snapshots": [
+            {
+                **dataclasses.asdict(s),
+                "as_of": s.as_of.isoformat(),
+                "reported_units": str(s.reported_units),
+                "reported_value": None if s.reported_value is None else str(s.reported_value),
+            }
+            for s in snapshots
+        ],
+    }
+
+
+def statement_from_json(
+    data: dict[str, Any], *, source_kind: str, parser_version: str
+) -> ParsedStatement:
+    """Inverse of `statement_to_json`."""
+    return ParsedStatement(
+        source_kind=source_kind,
+        parser_version=parser_version,
+        accounts=[
+            ParsedAccount(
+                **{
+                    **a,
+                    "holder_names": tuple(a["holder_names"]),
+                    "coverage_start": _opt_date(a["coverage_start"]),
+                    "coverage_end": _opt_date(a["coverage_end"]),
+                }
+            )
+            for a in data["accounts"]
+        ],
+        instruments={k: ParsedInstrument(**i) for k, i in data["instruments"].items()},
+        events=[
+            ParsedEvent(
+                **{
+                    **e,
+                    "trade_date": date.fromisoformat(e["trade_date"]),
+                    "settle_date": _opt_date(e["settle_date"]),
+                    "quantity": Decimal(e["quantity"]),
+                    "price": Decimal(e["price"]),
+                    "amount": Decimal(e["amount"]),
+                    "fees": Decimal(e["fees"]),
+                }
+            )
+            for e in data["events"]
+        ],
+        snapshots=[
+            ParsedSnapshot(
+                **{
+                    **s,
+                    "as_of": date.fromisoformat(s["as_of"]),
+                    "reported_units": Decimal(s["reported_units"]),
+                    "reported_value": (
+                        None if s["reported_value"] is None else Decimal(s["reported_value"])
+                    ),
+                }
+            )
+            for s in data["snapshots"]
+        ],
+    )

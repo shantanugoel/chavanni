@@ -2085,7 +2085,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     @app.post("/api/imports/{import_file_id}/reverse", tags=["imports"])
     def api_reverse_import(import_file_id: int, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
-        res = reverse_import(conn, import_file_id)
+        try:
+            res = reverse_import(conn, import_file_id)
+        except IngestionError as exc:
+            raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         return {
             "import_file_id": import_file_id,
             "reversed_events": res.reversed_events,

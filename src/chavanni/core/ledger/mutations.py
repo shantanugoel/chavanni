@@ -59,6 +59,7 @@ def _append_user_reversal(
     reason: str,
     user_deleted: bool = False,
     user_edited: bool = False,
+    extra_detail: dict[str, object] | None = None,
 ) -> int:
     """Append a REVERSAL event inside an active write transaction."""
     ev_id = int(row["id"])
@@ -71,6 +72,7 @@ def _append_user_reversal(
         detail["user_deleted"] = True
     if user_edited:
         detail["user_edited"] = True
+    detail.update(extra_detail or {})
 
     cur = conn.execute(
         """
@@ -1107,7 +1109,15 @@ def remove_instrument_events(
             ).fetchall()
 
         for r in rows:
-            _append_user_reversal(conn, r, now=now, reason="Removed instrument", user_deleted=True)
+            _append_user_reversal(
+                conn,
+                r,
+                now=now,
+                reason="Removed instrument",
+                user_deleted=True,
+                # Undo replays this removal, snapshots included.
+                extra_detail={"removed_instrument": {"pan": clean_pan, "clear_snapshots": clear_snapshots}},
+            )
             reversed_count += 1
 
         if clear_snapshots:
