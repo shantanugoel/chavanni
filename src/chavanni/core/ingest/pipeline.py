@@ -19,7 +19,11 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db import migrate as migrations
 from chavanni.core.db.connect import write_tx
-from chavanni.core.export_format import EXPORT_SOURCE_KIND
+from chavanni.core.export_format import (
+    EXPORT_SOURCE_KIND,
+    LEDGER_CSV_SPREADSHEET_MESSAGE,
+    looks_like_exported_ledger_csv,
+)
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
     DEPOSITORY_EVENT_TYPES,
@@ -149,6 +153,8 @@ def detect_and_parse(
         raise IngestionError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload cap.")
     if not raw_bytes:
         raise IngestionError("Uploaded file is empty.")
+    if looks_like_exported_ledger_csv(raw_bytes):
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
 
     lower_name = filename.lower()
     kind = source_kind.strip().lower() if source_kind and source_kind.strip() else None
@@ -539,6 +545,8 @@ def preview_import(
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = _clean_confirmations(pan_confirmations)
+    if looks_like_exported_ledger_csv(raw_bytes):
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
     kind_hint = source_kind.strip().lower() if source_kind and source_kind.strip() else None
     if (
         kind_hint == EXPORT_SOURCE_KIND

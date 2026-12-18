@@ -29,6 +29,11 @@ export const BackupHealthSection: React.FC<BackupHealthSectionProps> = ({
   return (
     <section className="cv-card p-4 sm:p-5 space-y-3">
       <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Last good backup</h2>
+      <div className="rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] px-2.5 py-2 text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+        Daily, monthly and second-folder copies are database copies only: they leave out the master
+        key (saved CAS passwords), <span className="font-mono-code">config.toml</span> and the raw
+        statements. Use an encrypted full backup in Settings to include them.
+      </div>
       {backup.last_good_date ? (
         <div
           className={`rounded-[8px] border p-3.5 space-y-1 ${
@@ -97,6 +102,12 @@ export const BackupHealthSection: React.FC<BackupHealthSectionProps> = ({
           ) : (
             <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
               No good copy in the second folder yet.
+            </div>
+          )}
+          {second.same_device && (
+            <div className="text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
+              This folder is on the same disk/drive as the data folder, so one disk failure would
+              lose both copies.
             </div>
           )}
           {second.error && (

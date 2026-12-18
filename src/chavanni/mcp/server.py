@@ -1787,7 +1787,11 @@ def create_http_mcp_asgi(config: Config, mcp_server: MCPServer) -> BearerTokenMc
 
 
 def run_mcp_stdio(config: Config | None = None) -> None:
-    server = create_mcp_server(config)
+    from chavanni.core.db.atomic_restore import recover_restore_journal
+
+    cfg = config or Config.load()
+    recover_restore_journal(cfg)
+    server = create_mcp_server(cfg)
     server.run(transport="stdio")
 
 
@@ -1838,7 +1842,10 @@ def run_mcp_http(
     It binds to loopback by default and serves plain HTTP: for access from another machine, put a
     TLS-terminating reverse proxy in front, or use the `/mcp` route of `chavanni web`.
     """
+    from chavanni.core.db.atomic_restore import recover_restore_journal
+
     cfg = config or Config.load()
+    recover_restore_journal(cfg)
     _warn_if_exposed(host, port)
     # Mask PAN-shaped text and tokens in access and error logs, like `chavanni web` (issue #30, #31).
     uvicorn.run(

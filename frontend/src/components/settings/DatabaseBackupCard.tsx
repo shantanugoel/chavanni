@@ -20,9 +20,9 @@ const KIND_LABELS: Record<string, string> = {
 
 const KIND_NOTES: Record<string, string> = {
   "pre-migration":
-    "Written by chavanni migrate or a service starting on an older schema. Restore it with the command shown, then run chavanni migrate again if it is older than the current version.",
+    "Written by uv run chavanni migrate or a service starting on an older schema. Restore it with the command shown, then run uv run chavanni migrate again if it is older than the current version.",
   "pre-restore":
-    "The database as it was before a restore (or the unverified files of a damaged one). Restore it with the command shown to undo that restore.",
+    "The database, master key, config and statements as they were before a restore (or the unverified files of a damaged one). Restore this one entry with the command shown to undo that restore, including saved CAS passwords.",
 };
 
 export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
@@ -153,11 +153,24 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
         <p>
           Restore any copy from a shell after stopping the app:{" "}
           <span className="font-mono-code text-[var(--cv-ink)]">
-            chavanni restore &lt;file&gt;
+            uv run chavanni restore &lt;file&gt;
           </span>
-          . Restore saves the current database to{" "}
+          . In Docker use{" "}
+          <span className="font-mono-code">
+            docker compose run --rm web chavanni restore &lt;file&gt;
+          </span>
+          . Restore saves the current database (and, for a full restore, the old key, config and
+          statements) as one pre-restore entry under{" "}
           <span className="font-mono-code">backups/pre-restore/</span> first and refuses while the
           app or a job is running. Copy a file&apos;s restore command from the table above.
+        </p>
+        <p className="rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] px-2.5 py-2">
+          <span className="font-semibold text-[var(--cv-ink)]">What each copy leaves out: </span>
+          daily, monthly and second-folder copies are database copies only. They do not include
+          the master key (so saved CAS passwords do not work from them),{" "}
+          <span className="font-mono-code">config.toml</span> or the raw statements under{" "}
+          <span className="font-mono-code break-all">{summary?.imports_path || "imports/"}</span>
+          . Use the complete encrypted backup below to include those.
         </p>
         {[...kindsPresent]
           .filter((k) => KIND_NOTES[k])
@@ -169,7 +182,8 @@ export const DatabaseBackupCard: React.FC<DatabaseBackupCardProps> = ({
           ))}
         <p>
           Local backups keep 14 daily and 12 monthly copies. Pre-migration and pre-restore copies are
-          never pruned automatically.
+          never pruned automatically, and pre-restore folders are listed as one entry that restores
+          the database, master key, config and statements together.
         </p>
         <div className="rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)] p-2.5 space-y-1">
           <div className="font-semibold text-[var(--cv-ink)]">Raw statements</div>

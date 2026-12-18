@@ -1,12 +1,12 @@
-"""Complete encrypted backup and restore (issue #33).
+"""Complete encrypted backup and restore (issue #33, review B fixes).
 
 One file holds the SQLite database (copied with SQLite's online backup API into memory), the
-32-byte master key, `config.toml` and every raw statement under `imports/`. It is protected by a
-passphrase: scrypt derives a 256-bit key from the passphrase and salt, and the payload is written
-as authenticated AES-GCM chunks whose AAD binds the header, chunk number and final marker, so a
-wrong passphrase, a changed byte, a reordered chunk or a cut-off file is refused with a clear
-message. Nothing plaintext is written to disk while making the file: the database copy, archive and
-master key stay in memory until encrypted.
+32-byte master key, `config.toml`, the installation id and every raw statement under `imports/`
+(including subfolders). It is protected by a passphrase: scrypt derives a 256-bit key from the
+passphrase and salt, and the payload is written as authenticated AES-GCM chunks whose AAD binds
+the header, chunk number and final marker. Nothing plaintext is written to disk while making the
+file, and a new backup is read back through the same checks the restore uses before it is reported
+as written.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import hmac
 import io
 import json
 import os
-import re
 import sqlite3
 import struct
 import tarfile
@@ -29,26 +28,21 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
-from chavanni.core.clock import now_ist
+from chavanni.core.backup_folders import write_second_copy_metadata
 from chavanni.core.config import Config
+from chavanni.core.db.atomic_restore import (
+    StateToInstall,
+    install_state_atomically,
+    recover_restore_journal,
+    safe_import_relpath,
+    validate_db_bytes,
+)
 from chavanni.core.db.backup import BackupError, fsync_dir, integrity_problems, run_backup
-from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw
-from chavanni.core.db.migrate import MigrationError, migrate
-from chavanni.core.db.restore import (
-    RestoreError,
-    _finish_running_jobs,
-    _inspect,
-    _install,
-    _save_current,
-    database_access_lock,
-)
-from chavanni.core.permissions import (
-    PRIVATE_FILE_MODE,
-    ensure_private_dir,
-    harden_permissions,
-    private_file,
-)
-from chavanni.core.secrets import load_master_key, master_key_path
+from chavanni.core.db.connect import SCHEMA_VERSION
+from chavanni.core.db.restore import RestoreError
+from chavanni.core.installation import installation_id
+from chavanni.core.permissions import PRIVATE_FILE_MODE
+from chavanni.core.secrets import SecretKeyError, load_master_key, master_key_path
 
 FULL_BACKUP_MAGIC = b"CHAVANNI-ENC-V1\n"
 FULL_BACKUP_FORMAT = "chavanni-full-backup"
@@ -60,16 +54,18 @@ SCRYPT_R = 8
 SCRYPT_P = 1
 SALT_BYTES = 16
 CHUNK_SIZE = 64 * 1024
+MAX_TAR_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024
 _VERIFIER_BYTES = 32
 _FIXED_HEADER = struct.Struct(">16sIIII")  # salt, n, r, p, chunk_size
 _FIXED_HEADER_SIZE = len(FULL_BACKUP_MAGIC) + _FIXED_HEADER.size + _VERIFIER_BYTES
 _RECORD_HEADER = struct.Struct(">BQI")  # kind (0 data, 1 end), index, ciphertext length
-_SAFE_STATEMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-MAX_TAR_PAYLOAD_BYTES = 2 * 1024 * 1024 * 1024
+_ALLOWED_PLAIN = frozenset(
+    {"manifest.json", "chavanni.db", "master.key", "config.toml", "installation_id"}
+)
 
 
 class PassphraseError(ValueError):
-    """The passphrase is missing or too short (never includes the passphrase itself)."""
+    """The passphrase is missing, too short or not encodable (never includes the passphrase)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,11 +88,20 @@ class FullBackupContents:
     db_bytes: bytes
     master_key: bytes | None
     config_toml: bytes | None
+    installation_id: bytes | None
     imports: dict[str, bytes]
 
 
 def check_passphrase(passphrase: str) -> None:
-    if not isinstance(passphrase, str) or len(passphrase) < MIN_PASSPHRASE_LENGTH:
+    if not isinstance(passphrase, str):
+        raise PassphraseError("The passphrase must be text.")
+    try:
+        encoded = passphrase.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise PassphraseError(
+            "The passphrase contains characters that cannot be used; use ordinary text."
+        ) from exc
+    if len(passphrase) < MIN_PASSPHRASE_LENGTH or len(encoded) == 0:
         raise PassphraseError(
             f"The passphrase must be at least {MIN_PASSPHRASE_LENGTH} characters long."
         )
@@ -131,7 +136,9 @@ def _make_header(passphrase: str) -> tuple[bytes, bytes]:
     return prefix + verifier, key
 
 
-def _write_record(fh: io.BufferedIOBase, key: bytes, header: bytes, kind: int, index: int, plaintext: bytes) -> None:
+def _write_record(
+    fh: io.BufferedIOBase, key: bytes, header: bytes, kind: int, index: int, plaintext: bytes
+) -> None:
     nonce = os.urandom(12)
     aad = header + struct.pack(">BQ", kind, index)
     ciphertext = AESGCM(key).encrypt(nonce, plaintext, aad)
@@ -164,10 +171,11 @@ def decrypt_payload(data: bytes, passphrase: str) -> bytes:
         )
     prefix_end = len(FULL_BACKUP_MAGIC) + _FIXED_HEADER.size
     salt, n, r, p, chunk_size = _FIXED_HEADER.unpack_from(data, len(FULL_BACKUP_MAGIC))
-    if not (1024 <= n <= 2**20 and n & (n - 1) == 0 and 1 <= r <= 32 and 1 <= p <= 16):
-        raise RestoreError("The backup file header is damaged. Nothing was changed.")
-    if not (1 <= chunk_size <= 1024 * 1024):
-        raise RestoreError("The backup file header is damaged. Nothing was changed.")
+    if (n, r, p, chunk_size) != (SCRYPT_N, SCRYPT_R, SCRYPT_P, CHUNK_SIZE):
+        raise RestoreError(
+            "The backup file header is damaged or uses unsupported encryption parameters. "
+            "Nothing was changed."
+        )
     header = data[: _FIXED_HEADER_SIZE]
     verifier = header[prefix_end:]
     try:
@@ -231,7 +239,8 @@ def decrypt_payload(data: bytes, passphrase: str) -> bytes:
         total += len(plaintext)
         if total > MAX_TAR_PAYLOAD_BYTES:
             raise RestoreError(
-                "The backup file is too large to restore safely. Nothing was changed."
+                f"The backup file expands past the {MAX_TAR_PAYLOAD_BYTES // (1024 * 1024)} MB "
+                "limit and is too large to restore. Nothing was changed."
             )
         chunks.append(plaintext)
         expected_index += 1
@@ -248,8 +257,11 @@ def decrypt_payload(data: bytes, passphrase: str) -> bytes:
 
 def _read_master_key_for_backup(config: Config, conn: sqlite3.Connection) -> bytes | None:
     key_path = master_key_path(config)
-    if key_path.exists():
-        return load_master_key(config)
+    if key_path.exists() or key_path.is_symlink():
+        try:
+            return load_master_key(config)
+        except SecretKeyError as exc:
+            raise BackupError(str(exc)) from exc
     secret_count = int(conn.execute("SELECT count(*) FROM secrets").fetchone()[0])
     if secret_count:
         raise BackupError(
@@ -259,6 +271,40 @@ def _read_master_key_for_backup(config: Config, conn: sqlite3.Connection) -> byt
     return None
 
 
+def _collect_imports(config: Config) -> dict[str, bytes]:
+    """Read every regular file under imports/ recursively; refuse links and special files."""
+    out: dict[str, bytes] = {}
+    root = config.imports_dir
+    if not root.exists():
+        return out
+    if root.is_symlink() or not root.is_dir():
+        raise BackupError(f"{root} is not a regular folder; cannot back up the raw statements.")
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        for dname in list(dirnames):
+            p = base / dname
+            if p.is_symlink():
+                raise BackupError(
+                    f"Cannot back up {p.relative_to(root)}: it is a symbolic link. Remove the "
+                    "link (or move it outside imports/) and try again."
+                )
+        for fname in filenames:
+            p = base / fname
+            if p.is_symlink():
+                raise BackupError(
+                    f"Cannot back up {p.relative_to(root)}: it is a symbolic link. Remove the "
+                    "link (or move it outside imports/) and try again."
+                )
+            if not p.is_file():
+                raise BackupError(
+                    f"Cannot back up {p.relative_to(root)}: it is not a regular file."
+                )
+            rel = p.relative_to(root).as_posix()
+            safe_import_relpath(rel)
+            out[rel] = p.read_bytes()
+    return out
+
+
 def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes:
     """Assemble the unencrypted tar payload in memory (never written to disk)."""
     mem = sqlite3.connect(":memory:")
@@ -266,7 +312,9 @@ def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes
         run_backup(conn, mem)
         problems = integrity_problems(mem)
         if problems:
-            raise BackupError(f"Database integrity_check failed while backing up: {'; '.join(problems)}")
+            raise BackupError(
+                f"Database integrity_check failed while backing up: {'; '.join(problems)}"
+            )
         db_bytes = bytes(mem.serialize())
     finally:
         mem.close()
@@ -275,11 +323,11 @@ def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes
     config_file = config.config_dir / "config.toml"
     if config_file.is_file() and not config_file.is_symlink():
         config_bytes = config_file.read_bytes()
-    imports: dict[str, bytes] = {}
-    if config.imports_dir.is_dir():
-        for path in sorted(config.imports_dir.iterdir(), key=lambda p: p.name):
-            if path.is_file() and not path.is_symlink():
-                imports[path.name] = path.read_bytes()
+    try:
+        install_id_bytes = (installation_id(config) + "\n").encode("ascii")
+    except OSError as exc:
+        raise BackupError(f"Could not read the installation id ({exc}). Nothing was written.") from exc
+    imports = _collect_imports(config)
     manifest: dict[str, object] = {
         "format": FULL_BACKUP_FORMAT,
         "format_version": FULL_BACKUP_FORMAT_VERSION,
@@ -292,13 +340,23 @@ def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes
     entries: list[tuple[str, bytes]] = [
         ("manifest.json", json.dumps(manifest, sort_keys=True).encode("utf-8")),
         ("chavanni.db", db_bytes),
+        ("installation_id", install_id_bytes),
     ]
     if master_key is not None:
         entries.append(("master.key", master_key))
     if config_bytes is not None:
         entries.append(("config.toml", config_bytes))
-    for name, content in imports.items():
-        entries.append((f"imports/{name}", content))
+    for name in sorted(imports):
+        entries.append((f"imports/{name}", imports[name]))
+    total = 0
+    for _name, content in entries:
+        total += len(content)
+        if total > MAX_TAR_PAYLOAD_BYTES:
+            raise BackupError(
+                f"The backup is too large: it exceeds the "
+                f"{MAX_TAR_PAYLOAD_BYTES // (1024 * 1024)} MB limit (same limit restore accepts). "
+                "Nothing was written."
+            )
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tf:
         for name, content in entries:
@@ -310,19 +368,43 @@ def build_full_backup_payload(config: Config, conn: sqlite3.Connection) -> bytes
     return buf.getvalue()
 
 
+def verify_full_backup_bytes(encrypted: bytes, passphrase: str) -> FullBackupContents:
+    """Read a finished backup back with the same checks the restore performs."""
+    payload = decrypt_payload(encrypted, passphrase)
+    contents = parse_full_backup_payload(payload)
+    version, secret_count = validate_db_bytes(contents.db_bytes, "The backup file")
+    if version > SCHEMA_VERSION:
+        raise RestoreError(
+            f"The backup file has schema version {version}, which is newer than this version of "
+            f"Chavanni supports ({SCHEMA_VERSION}). Nothing was changed."
+        )
+    if secret_count and contents.master_key is None:
+        raise RestoreError(
+            "The backup contains encrypted secrets but no master key, so they could not be read. "
+            "Nothing was changed."
+        )
+    return contents
+
+
 def create_full_backup_bytes(config: Config, conn: sqlite3.Connection, passphrase: str) -> bytes:
-    """Build and encrypt a complete backup in memory."""
+    """Build, encrypt and read back a complete backup in memory."""
     check_passphrase(passphrase)
     payload = build_full_backup_payload(config, conn)
-    return encrypt_payload(payload, passphrase)
+    encrypted = encrypt_payload(payload, passphrase)
+    try:
+        verify_full_backup_bytes(encrypted, passphrase)
+    except RestoreError as exc:
+        raise BackupError(f"The new backup failed its read-back check: {exc}") from exc
+    return encrypted
 
 
 def create_full_backup_file(
     config: Config, conn: sqlite3.Connection, passphrase: str, destination: Path
 ) -> int:
-    """Write an encrypted full backup atomically with 0600 permissions; returns its byte size."""
+    """Write an encrypted full backup atomically with 0600 permissions; read it back before success."""
     check_passphrase(passphrase)
-    encrypted = create_full_backup_bytes(config, conn, passphrase)
+    payload = build_full_backup_payload(config, conn)
+    encrypted = encrypt_payload(payload, passphrase)
     destination = destination.expanduser()
     if destination.exists() and destination.is_dir():
         raise BackupError(f"{destination} is a folder; choose a file path for the encrypted backup.")
@@ -337,6 +419,10 @@ def create_full_backup_file(
             fh.flush()
             os.fsync(fh.fileno())
         os.chmod(tmp, PRIVATE_FILE_MODE)
+        try:
+            verify_full_backup_bytes(tmp.read_bytes(), passphrase)
+        except RestoreError as exc:
+            raise BackupError(f"The new backup failed its read-back check: {exc}") from exc
         os.replace(tmp, destination)
         fsync_dir(parent)
     except BaseException:
@@ -346,7 +432,7 @@ def create_full_backup_file(
 
 
 def parse_full_backup_payload(payload: bytes) -> FullBackupContents:
-    """Validate the decrypted tar payload before any data is written into place."""
+    """Validate the decrypted tar payload before anything is written into place."""
     try:
         tf = tarfile.open(fileobj=io.BytesIO(payload), mode="r:")
     except (tarfile.TarError, OSError, EOFError) as exc:
@@ -354,29 +440,21 @@ def parse_full_backup_payload(payload: bytes) -> FullBackupContents:
             f"The backup payload is damaged and could not be opened ({exc}). Nothing was changed."
         ) from exc
     entries: dict[str, bytes] = {}
+    total = 0
     try:
         with tf:
             for member in tf.getmembers():
+                name = member.name
                 if not member.isfile():
                     raise RestoreError(
-                        "The backup file contains an entry that is not a regular file. Nothing was changed."
+                        "The backup file contains an entry that is not a regular file (a link or "
+                        "folder) and was refused. Nothing was changed."
                     )
-                name = member.name
-                if name in ("manifest.json", "chavanni.db", "master.key", "config.toml"):
+                if name in _ALLOWED_PLAIN:
                     pass
                 elif name.startswith("imports/"):
-                    base = name[len("imports/") :]
-                    if (
-                        not base
-                        or "/" in base
-                        or "\\" in base
-                        or base in (".", "..")
-                        or not _SAFE_STATEMENT_NAME.match(base)
-                    ):
-                        raise RestoreError(
-                            "The backup file contains an unsafe statement name and was refused. "
-                            "Nothing was changed."
-                        )
+                    rel = name[len("imports/") :]
+                    safe_import_relpath(rel)
                 else:
                     raise RestoreError(
                         "The backup file contains an unexpected entry and was refused. Nothing was changed."
@@ -385,20 +463,27 @@ def parse_full_backup_payload(payload: bytes) -> FullBackupContents:
                     raise RestoreError(
                         "The backup file contains duplicate entries and was refused. Nothing was changed."
                     )
-                if member.size < 0 or member.size > MAX_TAR_PAYLOAD_BYTES:
+                if member.size < 0:
                     raise RestoreError(
-                        "The backup file contains an entry that is too large. Nothing was changed."
+                        "The backup file contains an entry with an invalid size. Nothing was changed."
+                    )
+                total += member.size
+                if total > MAX_TAR_PAYLOAD_BYTES:
+                    raise RestoreError(
+                        f"The backup file expands past the {MAX_TAR_PAYLOAD_BYTES // (1024 * 1024)} "
+                        "MB limit and is too large to restore. Nothing was changed."
                     )
                 fh = tf.extractfile(member)
                 if fh is None:
                     raise RestoreError(
                         "The backup file contains an unreadable entry. Nothing was changed."
                     )
-                entries[name] = fh.read(member.size + 1)
-                if len(entries[name]) != member.size:
+                data = fh.read(member.size + 1)
+                if len(data) != member.size:
                     raise RestoreError(
                         "The backup file is damaged: an entry is incomplete. Nothing was changed."
                     )
+                entries[name] = data
     except (tarfile.TarError, EOFError, OSError) as exc:
         raise RestoreError(
             f"The backup payload is damaged ({exc}). Nothing was changed."
@@ -427,60 +512,27 @@ def parse_full_backup_payload(payload: bytes) -> FullBackupContents:
             "The backup file's master key is damaged (it must be 32 bytes). Nothing was changed."
         )
     config_toml = entries.pop("config.toml", None)
+    install_id = entries.pop("installation_id", None)
+    if install_id is not None:
+        try:
+            install_text = install_id.decode("utf-8").strip()
+        except UnicodeDecodeError as exc:
+            raise RestoreError(
+                "The backup file's installation id is damaged. Nothing was changed."
+            ) from exc
+        if len(install_text) != 32 or any(ch not in "0123456789abcdef" for ch in install_text):
+            raise RestoreError(
+                "The backup file's installation id is damaged. Nothing was changed."
+            )
     imports = {name[len("imports/") :]: content for name, content in entries.items()}
     return FullBackupContents(
         manifest=manifest,
         db_bytes=db_bytes,
         master_key=master_key,
         config_toml=config_toml,
+        installation_id=install_id,
         imports=imports,
     )
-
-
-def _existing_data_present(config: Config) -> bool:
-    if config.db_path.exists() and config.db_path.stat().st_size > 0:
-        return True
-    if master_key_path(config).exists():
-        return True
-    if (config.config_dir / "config.toml").exists():
-        return True
-    try:
-        if config.imports_dir.is_dir() and any(config.imports_dir.iterdir()):
-            return True
-    except OSError:
-        return True
-    return False
-
-
-def _save_old_small_file(path: Path, stamp: str) -> Path | None:
-    if not path.is_file():
-        return None
-    candidate = path.with_name(f"{path.name}.pre-restore-{stamp}")
-    n = 1
-    while candidate.exists():
-        n += 1
-        candidate = path.with_name(f"{path.name}.pre-restore-{stamp}-{n}")
-    candidate.write_bytes(path.read_bytes())
-    os.chmod(candidate, PRIVATE_FILE_MODE)
-    private_file(candidate)
-    return candidate
-
-
-def _write_private_atomic(path: Path, content: bytes) -> None:
-    ensure_private_dir(path.parent)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(content)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.chmod(tmp, PRIVATE_FILE_MODE)
-        os.replace(tmp, path)
-        fsync_dir(path.parent)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 def restore_full_backup(
@@ -489,14 +541,9 @@ def restore_full_backup(
     passphrase: str,
     *,
     allow_overwrite: bool = False,
+    _step_hook=None,
 ) -> FullRestoreResult:
-    """Restore database, master key, config and raw statements from an encrypted backup.
-
-    Everything is decrypted and checked in a private temporary folder before anything in the data
-    or config folder is touched. Existing data is refused unless `allow_overwrite` is set, and then
-    the live database is saved to `backups/pre-restore/` (and the old key/config are kept beside
-    it) before replacement.
-    """
+    """Restore database, master key, config and statements atomically from an encrypted backup."""
     source = source.expanduser()
     if not source.is_file():
         raise RestoreError(f"Backup file not found: {source}. Nothing was changed.")
@@ -506,118 +553,36 @@ def restore_full_backup(
         raise RestoreError(f"Could not read {source} ({exc}). Nothing was changed.") from exc
     payload = decrypt_payload(encrypted, passphrase)
     contents = parse_full_backup_payload(payload)
-    if not contents.db_bytes:
-        raise RestoreError("The backup file's database is empty. Nothing was changed.")
-    with tempfile.TemporaryDirectory(prefix="chavanni-full-restore-") as tmp:
-        staged = Path(tmp) / "staged.db"
-        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
-        try:
-            os.write(fd, contents.db_bytes)
-        finally:
-            os.close(fd)
-        source_version = _inspect(staged, source)
-        if source_version < SCHEMA_VERSION:
-            try:
-                migrate(staged, backup=False, report_path=config.db_path)
-            except MigrationError as exc:
-                raise RestoreError(
-                    f"{source} has schema version {source_version} and could not be upgraded: {exc} "
-                    "Nothing was changed."
-                ) from exc
-        mem = sqlite3.connect(str(staged))
-        try:
-            secret_count = int(mem.execute("SELECT count(*) FROM secrets").fetchone()[0])
-        finally:
-            mem.close()
-        if secret_count and contents.master_key is None:
-            raise RestoreError(
-                "The backup contains encrypted secrets but no master key, so they could not be read. "
-                "Nothing was changed."
-            )
-        if _existing_data_present(config) and not allow_overwrite:
-            raise RestoreError(
-                f"Existing Chavanni data was found in {config.data_dir} or {config.config_dir}. "
-                "Refusing to overwrite it without --yes. Nothing was changed."
-            )
-        config.ensure_dirs()
-        with database_access_lock(config, exclusive=True):
-            if _existing_data_present(config) and not allow_overwrite:
-                raise RestoreError(
-                    f"Existing Chavanni data was found in {config.data_dir} or {config.config_dir}. "
-                    "Refusing to overwrite it without --yes. Nothing was changed."
-                )
-            stamp = now_ist().strftime("%Y%m%dT%H%M%S")
-            saved_key = _save_old_small_file(master_key_path(config), stamp)
-            saved_config = _save_old_small_file(config.config_dir / "config.toml", stamp)
-            old_key_bytes = (
-                master_key_path(config).read_bytes() if master_key_path(config).is_file() else None
-            )
-            old_config_bytes = (
-                (config.config_dir / "config.toml").read_bytes()
-                if (config.config_dir / "config.toml").is_file()
-                else None
-            )
-            try:
-                if contents.master_key is not None:
-                    _write_private_atomic(master_key_path(config), contents.master_key)
-                if contents.config_toml is not None:
-                    _write_private_atomic(config.config_dir / "config.toml", contents.config_toml)
-                ensure_private_dir(config.imports_dir)
-                for name, content in contents.imports.items():
-                    _write_private_atomic(config.imports_dir / name, content)
-                harden_permissions(config.imports_dir)
-                _finish_running_jobs(staged)
-                saved_current, verified = _save_current(config)
-                _install(
-                    staged,
-                    config.db_path,
-                    live_existed=saved_current is not None,
-                    live_damaged=saved_current is not None and not verified,
-                )
-                config.tighten_permissions()
-                conn = connect_rw(config.db_path)
-                try:
-                    problems = integrity_problems(conn)
-                    restored_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-                finally:
-                    conn.close()
-                if problems:
-                    raise RestoreError(
-                        f"The restored database failed its integrity check: {'; '.join(problems)}. "
-                        f"The database as it was before the restore is saved at {saved_current}."
-                    )
-            except RestoreError:
-                # Put the old master key/config back if the database install failed before changing it.
-                try:
-                    key_path = master_key_path(config)
-                    if old_key_bytes is not None:
-                        _write_private_atomic(key_path, old_key_bytes)
-                    elif contents.master_key is not None:
-                        key_path.unlink(missing_ok=True)
-                    cfg_path = config.config_dir / "config.toml"
-                    if old_config_bytes is not None:
-                        _write_private_atomic(cfg_path, old_config_bytes)
-                    elif contents.config_toml is not None:
-                        cfg_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            except (OSError, BackupError, sqlite3.Error) as exc:
-                raise RestoreError(
-                    f"Could not restore the full backup ({exc}). Nothing was changed."
-                ) from exc
+    install_id_bytes = contents.installation_id
+    state = StateToInstall(
+        db_bytes=contents.db_bytes,
+        imports=contents.imports,
+        config_files={
+            "master.key": contents.master_key,
+            "config.toml": contents.config_toml,
+            "installation_id": install_id_bytes,
+        },
+    )
+    result = install_state_atomically(
+        config,
+        state,
+        source=source,
+        allow_overwrite=allow_overwrite,
+        _step_hook=_step_hook,
+    )
     return FullRestoreResult(
         source=source,
-        source_version=source_version,
-        restored_version=restored_version,
-        saved_current=saved_current,
-        saved_current_verified=verified,
-        master_key_restored=contents.master_key is not None,
-        statements_restored=len(contents.imports),
-        config_restored=contents.config_toml is not None,
-        saved_master_key=saved_key,
-        saved_config=saved_config,
+        source_version=result.source_version,
+        restored_version=result.restored_version,
+        saved_current=result.saved_current,
+        saved_current_verified=result.saved_current_verified,
+        master_key_restored=result.master_key_restored,
+        statements_restored=result.statements_restored,
+        config_restored=result.config_restored,
+        saved_master_key=result.saved_master_key,
+        saved_config=result.saved_config,
     )
+
 
 __all__ = [
     "CHUNK_SIZE",
@@ -625,18 +590,25 @@ __all__ = [
     "FULL_BACKUP_FORMAT",
     "FULL_BACKUP_FORMAT_VERSION",
     "FULL_BACKUP_MAGIC",
+    "MAX_TAR_PAYLOAD_BYTES",
     "MIN_PASSPHRASE_LENGTH",
+    "BackupError",
     "FullBackupContents",
     "FullRestoreResult",
     "PassphraseError",
+    "RestoreError",
     "build_full_backup_payload",
     "check_passphrase",
     "create_full_backup_bytes",
     "create_full_backup_file",
     "decrypt_payload",
     "encrypt_payload",
+    "installation_id",
     "is_encrypted_full_backup_bytes",
     "is_encrypted_full_backup_file",
     "parse_full_backup_payload",
+    "recover_restore_journal",
     "restore_full_backup",
+    "verify_full_backup_bytes",
+    "write_second_copy_metadata",
 ]

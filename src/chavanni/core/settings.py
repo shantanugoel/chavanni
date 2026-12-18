@@ -12,7 +12,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from chavanni.core.backup_folders import try_mark_configured_folder
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY
 from chavanni.core.ledger.mutations import IGNORED_INSTRUMENTS_KEY
@@ -102,7 +101,7 @@ def set_app_settings(
     *,
     config: Config | None = None,
 ) -> dict[str, str]:
-    """Validate and upsert application settings (and mark a newly configured backup folder)."""
+    """Validate and upsert application settings (second-folder marking is a Settings confirmation)."""
     now = datetime.now(UTC).isoformat()
     normalized = {k: normalize_setting_value(k, v) for k, v in updates.items()}
     with write_tx(conn):
@@ -117,14 +116,6 @@ def set_app_settings(
                 """,
                 (k, clean, now),
             )
-    if "backup_second_dir" in normalized:
-        path_text = normalized["backup_second_dir"]
-        if path_text:
-            folder = Path(path_text)
-            if folder.is_dir():
-                try_mark_configured_folder(
-                    folder, config.data_dir if config is not None else folder
-                )
     return get_app_settings(conn)
 
 

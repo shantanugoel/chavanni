@@ -118,7 +118,7 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
           </button>
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
             Same on the command line:{" "}
-            <span className="font-mono-code">chavanni backup-encrypted &lt;file&gt;</span>
+            <span className="font-mono-code">uv run chavanni backup-encrypted &lt;file&gt;</span>
           </span>
         </div>
       </form>
@@ -140,19 +140,23 @@ export const FullBackupCard: React.FC<FullBackupCardProps> = ({ summary }) => {
         <p>
           Install Chavanni, then run{" "}
           <span className="font-mono-code text-[var(--cv-ink)]">
-            chavanni restore &lt;file&gt;
+            uv run chavanni restore &lt;file&gt;
           </span>{" "}
-          and enter the passphrase. It asks for nothing else from the old machine; saved CAS
-          passwords work again because the master key is restored. If data already exists there it
-          refuses unless you add <span className="font-mono-code">--yes</span>, and then saves a copy
-          first.
+          and enter the passphrase. In Docker:{" "}
+          <span className="font-mono-code text-[var(--cv-ink)]">
+            docker compose run --rm -it web chavanni restore /data/&lt;file&gt;
+          </span>
+          . It asks for nothing else from the old machine; saved CAS passwords work again because
+          the master key is restored. If data already exists there it refuses unless you add{" "}
+          <span className="font-mono-code">--yes</span>, and then saves the old database, key, config
+          and statements as one pre-restore entry first.
         </p>
         <p>
           Passkeys depend on the address the app runs at (its hostname / WebAuthn RP ID). On the same
           address they work as before. If the address changed, use the recovery key under Security
           &amp; Secrets, or from a shell on the host run{" "}
           <span className="font-mono-code text-[var(--cv-ink)]">
-            chavanni auth create-session
+            uv run chavanni auth create-session
           </span>{" "}
           and register a new passkey; old passkeys for the old address stay unusable.
         </p>

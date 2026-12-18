@@ -50,7 +50,12 @@ from chavanni.core.analytics.returns import (
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
-from chavanni.core.backup_folders import list_backup_files
+from chavanni.core.backup_folders import (
+    SecondBackupConfirmRequired,
+    SecondBackupError,
+    configure_second_backup_folder,
+    list_backup_files,
+)
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.backup import BackupError
@@ -235,7 +240,6 @@ from chavanni.web.schemas import (
     DiffEventDto,
     EventUpdateRequest,
     FreshnessChipDto,
-    FullBackupRequest,
     GainsResponse,
     HarvestLeftOutDto,
     HarvestReasonDto,
@@ -278,6 +282,7 @@ from chavanni.web.schemas import (
     PendingBonusDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
+    PreferencesUpdateResponse,
     PricePointDto,
     QualityDto,
     RealizedGainRowDto,
@@ -1057,6 +1062,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     """
     cfg = config or Config.load()
     if tighten_permissions:
+        from chavanni.core.db.atomic_restore import recover_restore_journal
+
+        recover_restore_journal(cfg)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
     mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
@@ -3918,15 +3926,36 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ScheduledJobDto(**updated)
 
-    @app.patch("/api/settings/preferences", response_model=dict[str, str], tags=["settings"])
+    @app.patch("/api/settings/preferences", response_model=PreferencesUpdateResponse, tags=["settings"])
     def update_preferences(
         body: PreferencesUpdateRequest, request: Request, conn: DbDep
-    ) -> dict[str, str]:
+    ) -> PreferencesUpdateResponse:
         require_full_session(request, conn, cfg)
+        prefs = dict(body.preferences)
+        warning: str | None = None
+        if "backup_second_dir" in prefs:
+            try:
+                normalized, warning = configure_second_backup_folder(
+                    cfg, prefs["backup_second_dir"], confirm=body.confirm_backup_second_dir
+                )
+            except SecondBackupConfirmRequired as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": str(exc), "requires_confirmation": True},
+                ) from exc
+            except SecondBackupError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            prefs["backup_second_dir"] = normalized
         try:
-            return set_app_settings(conn, body.preferences, config=cfg)
+            updated = set_app_settings(conn, prefs, config=cfg)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        second = second_backup_status(conn, cfg)
+        return PreferencesUpdateResponse(
+            preferences=updated,
+            warning=warning,
+            second_backup=SecondBackupFolderDto(**second),
+        )
 
     @app.post("/api/settings/pans", response_model=PanDto, tags=["settings"])
     def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
@@ -4172,16 +4201,28 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         return {"cleared": cur.rowcount}
 
     @app.post("/api/backup/full", tags=["settings"])
-    def create_full_backup_api(
-        body: FullBackupRequest, request: Request, conn: DbDep
-    ) -> Response:
+    async def create_full_backup_api(request: Request, conn: DbDep) -> Response:
         require_full_session(request, conn, cfg)
         try:
-            content = create_full_backup_bytes(cfg, conn, body.passphrase)
-        except PassphraseError as exc:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            ) from exc
+        if not isinstance(body, dict) or not isinstance(body.get("passphrase"), str):
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            )
+        passphrase = body["passphrase"]
+        try:
+            content = create_full_backup_bytes(cfg, conn, passphrase)
+        except (PassphraseError, BackupError, UnicodeError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except BackupError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not create the backup: {exc.strerror or exc}",
+            ) from exc
         filename = f"chavanni-full-{today_ist().isoformat()}{FULL_BACKUP_EXTENSION}"
         return Response(
             content=content,

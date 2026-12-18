@@ -34,6 +34,7 @@ type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
+type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
 
 export interface SettingsPageProps {
   summary: SettingsSummaryResponse | null;
@@ -48,7 +49,10 @@ export interface SettingsPageProps {
   privacy: boolean;
   /** Open a specific tab when arriving from a Data Health fix link. */
   initialSubTab?: "family" | "system" | "security" | "mcp";
-  onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
+  onUpdatePreferences: (
+    prefs: Record<string, string>,
+    confirmBackupSecondDir?: boolean
+  ) => Promise<PreferencesUpdateResponse>;
   /** `expiresInDays` null = never expires; `panIds` null = every PAN. */
   onCreateMcpToken: (
     label: string,

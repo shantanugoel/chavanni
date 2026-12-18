@@ -13,7 +13,9 @@ import csv
 import hashlib
 import io
 import json
+import re
 import sqlite3
+import threading
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -138,7 +140,15 @@ class ExportArchive:
     format_version: int
     exported_at: str
     schema_version: str
+    import_commits_seq: int
+    user_actions_seq: int
     tables: dict[str, list[dict[str, Any]]]
+
+
+_CSV_READ_LOCK = threading.Lock()
+_ASCII_DECIMAL_RE = re.compile(r"^[+-]?(?:\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?$")
+_SQLITE_INT_MIN = -(2**63)
+_SQLITE_INT_MAX = 2**63 - 1
 
 
 def export_marker_key(file_sha256: str) -> str:
@@ -217,8 +227,15 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return out
 
 
+def _sequence_high_water(conn: sqlite3.Connection, table: str) -> int:
+    row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)).fetchone()
+    seq_val = int(row[0]) if row is not None else 0
+    present = int(conn.execute(f"SELECT COALESCE(MAX(seq), 0) FROM {table}").fetchone()[0])
+    return max(seq_val, present)
+
+
 def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
-    """Build the complete importable ledger zip in memory."""
+    """Build the complete importable ledger zip in memory and verify its own read-back."""
     manifest = _csv_text(
         MANIFEST_COLUMNS,
         [
@@ -226,6 +243,8 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
                 "format_version": EXPORT_FORMAT_VERSION_TEXT,
                 "exported_at": datetime.now(UTC).isoformat(),
                 "schema_version": str(SCHEMA_VERSION),
+                "import_commits_seq": str(_sequence_high_water(conn, "import_commits")),
+                "user_actions_seq": str(_sequence_high_water(conn, "user_actions")),
             }
         ],
     )
@@ -253,7 +272,12 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
             info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
             info.compress_type = zipfile.ZIP_DEFLATED
             zf.writestr(info, files.get(name, ""))
-    return buf.getvalue()
+    data = buf.getvalue()
+    try:
+        parse_ledger_export(data)
+    except IngestionError as exc:
+        raise RuntimeError(f"The exported ledger archive failed its read-back check: {exc}") from exc
+    return data
 
 
 def export_ledger_csv(conn: sqlite3.Connection, pan: str | None = None) -> str:
@@ -288,7 +312,7 @@ def _parse_archive_csv(
     try:
         with zf.open(filename) as fh:
             raw = fh.read(MAX_UNCOMPRESSED_BYTES + 1)
-    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
         raise IngestionError(
             f"The ledger archive is damaged and {filename} could not be read ({exc}). Nothing was saved."
         ) from exc
@@ -301,33 +325,55 @@ def _parse_archive_csv(
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise IngestionError(f"{filename} in the ledger archive is not valid UTF-8.") from exc
-    reader = csv.reader(io.StringIO(text, newline=""))
-    try:
-        header = next(reader)
-    except StopIteration as exc:
-        raise IngestionError(f"{filename} has no column header row.") from exc
-    if tuple(header) != columns:
-        missing = [c for c in columns if c not in header]
-        unknown = [c for c in header if c not in columns]
-        parts = []
-        if missing:
-            parts.append("missing column(s): " + ", ".join(missing))
-        if unknown:
-            parts.append("unknown column(s): " + ", ".join(unknown))
-        if not parts:
-            parts.append("the columns are in a different order")
-        raise IngestionError(f"{filename} has the wrong columns ({'; '.join(parts)}).")
     out: list[dict[str, str]] = []
-    for line_no, row in enumerate(reader, start=2):
-        if not row or not any(cell != "" for cell in row):
-            continue
-        if len(row) != len(columns):
-            raise IngestionError(
-                f"{filename} line {line_no}: expected {len(columns)} columns, got {len(row)}."
-            )
-        out.append({col: unescape_csv_cell(cell) for col, cell in zip(columns, row, strict=True)})
+    # import_commits.content can be a whole statement in one cell; keep the limit bounded by
+    # the archive's own unpacked size limit and restore it afterwards.
+    with _CSV_READ_LOCK:
+        old_limit = csv.field_size_limit()
+        try:
+            csv.field_size_limit(max(old_limit, MAX_UNCOMPRESSED_BYTES))
+            reader = csv.reader(io.StringIO(text, newline=""))
+            try:
+                header = next(reader)
+            except StopIteration as exc:
+                raise IngestionError(f"{filename} has no column header row.") from exc
+            except csv.Error as exc:
+                raise IngestionError(
+                    f"{filename} could not be read ({exc}). Nothing was saved."
+                ) from exc
+            if tuple(header) != columns:
+                missing = [c for c in columns if c not in header]
+                unknown = [c for c in header if c not in columns]
+                parts = []
+                if missing:
+                    parts.append("missing column(s): " + ", ".join(missing))
+                if unknown:
+                    parts.append("unknown column(s): " + ", ".join(unknown))
+                if not parts:
+                    parts.append("the columns are in a different order")
+                raise IngestionError(f"{filename} has the wrong columns ({'; '.join(parts)}).")
+            try:
+                for line_no, row in enumerate(reader, start=2):
+                    if not row or not any(cell != "" for cell in row):
+                        continue
+                    if len(row) != len(columns):
+                        raise IngestionError(
+                            f"{filename} line {line_no}: expected {len(columns)} columns, got {len(row)}."
+                        )
+                    out.append(
+                        {col: unescape_csv_cell(cell) for col, cell in zip(columns, row, strict=True)}
+                    )
+            except csv.Error as exc:
+                raise IngestionError(
+                    f"{filename} in the ledger archive could not be read ({exc}). Nothing was saved."
+                ) from exc
+            except (UnicodeError, OverflowError, MemoryError) as exc:
+                raise IngestionError(
+                    f"{filename} in the ledger archive could not be read ({exc}). Nothing was saved."
+                ) from exc
+        finally:
+            csv.field_size_limit(old_limit)
     return out
-
 
 def _need_int(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> int | None:
     if value == "" and nullable:
@@ -335,20 +381,29 @@ def _need_int(file: str, line: int, col: str, value: str, *, nullable: bool = Fa
     if not value.isascii() or not value.lstrip("+-").isdigit():
         raise IngestionError(f"{file} line {line}: {col} must be a whole number.")
     try:
-        return int(value)
+        number = int(value)
     except ValueError as exc:
         raise IngestionError(f"{file} line {line}: {col} must be a whole number.") from exc
+    if number < _SQLITE_INT_MIN or number > _SQLITE_INT_MAX:
+        raise IngestionError(
+            f"{file} line {line}: {col} is too large for the database (outside 64-bit range)."
+        )
+    return number
 
 
 def _need_decimal(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
     if value == "" and nullable:
         return None
+    if not value.isascii() or not _ASCII_DECIMAL_RE.match(value):
+        raise IngestionError(f"{file} line {line}: {col} is not a decimal number.")
     try:
         number = Decimal(value)
     except InvalidOperation as exc:
         raise IngestionError(f"{file} line {line}: {col} is not a decimal number.") from exc
     if not number.is_finite():
         raise IngestionError(f"{file} line {line}: {col} is not a finite number.")
+    if abs(number) > Decimal("1000000000000000"):
+        raise IngestionError(f"{file} line {line}: {col} is too large for the app.")
     return value
 
 
@@ -362,6 +417,26 @@ def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = F
     return value
 
 
+def _need_month(file: str, line: int, value: str) -> str:
+    if not re.fullmatch(r"\d{4}-\d{2}", value):
+        raise IngestionError(f"{file} line {line}: month must be written YYYY-MM.")
+    return value
+
+
+def _need_timestamp(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
+    if value == "" and nullable:
+        return None
+    if not value or not value.isascii():
+        raise IngestionError(f"{file} line {line}: {col} must be an ISO date/time.")
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise IngestionError(
+            f"{file} line {line}: {col} must be an ISO date/time."
+        ) from exc
+    return value
+
+
 def _need_json(file: str, line: int, col: str, value: str, *, kind: type | None = None) -> str:
     try:
         parsed = json.loads(value or "null")
@@ -372,7 +447,7 @@ def _need_json(file: str, line: int, col: str, value: str, *, kind: type | None 
     return value
 
 
-def _parse_manifest(zf: zipfile.ZipFile) -> tuple[int, str, str]:
+def _parse_manifest(zf: zipfile.ZipFile) -> tuple[int, str, str, int, int]:
     rows = _parse_archive_csv(zf, MANIFEST_FILE, MANIFEST_COLUMNS)
     if len(rows) != 1:
         raise IngestionError("The ledger archive manifest must contain exactly one row.")
@@ -383,7 +458,25 @@ def _parse_manifest(zf: zipfile.ZipFile) -> tuple[int, str, str]:
             f"Unknown ledger export format version '{version_text}'. This version of Chavanni "
             f"reads format version {EXPORT_FORMAT_VERSION_TEXT}."
         )
-    return int(version_text), row["exported_at"], row["schema_version"]
+    schema_text = row["schema_version"]
+    if not schema_text.isascii() or not schema_text.lstrip("-").isdigit():
+        raise IngestionError(f"The ledger archive manifest has an invalid schema_version '{schema_text}'.")
+    schema_version = int(schema_text)
+    if schema_version > SCHEMA_VERSION:
+        raise IngestionError(
+            f"The ledger archive was written for schema version {schema_version}, which is newer "
+            f"than this version of Chavanni supports ({SCHEMA_VERSION}). Nothing was saved."
+        )
+    if schema_version != SCHEMA_VERSION:
+        raise IngestionError(
+            f"The ledger archive was written for schema version {schema_version}; this version "
+            f"reads schema version {SCHEMA_VERSION}. Export it again with this version. Nothing was saved."
+        )
+    commit_seq = _need_int(MANIFEST_FILE, 2, "import_commits_seq", row["import_commits_seq"])
+    action_seq = _need_int(MANIFEST_FILE, 2, "user_actions_seq", row["user_actions_seq"])
+    if commit_seq < 0 or action_seq < 0:
+        raise IngestionError("The ledger archive manifest has a negative sequence number.")
+    return int(version_text), row["exported_at"], schema_text, commit_seq, action_seq
 
 
 def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
@@ -441,7 +534,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
                 + ". It may be damaged or from another program."
             )
         try:
-            version, exported_at, schema_version = _parse_manifest(zf)
+            version, exported_at, schema_version, commit_seq, action_seq = _parse_manifest(zf)
             tables: dict[str, list[dict[str, Any]]] = {}
             for table, (filename, columns) in _TABLES.items():
                 raw_rows = _parse_archive_csv(zf, filename, columns)
@@ -450,7 +543,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
             tables["ledger_events"] = _convert_events(event_source)
         except IngestionError:
             raise
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as exc:
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
             raise IngestionError(
                 f"The ledger archive is damaged and could not be read ({exc}). Nothing was saved."
             ) from exc
@@ -459,6 +552,8 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
         format_version=version,
         exported_at=exported_at,
         schema_version=schema_version,
+        import_commits_seq=commit_seq,
+        user_actions_seq=action_seq,
         tables=tables,
     )
 
@@ -482,7 +577,7 @@ def _convert_table(
                 "pan": row["pan"],
                 "label": row["label"],
                 "is_primary": i("is_primary"),
-                "created_at": row["created_at"],
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "pan_id": _opt(row["pan_id"]),
             }
         elif table == "accounts":
@@ -493,10 +588,10 @@ def _convert_table(
                 "external_id": row["external_id"],
                 "owner_pan": _opt(row["owner_pan"]),
                 "holding_pattern": row["holding_pattern"],
-                "owner_confirmed_at": _opt(row["owner_confirmed_at"]),
+                "owner_confirmed_at": _need_timestamp(file, index, "owner_confirmed_at", row["owner_confirmed_at"], nullable=True),
                 "status": row["status"],
                 "superseded_by": i("superseded_by", nullable=True),
-                "created_at": row["created_at"],
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "instruments":
             rec = {
@@ -525,7 +620,7 @@ def _convert_table(
                 "filename": row["filename"],
                 "parser_version": row["parser_version"],
                 "source_kind": row["source_kind"],
-                "imported_at": row["imported_at"],
+                "imported_at": _need_timestamp(file, index, "imported_at", row["imported_at"]),
                 "status": row["status"],
                 "summary": _need_json(file, index, "summary", row["summary"], kind=dict),
             }
@@ -568,9 +663,9 @@ def _convert_table(
                 "ratio_den": dec("ratio_den"),
                 "detail": _need_json(file, index, "detail", row["detail"], kind=dict),
                 "source": row["source"],
-                "created_at": row["created_at"],
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
                 "replaces_id": i("replaces_id", nullable=True),
-                "retired_at": _opt(row["retired_at"]),
+                "retired_at": _need_timestamp(file, index, "retired_at", row["retired_at"], nullable=True),
                 "retired_reason": _opt(row["retired_reason"]),
             }
         elif table == "scheme_classification":
@@ -591,7 +686,7 @@ def _convert_table(
             rec = {
                 "id": i("id"),
                 "scheme_id": i("scheme_id"),
-                "month": row["month"],
+                "month": _need_month(file, index, row["month"]),
                 "holding_isin": row["holding_isin"],
                 "holding_name": row["holding_name"],
                 "weight": dec("weight"),
@@ -606,7 +701,7 @@ def _convert_table(
                 "note_key": row["note_key"],
                 "action": row["action"],
                 "until_date": d("until_date", nullable=True),
-                "updated_at": row["updated_at"],
+                "updated_at": _need_timestamp(file, index, "updated_at", row["updated_at"]),
             }
         elif table == "app_settings":
             key = row["key"]
@@ -618,7 +713,11 @@ def _convert_table(
                 clean_value = normalize_setting_value(key, row["value"])
             except ValueError as exc:
                 raise IngestionError(f"{file} line {index}: {exc}") from exc
-            rec = {"key": key, "value": clean_value, "updated_at": row["updated_at"]}
+            rec = {
+                "key": key,
+                "value": clean_value,
+                "updated_at": _need_timestamp(file, index, "updated_at", row["updated_at"]),
+            }
         elif table == "import_commits":
             content = _need_json(file, index, "content", row["content"])
             if content_checksum(content) != row["content_sha"]:
@@ -708,7 +807,7 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
             "dedup_key": row["dedup_key"],
             "occurrence_index": _need_int(file, index, "occurrence_index", row["occurrence_index"]),
             "detail": detail_text,
-            "created_at": row["created_at"],
+            "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             "origin": _opt(row["origin"]),
         }
         if rec["event_type"] == "REVERSAL" and rec["related_event_id"] is None:
@@ -903,7 +1002,10 @@ def build_export_preview(
         f"Chavanni ledger archive format v{archive.format_version}: "
         f"{len(active_rows)} current events, {counts['accounts']} accounts, "
         f"{counts['instruments']} instruments, {counts['corporate_actions']} corporate actions, "
-        f"{counts['scheme_classification']} tax-class rows. It can only be imported into an empty database."
+        f"{counts['scheme_classification']} tax-class rows. It can only be imported into a "
+        "database with no user-entered or imported data (feed-only instruments, prices, job runs "
+        "and changed settings do not count). The archive's settings replace the current settings "
+        "and any feed-only instruments and prices are cleared."
     ]
     return ImportPreview(
         file_sha256=sha,
@@ -925,29 +1027,26 @@ def build_export_preview(
 
 
 def _is_empty_database(conn: sqlite3.Connection) -> bool:
-    for table in (
-        "pans",
-        "accounts",
-        "instruments",
-        "ledger_events",
-        "statement_snapshots",
-        "corporate_actions",
-        "scheme_classification",
-        "import_files",
-        "prices",
-        "nav_2018_01_31",
-        "mf_portfolio_holdings",
-        "dismissed_notes",
-    ):
-        if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None:
-            return False
-    from chavanni.core.settings import DEFAULT_SETTINGS
-
-    for row in conn.execute("SELECT key, value FROM app_settings"):
-        if DEFAULT_SETTINGS.get(str(row["key"])) != str(row["value"]):
+    """No user-entered or imported data; feed instruments/prices, jobs and settings do not count."""
+    checks = (
+        ("pans", ""),
+        ("accounts", ""),
+        ("ledger_events", ""),
+        ("statement_snapshots", ""),
+        ("corporate_actions", ""),
+        ("scheme_classification", "WHERE source = 'user'"),
+        ("import_files", ""),
+        ("import_file_coverage", ""),
+        ("dismissed_notes", ""),
+        ("import_commits", ""),
+        ("user_actions", ""),
+        ("saved_records", ""),
+        ("instruments", "WHERE metadata NOT IN ('{}', '', 'null')"),
+    )
+    for table, where in checks:
+        if conn.execute(f"SELECT 1 FROM {table} {where} LIMIT 1").fetchone() is not None:
             return False
     return True
-
 
 def _insert_rows(
     conn: sqlite3.Connection, table: str, columns: tuple[str, ...], rows: list[dict[str, Any]]
@@ -987,9 +1086,17 @@ def commit_ledger_export(
         with write_tx(conn):
             if not _is_empty_database(conn):
                 raise IngestionError(
-                    "This ledger export can only be imported into an empty database. Nothing was "
-                    "saved."
+                    "This ledger archive can only be imported into a database that has no "
+                    "user-entered or imported data (feed-only instruments, prices, job runs and "
+                    "changed settings do not count). Nothing was saved."
                 )
+            # Settings from the archive win, and feed-only rows are cleared so the archive's ids fit.
+            conn.execute("DELETE FROM prices")
+            conn.execute("DELETE FROM nav_2018_01_31")
+            conn.execute("DELETE FROM mf_portfolio_holdings")
+            conn.execute("DELETE FROM scheme_classification")
+            conn.execute("DELETE FROM instruments")
+            conn.execute("DELETE FROM app_settings")
             _insert_rows(conn, "pans", TABLE_COLUMNS["pans.csv"], tables["pans"])
             accounts = [dict(r) for r in tables["accounts"]]
             for row in accounts:
@@ -1066,25 +1173,29 @@ def commit_ledger_export(
             _insert_rows(
                 conn, "saved_records", TABLE_COLUMNS["saved_records.csv"], tables["saved_records"]
             )
-            # Keep AUTOINCREMENT numbers ahead of the restored rows so future actions/commits
-            # never reuse an origin number that an imported row already owns.
-            for table in ("import_commits", "user_actions"):
+            # Never reuse an import or action number, including numbers of rows since undone and
+            # deleted (carried in the manifest by the exporter).
+            for table, exported_high_water in (
+                ("import_commits", archive.import_commits_seq),
+                ("user_actions", archive.user_actions_seq),
+            ):
                 row = conn.execute(
                     f"SELECT COALESCE(MAX(seq), 0) FROM {table}"
                 ).fetchone()
-                max_seq = int(row[0]) if row is not None else 0
-                if max_seq <= 0:
+                max_present = int(row[0]) if row is not None else 0
+                target_seq = max(max_present, int(exported_high_water))
+                if target_seq <= 0:
                     continue
                 seq_row = conn.execute(
                     "SELECT seq FROM sqlite_sequence WHERE name = ?", (table,)
                 ).fetchone()
                 if seq_row is None:
                     conn.execute(
-                        "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, max_seq)
+                        "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (table, target_seq)
                     )
-                elif int(seq_row[0]) < max_seq:
+                elif int(seq_row[0]) < target_seq:
                     conn.execute(
-                        "UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (max_seq, table)
+                        "UPDATE sqlite_sequence SET seq = ? WHERE name = ?", (target_seq, table)
                     )
             conn.execute(
                 """
@@ -1093,6 +1204,8 @@ def commit_ledger_export(
                 """,
                 (marker, str(archive.format_version), now),
             )
+    except IngestionError:
+        raise
     except sqlite3.IntegrityError as exc:
         raise IngestionError(
             f"The ledger archive is inconsistent and was refused ({exc}). Nothing was saved."
@@ -1101,7 +1214,7 @@ def commit_ledger_export(
         raise IngestionError(
             f"The ledger archive could not be imported ({exc}). Nothing was saved."
         ) from exc
-    except ValueError as exc:
+    except (ValueError, OverflowError) as exc:
         raise IngestionError(
             f"The ledger archive contains a value that cannot be stored ({exc}). Nothing was saved."
         ) from exc

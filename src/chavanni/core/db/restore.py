@@ -358,6 +358,10 @@ def _install(staged: Path, live: Path, *, live_existed: bool, live_damaged: bool
 def restore_database(config: Config, source: Path) -> RestoreResult:
     """Replace the live database with `source` after checking it. See the module docstring."""
     source = source.expanduser()
+    if source.is_dir():
+        from chavanni.core.db.atomic_restore import restore_bundle_atomically
+
+        return restore_bundle_atomically(config, source)  # type: ignore[return-value]
     if not source.is_file():
         raise RestoreError(f"Backup file not found: {source}. {_NOTHING_CHANGED}")
     live = config.db_path

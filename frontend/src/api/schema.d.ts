@@ -2223,11 +2223,6 @@ export interface components {
             /** Last Checked At */
             last_checked_at?: string | null;
         };
-        /** FullBackupRequest */
-        FullBackupRequest: {
-            /** Passphrase */
-            passphrase: string;
-        };
         /** FundLookThroughDto */
         FundLookThroughDto: {
             /** Instrument Id */
@@ -3798,6 +3793,21 @@ export interface components {
             preferences: {
                 [key: string]: string;
             };
+            /**
+             * Confirm Backup Second Dir
+             * @default false
+             */
+            confirm_backup_second_dir: boolean;
+        };
+        /** PreferencesUpdateResponse */
+        PreferencesUpdateResponse: {
+            /** Preferences */
+            preferences: {
+                [key: string]: string;
+            };
+            /** Warning */
+            warning?: string | null;
+            second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /** PricePointDto */
         PricePointDto: {
@@ -4312,6 +4322,8 @@ export interface components {
             last_attempt_at?: string | null;
             /** Last Attempt Status */
             last_attempt_status?: string | null;
+            /** Same Device */
+            same_device?: boolean | null;
         };
         /** SecretSetRequest */
         SecretSetRequest: {
@@ -6534,9 +6546,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["PreferencesUpdateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7024,11 +7034,7 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FullBackupRequest"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -7037,15 +7043,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

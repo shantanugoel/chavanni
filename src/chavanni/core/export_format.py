@@ -15,7 +15,13 @@ EXPORT_PARSER_VERSION = f"chavanni-export-v{EXPORT_FORMAT_VERSION}"
 EXPORT_SOURCE_KIND = "chavanni_export"
 
 MANIFEST_FILE = "manifest.csv"
-MANIFEST_COLUMNS = ("format_version", "exported_at", "schema_version")
+MANIFEST_COLUMNS = (
+    "format_version",
+    "exported_at",
+    "schema_version",
+    "import_commits_seq",
+    "user_actions_seq",
+)
 
 # The one shared event column list used by both the CSV download and `ledger_events.csv` in the
 # zip archive. Names follow the universal Chavanni CSV parser (`pan`, `account`, `name`, ...),
@@ -247,6 +253,26 @@ def unescape_csv_cell(value: str) -> str:
     return value[1:] if value.startswith("'") else value
 
 
+
+LEDGER_CSV_SPREADSHEET_MESSAGE = (
+    "This file is a copy for spreadsheets. To move your data, use Export → Full ledger archive."
+)
+
+
+def looks_like_exported_ledger_csv(raw_bytes: bytes) -> bool:
+    """Recognise the exported events CSV by its format_version header, before other formats."""
+    if not raw_bytes:
+        return False
+    try:
+        head = raw_bytes[:8192].decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    line = head.replace("\r\n", "\n").replace("\r", "\n").split("\n", 1)[0]
+    cells = [cell.strip().lower() for cell in line.split(",")]
+    return "format_version" in cells and any(
+        col in cells for col in ("event_type", "trade_date", "pan", "detail_json")
+    )
+
 def detail_json_value(detail_text: str | None) -> dict[str, object]:
     """Parse a stored event detail object for the explicit export columns."""
     try:
@@ -277,6 +303,7 @@ __all__ = [
     "EXPORT_FORMAT_VERSION_TEXT",
     "EXPORT_PARSER_VERSION",
     "EXPORT_SOURCE_KIND",
+    "LEDGER_CSV_SPREADSHEET_MESSAGE",
     "LEFT_OUT_TABLES",
     "MANIFEST_COLUMNS",
     "MANIFEST_FILE",
@@ -284,6 +311,7 @@ __all__ = [
     "TABLE_COLUMNS",
     "detail_json_value",
     "escape_csv_cell",
+    "looks_like_exported_ledger_csv",
     "scalar_text",
     "unescape_csv_cell",
 ]

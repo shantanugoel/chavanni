@@ -9,14 +9,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core.analytics.data_health import build_data_health
-from chavanni.core.backup_folders import marker_path
+from chavanni.core.backup_folders import marker_path, read_marker
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.jobs import run_job
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.seed_demo import seed_demo_data
-from chavanni.core.settings import set_app_settings
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -61,13 +60,16 @@ def test_second_folder_gets_copy_and_last_good_copy_shows_in_health_and_settings
     hdrs = {"Origin": "https://localhost"}
     r = client.patch(
         "/api/settings/preferences",
-        json={"preferences": {"backup_second_dir": str(second)}},
+        json={
+            "preferences": {"backup_second_dir": str(second)},
+            "confirm_backup_second_dir": True,
+        },
         headers=hdrs,
     )
     assert r.status_code == 200, r.text
-    # Saving the setting while the folder is present writes the marker.
+    # Saving the setting while the folder is present and confirmed writes the marker.
     assert marker_path(second).is_file()
-    assert marker_path(second).read_text() == "Chavanni second backup folder\n"
+    assert read_marker(second) is not None
 
     with TestClient(create_app(cfg), base_url="https://localhost") as _:
         pass  # no-op, just keep app construction isolated
@@ -137,8 +139,17 @@ def test_unavailable_readonly_and_full_second_folder_warn_while_local_succeeds(
     # Read-only folder: same warning, local backup still succeeds.
     ro = tmp_path / "read-only"
     ro.mkdir()
-    set_app_settings(conn := connect_rw(cfg.db_path), {"backup_second_dir": str(ro)}, config=cfg)
-    conn.close()
+    assert (
+        client.patch(
+            "/api/settings/preferences",
+            json={
+                "preferences": {"backup_second_dir": str(ro)},
+                "confirm_backup_second_dir": True,
+            },
+            headers=hdrs,
+        ).status_code
+        == 200
+    )
     ro.chmod(0o500)
     try:
         res2 = run_job(cfg, "backup")
@@ -154,8 +165,17 @@ def test_unavailable_readonly_and_full_second_folder_warn_while_local_succeeds(
     # Full disk during the second copy: monkeypatch the second write to fail with ENOSPC.
     full = tmp_path / "full-disk"
     full.mkdir()
-    set_app_settings(conn := connect_rw(cfg.db_path), {"backup_second_dir": str(full)}, config=cfg)
-    conn.close()
+    assert (
+        client.patch(
+            "/api/settings/preferences",
+            json={
+                "preferences": {"backup_second_dir": str(full)},
+                "confirm_backup_second_dir": True,
+            },
+            headers=hdrs,
+        ).status_code
+        == 200
+    )
     import chavanni.core.jobs as jobs_mod
 
     real_write = jobs_mod.write_checked_backup
@@ -180,11 +200,19 @@ def test_unmounted_drive_marker_prevents_silent_same_disk_folder(tmp_path: Path)
     cfg = _cfg(tmp_path)
     second = tmp_path / "mountpoint"
     second.mkdir()
-    conn = connect_rw(cfg.db_path)
-    try:
-        set_app_settings(conn, {"backup_second_dir": str(second)}, config=cfg)
-    finally:
-        conn.close()
+    client = _client(cfg)
+    hdrs = {"Origin": "https://localhost"}
+    assert (
+        client.patch(
+            "/api/settings/preferences",
+            json={
+                "preferences": {"backup_second_dir": str(second)},
+                "confirm_backup_second_dir": True,
+            },
+            headers=hdrs,
+        ).status_code
+        == 200
+    )
     assert marker_path(second).is_file()
     # Simulate the drive being unmounted: the mount point is now an empty directory on this disk.
     marker_path(second).unlink()
@@ -203,7 +231,6 @@ def test_old_second_copies_pruned_only_when_this_app_made_them(tmp_path: Path) -
     second = tmp_path / "second"
     (second / "daily").mkdir(parents=True)
     (second / "monthly").mkdir(parents=True)
-    marker_path(second).write_text("Chavanni second backup folder\n")
     # Files not named like this app's copies must never be removed.
     foreign = [
         second / "daily" / "holiday-photos.db",
@@ -213,15 +240,34 @@ def test_old_second_copies_pruned_only_when_this_app_made_them(tmp_path: Path) -
     ]
     for path in foreign:
         path.write_text("keep me")
+    from chavanni.core.installation import installation_id
+
+    install_id = installation_id(cfg)
     for i in range(20):
-        (second / "daily" / f"chavanni-2025-01-{i + 1:02d}.db").write_text("old")
+        p = second / "daily" / f"chavanni-2025-01-{i + 1:02d}.db"
+        p.write_text("old")
+        from chavanni.core.backup_folders import write_second_copy_metadata
+
+        write_second_copy_metadata(p, install_id, "daily")
     for i in range(1, 15):
-        (second / "monthly" / f"chavanni-2024-{i:02d}.db").write_text("old")
-    conn = connect_rw(cfg.db_path)
-    try:
-        set_app_settings(conn, {"backup_second_dir": str(second)}, config=cfg)
-    finally:
-        conn.close()
+        p = second / "monthly" / f"chavanni-2024-{i:02d}.db"
+        p.write_text("old")
+        from chavanni.core.backup_folders import write_second_copy_metadata
+
+        write_second_copy_metadata(p, install_id, "monthly")
+    client = _client(cfg)
+    hdrs = {"Origin": "https://localhost"}
+    assert (
+        client.patch(
+            "/api/settings/preferences",
+            json={
+                "preferences": {"backup_second_dir": str(second)},
+                "confirm_backup_second_dir": True,
+            },
+            headers=hdrs,
+        ).status_code
+        == 200
+    )
     res = run_job(cfg, "backup")
     assert res.summary["second_backup"]["status"] == "ok"
     for path in foreign:
@@ -238,12 +284,12 @@ def test_settings_lists_pre_migration_and_pre_restore_with_restore_commands(tmp_
     client = _client(cfg)
     pre_m = cfg.backups_dir / "pre-migration" / "chavanni-v4-to-v5-20261201T030000.db"
     pre_r = cfg.backups_dir / "pre-restore" / "chavanni-pre-restore-20261202T030000.db"
-    unverified = (
+    unverified_bundle = (
         cfg.backups_dir
         / "pre-restore"
         / "chavanni-pre-restore-20261203T030000-unverified"
-        / "chavanni.db"
     )
+    unverified = unverified_bundle / "chavanni.db"
     for path in (pre_m, pre_r, unverified):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"x")
@@ -256,7 +302,8 @@ def test_settings_lists_pre_migration_and_pre_restore_with_restore_commands(tmp_
     assert str(pre_r) in by_path
     assert by_path[str(pre_r)]["kind"] == "pre-restore"
     assert by_path[str(pre_r)]["verified"] is True
-    assert str(unverified) in by_path
-    assert by_path[str(unverified)]["verified"] is False
+    assert str(unverified_bundle) in by_path
+    assert by_path[str(unverified_bundle)]["verified"] is False
+    assert by_path[str(unverified_bundle)]["restore_command"] is None
     assert summary["raw_statements_count"] == 1
     assert summary["raw_statements_size_bytes"] == len(b"raw statement")

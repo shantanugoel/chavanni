@@ -329,16 +329,14 @@ def test_export_csv_formula_cells_are_safe_and_roundtrip_through_importer(
         dconn.close()
     assert restored == names
 
-    # The events-only CSV also imports through the universal parser with cells unchanged.
+    # The events-only CSV is for spreadsheets only; importing it is refused with a clear message.
     dst2 = _cfg(tmp_path, "formula_dst2")
     dconn2 = connect_rw(dst2.db_path)
     try:
-        prev = preview_import(dconn2, csv_text.encode("utf-8"), "chavanni_ledger.csv", source_kind="chavanni_csv")
-        commit_import(dconn2, dst2, prev, csv_text.encode("utf-8"))
-        restored2 = [r[0] for r in dconn2.execute("SELECT name FROM instruments ORDER BY id")]
+        with pytest.raises(IngestionError, match="copy for spreadsheets"):
+            preview_import(dconn2, csv_text.encode("utf-8"), "chavanni_ledger.csv", source_kind="chavanni_csv")
     finally:
         dconn2.close()
-    assert restored2 == names
 
 
 def _mutate_zip(
@@ -388,7 +386,10 @@ def test_bad_archives_are_refused_with_clear_messages_and_change_nothing(
     raw_events = None
     with zipfile.ZipFile(io.BytesIO(good)) as zf:
         raw_events = zf.read("ledger_events.csv").decode()
-    manifest = "format_version,exported_at,schema_version\n999,2026-01-01,4\n"
+    manifest = (
+        "format_version,exported_at,schema_version,import_commits_seq,user_actions_seq\n"
+        "999,2026-01-01,4,0,0\n"
+    )
 
     def parse_attempt(conn: sqlite3.Connection, data: bytes) -> None:  # noqa: ANN001
         preview = preview_import(conn, data, "chavanni_ledger.zip")
@@ -520,4 +521,6 @@ def test_web_export_archive_endpoints_and_unknown_csv_version(tmp_path: Path) ->
         headers=hdrs,
     )
     assert r.status_code == 400
-    assert "format version" in r.json()["detail"] and "999" in r.json()["detail"]
+    assert r.json()["detail"] == (
+        "This file is a copy for spreadsheets. To move your data, use Export → Full ledger archive."
+    )

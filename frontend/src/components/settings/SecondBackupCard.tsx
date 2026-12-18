@@ -1,13 +1,18 @@
 import { AlertTriangle, CheckCircle2, HardDrive } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import type { components } from "../../api/schema";
+import { ApiError } from "../../lib/api";
 import { formatDayMonth, formatIst } from "../../lib/istDate";
 
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
+type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
 
 export interface SecondBackupCardProps {
   summary: SettingsSummaryResponse | null;
-  onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
+  onUpdatePreferences: (
+    prefs: Record<string, string>,
+    confirmBackupSecondDir?: boolean
+  ) => Promise<PreferencesUpdateResponse>;
 }
 
 export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
@@ -20,23 +25,34 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [warning, setWarning] = useState<string | null>(null);
+  const [needsConfirm, setNeedsConfirm] = useState(false);
 
   useEffect(() => {
     setDraft(saved);
   }, [saved]);
 
-  const save = async (value: string) => {
+  const save = async (value: string, confirm = false) => {
     setBusy(true);
     setError(null);
     setMessage(null);
+    setWarning(null);
+    setNeedsConfirm(false);
     try {
-      await onUpdatePreferences({ backup_second_dir: value.trim() });
+      const res = await onUpdatePreferences(
+        { backup_second_dir: value.trim() },
+        confirm
+      );
       setMessage(
         value.trim()
-          ? "Second backup folder saved. The next backup copies there too."
+          ? "Second backup folder saved."
           : "Second backup folder cleared."
       );
+      if (res.warning) setWarning(res.warning);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setNeedsConfirm(true);
+      }
       setError(err instanceof Error ? err.message : "Failed to save the second backup folder");
     } finally {
       setBusy(false);
@@ -52,11 +68,12 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
           <span>Second backup folder</span>
         </h2>
         <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-          Optional extra copy, for example on a mounted drive. Set an existing folder; Chavanni
-          writes a small marker file in it the first time so a drive that is not mounted is never
-          silently replaced by a folder on the same disk. The local backup still succeeds if this
-          folder is unavailable, full or read-only, and Data Health shows the warning and the last
-          good copy here.
+          Optional extra copy, for example on a mounted drive. Set an existing folder and confirm:
+          Chavanni writes a small marker with this installation&apos;s id once, so a drive that is
+          not mounted is never silently replaced by a folder on the same disk. A missing marker is
+          always a failure; to mark a new drive, save this setting again and confirm. The local
+          backup still succeeds if this folder is unavailable, full or read-only, and Data Health
+          shows the warning and the last good copy here.
         </p>
       </div>
       <div className="flex flex-col sm:flex-row gap-2">
@@ -65,20 +82,33 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
           <input
             type="text"
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setNeedsConfirm(false);
+            }}
             placeholder="/media/you/backup-drive/chavanni"
             className="w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] font-mono-code text-[12px]"
           />
         </label>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={busy || draft.trim() === saved}
-            onClick={() => save(draft)}
+            onClick={() => save(draft, false)}
             className="px-3 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold disabled:opacity-50"
           >
             Save folder
           </button>
+          {needsConfirm && draft.trim() && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => save(draft, true)}
+              className="px-3 py-1.5 rounded-[6px] border border-[var(--cv-accent)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-accent)]"
+            >
+              Use this folder for this installation
+            </button>
+          )}
           {saved && (
             <button
               type="button"
@@ -99,6 +129,11 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
       {error && (
         <div className="rounded-[6px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[12px] text-[var(--cv-error)] break-words">
           {error}
+        </div>
+      )}
+      {warning && (
+        <div className="rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60 px-2.5 py-1.5 text-[12px] text-[var(--cv-warning)] break-words">
+          {warning}
         </div>
       )}
       {status && status.status !== "not_configured" && (
@@ -152,6 +187,12 @@ export const SecondBackupCard: React.FC<SecondBackupCardProps> = ({
             <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
               Last backup attempt: {formatIst(status.last_attempt_at)}
               {status.last_attempt_status ? ` · ${status.last_attempt_status}` : ""}
+            </div>
+          )}
+          {status.same_device && (
+            <div className="rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-surface)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-warning)] leading-relaxed">
+              This folder is on the same disk/drive as the data folder, so one disk failure would
+              lose both copies. A separate mounted drive is safer.
             </div>
           )}
           {status.error && (

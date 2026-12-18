@@ -909,6 +909,7 @@ class SecondBackupFolderDto(BaseModel):
     error: str | None = None
     last_attempt_at: str | None = None
     last_attempt_status: str | None = None
+    same_device: bool | None = None
 
 
 class DataHealthBackupDto(BaseModel):
@@ -1972,10 +1973,6 @@ class BackupFileDto(BaseModel):
     verified: bool = True
 
 
-class FullBackupRequest(BaseModel):
-    passphrase: str
-
-
 class ScheduledJobDto(BaseModel):
     job_name: str
     label: str
@@ -2190,6 +2187,13 @@ class SettingsSummaryResponse(BaseModel):
 
 class PreferencesUpdateRequest(BaseModel):
     preferences: dict[str, str]
+    confirm_backup_second_dir: bool = False
+
+
+class PreferencesUpdateResponse(BaseModel):
+    preferences: dict[str, str]
+    warning: str | None = None
+    second_backup: SecondBackupFolderDto | None = None
 
 
 

@@ -196,6 +196,16 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
+    if args.command != "export-openapi":
+        # An interrupted restore is finished or undone before anything opens the database.
+        from chavanni.core.db.atomic_restore import recover_restore_journal
+
+        try:
+            recover_restore_journal(cfg)
+        except RestoreError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+
     if args.command == "restore":
         if is_encrypted_full_backup_file(args.file):
             _restore_full(cfg, args.file, allow_overwrite=args.yes)
@@ -450,10 +460,15 @@ def _restore(cfg: Config, file: Path) -> None:
         else ""
     )
     print(f"Restored {res.source} into {cfg.db_path} (schema version {res.restored_version}{upgraded}).")
+    if getattr(res, "master_key_restored", False):
+        print("The master key, config and statements were restored with the database.")
     if res.saved_current is None:
         print("There was no existing database to save.")
     elif res.saved_current_verified:
-        print(f"The database as it was before the restore was saved to {res.saved_current}")
+        print(
+            "The database, master key, config and statements as they were before the restore "
+            f"were saved as one pre-restore entry at {res.saved_current}"
+        )
     else:
         print(
             "The previous database could not be read as a valid database; its files were copied "
@@ -500,7 +515,10 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
     if res.saved_current is None:
         print("There was no existing database to save.")
     elif res.saved_current_verified:
-        print(f"The database as it was before the restore was saved to {res.saved_current}")
+        print(
+            "The database, master key, config and statements as they were before the restore "
+            f"were saved as one pre-restore entry at {res.saved_current}"
+        )
     else:
         print(
             "The previous database could not be read as a valid database; its files were copied "
