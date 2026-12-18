@@ -46,25 +46,45 @@ _VALID_HEADING_RE = re.compile(
 )
 
 
+_UNREADABLE_RE = re.compile(r"[\x00-\x08\x0e-\x1f\ufffd]")
+
+
 def _fund_houses(lines: list[str]) -> set[str]:
     """The lines that are a fund house's name. Every one says "Mutual Fund", and no heading does.
 
-    What is left of a damaged heading can be joined to the front of one ("OpenHDFC Mutual Fund"). Most
-    houses are listed under many headings, so a line seen once that ends with another house's name is
-    taken as damaged.
+    What is left of a damaged heading can run into the name below it ("OpDFC Mutual Fund"). Most houses
+    are listed under many headings, and the first seven characters of an ISIN are the house's own
+    code. So a name seen only once is taken as damaged when it ends with another house's name, or when
+    the funds below it have the code of another house.
     """
-    found = Counter(
-        line
-        for line in lines
-        if ";" not in line
-        and "mutual fund" in line.lower()
-        and "scheme" not in line.lower()
-        and not line.lower().startswith(("open", "close", "interval"))
-    )
+    times: Counter[str] = Counter()
+    codes: dict[str, set[str]] = defaultdict(set)
+    house: str | None = None
+    for line in lines:
+        parts = [p.strip() for p in line.split(";")]
+        if _is_whole_row(parts):
+            if house is not None:
+                codes[house].update(isin[:7] for isin in parts[1:3] if len(isin) == 12)
+            continue
+        low = line.lower()
+        is_name = (
+            len(parts) == 1
+            and "mutual fund" in low
+            and "scheme" not in low
+            and not low.startswith(("open", "close", "interval"))
+            and not _UNREADABLE_RE.search(line)
+        )
+        house = line if is_name else None
+        if is_name:
+            times[line] += 1
     return {
-        line
-        for line, times in found.items()
-        if times > 1 or not any(line != name and line.endswith(name) for name in found)
+        name
+        for name, seen in times.items()
+        if seen > 1
+        or not any(
+            name != other and (name.endswith(other) or codes[name] & codes[other])
+            for other in times
+        )
     }
 
 

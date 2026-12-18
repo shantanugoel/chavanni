@@ -406,8 +406,8 @@ def test_no_damaged_heading_leaves_the_category_before_it_in_force(damaged: str)
         "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
         "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
         f"{damaged}\n\nIL&FS Mutual Fund (IDF)\n"
-        "900202;INF000D00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
-        "900204;INF000D00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "900202;INF000E00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "900204;INF000E00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
     )
     first, second, third = parse_nav_all(text)
     assert (first.category, first.sub_category) == ("Equity Scheme", "Large Cap Fund")
@@ -441,6 +441,38 @@ def test_a_row_that_is_not_whole_may_hold_a_heading(line: str) -> None:
         ("900201", "Equity Scheme"),
         ("900202", None),
         ("900204", "Debt Scheme"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line", ["OpTest Mutual Fund", "Opst Mutual Fund", "\x00\x00\x00st Mutual Fund", "\ufffd\ufffdNew Mutual Fund"]
+)
+def test_a_lost_block_from_a_heading_into_a_house_name_clears_the_category(line: str) -> None:
+    text = (
+        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
+        "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        f"{line}\n"
+        "900202;INF000D00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "Open Ended Schemes(Debt Scheme - Gilt Fund)\n\nTest Mutual Fund\n"
+        "900204;INF000D00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+    )
+    assert [r.category for r in parse_nav_all(text)] == ["Equity Scheme", None, "Debt Scheme"]
+
+
+def test_a_fund_house_listed_once_is_a_fund_house() -> None:
+    """A new house can be under one heading only, next to houses that are under many."""
+    text = (
+        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
+        "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "Newcomer Mutual Fund\n"
+        "900202;INF0X1N00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "Other Mutual Fund\n"
+        "900203;INF0X2Z00004;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+    )
+    assert [(r.amc, r.category) for r in parse_nav_all(text)] == [
+        ("Test Mutual Fund", "Equity Scheme"),
+        ("Newcomer Mutual Fund", "Equity Scheme"),
+        ("Other Mutual Fund", "Equity Scheme"),
     ]
 
 
