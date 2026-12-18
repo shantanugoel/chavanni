@@ -156,6 +156,8 @@ def test_shipped_list_uses_high_lower_dual_listing_and_ignores_bse_6xxxxx() -> N
         "INF204KB1882",  # Reliance long-term gilt ETF
         "INF760K01BR1",  # Canara Robeco Gold ETF
         "INE304A04012",  # partly paid / preference series, not an ordinary share
+        "INF732E01227",  # Nippon India ETF Hang Seng BeES (foreign index)
+        "INF247L01031",  # Motilal Oswal Nasdaq 100 ETF (foreign index)
     ):
         assert isin not in table
     # HDFC (the parent, not HDFC Bank): NSE 1963.05 vs BSE 1962.80 -> lower 1962.80.

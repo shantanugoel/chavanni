@@ -22,7 +22,8 @@ docs/tax-rules.md#grandfathering-31-jan-2018:
 - BSE 6xxxxx codes are a separate trading window and are never used (for example HDFC Bank
   500180 at 2011.90 versus 600180 at 2095.00);
 - only shares and equity ETFs/units are included: bonds, debentures, preference shares, warrants,
-  rights, gold/gold-bond/SGB and non-equity funds are left out.
+  rights, gold/gold-bond/SGB, non-equity funds, closed-end fund units and ETFs that track foreign
+  indices are left out.
 """
 
 from __future__ import annotations
@@ -46,21 +47,22 @@ NSE_SHARE_SERIES = frozenset({"EQ", "BE", "SM", "BZ", "IV"})
 NSE_ETF_SERIES = frozenset({"EQ"})
 SHARE_ISIN_PREFIXES = ("INE", "IN9")
 
-# Non-equity listed funds/ETFs in the 31-Jan-2018 files: gold, silver, liquid, gilt and closed-end
-# debt schemes. Excluding them leaves listed equity ETFs/units only.
+# Listed gold, silver, liquid and gilt ETFs (non-equity), plus listed closed-end fund units and
+# other non-ETF fund units in the 31-Jan-2018 files. Some closed-end funds are equity-oriented and
+# some debt; they are left out because they are not exchange-traded equity ETFs or shares.
 NON_EQUITY_ETF_ISINS = frozenset(
     {
         "INF082J01010",  # QGOLDHALF, Quantum Gold ETF
-        "INF109KB16Z2",  # IPRU3018, closed-end debt scheme
-        "INF109KB1TZ8",  # IPRU9008, closed-end debt scheme
+        "INF109KB16Z2",  # IPRU3018, listed closed-end fund
+        "INF109KB1TZ8",  # IPRU9008, listed closed-end fund
         "INF109KB1WF4",  # GOLDIWIN, gold ETF
-        "INF174K01Y31",  # KTK180DG, closed-end debt scheme
+        "INF174K01Y31",  # KTK180DG, listed closed-end fund
         "INF179K01CN1",  # HDFCMFGETF, HDFC Gold ETF
-        "INF179KB1PA4",  # H1190M36RG, closed-end debt scheme
-        "INF179KB1T82",  # HEOF1126RG, closed-end debt scheme
-        "INF179KB1V39",  # HEOF1100RG, closed-end debt scheme
-        "INF179KB1W87",  # HHOF1140RG, closed-end debt scheme
-        "INF179KB1W95",  # HHOF1140RD, closed-end debt scheme
+        "INF179KB1PA4",  # H1190M36RG, listed closed-end fund
+        "INF179KB1T82",  # HEOF1126RG, listed closed-end equity-oriented fund
+        "INF179KB1V39",  # HEOF1100RG, listed closed-end fund
+        "INF179KB1W87",  # HHOF1140RG, listed closed-end equity-oriented fund
+        "INF179KB1W95",  # HHOF1140RD, listed closed-end fund
         "INF200K01099",  # SETFGOLD, SBI Gold ETF
         "INF204KB1882",  # RRSLGETF, Reliance ETF Long Term Gilt
         "INF205K01361",  # IVZINGOLD, Invesco India Gold ETF
@@ -69,16 +71,24 @@ NON_EQUITY_ETF_ISINS = frozenset(
         "INF397L01554",  # IDBIGOLD, ICICI Prudential Gold ETF
         "INF732E01037",  # LIQUIDBEES, liquid ETF
         "INF732E01102",  # GOLDBEES, Nippon India Gold BeES
-        "INF740KA1CU1",  # DACEFRG, closed-end debt scheme
-        "INF740KA1CV9",  # DACEFRDP, closed-end debt scheme
+        "INF740KA1CU1",  # DACEFRG, listed closed-end fund
+        "INF740KA1CV9",  # DACEFRDP, listed closed-end fund
         "INF760K01BR1",  # CRMFGETF, Canara Robeco Gold ETF
         "INF767K01MV5",  # LICNETFGSC, LIC G-Sec ETF
         "INF789F01059",  # GOLDSHARE, UTI Gold ETF
-        "INF789FC1T29",  # UTIFEFRGR4, closed-end debt scheme
+        "INF789FC1T29",  # UTIFEFRGR4, listed closed-end fund
         "INF846K01347",  # AXISGOLD, Axis Gold ETF
-        "INF846K01ZK2",  # AXISAEGPG, closed-end debt scheme
-        "INF903JA1AL0",  # M15RG, closed-end debt scheme
-        "INF903JA1BF0",  # M17RG, closed-end debt scheme
+        "INF846K01ZK2",  # AXISAEGPG, listed closed-end fund
+        "INF903JA1AL0",  # M15RG, listed closed-end fund
+        "INF903JA1BF0",  # M17RG, listed closed-end fund
+    }
+)
+# ETFs that track foreign indices are not equity-oriented funds for section 112A, so they are left
+# out of this 31-Jan-2018 list (their own NAV is not an exchange price for 112A).
+FOREIGN_INDEX_ETF_ISINS = frozenset(
+    {
+        "INF732E01227",  # HNGSNGBEES, Nippon India ETF Hang Seng BeES
+        "INF247L01031",  # N100, Motilal Oswal Nasdaq 100 ETF
     }
 )
 NON_EQUITY_ETF_KEYWORDS = (
@@ -123,7 +133,7 @@ def _read_zip_csv(path: Path) -> list[dict[str, str]]:
 
 
 def _is_equity_etf(isin: str, symbol: str, name: str) -> bool:
-    if isin in NON_EQUITY_ETF_ISINS:
+    if isin in NON_EQUITY_ETF_ISINS or isin in FOREIGN_INDEX_ETF_ISINS:
         return False
     text = f"{symbol} {name}".upper()
     return not any(keyword in text for keyword in NON_EQUITY_ETF_KEYWORDS)
@@ -219,8 +229,9 @@ def write_csv(rows: list[tuple[str, str, str]], out_path: Path) -> str:
         f"# Source: BSE EQ_ISINCODE_310118.zip (sha256 {BSE_SHA256})",
         "# Rule: highest price quoted (HIGH, not close) on 31 Jan 2018. Dual listing: lower of",
         "# the NSE and BSE highs, not verified (docs/tax-rules.md#grandfathering-31-jan-2018).",
-        "# BSE 6xxxxx codes are not used. Bonds, preference shares, gold/gold bonds/SGB and",
-        "# non-equity funds are left out. source: nse_bse_low | nse_high | bse_high.",
+        "# BSE 6xxxxx codes are not used. Bonds, preference shares, gold/gold bonds/SGB,",
+        "# closed-end funds, foreign-index ETFs and non-equity funds are left out.",
+        "# source: nse_bse_low | nse_high | bse_high.",
         "isin,fmv,source",
     ]
     for isin, fmv, source in rows:

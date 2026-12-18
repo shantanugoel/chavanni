@@ -29,7 +29,7 @@ FMV_DATA_FILE = "fmv_2018_01_31.csv"
 # SHA-256 of the shipped CSV. The build script prints it when rebuilding the file; the test suite
 # compares it with the bytes in the package. Any mismatch or read/parse error disables the whole
 # list, never part of it.
-FMV_DATA_SHA256 = "29158ca060c391a957b815c67a14a6dc41e139164e4591f48864b9485cf916a7"
+FMV_DATA_SHA256 = "dc03c3427f8ba83579c7511accdefb726fe1191747e3568874ed94feede7c855"
 USER_SOURCE = "user"
 EXCHANGE_SOURCES = frozenset({"nse_bse_low", "nse_high", "bse_high"})
 DUAL_LISTING_VALUE_NOTE = (
