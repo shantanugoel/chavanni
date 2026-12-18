@@ -20,7 +20,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 
 from chavanni.core.analytics.income import compute_income
-from chavanni.core.analytics.lookthrough import compute_look_through
+from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
     day_change_summary,
     portfolio_totals,
@@ -249,6 +249,7 @@ def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
         "nse_bhavcopy": int(
             prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
         ),
+        "mf_portfolios": int(cfg.staleness_days.get("mf_portfolios", 40)),
     }
 
 
@@ -1449,85 +1450,47 @@ def create_mcp_server(
     @mcp.tool()
     def get_look_through(
         pan: str | None = None,
+        bucket: BucketFilter = "all",
+        as_of: str | None = None,
         top_n: int = 25,
         min_overlap_pct: float = 25.0,
     ) -> dict[str, Any]:
-        """Compute SEBI Feb-2026 look-through overlap, allocations, plan audit, and concentration."""
+        """Compute look-through coverage, exposures, SEBI Feb-2026 overlap, allocations and plan audit."""
+        eff_date = _parse_as_of(as_of)
         safe_top = _clamp_limit(top_n, maximum=100)
         min_ov = Decimal(str(min_overlap_pct))
         conn = _open_ro()
         try:
-            ledger = _ledger(conn)
+            ledger = _ledger(conn, eff_date)
+            staleness = _staleness_limits(conn, cfg)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
-        holdings_list = compute_holdings(ledger, rep, pan=eff_pan, bucket="all")
-        lt = compute_look_through(ledger, pan=eff_pan, holdings_list=holdings_list)
-        prov = provenance_dates(ledger, holdings_list, pan=eff_pan)
-        mf_schemes_total = len(lt.mf_schemes)
-        mf_schemes_with_holdings = sum(1 for sid, _, _ in lt.mf_schemes if ledger.mf_holdings.get(sid))
-        return {
-            "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
-            "total_equity_value": f"{lt.total_equity_value:.2f}",
-            "total_portfolio_value": f"{lt.total_portfolio_value:.2f}",
-            "effective_stocks": str(lt.effective_stocks) if lt.effective_stocks else None,
-            "top_10_concentration_pct": str(lt.top_10_concentration_pct) if lt.top_10_concentration_pct else None,
-            "regular_plan_value": f"{lt.regular_plan_value:.2f}",
-            "estimated_annual_commission_drag": f"{lt.estimated_annual_commission_drag:.2f}",
-            "look_through_dates": prov["look_through_dates"],
-            "mf_schemes_total": mf_schemes_total,
-            "mf_schemes_with_holdings": mf_schemes_with_holdings,
-            "asset_allocation": [
-                {"label": s.label, "value": f"{s.value:.2f}", "pct": str(s.pct)} for s in lt.asset_allocation
-            ],
-            "sector_allocation": [
-                {"label": s.label, "value": f"{s.value:.2f}", "pct": str(s.pct)} for s in lt.sector_allocation
-            ],
-            "market_cap_allocation": [
-                {"label": s.label, "value": f"{s.value:.2f}", "pct": str(s.pct)} for s in lt.market_cap_allocation
-            ],
-            "plan_audit": [
-                {
-                    "instrument_id": r.instrument_id,
-                    "scheme_name": r.scheme_name,
-                    "isin": r.isin,
-                    "plan_type": r.plan_type,
-                    "market_value": f"{r.market_value:.2f}",
-                    "ter": str(r.ter) if r.ter is not None else None,
-                    "estimated_annual_drag": f"{r.estimated_annual_drag:.2f}"
-                    if r.estimated_annual_drag is not None
-                    else None,
-                }
-                for r in lt.plan_audit
-            ],
-            "top_stocks": [
-                {
-                    "name": u.name,
-                    "isin": u.isin,
-                    "sector": u.sector,
-                    "market_cap": u.market_cap,
-                    "total_pct": str(u.total_pct),
-                    "direct_pct": str(u.direct_pct),
-                    "mf_pct": str(u.mf_pct),
-                    "direct_value": f"{u.direct_value:.2f}",
-                    "mf_value": f"{u.mf_value:.2f}",
-                    "total_value": f"{u.total_value:.2f}",
-                    "fund_names": list(u.fund_names),
-                }
-                for u in lt.underlying_stocks[:safe_top]
-            ],
-            "high_overlap_pairs": [
-                {
-                    "scheme_a": c.scheme_a_name,
-                    "scheme_b": c.scheme_b_name,
-                    "overlap_pct": str(c.overlap_pct),
-                    "common_stocks": c.common_stocks,
-                }
-                for c in lt.overlap_matrix
-                if c.scheme_a_id < c.scheme_b_id and c.overlap_pct >= min_ov
-            ],
-        }
+        holdings_list = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
+        lt = compute_look_through(
+            ledger,
+            pan=eff_pan,
+            bucket=bucket,
+            holdings_list=holdings_list,
+            staleness_days=staleness,
+            replay=rep,
+        )
+        payload = lookthrough_payload(lt, pan_id=_pan_id_for(ledger, eff_pan))
+        payload["scope"] = mask_pan(eff_pan) if eff_pan else _family_scope(ledger)
+        payload["underlying_stocks_total"] = len(lt.underlying_stocks)
+        payload["underlying_stocks"] = payload["underlying_stocks"][:safe_top]
+        payload["high_overlap_pairs"] = [
+            {
+                "scheme_a": c.scheme_a_name,
+                "scheme_b": c.scheme_b_name,
+                "overlap_pct": f"{c.overlap_pct:.1f}",
+                "common_stocks": c.common_stocks,
+            }
+            for c in lt.overlap_matrix
+            if c.scheme_a_id < c.scheme_b_id and c.overlap_pct >= min_ov
+        ]
+        return payload
 
     @mcp.tool()
     def get_income_summary(pan: str | None = None, fy: str | None = None) -> dict[str, Any]:
