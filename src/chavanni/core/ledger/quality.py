@@ -83,6 +83,7 @@ def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str 
         f"{plain_units(explained)} already in your records."
     )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
+MERGER_NOTE = "Fund merger units: the outgoing scheme could not be linked, so the cost and purchase date are unknown."
 USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
@@ -159,22 +160,38 @@ def acquisition_facts(
     amount: Decimal,
     fees: Decimal,
 ) -> AcquisitionFacts:
-    """Read acquisition flags, with unknown cost as the default for zero-cost non-bonus credits."""
-    zero_cost_transfer = (
-        event_type == "TRANSFER_IN" and amount + fees == 0 and not is_bonus_credit(detail)
-    )
-    cost_known = detail.get(COST_KNOWN_KEY, not zero_cost_transfer) is not False
-    acquired_known = detail.get(
-        ACQUIRED_KNOWN_KEY, not zero_cost_transfer or bool(detail.get(ACQUIRED_ON_KEY))
-    ) is not False
+    """Read acquisition flags; an unmatched transfer or merger is unknown unless entered/flagged.
+
+    A statement's transfer credit gives a date and sometimes an amount, but those are not the
+    original purchase date or the previous owner's cost (#13, #24). Only explicit flags or an
+    explicit original acquisition date with a real cost make it known; a bonus credit is known nil.
+    """
+    bonus = is_bonus_credit(detail)
+    transfer_like = event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not bonus
+    if transfer_like:
+        has_original_date = bool(detail.get(ACQUIRED_ON_KEY))
+        default_cost = has_original_date and amount + fees > 0
+        default_acquired = has_original_date
+    else:
+        zero_cost_transfer = event_type == "TRANSFER_IN" and amount + fees == 0 and not bonus
+        default_cost = not zero_cost_transfer
+        default_acquired = not zero_cost_transfer or bool(detail.get(ACQUIRED_ON_KEY))
+    cost_known = detail.get(COST_KNOWN_KEY, default_cost) is not False
+    acquired_known = detail.get(ACQUIRED_KNOWN_KEY, default_acquired) is not False
     if cost_known and acquired_known:
         return KNOWN
     note = None
     if event_type == "OPENING_LOT" and is_opening_balance(detail):
         note = OPENING_BALANCE_NOTE
+    elif event_type == "SWITCH_IN_MERGER":
+        note = MERGER_NOTE
     elif event_type == "TRANSFER_IN" and (
-        zero_cost_transfer or detail.get("cdsl_depository_txn") or detail.get("transfer_reason")
+        (amount + fees == 0 and not bonus)
+        or detail.get("cdsl_depository_txn")
+        or detail.get("transfer_reason")
     ):
+        note = TRANSFER_NOTE
+    elif event_type == "TRANSFER_IN":
         note = TRANSFER_NOTE
     return AcquisitionFacts(cost_known=cost_known, acquired_known=acquired_known, note=note)
 
@@ -900,12 +917,36 @@ def fmv_2018_applies(
     return _scheme_basis_for_quality(ledger, instrument_id, acq_date) == "equity_oriented"
 
 
+def effective_fmv_2018_per_unit(
+    ledger,
+    instrument_id: int,
+    *,
+    fmv_2018_per_unit: Decimal | None = None,
+    fmv_2018_carried: bool = False,
+) -> Decimal | None:
+    """The 31-Jan-2018 value per unit of a lot: carried across a merger, else the instrument's."""
+    if fmv_2018_carried:
+        return fmv_2018_per_unit
+    return ledger.nav_2018.get(instrument_id)
+
+
 def fmv_2018_missing(
-    ledger, instrument_id: int, acq_date: date | None, split_date: date | None = None
+    ledger,
+    instrument_id: int,
+    acq_date: date | None,
+    split_date: date | None = None,
+    *,
+    fmv_2018_per_unit: Decimal | None = None,
+    fmv_2018_carried: bool = False,
 ) -> bool:
-    return (
-        fmv_2018_applies(ledger, instrument_id, acq_date, split_date)
-        and instrument_id not in ledger.nav_2018
+    return fmv_2018_applies(ledger, instrument_id, acq_date, split_date) and (
+        effective_fmv_2018_per_unit(
+            ledger,
+            instrument_id,
+            fmv_2018_per_unit=fmv_2018_per_unit,
+            fmv_2018_carried=fmv_2018_carried,
+        )
+        is None
     )
 
 
@@ -1002,7 +1043,12 @@ def lot_quality(
     if not lot.acquired_known:
         reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
     if lot.acquired_known and fmv_2018_missing(
-        ledger, lot.instrument_id, lot.acq_date, getattr(lot, "split_date", None)
+        ledger,
+        lot.instrument_id,
+        lot.acq_date,
+        getattr(lot, "split_date", None),
+        fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
+        fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
     ):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
     guessed = classification_guessed or _is_guessed(lot)
@@ -1184,7 +1230,12 @@ def holding_quality(
             for lot in lots
             if lot.acquired_known
             and fmv_2018_missing(
-                ledger, lot.instrument_id, lot.acq_date, getattr(lot, "split_date", None)
+                ledger,
+                lot.instrument_id,
+                lot.acq_date,
+                getattr(lot, "split_date", None),
+                fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
+                fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
             )
         ]
         if fmv_lots:
@@ -1359,6 +1410,8 @@ def realized_row_quality(
         row.instrument_id,
         getattr(row, "acq_date", None),
         getattr(row, "split_date", None),
+        fmv_2018_per_unit=getattr(row, "fmv_2018_per_unit", None),
+        fmv_2018_carried=getattr(row, "fmv_2018_carried", False),
     ):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
     return build_quality(
@@ -1525,6 +1578,8 @@ def harvest_candidate_quality(
         cand.instrument_id,
         getattr(cand, "acq_date", None),
         getattr(cand, "split_date", None),
+        fmv_2018_per_unit=getattr(cand, "fmv_2018_per_unit", None),
+        fmv_2018_carried=getattr(cand, "fmv_2018_carried", False),
     ):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
     return build_quality(

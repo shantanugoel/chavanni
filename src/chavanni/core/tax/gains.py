@@ -23,6 +23,7 @@ from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
+    effective_fmv_2018_per_unit,
 )
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
@@ -81,6 +82,9 @@ class RealizedGainRow:
     basis_source: str = SOURCE_AMFI
     # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
     split_date: date | None = None
+    # Carried 31-Jan-2018 value facts (set across a fund merger; see OpenLot).
+    fmv_2018_per_unit: Decimal | None = None
+    fmv_2018_carried: bool = False
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -263,6 +267,8 @@ class HarvestCandidate:
     bonus_stripping_note: str | None = None
     price_date: date | None = None
     split_date: date | None = None
+    fmv_2018_per_unit: Decimal | None = None
+    fmv_2018_carried: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -791,12 +797,18 @@ def realized_gains(
         # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018.
         # Shares split after that date get no value, at a gain or a loss.
         # See docs/tax-rules.md#grandfathering-31-jan-2018
+        fmv_unit = effective_fmv_2018_per_unit(
+            ledger,
+            m.instrument_id,
+            fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
+            fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
+        )
         if (
             decision.section == "112A"
             and grandfathering_applies(m.acq_date, m.split_date)
-            and m.instrument_id in ledger.nav_2018
+            and fmv_unit is not None
         ):
-            fmv_total = ledger.nav_2018[m.instrument_id] * m.units
+            fmv_total = fmv_unit * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
             if deemed > actual_cost:
                 grandfathered = True
@@ -821,6 +833,8 @@ def realized_gains(
                 scheme_basis=basis,
                 basis_source=cls.source,
                 split_date=m.split_date,
+                fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
+                fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
@@ -1147,8 +1161,14 @@ def tax_harvesting(
         assert decision is not None  # the price and the cost are both known here
         # Shares split after 31 Jan 2018 get no value, at a gain or a loss.
         # See docs/tax-rules.md#grandfathering-31-jan-2018
-        if grandfathering_applies(lot.acq_date, lot.split_date) and lot.instrument_id in ledger.nav_2018:
-            cost = max(cost, min(ledger.nav_2018[lot.instrument_id] * lot.remaining_units, mkt_val))
+        fmv_unit = effective_fmv_2018_per_unit(
+            ledger,
+            lot.instrument_id,
+            fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
+            fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+        )
+        if grandfathering_applies(lot.acq_date, lot.split_date) and fmv_unit is not None:
+            cost = max(cost, min(fmv_unit * lot.remaining_units, mkt_val))
 
         unrealized = _q2(mkt_val - cost)
         term = decision.term
@@ -1174,6 +1194,8 @@ def tax_harvesting(
             bonus_stripping_note=lot.bonus_stripping_note,
             price_date=pt.as_of,
             split_date=lot.split_date,
+            fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
+            fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
         )
         if (
             unrealized > HUNDRED

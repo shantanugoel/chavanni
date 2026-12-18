@@ -1224,7 +1224,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       </tr>
                     ) : (
                       harvest.gain_harvest_candidates.map((c) => (
-                        <tr key={c.lot_id}>
+                        <tr key={`${c.account_label}-${c.lot_id}`}>
                           <td className="font-semibold">
                             {c.instrument_name}
                             <div className="mt-0.5">
@@ -1285,7 +1285,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       </tr>
                     ) : (
                       harvest.loss_harvest_candidates.map((c) => (
-                        <tr key={c.lot_id}>
+                        <tr key={`${c.account_label}-${c.lot_id}`}>
                           <td className="font-semibold">
                             {c.instrument_name}
                             <div className="mt-0.5">
