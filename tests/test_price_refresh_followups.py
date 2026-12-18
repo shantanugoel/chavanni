@@ -6,13 +6,14 @@ import io
 import os
 import sqlite3
 import zipfile
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 import zstandard as zstd
 
+from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -250,8 +251,10 @@ def test_isin_only_fund_missing_from_amfi_resolves_offline_and_fetches_history(
 
 @pytest.mark.parametrize("status", [429, 500, 503])
 def test_yahoo_429_and_5xx_leave_instrument_eligible_for_retry(
-    tmp_path: Path, status: int
+    tmp_path: Path, status: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Pin a weekday so the bhavcopy lookback always requests the date the mock answers.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 18, 6, 0, tzinfo=UTC))
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     with write_tx(conn):
