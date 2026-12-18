@@ -585,9 +585,9 @@ def load_ledger(
 
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
-        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC"
+        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC, id"
         if loaded_ids
-        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC"
+        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC, id"
     )
     for r in conn.execute(mf_query, tuple(loaded_ids)):
         mf_holdings[r["scheme_id"]].append(

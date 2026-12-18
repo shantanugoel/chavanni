@@ -246,13 +246,16 @@ def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) 
     # 4. Full look-through allocations, plan audit, and min_overlap_pct filtering
     lt = _tool_payload(asyncio.run(mcp.call_tool("get_look_through", {"top_n": 10, "min_overlap_pct": 0.0})))
     assert lt["scope"] == "Family"
-    assert lt["mf_schemes_total"] >= 5 and lt["mf_schemes_with_holdings"] >= 5
+    assert len(lt["funds"]) >= 5
+    assert len([f for f in lt["funds"] if f["status"] == "covered"]) >= 5
     assert len(lt["asset_allocation"]) >= 1
     assert len(lt["sector_allocation"]) >= 1
     assert len(lt["market_cap_allocation"]) >= 1
     assert len(lt["plan_audit"]) >= 5
     assert len(lt["high_overlap_pairs"]) >= 1
-    assert "sector" in lt["top_stocks"][0] and "fund_names" in lt["top_stocks"][0]
+    assert "sector" in lt["underlying_stocks"][0] and "via_names" in lt["underlying_stocks"][0]
+    assert lt["total_value"] is not None and lt["covered_value"] is not None
+    assert lt["base_description"] and lt["coverage_description"]
 
     # 5. Enriched holdings & lots (with tax_term, days_to_ltcg, market_value)
     holdings = _tool_payload(asyncio.run(mcp.call_tool("get_holdings", {"bucket": "stocks"})))
