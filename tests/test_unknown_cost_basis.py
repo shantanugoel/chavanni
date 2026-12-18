@@ -234,7 +234,11 @@ def test_demat_cas_alone_shows_value_and_cost_unknown_but_no_gain_or_xirr(tmp_pa
         assert ev["cost_known"] is False and ev["acquired_known"] is False
 
         harvest = client.get(f"/api/gains/harvest?fy={FY}&pan_id={_pid(conn)}").json()
-        assert harvest["gain_harvest_candidates"] == [] and harvest["loss_harvest_candidates"] == []
+        assert harvest["gain_suggestions"] == [] and harvest["loss_suggestions"] == []
+        codes = {
+            r["code"] for e in harvest["left_out"] for r in e["reasons"]
+        }
+        assert {"cost_unknown", "purchase_date_unknown"} <= codes
 
     mcp_h = {h["isin"]: h for h in _mcp(cfg, "get_holdings", {})}
     assert mcp_h[HDFC]["market_value"] == "18000.00"
@@ -706,7 +710,9 @@ def test_harvest_and_ltcg_alerts_skip_unknown_lots(tmp_path: Path) -> None:
     ledger = load_ledger(conn)
     assert has_approaching_ltcg_lot(ledger, pan=PAN) == []
     harvest = tax_harvesting(ledger, FY, PAN)
-    assert harvest.gain_harvest_candidates == [] and harvest.loss_harvest_candidates == []
+    assert harvest.gain_suggestions == [] and harvest.loss_suggestions == []
+    codes = {r.code for e in harvest.left_out for r in e.reasons}
+    assert codes >= {"cost_unknown", "purchase_date_unknown"}
     hs = compute_holdings(ledger, pan=PAN)
     assert hs[0].cost_basis is None and hs[0].unrealized_gain is None and hs[0].xirr_pct is None
     conn.close()
@@ -774,7 +780,7 @@ def test_112a_headroom_is_unknown_while_sales_are_left_out(tmp_path: Path) -> No
         h = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
         assert h["ltcg_112a_headroom"] is None
         assert h["excluded_sales_count"] == 1 and h["totals_complete"] is False
-        assert h["gain_harvest_candidates"] == []
+        assert h["gain_suggestions"] == []
 
         notes = client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]
         keys = [n["note_key"] for n in notes]
@@ -787,7 +793,7 @@ def test_112a_headroom_is_unknown_while_sales_are_left_out(tmp_path: Path) -> No
             mh = _mcp(cfg, "get_tax_harvesting", args)
             assert mh["ltcg_112a_headroom"] is None and mh["excluded_sales_count"] == 1
             assert mh["totals_complete"] is False and "headroom_note" in mh
-            assert mh["gain_candidates"] == []
+            assert mh["gain_suggestions"] == []
             mg = _mcp(cfg, "get_realized_gains", args)
             assert mg["ltcg_112a_headroom"] is None and "headroom_note" in mg
 
@@ -804,7 +810,7 @@ def test_112a_headroom_is_unknown_while_sales_are_left_out(tmp_path: Path) -> No
         h = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
         assert h["ltcg_112a_headroom"] == "113760.00" and h["excluded_sales_count"] == 0
         # Both long-term lots with a gain: TCS, and the 6 HDFC shares now bought in 2020 at 1,500.
-        assert sorted(c["isin"] for c in h["gain_harvest_candidates"]) == sorted([TCS, HDFC])
+        assert sorted(c["isin"] for c in h["gain_suggestions"]) == sorted([TCS, HDFC])
         keys = [n["note_key"] for n in client.get(f"/api/overview?pan_id={pid}").json()["risk_notes"]]
         assert any(k.startswith("tax:headroom:") for k in keys)
         assert not any(k.startswith("tax:headroom_unknown:") for k in keys)

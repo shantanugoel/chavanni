@@ -810,6 +810,137 @@ class ReconcileRowDto(BaseModel):
     quality: QualityDto
 
 
+class DataHealthItemDto(BaseModel):
+    """One item in the Data Health to-do list: one per reason and instrument (or account)."""
+
+    key: str
+    category: str = Field(description="holding | tax | income | reconcile | source | feed | backup.")
+    code: str = Field(description="Reason code (from core/ledger/quality.py) or source/feed/backup code.")
+    label: str
+    state: str = Field(description="exact | estimated | incomplete | unknown.")
+    subject: str = Field(description="Instrument, account/source, feed or backup name.")
+    subject_kind: str = Field(description="instrument | account | feed | backup.")
+    instrument_id: int | None = None
+    account_id: int | None = None
+    account_label: str | None = None
+    count: int = 1
+    value: str | None = Field(description="Affected rupee value (2 decimals), or null when not known.")
+    value_unknown: bool = Field(description="True when value is null; shown as 'value not known'.")
+    explanation: str = Field(description="Plain words on what the problem means and what helps.")
+    detail: str | None = None
+    link_path: str | None = Field(
+        description="Screen path that fixes this item, keeping the person filter; null when the app has no fix."
+    )
+    link_label: str | None = None
+
+
+class DataHealthCheckedDto(BaseModel):
+    """What the page checked, so an all-clear state can say what was checked."""
+
+    holdings: int
+    reconcile_rows: int
+    sources: int
+    feeds: int
+    backup: bool
+
+
+class DataHealthSummaryDto(BaseModel):
+    holdings_count: int
+    priced_holdings_count: int
+    complete_holdings_count: int
+    unpriced_count: int = Field(description="Holdings with no price; not counted in the percentage.")
+    priced_value: str | None = Field(description="Market value of all priced holdings, or null when none have a price.")
+    complete_value: str | None = Field(description="Market value of priced holdings without any quality reason.")
+    complete_pct: str | None = Field(
+        description=(
+            "Percentage of priced value whose holdings have no reason (1 decimal); null when no "
+            "holding has a price."
+        )
+    )
+    attention_count: int = Field(description="Number of items in the to-do list.")
+    all_clear: bool
+    checked: DataHealthCheckedDto
+
+
+class DataHealthPeriodDto(BaseModel):
+    start: str | None
+    end: str | None
+
+
+class DataHealthGapDto(BaseModel):
+    start: str
+    end: str
+    days: int
+
+
+class DataHealthSourceDto(BaseModel):
+    source_kind: str
+    source_label: str
+    account_id: int
+    account_label: str
+    last_import_date: str | None
+    days_since_import: int | None
+    limit_days: int | None = Field(description="Live Settings limit for this statement kind, or null when none applies.")
+    due: bool
+    coverage_periods: list[DataHealthPeriodDto] = Field(default_factory=list)
+    gaps: list[DataHealthGapDto] = Field(default_factory=list)
+
+
+class DataHealthFeedDto(BaseModel):
+    job_name: str
+    label: str
+    data_date: str | None = Field(description="Date of the data fetched (trading/NAV date), not the run time.")
+    age_days: int | None
+    limit_days: int
+    stale: bool
+    last_run_at: str | None = Field(description="Latest run (including a failed one), UTC ISO timestamp.")
+    last_run_status: str | None
+    last_error: str | None
+    last_success_at: str | None = Field(description="Latest successful check, UTC ISO timestamp.")
+
+
+class DataHealthDamagedBackupDto(BaseModel):
+    """A backup file newer than the last good one that restore's check refused."""
+
+    name: str
+    kind: str
+    date: str
+    size_bytes: int
+    modified_at: str
+
+
+class DataHealthBackupDto(BaseModel):
+    last_good_date: str | None
+    file: str | None
+    kind: str | None
+    size_bytes: int | None
+    modified_at: str | None
+    limit_days: int | None = Field(description="Backup age limit in days (7 days).")
+    age_days: int | None
+    stale: bool
+    status: str = Field(description="ok | missing | old.")
+    damaged_files: list[DataHealthDamagedBackupDto] = Field(
+        default_factory=list,
+        description="Newer backup files that failed the same check restore uses.",
+    )
+    last_run_at: str | None = Field(default=None, description="Latest backup job run time, UTC ISO.")
+    last_run_status: str | None = None
+    last_error: str | None = None
+
+
+class DataHealthResponse(BaseModel):
+    as_of: str
+    scope: str = Field(description="Masked PAN or Family/Selected PANs; never a raw PAN.")
+    pan_id: str | None = Field(description="Opaque PAN id of the person filter, or null for the household.")
+    bucket: str
+    empty: bool = Field(description="True when there is no portfolio data to check yet.")
+    summary: DataHealthSummaryDto
+    items: list[DataHealthItemDto] = Field(default_factory=list)
+    sources: list[DataHealthSourceDto] = Field(default_factory=list)
+    feeds: list[DataHealthFeedDto] = Field(default_factory=list)
+    backup: DataHealthBackupDto
+
+
 class RealizedGainRowDto(BaseModel):
     sell_event_id: int
     lot_id: int
@@ -1051,28 +1182,88 @@ class GainsResponse(BaseModel):
     tax_quality: QualityDto
 
 
-class HarvestCandidateDto(BaseModel):
-    lot_id: int
+class HarvestWarningDto(BaseModel):
+    code: str = Field(
+        description=(
+            "Warning code: exit_load_unknown, short_term_part or uses_tax_free_room."
+        )
+    )
+    message: str
+
+
+class HarvestSuggestionDto(BaseModel):
+    account_id: int
+    account_label: str
     instrument_id: int
     instrument_name: str
     isin: str | None
     kind: str
-    account_label: str
-    acq_date: str
-    holding_days: int
-    holding_from: str
-    rule_note: str | None = Field(
-        default=None,
-        description="Set when the term rests on a reading marked not verified (a split lot, a guessed fund class, or bonus stripping).",
+    scheme_basis: str
+    scheme_basis_source: str = Field(
+        description="Who decided the tax class: user | amfi | guess | kind."
     )
-    bonus_stripping_adjustment: str = Field(default="0.00")
-    units: str
-    cost_basis: str
-    market_value: str
-    unrealized_gain: str
-    term: str
-    eligible_for: str
+    sale_date: str = Field(
+        description="Date the trial sale would be made (today, for the current financial year)."
+    )
+    price: str
+    price_date: str
+    sale_amount: str
+    units: str = Field(
+        description="Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds."
+    )
+    short_term_gain: str = Field(description="Signed sum of the sale's short-term rows.")
+    long_term_gain: str = Field(description="Signed sum of the sale's long-term rows.")
+    total_gain: str = Field(description="short_term_gain + long_term_gain.")
+    bonus_stripping_adjustment: str = Field(
+        default="0.00",
+        description=(
+            "Cost added by the bonus-stripping rule to the bonus units sold, already included "
+            "in the gains above."
+        ),
+    )
+    bonus_stripping_note: str | None = Field(
+        default=None,
+        description=(
+            "Why the bonus-stripping rule changed these figures (ignored loss or cost added), "
+            "shown once in the shared quality badge."
+        ),
+    )
+    warnings: list[HarvestWarningDto]
+    rule_notes: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Not-verified notes from the sale's rows other than bonus stripping (for example "
+            "split shares)."
+        ),
+    )
     quality: QualityDto
+
+
+class HarvestReasonDto(BaseModel):
+    code: str
+    message: str
+
+
+class HarvestLeftOutDto(BaseModel):
+    account_id: int
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    units: str = Field(description="Units of the holding left out of the suggestions.")
+    reasons: list[HarvestReasonDto] = Field(
+        description="Every reason this holding is left out, together in one row."
+    )
+    locked_units: str = Field(
+        default="0.0000", description="ELSS units locked by the three-year lock-in."
+    )
+    unlocks_on: str | None = Field(
+        default=None, description="First ELSS unlock date (three years from that unit's purchase)."
+    )
+    unlocks_last_on: str | None = Field(
+        default=None, description="Last ELSS unlock date for this holding."
+    )
 
 
 class TaxHarvestResponse(BaseModel):
@@ -1100,12 +1291,64 @@ class TaxHarvestResponse(BaseModel):
         default=0,
         description=(
             "Sales of this PAN and FY left out of the realized figures because a cost or purchase date "
-            "is unknown. While above 0, no gain-harvesting candidates are listed."
+            "is unknown. While above 0, no gain suggestions are listed."
         ),
     )
     totals_complete: bool = True
-    gain_harvest_candidates: list[HarvestCandidateDto]
-    loss_harvest_candidates: list[HarvestCandidateDto]
+    headroom_note: str | None = Field(
+        default=None,
+        description="Why ltcg_112a_headroom is null while excluded_sales_count > 0.",
+    )
+    gain_suggestions: list[HarvestSuggestionDto] = Field(
+        description=(
+            "One option per account and instrument: sell the oldest units FIFO. Total gain never "
+            "exceeds the remaining 112A headroom, including after set-off with realised gains/losses."
+        )
+    )
+    loss_suggestions: list[HarvestSuggestionDto] = Field(
+        description=(
+            "One option per account and instrument: a sale whose total result is a loss that "
+            "lowers the estimated tax or the slab-rate gain left, worked out separately from the "
+            "gain list. An old price is used and shown as price_stale in quality, not left out."
+        )
+    )
+    left_out: list[HarvestLeftOutDto] = Field(
+        description=(
+            "Every holding with units that has no suggestion, or whose units are blocked, with "
+            "all its reasons together: unknown cost or purchase date, unknown price, guessed tax "
+            "class, ELSS lock-in, intraday match, tax-free limit already used, one-unit gain over "
+            "the room, no tax-free limit for this holding, short-term gain, bonus-stripping rule, "
+            "or a loss that saves no tax."
+        )
+    )
+    loss_offset_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when a loss sale was left out because it would save no tax this year or there "
+            "was nothing of the right term to offset it against."
+        ),
+    )
+    option_note: str = Field(
+        description=(
+            "These are options to discuss, not advice; no CA or tax professional has reviewed them."
+        )
+    )
+    separate_lists_note: str = Field(
+        default=(
+            "Gain suggestions and loss suggestions are worked out separately, not together."
+        ),
+        description=(
+            "Each gain option is worked out on top of the gain options before it, and each loss "
+            "option on top of the loss options before it; the two lists are not worked out together."
+        ),
+    )
+    year_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the selected financial year has ended (closed), or has not started; no "
+            "options are suggested in those years."
+        ),
+    )
     rows_filter: str = Field(
         default="all",
         description=(
@@ -1114,7 +1357,6 @@ class TaxHarvestResponse(BaseModel):
         ),
     )
     quality: QualityDto
-
 
 class UnderlyingStockDto(BaseModel):
     isin: str | None

@@ -236,6 +236,13 @@ def test_epf_above_250k_taxable_interest_and_harvesting(tmp_path: Path) -> None:
     assert epf_state.exempt_interest == Decimal("20000.00")
 
     harv = tax_harvesting(ledger, "2026-27", "ABCDE1234F", replay=rep)
-    assert len(harv.gain_harvest_candidates) == 1
-    assert harv.gain_harvest_candidates[0].unrealized_gain == Decimal("45000.00")
+    assert len(harv.gain_suggestions) == 1
+    sug = harv.gain_suggestions[0]
+    assert (sug.units, sug.short_term_gain, sug.long_term_gain, sug.total_gain) == (
+        Decimal("100"),
+        Decimal("0.00"),
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+    )
+    assert [w.code for w in sug.warnings] == []
     conn.close()

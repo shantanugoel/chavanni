@@ -32,6 +32,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
@@ -673,6 +674,7 @@ _HEADING_GROUPS: tuple[tuple[object, tuple[str, ...]], ...] = (
 )
 
 
+@lru_cache(maxsize=8192)
 def heading_key(category: str | None, sub_category: str | None) -> str:
     """Normalised key for an AMFI heading, as `parse_nav_all` splits it into category and sub-category."""
     return f"{_norm(category)}|{_norm(sub_category)}"
@@ -699,10 +701,58 @@ _FOF_HEADINGS = {
     for _inner in _names
 }
 
+# AMFI headings that are ELSS (tax-saving) schemes. An ELSS unit has a three-year lock-in from
+# its own purchase date, so harvesting needs to know whether a fund is one without guessing.
+_ELSS_HEADINGS = {
+    heading_key(*_split_heading(_inner))
+    for _resolver, _names in _HEADING_GROUPS
+    if _resolver is _ELSS
+    for _inner in _names
+}
 
+
+@lru_cache(maxsize=8192)
 def is_fof_heading(category: str | None, sub_category: str | None) -> bool:
     """Is this AMFI category/sub-category a fund-of-funds heading?"""
     return heading_key(category, sub_category) in _FOF_HEADINGS
+
+
+def elss_status(
+    *,
+    kind: str,
+    name: str | None = None,
+    category: str | None = None,
+    sub_category: str | None = None,
+    ticker: str | None = None,
+    isin: str | None = None,
+) -> bool | None:
+    """Whether an instrument is an ELSS fund: True, False, or None when it is not known.
+
+    The AMFI category/sub-category settles it, whatever `kind` an importer stored (a fund unit
+    stored as `equity` or `etf` is still ELSS under an AMFI ELSS heading). A known heading is
+    True for ELSS and False for every other heading. A fund unit (an INF ISIN, or a stored fund
+    kind) with no known heading is unknown (None), never guessed from its name. Non-fund
+    instruments are never ELSS.
+    """
+    _ = (name, ticker)
+    key = heading_key(category, sub_category)
+    if key in _HEADINGS:
+        return key in _ELSS_HEADINGS
+    if sub_category is None and category and " - " in category:
+        key = heading_key(*_split_heading(category))
+        if key in _HEADINGS:
+            return key in _ELSS_HEADINGS
+    is_fund_unit = bool(isin and str(isin).strip().upper().startswith("INF")) or kind in (
+        "mutual_fund",
+        "etf",
+    )
+    if is_fund_unit:
+        # ELSS is a tax-saving mutual fund scheme, never an ETF (or an equity unit stored with
+        # no AMFI heading), so an ETF with no known AMFI heading is simply not ELSS.
+        if kind == "etf":
+            return False
+        return None
+    return False
 
 
 _NO_CATEGORY_NOTE = (

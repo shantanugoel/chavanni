@@ -29,6 +29,15 @@ import {
   qualityExplanation,
   qualityBadgeAriaLabel,
 } from "./frontend/src/lib/quality.ts";
+import {
+  attentionCountLabel,
+  completeHoldingsLabel,
+  createLatestOnly,
+  formatHealthPct,
+  groupHealthItems,
+  healthItemValueUnknownText,
+  unpricedHoldingsLabel,
+} from "./frontend/src/lib/dataHealth.ts";
 
 assert.ok(CRON_PRESETS.some((p) => p.value === "45 23 * * 1-5"));
 assert.equal(cronScheduleLabel("45 23 * * 1-5"), "Weekdays 23:45 IST");
@@ -160,6 +169,52 @@ assert.equal(
 assert.ok(!qualityExplanation(quality, true).includes("391,600"));
 assert.equal(qualityBadgeAriaLabel("Net worth", quality), "Explain Net worth: Incomplete");
 assert.equal(qualityBadgeAriaLabel("Tax", quality), "Explain Tax: Incomplete");
+
+// Data Health: a made-up future reason works without a page change; value order is kept.
+const futureItems = [
+  { key: "b", code: "future_reason", label: "Future reason", explanation: "What helps for the future reason.", subject: "Big", value: "500.00" },
+  { key: "a", code: "cost_unknown", label: "Cost unknown", explanation: "Enter the cost.", subject: "Small", value: "100.00" },
+  { key: "c", code: "future_reason", label: "Future reason", explanation: "What helps for the future reason.", subject: "Unknown", value: null },
+];
+const grouped = groupHealthItems(futureItems);
+assert.equal(grouped.length, 2);
+assert.equal(grouped[0].code, "future_reason");
+assert.equal(grouped[0].items.length, 2);
+assert.equal(grouped[0].explanation, "What helps for the future reason.");
+assert.equal(grouped[1].code, "cost_unknown");
+assert.equal(formatHealthPct("92.0"), "92%");
+assert.equal(formatHealthPct("87.7"), "87.7%");
+assert.equal(formatHealthPct(null), null);
+assert.equal(attentionCountLabel(1), "1 thing needs attention");
+assert.equal(attentionCountLabel(3), "3 things need attention");
+assert.equal(unpricedHoldingsLabel(0), "All holdings have a price and are included in this percentage.");
+assert.equal(unpricedHoldingsLabel(1), "1 holding has no price and is not counted in this percentage.");
+assert.equal(healthItemValueUnknownText(), "Value not known");
+assert.equal(completeHoldingsLabel(1, 3), "1 of 3 priced holdings has complete data.");
+assert.equal(completeHoldingsLabel(3, 3), "All 3 priced holdings have complete data.");
+assert.equal(completeHoldingsLabel(1, 1), "The 1 priced holding has complete data.");
+assert.equal(completeHoldingsLabel(0, 2), "None of the 2 priced holdings have complete data.");
+
+// Only the newest Data Health answer may be shown (two answers arriving out of order).
+const shown = [];
+const latest = createLatestOnly((v) => shown.push(v));
+let resolveFirst;
+let resolveSecond;
+const first = latest.accept(new Promise((r) => { resolveFirst = r; }));
+const second = latest.accept(new Promise((r) => { resolveSecond = r; }));
+resolveSecond("Person B");
+await second;
+resolveFirst("Family");
+await first;
+assert.deepEqual(shown, ["Person B"]);
+let resolveStale;
+const stale = latest.accept(new Promise((r) => { resolveStale = r; }));
+latest.cancel();
+resolveStale("Stale after cancel");
+assert.equal(await stale, null);
+assert.deepEqual(shown, ["Person B"]);
+assert.equal(await latest.accept(Promise.resolve("Newest")), "Newest");
+assert.deepEqual(shown, ["Person B", "Newest"]);
 """
 
 

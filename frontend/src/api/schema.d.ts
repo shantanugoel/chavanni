@@ -174,6 +174,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Data Health */
+        get: operations["get_data_health_api_data_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/holdings": {
         parameters: {
             query?: never;
@@ -1644,6 +1661,290 @@ export interface components {
             /** Retained Cost Pct */
             retained_cost_pct?: string | number | boolean | null;
         };
+        /** DataHealthBackupDto */
+        DataHealthBackupDto: {
+            /** Last Good Date */
+            last_good_date: string | null;
+            /** File */
+            file: string | null;
+            /** Kind */
+            kind: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Modified At */
+            modified_at: string | null;
+            /**
+             * Limit Days
+             * @description Backup age limit in days (7 days).
+             */
+            limit_days: number | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Status
+             * @description ok | missing | old.
+             */
+            status: string;
+            /**
+             * Damaged Files
+             * @description Newer backup files that failed the same check restore uses.
+             */
+            damaged_files?: components["schemas"]["DataHealthDamagedBackupDto"][];
+            /**
+             * Last Run At
+             * @description Latest backup job run time, UTC ISO.
+             */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+        };
+        /**
+         * DataHealthCheckedDto
+         * @description What the page checked, so an all-clear state can say what was checked.
+         */
+        DataHealthCheckedDto: {
+            /** Holdings */
+            holdings: number;
+            /** Reconcile Rows */
+            reconcile_rows: number;
+            /** Sources */
+            sources: number;
+            /** Feeds */
+            feeds: number;
+            /** Backup */
+            backup: boolean;
+        };
+        /**
+         * DataHealthDamagedBackupDto
+         * @description A backup file newer than the last good one that restore's check refused.
+         */
+        DataHealthDamagedBackupDto: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Date */
+            date: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
+        };
+        /** DataHealthFeedDto */
+        DataHealthFeedDto: {
+            /** Job Name */
+            job_name: string;
+            /** Label */
+            label: string;
+            /**
+             * Data Date
+             * @description Date of the data fetched (trading/NAV date), not the run time.
+             */
+            data_date: string | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Limit Days */
+            limit_days: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Last Run At
+             * @description Latest run (including a failed one), UTC ISO timestamp.
+             */
+            last_run_at: string | null;
+            /** Last Run Status */
+            last_run_status: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Last Success At
+             * @description Latest successful check, UTC ISO timestamp.
+             */
+            last_success_at: string | null;
+        };
+        /** DataHealthGapDto */
+        DataHealthGapDto: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Days */
+            days: number;
+        };
+        /**
+         * DataHealthItemDto
+         * @description One item in the Data Health to-do list: one per reason and instrument (or account).
+         */
+        DataHealthItemDto: {
+            /** Key */
+            key: string;
+            /**
+             * Category
+             * @description holding | tax | income | reconcile | source | feed | backup.
+             */
+            category: string;
+            /**
+             * Code
+             * @description Reason code (from core/ledger/quality.py) or source/feed/backup code.
+             */
+            code: string;
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @description exact | estimated | incomplete | unknown.
+             */
+            state: string;
+            /**
+             * Subject
+             * @description Instrument, account/source, feed or backup name.
+             */
+            subject: string;
+            /**
+             * Subject Kind
+             * @description instrument | account | feed | backup.
+             */
+            subject_kind: string;
+            /** Instrument Id */
+            instrument_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Label */
+            account_label?: string | null;
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+            /**
+             * Value
+             * @description Affected rupee value (2 decimals), or null when not known.
+             */
+            value: string | null;
+            /**
+             * Value Unknown
+             * @description True when value is null; shown as 'value not known'.
+             */
+            value_unknown: boolean;
+            /**
+             * Explanation
+             * @description Plain words on what the problem means and what helps.
+             */
+            explanation: string;
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Link Path
+             * @description Screen path that fixes this item, keeping the person filter; null when the app has no fix.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+        };
+        /** DataHealthPeriodDto */
+        DataHealthPeriodDto: {
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+        };
+        /** DataHealthResponse */
+        DataHealthResponse: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Scope
+             * @description Masked PAN or Family/Selected PANs; never a raw PAN.
+             */
+            scope: string;
+            /**
+             * Pan Id
+             * @description Opaque PAN id of the person filter, or null for the household.
+             */
+            pan_id: string | null;
+            /** Bucket */
+            bucket: string;
+            /**
+             * Empty
+             * @description True when there is no portfolio data to check yet.
+             */
+            empty: boolean;
+            summary: components["schemas"]["DataHealthSummaryDto"];
+            /** Items */
+            items?: components["schemas"]["DataHealthItemDto"][];
+            /** Sources */
+            sources?: components["schemas"]["DataHealthSourceDto"][];
+            /** Feeds */
+            feeds?: components["schemas"]["DataHealthFeedDto"][];
+            backup: components["schemas"]["DataHealthBackupDto"];
+        };
+        /** DataHealthSourceDto */
+        DataHealthSourceDto: {
+            /** Source Kind */
+            source_kind: string;
+            /** Source Label */
+            source_label: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Last Import Date */
+            last_import_date: string | null;
+            /** Days Since Import */
+            days_since_import: number | null;
+            /**
+             * Limit Days
+             * @description Live Settings limit for this statement kind, or null when none applies.
+             */
+            limit_days: number | null;
+            /** Due */
+            due: boolean;
+            /** Coverage Periods */
+            coverage_periods?: components["schemas"]["DataHealthPeriodDto"][];
+            /** Gaps */
+            gaps?: components["schemas"]["DataHealthGapDto"][];
+        };
+        /** DataHealthSummaryDto */
+        DataHealthSummaryDto: {
+            /** Holdings Count */
+            holdings_count: number;
+            /** Priced Holdings Count */
+            priced_holdings_count: number;
+            /** Complete Holdings Count */
+            complete_holdings_count: number;
+            /**
+             * Unpriced Count
+             * @description Holdings with no price; not counted in the percentage.
+             */
+            unpriced_count: number;
+            /**
+             * Priced Value
+             * @description Market value of all priced holdings, or null when none have a price.
+             */
+            priced_value: string | null;
+            /**
+             * Complete Value
+             * @description Market value of priced holdings without any quality reason.
+             */
+            complete_value: string | null;
+            /**
+             * Complete Pct
+             * @description Percentage of priced value whose holdings have no reason (1 decimal); null when no holding has a price.
+             */
+            complete_pct: string | null;
+            /**
+             * Attention Count
+             * @description Number of items in the to-do list.
+             */
+            attention_count: number;
+            /** All Clear */
+            all_clear: boolean;
+            checked: components["schemas"]["DataHealthCheckedDto"];
+        };
         /** DeleteEventRequest */
         DeleteEventRequest: {
             /**
@@ -2079,10 +2380,12 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** HarvestCandidateDto */
-        HarvestCandidateDto: {
-            /** Lot Id */
-            lot_id: number;
+        /** HarvestLeftOutDto */
+        HarvestLeftOutDto: {
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
             /** Instrument Id */
             instrument_id: number;
             /** Instrument Name */
@@ -2091,37 +2394,121 @@ export interface components {
             isin: string | null;
             /** Kind */
             kind: string;
+            /**
+             * Units
+             * @description Units of the holding left out of the suggestions.
+             */
+            units: string;
+            /**
+             * Reasons
+             * @description Every reason this holding is left out, together in one row.
+             */
+            reasons: components["schemas"]["HarvestReasonDto"][];
+            /**
+             * Locked Units
+             * @description ELSS units locked by the three-year lock-in.
+             * @default 0.0000
+             */
+            locked_units: string;
+            /**
+             * Unlocks On
+             * @description First ELSS unlock date (three years from that unit's purchase).
+             */
+            unlocks_on?: string | null;
+            /**
+             * Unlocks Last On
+             * @description Last ELSS unlock date for this holding.
+             */
+            unlocks_last_on?: string | null;
+        };
+        /** HarvestReasonDto */
+        HarvestReasonDto: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** HarvestSuggestionDto */
+        HarvestSuggestionDto: {
+            /** Account Id */
+            account_id: number;
             /** Account Label */
             account_label: string;
-            /** Acq Date */
-            acq_date: string;
-            /** Holding Days */
-            holding_days: number;
-            /** Holding From */
-            holding_from: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
             /**
-             * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot, a guessed fund class, or bonus stripping).
+             * Scheme Basis Source
+             * @description Who decided the tax class: user | amfi | guess | kind.
              */
-            rule_note?: string | null;
+            scheme_basis_source: string;
+            /**
+             * Sale Date
+             * @description Date the trial sale would be made (today, for the current financial year).
+             */
+            sale_date: string;
+            /** Price */
+            price: string;
+            /** Price Date */
+            price_date: string;
+            /** Sale Amount */
+            sale_amount: string;
+            /**
+             * Units
+             * @description Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds.
+             */
+            units: string;
+            /**
+             * Short Term Gain
+             * @description Signed sum of the sale's short-term rows.
+             */
+            short_term_gain: string;
+            /**
+             * Long Term Gain
+             * @description Signed sum of the sale's long-term rows.
+             */
+            long_term_gain: string;
+            /**
+             * Total Gain
+             * @description short_term_gain + long_term_gain.
+             */
+            total_gain: string;
             /**
              * Bonus Stripping Adjustment
+             * @description Cost added by the bonus-stripping rule to the bonus units sold, already included in the gains above.
              * @default 0.00
              */
             bonus_stripping_adjustment: string;
-            /** Units */
-            units: string;
-            /** Cost Basis */
-            cost_basis: string;
-            /** Market Value */
-            market_value: string;
-            /** Unrealized Gain */
-            unrealized_gain: string;
-            /** Term */
-            term: string;
-            /** Eligible For */
-            eligible_for: string;
+            /**
+             * Bonus Stripping Note
+             * @description Why the bonus-stripping rule changed these figures (ignored loss or cost added), shown once in the shared quality badge.
+             */
+            bonus_stripping_note?: string | null;
+            /** Warnings */
+            warnings: components["schemas"]["HarvestWarningDto"][];
+            /**
+             * Rule Notes
+             * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).
+             */
+            rule_notes?: string[];
             quality: components["schemas"]["QualityDto"];
+        };
+        /** HarvestWarningDto */
+        HarvestWarningDto: {
+            /**
+             * Code
+             * @description Warning code: exit_load_unknown, short_term_part or uses_tax_free_room.
+             */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -4115,7 +4502,7 @@ export interface components {
             stcg_realized: string;
             /**
              * Excluded Sales Count
-             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain suggestions are listed.
              * @default 0
              */
             excluded_sales_count: number;
@@ -4124,10 +4511,47 @@ export interface components {
              * @default true
              */
             totals_complete: boolean;
-            /** Gain Harvest Candidates */
-            gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
-            /** Loss Harvest Candidates */
-            loss_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
+            /**
+             * Headroom Note
+             * @description Why ltcg_112a_headroom is null while excluded_sales_count > 0.
+             */
+            headroom_note?: string | null;
+            /**
+             * Gain Suggestions
+             * @description One option per account and instrument: sell the oldest units FIFO. Total gain never exceeds the remaining 112A headroom, including after set-off with realised gains/losses.
+             */
+            gain_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Loss Suggestions
+             * @description One option per account and instrument: a sale whose total result is a loss that lowers the estimated tax or the slab-rate gain left, worked out separately from the gain list. An old price is used and shown as price_stale in quality, not left out.
+             */
+            loss_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Left Out
+             * @description Every holding with units that has no suggestion, or whose units are blocked, with all its reasons together: unknown cost or purchase date, unknown price, guessed tax class, ELSS lock-in, intraday match, tax-free limit already used, one-unit gain over the room, no tax-free limit for this holding, short-term gain, bonus-stripping rule, or a loss that saves no tax.
+             */
+            left_out: components["schemas"]["HarvestLeftOutDto"][];
+            /**
+             * Loss Offset Note
+             * @description Set when a loss sale was left out because it would save no tax this year or there was nothing of the right term to offset it against.
+             */
+            loss_offset_note?: string | null;
+            /**
+             * Option Note
+             * @description These are options to discuss, not advice; no CA or tax professional has reviewed them.
+             */
+            option_note: string;
+            /**
+             * Separate Lists Note
+             * @description Each gain option is worked out on top of the gain options before it, and each loss option on top of the loss options before it; the two lists are not worked out together.
+             * @default Gain suggestions and loss suggestions are worked out separately, not together.
+             */
+            separate_lists_note: string;
+            /**
+             * Year Note
+             * @description Set when the selected financial year has ended (closed), or has not started; no options are suggested in those years.
+             */
+            year_note?: string | null;
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
@@ -4620,6 +5044,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_data_health_api_data_health_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataHealthResponse"];
                 };
             };
             /** @description Validation Error */

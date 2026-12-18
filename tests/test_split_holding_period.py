@@ -671,22 +671,34 @@ def test_open_split_lot_without_a_price_has_an_unknown_term_everywhere(
 
 
 @pytest.mark.parametrize("price", ["600", "100"], ids=["at-a-gain", "at-a-loss"])
-def test_harvesting_a_split_lot_inside_12_months_of_the_split(tmp_path: Path, price: str) -> None:
-    """At a gain of 2,00,000 the lot is short-term from the split (184 days), so it is no LTCG
-    harvest candidate. At a loss it is a long-term loss lot (823 days from the original date)."""
+def test_harvesting_a_split_lot_inside_12_months_of_the_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, price: str
+) -> None:
+    """At a gain of 2,00,000 the lot is short-term from the split (184 days), so it is no tax-free
+    long-term gain option. At a loss it is a long-term loss lot (823 days from the original date)."""
+    _pin_today(monkeypatch, _d("2025-09-01"))
     b = Book(tmp_path)
     b.buy("2023-06-01", "100", "100000")
     b.split("2025-03-01", "5")
     b.price("2025-09-01", price)
+    if price == "100":
+        # A realised long-term gain above the exemption gives the loss tax to save.
+        gainer = b.instrument("equity", "equity_oriented", "Test Gainer Ltd")
+        b.buy("2021-01-01", "100", "100000", inst=gainer)
+        b.sell("2025-09-01", "100", "400000", inst=gainer)
     h = tax_harvesting(load_ledger(b.conn, as_of=_d("2025-09-01")), FY25, PAN)
-    assert h.gain_harvest_candidates == []
-    assert h.ltcg_112a_headroom == D("125000.00")
+    assert h.gain_suggestions == []
     if price == "600":
-        assert h.loss_harvest_candidates == []
+        assert h.ltcg_112a_headroom == D("125000.00")
+        assert h.loss_suggestions == []
     else:
-        (c,) = h.loss_harvest_candidates
-        assert (c.term, c.holding_days, c.holding_from) == ("LTCG", 823, _d("2023-06-01"))
-        assert c.rule_note is not None and c.rule_note.startswith("Not verified")
+        (c,) = h.loss_suggestions
+        assert (c.short_term_gain, c.long_term_gain, c.total_gain) == (
+            D("0.00"),
+            D("-50000.00"),
+            D("-50000.00"),
+        )
+        assert c.rule_notes and c.rule_notes[0].startswith("Not verified")
     b.conn.close()
 
 
@@ -741,16 +753,25 @@ def test_estimate_note_also_covers_gold_bonds_and_says_nothing_about_splits(tmp_
     b.conn.close()
 
 
-def test_harvesting_a_split_gain_after_the_split_turns_long_term(tmp_path: Path) -> None:
+def test_harvesting_a_split_gain_after_the_split_turns_long_term(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin_today(monkeypatch, _d("2026-03-10"))
     b = Book(tmp_path)
     b.buy("2023-06-01", "100", "100000")
     b.split("2025-03-01", "5")
     b.price("2026-03-10", "600")  # 374 days after the split, 1,00,000... gain 2,00,000
     ledger = load_ledger(b.conn, as_of=_d("2026-03-10"))
     h = tax_harvesting(ledger, FY25, PAN)
-    (c,) = h.gain_harvest_candidates
-    assert (c.term, c.holding_from, c.unrealized_gain) == ("LTCG", _d("2025-03-01"), D("200000.00"))
-    assert c.rule_note is not None
+    (c,) = h.gain_suggestions
+    # 125,000 headroom / (600 - 200 cost per share) = 312 whole shares, gain 124,800.
+    assert c.units == D("312")
+    assert (c.short_term_gain, c.long_term_gain, c.total_gain) == (
+        D("0.00"),
+        D("124800.00"),
+        D("124800.00"),
+    )
+    assert c.rule_notes and c.rule_notes[0].startswith("Not verified")
 
 
 def test_turns_long_term_alert_counts_from_the_split_for_a_gain(tmp_path: Path) -> None:
@@ -843,26 +864,43 @@ def test_api_and_mcp_harvest_and_gains_carry_the_split_reading(
     b.split("2025-03-01", "5")
     b.price("2025-09-01", "100")
     b.sell("2025-09-01", "100", "10000")  # 100 of the 500 shares, at the market price
+    # A realised long-term gain above the exemption gives the open loss tax to save.
+    gainer = b.instrument("equity", "equity_oriented", "Test Gainer Ltd")
+    b.buy("2021-01-01", "100", "100000", inst=gainer)
+    b.sell("2025-09-01", "100", "400000", inst=gainer)
     client, pid = _api(tmp_path, monkeypatch, b, _d("2025-09-01"))
     args = {"fy": FY25} if scope == "household" else {"fy": FY25, "pan": PAN}
 
     harvest = client.get(f"/api/gains/harvest?fy={FY25}&pan_id={pid}").json()
-    (api_c,) = harvest["loss_harvest_candidates"]
-    assert (api_c["term"], api_c["holding_days"], api_c["holding_from"]) == ("LTCG", 823, "2023-06-01")
-    assert api_c["rule_note"].startswith("Not verified")
+    (api_c,) = harvest["loss_suggestions"]
+    assert (api_c["short_term_gain"], api_c["long_term_gain"], api_c["total_gain"]) == (
+        "0.00",
+        "-40000.00",
+        "-40000.00",
+    )
+    assert api_c["rule_notes"] and api_c["rule_notes"][0].startswith("Not verified")
 
     mcp_h = _mcp(b, "get_tax_harvesting", args)
-    (mcp_c,) = mcp_h["loss_candidates"]
-    assert (mcp_c["term"], mcp_c["holding_days"], mcp_c["holding_from"]) == ("LTCG", 823, "2023-06-01")
-    assert mcp_c["rule_note"] == api_c["rule_note"]
+    (mcp_c,) = mcp_h["loss_suggestions"]
+    assert mcp_c["rule_notes"] == api_c["rule_notes"]
+    assert (
+        mcp_c["short_term_gain"],
+        mcp_c["long_term_gain"],
+        mcp_c["total_gain"],
+    ) == (api_c["short_term_gain"], api_c["long_term_gain"], api_c["total_gain"])
 
-    (api_row,) = client.get(f"/api/gains?fy={FY25}&pan_id={pid}").json()["rows"]
+    split_row = next(
+        r for r in client.get(f"/api/gains?fy={FY25}&pan_id={pid}").json()["rows"]
+        if r["instrument_id"] == b.inst
+    )
     mcp_g = _mcp(b, "get_realized_gains", {**args, "include_rows": True})
-    (mcp_row,) = mcp_g["rows"]
-    for row in (api_row, mcp_row):
+    mcp_row = next(r for r in mcp_g["rows"] if r["instrument_id"] == b.inst)
+    for row in (split_row, mcp_row):
         assert (row["term"], row["holding_days"], row["holding_from"]) == ("LTCG", 823, "2023-06-01")
-        assert row["rule_note"] == api_c["rule_note"]  # same loss reading, same one-line reason
-    assert api_row["gain"] == "-10000.00"  # 100 shares: cost 20,000, sale 10,000
+        assert row["rule_note"].startswith("Not verified")
+    assert split_row["gain"] == "-10000.00"  # 100 shares: cost 20,000, sale 10,000
+    # The same split reading appears in the suggested sale's notes.
+    assert mcp_c["rule_notes"][0].startswith("Not verified")
 
 
 # --- The other reading can give more tax in a few mixes (docs/tax-rules.md, decision 1) -------------

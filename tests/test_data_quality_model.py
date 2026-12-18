@@ -571,7 +571,7 @@ def test_quality_links_never_contain_a_pan() -> None:
         instrument_id=42,
     )
     payload2 = quality_payload(q2, pan_id="p123456789012", instrument_id=42)
-    assert payload2["link_path"] is None
+    assert payload2["link_path"] == "/inbox?tab=jobs"
     assert "p123456789012" not in json.dumps(payload2)
 
 
