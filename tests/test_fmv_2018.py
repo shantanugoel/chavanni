@@ -6,6 +6,8 @@ exchange files for 31 January 2018 (scripts/build_fmv_2018.py). Figures are work
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import sqlite3
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -21,6 +23,7 @@ from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.historical_mf import seed_2018_fmvs_offline
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.ledger import fmv_2018 as fmv_mod
 from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     listed_fmv_2018,
@@ -165,6 +168,73 @@ def test_changed_isin_is_not_mapped_to_an_older_security() -> None:
     assert listed_fmv_for_isin(MISSING) is None
     assert listed_fmv_for_isin("INE040A01099") is None
     assert listed_fmv_for_isin("NOTANISIN") is None
+
+
+def test_shipped_fmv_file_matches_the_sha256_in_code() -> None:
+    from importlib import resources
+
+    text = resources.files("chavanni").joinpath("data", "fmv_2018_01_31.csv").read_bytes()
+    assert hashlib.sha256(text).hexdigest() == fmv_mod.FMV_DATA_SHA256
+
+
+@pytest.mark.parametrize("damage", ["missing", "truncated", "bad_utf8", "bad_value", "partial"])
+def test_damaged_or_missing_list_is_ignored_as_a_whole_and_pages_keep_working(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    damage: str,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, RELIANCE, ticker="RELIANCE", name="Reliance Industries")
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        good = listed_fmv_2018()
+        assert RELIANCE in good
+        original = fmv_mod._read_shipped_bytes()
+        if damage == "missing":
+            def broken() -> bytes:
+                raise FileNotFoundError("fmv_2018_01_31.csv")
+            monkeypatch.setattr(fmv_mod, "_read_shipped_bytes", broken)
+        elif damage == "truncated":
+            monkeypatch.setattr(fmv_mod, "_read_shipped_bytes", lambda: original[: len(original) // 2])
+        elif damage == "bad_utf8":
+            monkeypatch.setattr(fmv_mod, "_read_shipped_bytes", lambda: b"\xff\xfe\x00broken")
+        elif damage == "bad_value":
+            payload = b"isin,fmv,source\nINE002A01018,NaN,nse_bse_low\n"
+            monkeypatch.setattr(fmv_mod, "_read_shipped_bytes", lambda: payload)
+            monkeypatch.setattr(fmv_mod, "FMV_DATA_SHA256", hashlib.sha256(payload).hexdigest())
+        else:
+            payload = (
+                b"isin,fmv,source\nINE002A01018,964.50,nse_bse_low\n"
+                b"INE009A01021,not-a-number,nse_bse_low\n"
+            )
+            monkeypatch.setattr(fmv_mod, "_read_shipped_bytes", lambda: payload)
+            monkeypatch.setattr(fmv_mod, "FMV_DATA_SHA256", hashlib.sha256(payload).hexdigest())
+        fmv_mod.listed_fmv_2018.cache_clear()
+        try:
+            with caplog.at_level(logging.ERROR):
+                assert listed_fmv_2018() == {}
+                assert client.get(f"/api/overview?pan_id={pid}").status_code == 200
+                assert client.get(f"/api/holdings?pan_id={pid}").status_code == 200
+                assert client.get(f"/api/holdings/{inst}?pan_id={pid}").status_code == 200
+                gains = client.get(f"/api/gains?fy={FY}&pan_id={pid}")
+                assert gains.status_code == 200
+                row = gains.json()["rows"][0]
+                assert row["fmv_2018_total"] is None
+                assert row["cost_of_acquisition"] == "1000.00"
+                assert row["gain"] == "29000.00"
+                assert any(
+                    r["code"] == "fmv_2018_missing" for r in row["quality"]["reasons"]
+                )
+            errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+            assert len(errors) == 1
+            assert "31-Jan-2018" in errors[0].getMessage()
+        finally:
+            fmv_mod.listed_fmv_2018.cache_clear()
+    conn.close()
 
 
 def test_source_labels_say_entered_by_you_for_user_values() -> None:

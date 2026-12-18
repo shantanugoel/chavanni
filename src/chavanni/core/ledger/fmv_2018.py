@@ -15,15 +15,21 @@ share as they hold it today.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import logging
 import sqlite3
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from importlib import resources
 
 from chavanni.core.db.connect import write_tx
 
 FMV_DATA_FILE = "fmv_2018_01_31.csv"
+# SHA-256 of the shipped CSV. The build script prints it when rebuilding the file; the test suite
+# compares it with the bytes in the package. Any mismatch or read/parse error disables the whole
+# list, never part of it.
+FMV_DATA_SHA256 = "29158ca060c391a957b815c67a14a6dc41e139164e4591f48864b9485cf916a7"
 USER_SOURCE = "user"
 EXCHANGE_SOURCES = frozenset({"nse_bse_low", "nse_high", "bse_high"})
 
@@ -35,17 +41,63 @@ _SOURCE_LABELS = {
 }
 
 
+log = logging.getLogger(__name__)
+
+
+def _read_shipped_bytes() -> bytes:
+    """Read the shipped CSV bytes from the package data directory."""
+    return resources.files("chavanni").joinpath("data", FMV_DATA_FILE).read_bytes()
+
+
 @lru_cache(maxsize=1)
 def listed_fmv_2018() -> dict[str, tuple[Decimal, str]]:
-    """The shipped ISIN -> (31-Jan-2018 FMV, source) table, read once."""
-    text = (
-        resources.files("chavanni").joinpath("data", FMV_DATA_FILE).read_text(encoding="utf-8")
-    )
-    rows = (line for line in text.splitlines() if line.strip() and not line.startswith("#"))
-    out: dict[str, tuple[Decimal, str]] = {}
-    for row in csv.DictReader(io.StringIO("\n".join(rows))):
-        out[row["isin"].strip().upper()] = (Decimal(row["fmv"]), row["source"].strip())
-    return out
+    """The shipped ISIN -> (31-Jan-2018 FMV, source) table, read once.
+
+    The file is checked against ``FMV_DATA_SHA256`` before anything is parsed, and every row must
+    be valid. On any read, checksum or parse error the whole list is ignored (no partial values),
+    one clear error is logged, and every lot stays missing while pages keep working.
+    """
+    try:
+        data = _read_shipped_bytes()
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != FMV_DATA_SHA256:
+            raise ValueError(
+                f"SHA-256 mismatch: expected {FMV_DATA_SHA256}, got {digest}"
+            )
+        text = data.decode("utf-8")
+        rows = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+        reader = csv.DictReader(io.StringIO("\n".join(rows)))
+        if reader.fieldnames != ["isin", "fmv", "source"]:
+            raise ValueError("unexpected CSV header")
+        out: dict[str, tuple[Decimal, str]] = {}
+        for row in reader:
+            if set(row) != {"isin", "fmv", "source"} or any(v is None for v in row.values()):
+                raise ValueError("malformed CSV row")
+            isin = row["isin"].strip().upper()
+            if len(isin) != 12 or not isin.isascii() or not isin.isalnum():
+                raise ValueError(f"invalid ISIN {row['isin']!r}")
+            if isin in out:
+                raise ValueError(f"duplicate ISIN {isin}")
+            raw_fmv = row["fmv"].strip()
+            try:
+                fmv = Decimal(raw_fmv)
+            except InvalidOperation as exc:
+                raise ValueError(f"invalid value {raw_fmv!r} for {isin}") from exc
+            if not fmv.is_finite() or fmv <= 0:
+                raise ValueError(f"non-positive or non-finite value {raw_fmv!r} for {isin}")
+            source = row["source"].strip()
+            if source not in EXCHANGE_SOURCES:
+                raise ValueError(f"unknown source {source!r} for {isin}")
+            out[isin] = (fmv, source)
+        return out
+    except Exception as exc:  # noqa: BLE001 - any damage must disable the whole list
+        log.error(
+            "31-Jan-2018 value list %s could not be used (%s); no values from it will be "
+            "used and every lot stays without a shipped value.",
+            FMV_DATA_FILE,
+            exc,
+        )
+        return {}
 
 
 def listed_fmv_for_isin(isin: str | None) -> tuple[Decimal, str] | None:

@@ -210,7 +210,7 @@ def build_rows(nse_zip: Path, bse_zip: Path) -> list[tuple[str, str, str]]:
     return out
 
 
-def write_csv(rows: list[tuple[str, str, str]], out_path: Path) -> None:
+def write_csv(rows: list[tuple[str, str, str]], out_path: Path) -> str:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Chavanni 31-Jan-2018 fair-market value for listed shares and equity ETFs/units.",
@@ -226,6 +226,7 @@ def write_csv(rows: list[tuple[str, str, str]], out_path: Path) -> None:
     for isin, fmv, source in rows:
         lines.append(f"{isin},{fmv},{source}")
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return _sha256(out_path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -235,8 +236,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     nse_zip, bse_zip, out_csv = (Path(a) for a in args)
     rows = build_rows(nse_zip, bse_zip)
-    write_csv(rows, out_csv)
+    digest = write_csv(rows, out_csv)
     print(f"Wrote {len(rows)} ISINs to {out_csv}")
+    print(f"SHA-256: {digest}")
     return 0
 
 
