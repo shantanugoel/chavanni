@@ -478,12 +478,13 @@ def _portfolio_values_on_dates(
         total_cost = ZERO
         px_cache: dict[int, Decimal | None] = {}
         for inst_id, series in scoped:
-            units, cost, cash_val, known_cost = series[i]
+            units, cost, cash_val, known_cost, pending_units = series[i]
             if cash_val is not None:
                 total_val += cash_val
                 total_cost += cost
                 continue
-            if units <= ZERO:
+            valued_units = units + pending_units
+            if valued_units <= ZERO:
                 continue
             # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
             total_cost += known_cost
@@ -506,7 +507,7 @@ def _portfolio_values_on_dates(
                     else:
                         px_cache[inst_id] = None
             px = px_cache[inst_id]
-            total_val += units * px if px is not None else cost
+            total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
     return out
 
@@ -885,7 +886,8 @@ def portfolio_totals(
 class DayChangeSummary:
     """Portfolio day change over exactly the holdings that have a day change.
 
-    `change_pct` divides by the previous value of those holdings only (`units * previous price`),
+    `change_pct` divides by the previous value of those holdings only (units and bonus shares due,
+    times the previous price, as `day_change` counts them),
     never by total net worth, so one-NAV funds, unpriced holdings and cash-ledger buckets do not
     dilute it. `dates` are the distinct latest price dates of the contributing holdings.
     """
@@ -912,7 +914,12 @@ def day_change_summary(holdings_list: list[HoldingSummary]) -> DayChangeSummary:
             (h.day_change for h in contributors if h.day_change is not None), ZERO
         )
         previous_value = sum(
-            (h.units * h.prev_close for h in contributors if h.prev_close is not None), ZERO
+            (
+                (h.units + h.pending_bonus_units) * h.prev_close
+                for h in contributors
+                if h.prev_close is not None
+            ),
+            ZERO,
         )
         pct = (change / previous_value * HUNDRED) if previous_value > ZERO else None
         dates = tuple(sorted({h.price_date for h in contributors if h.price_date is not None}))

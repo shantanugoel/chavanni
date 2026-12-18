@@ -209,6 +209,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 {h.isin || h.ticker || h.kind.toUpperCase()}
                 {h.sub_category ? ` · ${h.sub_category}` : ""}
               </div>
+              {h.pending_bonus_note && (
+                <div className="text-[10.5px] text-[var(--cv-warning)] leading-snug mt-0.5">
+                  {h.pending_bonus_note}
+                </div>
+              )}
             </div>
           );
         },

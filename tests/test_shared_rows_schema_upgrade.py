@@ -75,7 +75,6 @@ def _make_v1_database_with_committed_imports(root: Path) -> Config:
 def test_schema_v1_database_is_refused_until_migrated_and_then_works(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert SCHEMA_VERSION == 2
     assert "import_commits" not in (MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8")
     cfg = _make_v1_database_with_committed_imports(tmp_path)
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
@@ -101,21 +100,15 @@ def test_schema_v1_database_is_refused_until_migrated_and_then_works(
     assert "chavanni migrate" in capsys.readouterr().err
     assert cfg.db_path.read_bytes() == before_bytes
 
-    # `chavanni migrate` upgrades it; the figures do not change.
-    old = sqlite3.connect(str(cfg.db_path))
-    old.row_factory = sqlite3.Row
-    figures_before = _state(old)
-    units_before = _units(old)
-    old.close()
-    assert units_before == {
-        "INE040A01034": Decimal("14"),
-        "INE009A01021": Decimal("5"),
-    }
+    # `chavanni migrate` upgrades it; the figures are those of a current database with the same rows.
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
+    assert _units(conn) == {"INE040A01034": Decimal("14"), "INE009A01021": Decimal("5")}
     assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert conn.execute("SELECT count(*) FROM import_commits").fetchone()[0] == 0
-    assert _state(conn) == figures_before
+    built = connect_rw(tmp_path / "built" / "data" / cfg.db_path.name)
+    assert _state(conn) == _state(built)
+    built.close()
 
     first_id = conn.execute("SELECT id FROM import_files WHERE filename = 'first.csv'").fetchone()[0]
     second_id = conn.execute("SELECT id FROM import_files WHERE filename = 'second.csv'").fetchone()[0]

@@ -527,10 +527,69 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Corporate Actions */
+        get: operations["list_corporate_actions_api_corporate_actions_get"];
         put?: never;
         /** Add Corporate Action */
         post: operations["add_corporate_action_api_corporate_actions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corporate-actions/{action_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Corporate Action */
+        put: operations["update_corporate_action_api_corporate_actions__action_id__put"];
+        post?: never;
+        /** Remove Corporate Action */
+        delete: operations["remove_corporate_action_api_corporate_actions__action_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corporate-actions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Corporate Action
+         * @description Units and average cost per account before and after, by the same replay that saving uses.
+         */
+        post: operations["preview_corporate_action_api_corporate_actions_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/corporate-actions/{action_id}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Corporate Action Delete
+         * @description What the holdings look like before and after deleting the action. Writes nothing.
+         */
+        get: operations["preview_corporate_action_delete_api_corporate_actions__action_id__delete_preview_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1156,40 +1215,228 @@ export interface components {
         CorporateActionDto: {
             /** Id */
             id: number;
+            /** Instrument Id */
+            instrument_id: number;
             /** Action Kind */
             action_kind: string;
+            /**
+             * Description
+             * @description The action in words, as the form words it.
+             */
+            description: string;
             /** Ex Date */
             ex_date: string;
+            /** Allotment Date */
+            allotment_date: string | null;
             /** Ratio Num */
             ratio_num: string;
             /** Ratio Den */
             ratio_den: string;
+            /** Retained Cost Pct */
+            retained_cost_pct: string | null;
             /** Source */
             source: string;
+            /**
+             * Source Label
+             * @description Where the action came from, in words.
+             */
+            source_label: string;
+            /** Created At */
+            created_at: string;
+            /**
+             * Status
+             * @description live, edited (replaced by a newer version) or deleted.
+             */
+            status: string;
+            /** Retired At */
+            retired_at: string | null;
+            /**
+             * Replaces Id
+             * @description The earlier version this one replaced, if any.
+             */
+            replaces_id: number | null;
+            /**
+             * Date Used
+             * @description For a bonus: allotment_date or ex_date, the date its shares are counted from.
+             */
+            date_used: string | null;
+            /** Date Used Note */
+            date_used_note: string | null;
+            /**
+             * Effects
+             * @description Per account, in the scope asked for. Empty for a retired version.
+             */
+            effects: components["schemas"]["CorporateActionEffectDto"][];
+        };
+        /**
+         * CorporateActionEffectDto
+         * @description What a bonus did to one account, with the fraction of a share that was left out.
+         */
+        CorporateActionEffectDto: {
+            /** Account Label */
+            account_label: string;
+            /** Units Held */
+            units_held: string;
+            /** Exact Units */
+            exact_units: string;
+            /** Credited Units */
+            credited_units: string;
+            /** Dropped Units */
+            dropped_units: string;
+            /** Credited On */
+            credited_on: string;
+            /** Credited On Is Allotment Date */
+            credited_on_is_allotment_date: boolean;
+            /**
+             * Note
+             * @description Says that a fraction of a share was left out and that its cash is not counted.
+             */
+            note?: string | null;
+        };
+        /** CorporateActionPreviewAccountDto */
+        CorporateActionPreviewAccountDto: {
+            /** Account Label */
+            account_label: string;
+            /** Units Before */
+            units_before: string;
+            /** Units After */
+            units_after: string;
+            /**
+             * Avg Cost Before
+             * @description Null when any lot's cost is unknown.
+             */
+            avg_cost_before: string | null;
+            /** Avg Cost After */
+            avg_cost_after: string | null;
+            /**
+             * Bonus Credited
+             * @description Whole bonus shares credited to the account.
+             */
+            bonus_credited: string | null;
+            /** Fraction Dropped */
+            fraction_dropped: string | null;
+            /** Fraction Note */
+            fraction_note: string | null;
+        };
+        /** CorporateActionPreviewRequest */
+        CorporateActionPreviewRequest: {
+            /** Instrument Id */
+            instrument_id: number;
+            /**
+             * Action Kind
+             * @description SPLIT, BONUS or DEMERGER.
+             */
+            action_kind: string;
+            /**
+             * Ex Date
+             * @description YYYY-MM-DD, after 1989 and not in the future.
+             */
+            ex_date: string;
+            /**
+             * Allotment Date
+             * @description Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.
+             */
+            allotment_date?: string | null;
+            /**
+             * Ratio Num
+             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
+             */
+            ratio_num: string | number | boolean;
+            /**
+             * Ratio Den
+             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
+             */
+            ratio_den: string | number | boolean;
+            /**
+             * Retained Cost Pct
+             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
+             */
+            retained_cost_pct?: string | number | boolean | null;
+            /**
+             * Replaces Id
+             * @description Preview an edit of this saved action instead of a new one.
+             */
+            replaces_id?: number | null;
+        };
+        /** CorporateActionPreviewResponse */
+        CorporateActionPreviewResponse: {
+            /** Description */
+            description: string;
+            /** Units Before */
+            units_before: string;
+            /** Units After */
+            units_after: string;
+            /**
+             * Multiple
+             * @description Units after divided by units before for the accounts shown, 2 places.
+             */
+            multiple: string | null;
+            /** Accounts */
+            accounts: components["schemas"]["CorporateActionPreviewAccountDto"][];
+            /** Warnings */
+            warnings: string[];
+            /** Date Used */
+            date_used: string | null;
+            /** Date Used Note */
+            date_used_note: string | null;
         };
         /** CorporateActionRequest */
         CorporateActionRequest: {
             /** Instrument Id */
             instrument_id: number;
-            /** Action Kind */
+            /**
+             * Action Kind
+             * @description SPLIT, BONUS or DEMERGER.
+             */
             action_kind: string;
-            /** Ex Date */
+            /**
+             * Ex Date
+             * @description YYYY-MM-DD, after 1989 and not in the future.
+             */
             ex_date: string;
             /**
-             * Ratio Num
-             * @default 1
+             * Allotment Date
+             * @description Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.
              */
-            ratio_num: string;
+            allotment_date?: string | null;
+            /**
+             * Ratio Num
+             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
+             */
+            ratio_num: string | number | boolean;
             /**
              * Ratio Den
-             * @default 1
+             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
              */
-            ratio_den: string;
+            ratio_den: string | number | boolean;
             /**
              * Retained Cost Pct
-             * @default 100
+             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
              */
-            retained_cost_pct: string;
+            retained_cost_pct?: string | number | boolean | null;
+        };
+        /** CorporateActionSavedResponse */
+        CorporateActionSavedResponse: {
+            /** Id */
+            id: number;
+            /** Status */
+            status: string;
+        };
+        /**
+         * CorporateActionUpdateRequest
+         * @description The editable values of a saved action. The kind and the instrument cannot change.
+         */
+        CorporateActionUpdateRequest: {
+            /** Ex Date */
+            ex_date: string;
+            /** Allotment Date */
+            allotment_date?: string | null;
+            /** Ratio Num */
+            ratio_num: string | number | boolean;
+            /** Ratio Den */
+            ratio_den: string | number | boolean;
+            /** Retained Cost Pct */
+            retained_cost_pct?: string | number | boolean | null;
         };
         /** DeleteEventRequest */
         DeleteEventRequest: {
@@ -1579,6 +1826,8 @@ export interface components {
             price_history: components["schemas"]["PricePointDto"][];
             /** Corporate Actions */
             corporate_actions: components["schemas"]["CorporateActionDto"][];
+            /** Pending Bonus */
+            pending_bonus: components["schemas"]["PendingBonusDto"][];
             /** Fmv 2018 01 31 */
             fmv_2018_01_31: string | null;
         };
@@ -1688,6 +1937,22 @@ export interface components {
              * @description Sales/disposals of this instrument not covered by an earlier purchase on record.
              */
             unmatched_sales?: components["schemas"]["UnmatchedSaleDto"][];
+            /**
+             * Pending Bonus Units
+             * @description Bonus shares entitled at the ex-date but not yet credited; valued, not in units/lots/tax.
+             * @default 0
+             */
+            pending_bonus_units: string;
+            /**
+             * Pending Bonus Due On
+             * @description Allotment date of pending bonus shares.
+             */
+            pending_bonus_due_on?: string | null;
+            /**
+             * Pending Bonus Note
+             * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** IgnoredInstrumentDto */
         IgnoredInstrumentDto: {
@@ -2257,6 +2522,11 @@ export interface components {
             current_fy: string;
             /** As Of */
             as_of: string;
+            /**
+             * Corporate Action Allotment Lead Days
+             * @description How many days after today a bonus's allotment date may be (from the backend).
+             */
+            corporate_action_allotment_lead_days: number;
         };
         /** MonthlyCashflowDto */
         MonthlyCashflowDto: {
@@ -2338,6 +2608,11 @@ export interface components {
             day_change?: string | null;
             /** Day Change Pct */
             day_change_pct?: string | null;
+            /**
+             * Pending Bonus Note
+             * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** OverviewResponse */
         OverviewResponse: {
@@ -2457,6 +2732,11 @@ export interface components {
              * @description Why instruments are left out of XIRR and TWR, with counts.
              */
             returns_left_out?: components["schemas"]["ReturnsLeftOutDto"][];
+            /**
+             * Pending Bonus Note
+             * @description Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** PanDto */
         PanDto: {
@@ -2498,6 +2778,25 @@ export interface components {
             created_at: string;
             /** Last Used At */
             last_used_at: string | null;
+        };
+        /**
+         * PendingBonusDto
+         * @description Bonus shares an account is entitled to but that are not credited on the date shown.
+         */
+        PendingBonusDto: {
+            /** Account Label */
+            account_label: string;
+            /** Action Id */
+            action_id: number;
+            /** Units */
+            units: string;
+            /** Due On */
+            due_on: string;
+            /**
+             * Note
+             * @description For example '100 bonus shares are due on 10 Jan 2026.' The price has already fallen for them, so the holding can look worse than it is; the valuation is not changed.
+             */
+            note: string;
         };
         /** PlanAuditRowDto */
         PlanAuditRowDto: {
@@ -4185,6 +4484,39 @@ export interface operations {
             };
         };
     };
+    list_corporate_actions_api_corporate_actions_get: {
+        parameters: {
+            query: {
+                instrument_id: number;
+                include_history?: boolean;
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     add_corporate_action_api_corporate_actions_post: {
         parameters: {
             query?: never;
@@ -4204,9 +4536,141 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["CorporateActionSavedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_corporate_action_api_corporate_actions__action_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorporateActionUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionSavedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_corporate_action_api_corporate_actions__action_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                action_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionSavedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_corporate_action_api_corporate_actions_preview_post: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CorporateActionPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_corporate_action_delete_api_corporate_actions__action_id__delete_preview_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path: {
+                action_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorporateActionPreviewResponse"];
                 };
             };
             /** @description Validation Error */

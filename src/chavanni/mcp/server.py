@@ -26,6 +26,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ledger.cache import LedgerCache
+from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -493,6 +494,9 @@ def create_mcp_server(
             "twr_annualised": twr_res.annualised,
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,
             "xirr_annualised": xirr_res.annualised,
+            "pending_bonus_note": (
+                " ".join(h.pending_bonus_note for h in hs if h.pending_bonus_note) or None
+            ),
         }
 
     @mcp.tool()
@@ -545,6 +549,11 @@ def create_mcp_server(
                 "acquired_known": h.acquired_known,
                 "quality_reasons": list(h.quality_reasons),
                 "quality_note": h.quality_note,
+                "pending_bonus_units": units_text(h.pending_bonus_units),
+                "pending_bonus_due_on": (
+                    h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
+                ),
+                "pending_bonus_note": h.pending_bonus_note,
                 "unmatched_sales": [
                     {
                         "event_id": s.event_id,
