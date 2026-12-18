@@ -159,9 +159,9 @@ def compute_risk_notes(
             body = lead + f": {', '.join(reason_parts)}."
         else:
             body = (
-                f"No priced shares, ETFs or funds to cover; ₹{uncovered_val:,.2f} uncovered across "
-                f"{len(uncovered_rows)} holding{'s' if len(uncovered_rows) != 1 else ''}: "
-                f"{', '.join(reason_parts)}."
+                f"No priced shares, ETFs or funds to cover: {len(uncovered_rows)} held "
+                f"holding{'s' if len(uncovered_rows) != 1 else ''} have no price, so their value "
+                f"and coverage are unknown ({', '.join(reason_parts)})."
             )
         body += (
             " Base is shares, ETFs and mutual funds at market value; SGB, EPF, PPF, bonds and "

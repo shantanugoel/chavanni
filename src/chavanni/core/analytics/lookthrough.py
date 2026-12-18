@@ -24,7 +24,6 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.engine import (
-    automatic_fund_class,
     compute_holdings,
     replay_lots,
     scheme_class_on,
@@ -377,16 +376,22 @@ def _fund_asset_class(ledger: Ledger, h: HoldingSummary) -> tuple[str, str, str 
                 cls.source,
                 f"{family.title()} by its AMFI category; the tax class is a guess, but this category is not equity.",
             )
-        auto = automatic_fund_class(ledger, h.instrument_id)
         return (
             "unknown",
             cls.source,
-            getattr(auto, "note", None)
-            or "The fund's asset class is not settled by its AMFI category.",
+            "The fund classifier could not settle this fund's asset class from its AMFI category.",
         )
     if family in ("gold", "debt", "hybrid", "fund of funds", "overseas"):
-        return family, cls.source, None
-    return "other", cls.source, None
+        return (
+            family,
+            cls.source,
+            f"{family.title()} by the fund classifier and its AMFI category; not counted as equity.",
+        )
+    return (
+        "other",
+        cls.source,
+        "Not an equity fund by the fund classifier and its AMFI category; not counted as equity.",
+    )
 
 
 def _disclosure_row_is_company(row: MfHoldingRow) -> bool:
