@@ -63,6 +63,8 @@ def test_fy_labels_follow_the_dated_rule_table() -> None:
     assert oldest.status == "verified"
     assert oldest.stcg_111a_rate_label == "15%"
     assert "10(38)" in oldest.ltcg_112a_label
+    # gains.py still taxes these at 10% (#23), so the label has to say so beside the figure.
+    assert "still estimated at 10%" in oldest.ltcg_112a_label
     assert "exempt" in oldest.ltcg_112a_label.lower()
     assert "not verified" not in oldest.ltcg_112a_label.lower()
 

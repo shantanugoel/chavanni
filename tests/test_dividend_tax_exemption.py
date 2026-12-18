@@ -31,6 +31,7 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.ledger.mutations import delete_events
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -562,3 +563,30 @@ def test_foreign_company_dividend_before_2020_is_taxable(tmp_path: Path) -> None
     assert inc.not_verified is False
     assert inc.events[0].taxable_amount == Decimal("1000.00")
     assert inc.events[0].exempt_amount == Decimal("0.00")
+
+
+def test_year_picker_reaches_back_to_the_first_active_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FY 2019-20 must be selectable once there is a dividend in it, whatever today's date is."""
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 1, 6, 0, tzinfo=UTC))
+    cfg, conn = _db(tmp_path)
+    sess = create_session(conn, scope="full")
+
+    def years() -> list[str]:
+        with TestClient(create_app(cfg), base_url="https://localhost") as client:
+            client.cookies.set(session_cookie_name(cfg), sess.session_id)
+            return client.get("/api/meta").json()["available_fys"]
+
+    assert len(years()) == 5
+    with write_tx(conn):
+        acc = _account(conn, PAN_A)
+        stock = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        _event(conn, acc, stock, "DIVIDEND", "2019-08-10", "5000")
+        wrong = _event(conn, acc, stock, "DIVIDEND", "1999-01-05", "1")
+    assert years()[-1] == "1998-99"
+    delete_events(conn, [wrong])
+    got = years()
+    assert got[-1] == "2019-20"
+    assert got == sorted(got, reverse=True) and len(got) == len(set(got))
+    conn.close()

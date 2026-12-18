@@ -349,9 +349,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
             <ul className="space-y-1.5 text-[12px] leading-relaxed">
               {income.rule_notes.map((r) => (
-                <li key={`${r.section}-${r.status}`} className="flex flex-wrap items-start gap-2">
+                <li key={`${r.section}-${r.status}`} className="flex items-start gap-2">
                   <span
-                    className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${
+                    className={`shrink-0 px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${
                       r.status === "not_verified"
                         ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
                         : "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"

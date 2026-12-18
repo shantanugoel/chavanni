@@ -830,7 +830,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         today = today_ist()
         cur_fy = indian_fy(today)
         cur_yr = int(cur_fy.split("-")[0])
-        fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, cur_yr - 5, -1)]
+        # Every year back to the first recorded transaction, and at least the last five.
+        first = conn.execute(
+            """
+            SELECT MIN(le.trade_date) AS d FROM ledger_events le
+            WHERE le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            """
+        ).fetchone()["d"]
+        first_yr = cur_yr - 4
+        if first:
+            first_yr = min(first_yr, int(indian_fy(date.fromisoformat(first)).split("-")[0]))
+        fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, first_yr - 1, -1)]
         return MetaResponse(
             pans=pans,
             accounts=accounts,
