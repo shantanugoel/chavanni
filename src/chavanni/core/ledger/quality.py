@@ -182,6 +182,8 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# An SGB redemption whose maturity/issue date is not recorded, so exemption cannot be decided.
+SGB_MATURITY_UNKNOWN = "sgb_maturity_unknown"
 # Look-through coverage gaps (issue #19). A covered fund counts at full market value, split into
 # its disclosed company shares and its "not in shares" (cash/debt) part; everything else is listed
 # as uncovered with one of these reasons. `price_missing` above is used for an unpriced holding.
@@ -319,6 +321,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    SGB_MATURITY_UNKNOWN: ReasonSpec(
+        SGB_MATURITY_UNKNOWN,
+        "SGB maturity date unknown",
+        "This gold bond's issue or maturity date is not recorded, so whether a redemption is "
+        "exempt for a bond held from issue to maturity cannot be worked out. Enter the bond's "
+        "issue and maturity dates on its holding.",
+        UNKNOWN,
+        "/holdings",
+        "Enter SGB details",
+    ),
     NO_DISCLOSURE: ReasonSpec(
         NO_DISCLOSURE,
         "No portfolio disclosure",
@@ -431,6 +443,7 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    SGB_MATURITY_UNKNOWN,
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
     BONUS_STRIPPING,
@@ -462,6 +475,7 @@ _REALIZED_CODES = frozenset(
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
+        SGB_MATURITY_UNKNOWN,
     }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(

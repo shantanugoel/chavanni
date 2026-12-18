@@ -26,6 +26,9 @@ ZERO = Decimal("0")
 # Exchange-published prices for SGBs are dirty (they include accrued coupon); a user-typed price
 # (source "manual") or a trade price is not cleaned.
 EXCHANGE_PRICE_SOURCES = frozenset({"nse_bhavcopy", "yahoo_historical", "yahoo_nse"})
+# The three tranches issued in FY 2015-16 are the Sovereign Gold Bond Scheme, 2015. From 2016-17
+# each financial year's issuances were notified as a separate scheme (issue #23).
+SGB_2015_SCHEME_SERIES = frozenset({"2015-I", "2016-I", "2016-II"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,13 @@ class SgbDetails:
             value is not None
             for value in (self.issue_date, self.face_value, self.coupon_pct)
         )
+
+    @property
+    def is_2015_scheme(self) -> bool | None:
+        """True for the 2015 Scheme tranches, False for a known later series, None if unknown."""
+        if not self.series_name:
+            return None
+        return self.series_name in SGB_2015_SCHEME_SERIES
 
 
 def _parse_date(value: object) -> date | None:

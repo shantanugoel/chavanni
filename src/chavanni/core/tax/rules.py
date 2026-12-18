@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
+from chavanni.core.sgb import SgbDetails
+
 # See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#holding-periods
 BUDGET_2024_CUTOFF = date(2024, 7, 23)
 # See docs/tax-rules.md#section-50aa-specified-mutual-fund
@@ -574,6 +576,15 @@ class TaxRuleDecision:
     holding_from: date
     # Set when the decision rests on a reading the docs mark "not verified".
     not_verified_note: str | None = None
+    # Rule ids from the one rule table (issue #23), plus whether the app does not implement the rule.
+    rule_ids: tuple[str, ...] = ()
+    unsupported: bool = False
+    # True when the figure is an upper limit because indexation was not applied.
+    upper_limit: bool = False
+    unsupported_note: str | None = None
+    # Set when the sale cannot be worked out at all (for example an SGB maturity date is missing).
+    incomplete_reason: str | None = None
+    incomplete_note: str | None = None
 
 
 def equity_ltcg_exemption(fy: str) -> Decimal:
@@ -601,6 +612,20 @@ SGB_NOT_LISTED_NOTE = (
     "Not verified: a bond that was not bought on the exchange may be held only as an RBI "
     "certificate, which is treated as not listed (docs/tax-rules.md#holding-periods)."
 )
+SGB_LATER_SERIES_NOTE = (
+    "Not verified: the exemption before 1 April 2026 names only the 2015 Scheme, so this series "
+    "notified later is shown as taxable (docs/tax-rules.md#sgb-redemption-exemption)."
+)
+SGB_UNKNOWN_SERIES_NOTE = (
+    "Not verified: this gold bond's series could not be identified, so it is shown as taxable, "
+    "the reading that does not understate tax (docs/tax-rules.md#sgb-redemption-exemption)."
+)
+SGB_MATURITY_UNKNOWN_NOTE = (
+    "Incomplete: this gold bond's maturity or issue date is not recorded, so whether the "
+    "redemption is exempt for a bond held from issue to maturity cannot be worked out. Enter the "
+    "bond's issue and maturity dates on its holding."
+)
+SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
 
 
 def _split_note(split_date: date, *, gain: bool) -> str:
@@ -683,12 +708,6 @@ def _join_notes(*notes: str | None) -> str | None:
     return " ".join(kept) if kept else None
 
 
-def _sgb_redemption_exempt(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
-    """Redemption of a bond subscribed at issue is exempt. Differences 1 to 3 in the docs are #23."""
-    # See docs/tax-rules.md#sgb-redemption-exemption
-    return kind == "sgb" and lot_event_type == "SGB_ISSUE" and sell_event_type == "REDEMPTION"
-
-
 def _is_listed(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
     """Is the asset a security listed on a recognised stock exchange?
 
@@ -705,6 +724,35 @@ def _is_listed(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
     return False
 
 
+def _holding_rule_id(
+    *,
+    kind: str,
+    listed: bool,
+    listed_unit: bool,
+    long_term: bool,
+    post_budget_24: bool,
+    split_date: date | None,
+    gain: bool | None,
+) -> str:
+    if split_date is not None and gain is not None:
+        return "holding_split_gain" if gain else "holding_split_loss"
+    if kind == "sgb":
+        return "holding_sgb_listed" if listed else "holding_sgb_not_listed"
+    if listed_unit:
+        return "holding_listed_unit_from_2024" if post_budget_24 else "holding_listed_unit_pre_2024"
+    if listed or (kind in ("equity", "etf") and long_term):
+        return "holding_12m"
+    return "holding_unlisted_from_2024" if post_budget_24 else "holding_unlisted_pre_2024"
+
+
+def _exemption_rule_id(sell_date: date) -> str:
+    if sell_date >= date(2025, 4, 1):
+        return "ltcg_112a_exemption_new"
+    if sell_date >= date(2024, 4, 1):
+        return "ltcg_112a_exemption_fy2024_25"
+    return "ltcg_112a_exemption_old"
+
+
 def classify_disposal(
     *,
     kind: str,
@@ -716,6 +764,7 @@ def classify_disposal(
     split_date: date | None = None,
     gain: bool | None = None,
     guessed: bool = False,
+    sgb_details: SgbDetails | None = None,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
@@ -735,6 +784,9 @@ def classify_disposal(
     capital loss under section 112, so it cannot be set off against short-term gains; 12 months or
     less stays a short-term loss under every class. `gain` decides that too, from the actual cost.
     See docs/tax-rules.md#fund-classifier.
+
+    `sgb_details` carries the issue and maturity dates and series from the built-in tranche table or
+    user-entered details (issue #22/#63), used for SGB redemption exemptions (issue #23).
     """
     split_note: str | None = None
     if split_date is not None:
@@ -745,24 +797,82 @@ def classify_disposal(
             acq_date = max(acq_date, split_date)
     days = (sell_date - acq_date).days
 
-    # Sovereign Gold Bonds: RBI maturity redemption of primary subscription is exempt
-    # See docs/tax-rules.md#sgb-redemption-exemption
-    if _sgb_redemption_exempt(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type):
-        return TaxRuleDecision(
-            rule_version=RULE_VERSION,
-            section="EXEMPT",
-            term="EXEMPT",
-            rate_pct=Decimal("0"),
-            holding_days=days,
-            ltcg_threshold_days=2922,
-            holding_from=acq_date,
-        )
-
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
     listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
-    not_verified_note = None
+    not_verified_note: str | None = None
+    sgb_extra_rule: str | None = None
     if kind == "sgb":
         not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
+        if sell_event_type == "REDEMPTION":
+            details = sgb_details
+            series_2015 = details.is_2015_scheme if details is not None else None
+            original_subscriber = lot_event_type == "SGB_ISSUE"
+            if sell_date >= SGB_REDEMPTION_FROM_2026:
+                if original_subscriber:
+                    maturity = details.maturity_date if details is not None else None
+                    issue = details.issue_date if details is not None else None
+                    if maturity is None:
+                        return TaxRuleDecision(
+                            rule_version=RULE_VERSION,
+                            section="INCOMPLETE",
+                            term="INCOMPLETE",
+                            rate_pct=None,
+                            holding_days=days,
+                            ltcg_threshold_days=0,
+                            holding_from=acq_date,
+                            incomplete_reason="sgb_maturity_unknown",
+                            incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
+                        )
+                    if sell_date < maturity:
+                        sgb_extra_rule = "sgb_taxable_post_2026"
+                    else:
+                        if issue is None:
+                            return TaxRuleDecision(
+                                rule_version=RULE_VERSION,
+                                section="INCOMPLETE",
+                                term="INCOMPLETE",
+                                rate_pct=None,
+                                holding_days=days,
+                                ltcg_threshold_days=0,
+                                holding_from=acq_date,
+                                incomplete_reason="sgb_maturity_unknown",
+                                incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
+                            )
+                        if acq_date > issue:
+                            sgb_extra_rule = "sgb_taxable_post_2026"
+                        else:
+                            return TaxRuleDecision(
+                                rule_version=RULE_VERSION,
+                                section="EXEMPT",
+                                term="EXEMPT",
+                                rate_pct=Decimal("0"),
+                                holding_days=days,
+                                ltcg_threshold_days=2922,
+                                holding_from=acq_date,
+                                rule_ids=("sgb_exempt_issue_to_maturity",),
+                            )
+                else:
+                    sgb_extra_rule = "sgb_taxable_post_2026"
+            else:
+                if series_2015 is True:
+                    return TaxRuleDecision(
+                        rule_version=RULE_VERSION,
+                        section="EXEMPT",
+                        term="EXEMPT",
+                        rate_pct=Decimal("0"),
+                        holding_days=days,
+                        ltcg_threshold_days=2922,
+                        holding_from=acq_date,
+                        rule_ids=("sgb_exempt_2015_pre_2026",),
+                    )
+                if series_2015 is False:
+                    sgb_extra_rule = "sgb_taxable_later_series_pre_2026"
+                    not_verified_note = _join_notes(not_verified_note, SGB_LATER_SERIES_NOTE)
+                else:
+                    sgb_extra_rule = "sgb_taxable_unknown_series_pre_2026"
+                    not_verified_note = _join_notes(not_verified_note, SGB_UNKNOWN_SERIES_NOTE)
+        else:
+            sgb_extra_rule = "sgb_sale_taxable"
     not_verified_note = _join_notes(not_verified_note, split_note)
 
     guess_loss_note: str | None = None
@@ -786,10 +896,26 @@ def classify_disposal(
                     ltcg_threshold_days=(anniv - acq_date).days,
                     not_verified_note=_join_notes(split_note, GUESSED_LOSS_LONG_NOTE),
                     holding_from=acq_date,
+                    rule_ids=("holding_guessed_class", "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed"),
                 )
         elif gain is False:
             guess_loss_note = GUESSED_LOSS_SHORT_NOTE
     not_verified_note = _join_notes(not_verified_note, guess_loss_note)
+
+    equity_oriented = scheme_basis == "equity_oriented"
+    # A listed asset that is neither a share nor a gold bond is a unit (a gold, debt or overseas
+    # ETF), even when it was stored as `equity` and its name doesn't say it is an ETF.
+    listed_unit = listed and (
+        kind in ("etf", "mutual_fund")
+        or (kind == "equity" and not equity_oriented)
+    )
+    if equity_oriented or (listed and (kind == "sgb" or post_budget_24)):
+        months = 12
+    else:
+        months = 24 if post_budget_24 and not listed else 36
+    anniv = add_months(acq_date, months)
+    threshold = (anniv - acq_date).days
+    long_term = sell_date > anniv
 
     # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
     # from 23 Jul 2024: always short-term, slab rate.
@@ -797,6 +923,9 @@ def classify_disposal(
     if (scheme_basis == "specified_mf" and acq_date >= SECTION_50AA_CUTOFF) or (
         kind == "sgb" and not listed and post_budget_24
     ):
+        rule_ids = ["stcg_50aa", "holding_unlisted_from_2024" if not listed else "holding_listed_unit_from_2024"]
+        if sgb_extra_rule:
+            rule_ids.append(sgb_extra_rule)
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="50AA",
@@ -806,25 +935,40 @@ def classify_disposal(
             ltcg_threshold_days=999999,
             not_verified_note=not_verified_note,
             holding_from=acq_date,
+            rule_ids=tuple(rule_ids),
         )
 
-    # Holding period in months: "more than" this many months is long-term.
-    # See docs/tax-rules.md#holding-periods
-    equity_oriented = scheme_basis == "equity_oriented"
-    # A listed asset that is neither a share nor a gold bond is a unit (a gold, debt or overseas
-    # ETF), even when it was stored as `equity` and its name doesn't say it is an ETF.
-    if equity_oriented or (listed and (kind == "sgb" or post_budget_24)):
-        months = 12
-    else:
-        months = 24 if post_budget_24 and not listed else 36
-    anniv = add_months(acq_date, months)
-    threshold = (anniv - acq_date).days
-    long_term = sell_date > anniv
+    hold_rule = _holding_rule_id(
+        kind=kind,
+        listed=listed,
+        listed_unit=listed_unit,
+        long_term=long_term,
+        post_budget_24=post_budget_24,
+        split_date=split_date,
+        gain=gain,
+    )
 
     # Listed equity, equity ETF, equity-oriented mutual fund
     # See docs/tax-rules.md#section-111a-stcg, docs/tax-rules.md#section-112a-exemption
     if equity_oriented:
         if long_term:
+            # FY 2017-18 (transfers up to 31 March 2018): exempt under s.10(38).
+            if sell_date < date(2018, 4, 1):
+                return TaxRuleDecision(
+                    rule_version=RULE_VERSION,
+                    section="10(38)",
+                    term="EXEMPT",
+                    rate_pct=Decimal("0"),
+                    holding_days=days,
+                    ltcg_threshold_days=threshold,
+                    not_verified_note=not_verified_note,
+                    holding_from=acq_date,
+                    rule_ids=(hold_rule, "ltcg_112a_fy2017_18"),
+                )
+            charge_rule = "ltcg_112a_from_2024" if post_budget_24 else "ltcg_112a_pre_2024"
+            rule_ids_list = [charge_rule, _exemption_rule_id(sell_date), hold_rule]
+            if date(2024, 4, 1) <= sell_date <= date(2025, 3, 31):
+                rule_ids_list.append("ltcg_112a_exemption_order_fy2024_25")
             return TaxRuleDecision(
                 rule_version=RULE_VERSION,
                 section="112A",
@@ -834,7 +978,11 @@ def classify_disposal(
                 ltcg_threshold_days=threshold,
                 not_verified_note=not_verified_note,
                 holding_from=acq_date,
+                rule_ids=tuple(rule_ids_list),
             )
+        rule_ids = ["stcg_111a_from_2024" if post_budget_24 else "stcg_111a_pre_2024", hold_rule]
+        if sgb_extra_rule:
+            rule_ids.append(sgb_extra_rule)
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="111A",
@@ -844,21 +992,97 @@ def classify_disposal(
             ltcg_threshold_days=threshold,
             not_verified_note=not_verified_note,
             holding_from=acq_date,
+            rule_ids=tuple(rule_ids),
         )
 
     # Everything else: s.112 long-term, or slab-rate short-term
     # See docs/tax-rules.md#section-112-ltcg
     if long_term:
+        if post_budget_24:
+            rule_ids = ["ltcg_112_from_2024", hold_rule]
+            if sgb_extra_rule:
+                rule_ids.append(sgb_extra_rule)
+            return TaxRuleDecision(
+                rule_version=RULE_VERSION,
+                section="112",
+                term="LTCG",
+                rate_pct=LTCG_112_RATE_FROM_BUDGET_2024,
+                holding_days=days,
+                ltcg_threshold_days=threshold,
+                not_verified_note=not_verified_note,
+                holding_from=acq_date,
+                rule_ids=tuple(rule_ids),
+            )
+        # Before 23 July 2024. SGBs of series after the 2015 Scheme get no indexation (Unverified);
+        # all other long-term s.112 assets need indexation, which the app does not support.
+        if kind == "sgb":
+            details = sgb_details
+            series_2015 = details.is_2015_scheme if details is not None else None
+            if series_2015 is not True:
+                if series_2015 is False:
+                    charge_rule = (
+                        "ltcg_112_pre_2024_later_sgb_listed"
+                        if listed
+                        else "ltcg_112_pre_2024_later_sgb_unlisted"
+                    )
+                    rule_ids = [charge_rule, hold_rule]
+                else:
+                    charge_rule = (
+                        "ltcg_112_pre_2024_later_sgb_listed"
+                        if listed
+                        else "ltcg_112_pre_2024_later_sgb_unlisted"
+                    )
+                    rule_ids = ["ltcg_112_pre_2024_sgb_series_unknown", charge_rule, hold_rule]
+                    if sell_event_type == "REDEMPTION":
+                        not_verified_note = _join_notes(
+                            not_verified_note,
+                            "Not verified: the series could not be identified, so no indexation is assumed, the reading that does not understate tax (docs/tax-rules.md#section-112-ltcg).",
+                        )
+                if sgb_extra_rule:
+                    rule_ids.append(sgb_extra_rule)
+                return TaxRuleDecision(
+                    rule_version=RULE_VERSION,
+                    section="112",
+                    term="LTCG",
+                    rate_pct=Decimal("10") if listed else Decimal("20"),
+                    holding_days=days,
+                    ltcg_threshold_days=threshold,
+                    not_verified_note=not_verified_note,
+                    holding_from=acq_date,
+                    rule_ids=tuple(rule_ids),
+                )
+        # Indexation applies (verified) but is not built: show an upper limit at the unindexed rate.
+        cap_10 = listed and not listed_unit
+        rate = Decimal("10") if cap_10 else Decimal("20")
+        note = (
+            "Unsupported: indexation for this transfer before 23 July 2024 is not applied. "
+            + (
+                "The 10% cap on the unindexed gain is an upper limit."
+                if cap_10
+                else "20% of the unindexed gain is an upper limit."
+            )
+            + " (docs/tax-rules.md#section-112-ltcg)"
+        )
+        rule_ids = ["ltcg_112_pre_2024_indexed", hold_rule]
+        if sgb_extra_rule:
+            rule_ids.append(sgb_extra_rule)
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="112",
             term="LTCG",
-            rate_pct=LTCG_112_RATE_FROM_BUDGET_2024 if post_budget_24 else LTCG_112_RATE_BEFORE_BUDGET_2024,
+            rate_pct=rate,
             holding_days=days,
             ltcg_threshold_days=threshold,
             not_verified_note=not_verified_note,
             holding_from=acq_date,
+            rule_ids=tuple(rule_ids),
+            unsupported=True,
+            upper_limit=True,
+            unsupported_note=note,
         )
+    rule_ids = ["stcg_slab", hold_rule]
+    if sgb_extra_rule:
+        rule_ids.append(sgb_extra_rule)
     return TaxRuleDecision(
         rule_version=RULE_VERSION,
         section="SLAB",
@@ -868,8 +1092,8 @@ def classify_disposal(
         ltcg_threshold_days=threshold,
         not_verified_note=not_verified_note,
         holding_from=acq_date,
+        rule_ids=tuple(rule_ids),
     )
-
 
 def open_lot_term(
     *,

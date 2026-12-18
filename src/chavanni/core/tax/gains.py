@@ -21,9 +21,11 @@ from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     PURCHASE_DATE_UNKNOWN,
     SALE_PRICE_UNKNOWN,
+    SGB_MATURITY_UNKNOWN,
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
 )
+from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
@@ -186,6 +188,8 @@ class IncompleteGainRow:
             return "needs_earlier_purchase"
         if SALE_PRICE_UNKNOWN in self.reasons:
             return "needs_sale_price"
+        if SGB_MATURITY_UNKNOWN in self.reasons:
+            return "needs_sgb_details"
         cost = COST_UNKNOWN in self.reasons
         when = PURCHASE_DATE_UNKNOWN in self.reasons
         if cost and when:
@@ -583,6 +587,13 @@ def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal, rate_pct: De
     return Decimal(low) / 100
 
 
+def _sgb_details_for(inst):
+    """Tranche details for an SGB instrument, else None (issue #22/#63, used by #23)."""
+    if inst.effective_kind != "sgb":
+        return None
+    return effective_sgb_details(inst.isin, inst.metadata if isinstance(inst.metadata, dict) else {})
+
+
 def realized_gains(
     ledger: Ledger,
     fy: str,
@@ -715,6 +726,7 @@ def realized_gains(
                     sell_event_type=m.sell_event_type,
                     lot_event_type=m.lot_event_type,
                     guessed=cls.guessed,
+                    sgb_details=_sgb_details_for(inst),
                 )
                 if m.acquired_known and not needs_gain
                 else None
@@ -786,7 +798,39 @@ def realized_gains(
             split_date=m.split_date,
             gain=is_gain,
             guessed=cls.guessed,
+            sgb_details=_sgb_details_for(inst),
         )
+        if decision.incomplete_reason:
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=m.account_id,
+                    account_label=f"{acc.institution} · {acc.external_id}",
+                    instrument_id=m.instrument_id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=basis,
+                    basis_source=cls.source,
+                    split_date=m.split_date,
+                    acq_date=m.acq_date,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=_q2(actual_cost),
+                    sale_consideration=_q2(m.sale_amount),
+                    transfer_expenses=_q2(m.allocated_sell_fees),
+                    stt=_q2(m.stt),
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(decision.incomplete_reason,),
+                    note=_join_notes(decision.incomplete_note, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
+                )
+            )
+            continue
 
         # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018.
         # Shares split after that date get no value, at a gain or a loss.
@@ -962,6 +1006,7 @@ _STATUS_LABELS = {
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",
     "needs_cost_and_purchase_date": "Needs cost and purchase date",
+    "needs_sgb_details": "Needs SGB details",
 }
 
 
