@@ -499,20 +499,43 @@ def test_sale_between_record_and_allotment_counts_the_due_bonus_as_held(world: W
 # ---------------------------------------------------------------------------------------
 
 
-def test_harvesting_does_not_suggest_a_loss_the_rule_would_ignore(world: World) -> None:
+def test_harvesting_does_not_suggest_a_loss_the_rule_would_ignore(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     inst = world.instrument()
     world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
     _action(world, inst, ex="2025-06-01", record="2025-06-01")
     _price(world, inst, "100", "2025-07-15")
+    gainer = world.instrument(name="Gainer", isin="INE000A01012")
+    world.buy(world.acc_a, gainer, "2024-01-01", "100", "100000")
+    world.sell(world.acc_a, gainer, "2025-06-15", "100", "300000")
     ledger = load_ledger(world.conn, as_of=date(2025, 7, 15))
+    monkeypatch.setattr(
+        "chavanni.core.clock.now_utc",
+        lambda: datetime(2025, 7, 15, 6, 0, tzinfo=UTC),
+    )
     harvest = tax_harvesting(ledger, "2025-26", PAN_A)
-    assert harvest.loss_harvest_candidates == []
+    assert harvest.loss_suggestions == []
+    (entry,) = [e for e in harvest.left_out if e.instrument_id == inst]
+    assert any(
+        r.code == "bonus_stripping"
+        and "ignored under s.94(8)" in r.message
+        and "record date 2025-06-01" in r.message
+        for r in entry.reasons
+    ), entry.reasons
 
     # One day after the 9-month limit the same loss would no longer be ignored.
     _price(world, inst, "100", "2026-03-02")
     later = load_ledger(world.conn, as_of=date(2026, 3, 2))
+    monkeypatch.setattr(
+        "chavanni.core.clock.now_utc",
+        lambda: datetime(2026, 3, 2, 6, 0, tzinfo=UTC),
+    )
     harvest_later = tax_harvesting(later, "2025-26", PAN_A)
-    assert [c.acq_date for c in harvest_later.loss_harvest_candidates] == [date(2025, 5, 10)]
+    (suggestion,) = harvest_later.loss_suggestions
+    assert suggestion.instrument_id == inst
+    assert suggestion.units == D(100)
+    assert suggestion.total_gain == D("-10000.00")
 
 
 # ---------------------------------------------------------------------------------------
