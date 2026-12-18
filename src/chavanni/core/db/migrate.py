@@ -240,6 +240,19 @@ def _decode_user_version(header: bytes) -> int:
     return int.from_bytes(header[_USER_VERSION_OFFSET : _USER_VERSION_OFFSET + 4], "big", signed=True)
 
 
+def _sqlite_inspection_error(db_path: Path, exc: sqlite3.Error) -> MigrationError:
+    message = str(exc)
+    if message.startswith("Could not read "):
+        # run_read_only() already names the path, explains the cause and gives the safe next step.
+        return MigrationError(message)
+    return MigrationError(f"Could not open database {db_path}: {message}. Nothing was changed.")
+
+
+def _is_wal_mode(header: bytes) -> bool:
+    """True when the SQLite header's file format read/write versions (bytes 18 and 19) say WAL."""
+    return len(header) >= 20 and (header[18] == 2 or header[19] == 2)
+
+
 def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     """Read the schema version from the SQLite header, or None if the file may be changing."""
     snapshot = _read_stable_header(db_path)
@@ -260,7 +273,7 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     # Version 0 can be a brand-new database or one with stray tables; count the schema with a
     # one-shot read. `_read_stable_header()` above confirmed no sidecar exists, so count with
     # `immutable=1` to leave no `-shm`/`-wal` beside a synthetic v0 WAL file in a writable folder;
-    # the header and stat are re-checked below and any change or sidecar falls back to SQLite.
+    # the header and stat are re-checked below, and a SQLite error, change or sidecar falls back.
     try:
         tables = run_read_only(
             db_path,
@@ -271,9 +284,18 @@ def _inspect_header(db_path: Path) -> DatabaseInspection | None:
     except DatabaseNeedsRecoveryError as exc:
         raise MigrationError(str(exc)) from exc
     except sqlite3.Error as exc:
-        raise MigrationError(
-            f"Could not open database {db_path}: {exc}. Nothing was changed."
-        ) from exc
+        # A concurrent writer can change the pages being counted under the immutable read and
+        # make SQLite raise DatabaseError. If the file changed (or a sidecar appeared), let the
+        # locked SQLite read path read the current state instead of refusing a passing race.
+        again = _read_stable_header(db_path)
+        if again is None or _stat_key(again[0]) != _stat_key(before) or again[1] != header:
+            return None
+        # The file did not change, so this is not a race. A rollback-journal file can still be
+        # re-read with plain `?mode=ro`, which creates nothing. A WAL-mode file must not be: that
+        # open would leave `-shm`/`-wal` beside it in a writable folder, so refuse as it stands.
+        if not _is_wal_mode(header):
+            return None
+        raise _sqlite_inspection_error(db_path, exc) from exc
     # Re-check the header after counting tables: if a concurrent v0 -> vN migration committed in
     # between (or a sidecar appeared), fall back to the SQLite read path so the caller sees its
     # new version instead of a stale version 0 inspection.
@@ -308,9 +330,7 @@ def _inspect_with_sqlite(db_path: Path) -> DatabaseInspection:
     except DatabaseNeedsRecoveryError as exc:
         raise MigrationError(str(exc)) from exc
     except sqlite3.Error as exc:
-        raise MigrationError(
-            f"Could not open database {db_path}: {exc}. Nothing was changed."
-        ) from exc
+        raise _sqlite_inspection_error(db_path, exc) from exc
     return DatabaseInspection(exists=True, version=version, is_new=version == 0 and tables == 0)
 
 
