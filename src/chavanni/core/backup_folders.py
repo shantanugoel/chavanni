@@ -12,10 +12,16 @@ from __future__ import annotations
 import logging
 import os
 import re
+import shlex
 import stat
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chavanni.core.permissions import PRIVATE_DIR_MODE, PRIVATE_FILE_MODE
+
+if TYPE_CHECKING:
+    from chavanni.core.config import Config
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +144,85 @@ def fsync_dir(path: Path) -> None:
         pass
     finally:
         os.close(fd)
+
+
+
+
+def list_backup_files(config: Config) -> list[dict[str, object]]:
+    """Every backup file Settings lists, including pre-migration and pre-restore folders.
+
+    Each entry carries the path and a ready `chavanni restore <file>` command so the user can
+    restore that exact copy from the Settings screen.
+    """
+    backups_dir = Path(config.backups_dir)
+    entries: list[dict[str, object]] = []
+
+    def add(path: Path, kind: str, *, name: str | None = None, verified: bool = True) -> None:
+        try:
+            st = path.stat()
+        except OSError:
+            return
+        if not path.is_file():
+            return
+        entries.append(
+            {
+                "name": name or path.name,
+                "kind": kind,
+                "size_bytes": st.st_size,
+                "modified_at": datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
+                "path": str(path),
+                "restore_command": f"chavanni restore {shlex.quote(str(path))}",
+                "verified": verified,
+                "_mtime_ns": st.st_mtime_ns,
+            }
+        )
+
+    for kind in ("daily", "monthly"):
+        folder = backups_dir / kind
+        try:
+            paths = sorted(folder.glob("chavanni-*.db"), reverse=True)
+        except OSError:
+            paths = []
+        for path in paths:
+            add(path, kind)
+    pre_migration = backups_dir / "pre-migration"
+    try:
+        for path in sorted(pre_migration.glob("*.db"), reverse=True):
+            add(path, "pre-migration")
+    except OSError:
+        pass
+    pre_restore = backups_dir / "pre-restore"
+    try:
+        for path in sorted(pre_restore.glob("*.db"), reverse=True):
+            add(path, "pre-restore")
+        for directory in sorted(pre_restore.glob("*-unverified"), reverse=True):
+            inner = directory / "chavanni.db"
+            if inner.is_file():
+                add(inner, "pre-restore", name=f"{directory.name}/chavanni.db", verified=False)
+            else:
+                # A damaged live database with no main file (only sidecars): still list it.
+                files = sorted(directory.iterdir()) if directory.is_dir() else []
+                if files:
+                    entries.append(
+                        {
+                            "name": directory.name,
+                            "kind": "pre-restore",
+                            "size_bytes": sum(f.stat().st_size for f in files if f.is_file()),
+                            "modified_at": datetime.fromtimestamp(
+                                directory.stat().st_mtime, tz=UTC
+                            ).isoformat(),
+                            "path": str(directory),
+                            "restore_command": None,
+                            "verified": False,
+                            "_mtime_ns": directory.stat().st_mtime_ns,
+                        }
+                    )
+    except OSError:
+        pass
+    entries.sort(key=lambda e: (str(e["modified_at"]), int(e["_mtime_ns"])), reverse=True)
+    for entry in entries:
+        entry.pop("_mtime_ns", None)
+    return entries
 
 
 def prune_own_copies(directory: Path, pattern: re.Pattern[str], keep: int) -> list[Path]:

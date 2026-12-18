@@ -38,7 +38,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
-from chavanni.core.analytics.data_health import build_data_health
+from chavanni.core.analytics.data_health import build_data_health, second_backup_status
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
@@ -50,6 +50,7 @@ from chavanni.core.analytics.returns import (
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
+from chavanni.core.backup_folders import list_backup_files
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.backup import BackupError
@@ -296,6 +297,7 @@ from chavanni.web.schemas import (
     RiskNoteDto,
     ScheduledJobDto,
     ScheduleUpdateRequest,
+    SecondBackupFolderDto,
     SecretSetRequest,
     SessionDto,
     SettingsSummaryResponse,
@@ -3852,20 +3854,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         dismissed_cnt = int(conn.execute("SELECT count(*) FROM dismissed_notes").fetchone()[0])
         db_size = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
 
-        backups: list[BackupFileDto] = []
-        for bkind in ("daily", "monthly"):
-            bdir = cfg.backups_dir / bkind
-            if bdir.is_dir():
-                for p in sorted(bdir.glob("chavanni-*.db"), reverse=True):
-                    st = p.stat()
-                    backups.append(
-                        BackupFileDto(
-                            name=p.name,
-                            kind=bkind,
-                            size_bytes=st.st_size,
-                            modified_at=datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
-                        )
-                    )
+        backups = [BackupFileDto(**b) for b in list_backup_files(cfg)]
+        raw_files: list[Path] = []
+        if cfg.imports_dir.is_dir():
+            try:
+                raw_files = [p for p in cfg.imports_dir.iterdir() if p.is_file() and not p.is_symlink()]
+            except OSError:
+                raw_files = []
+        raw_size = 0
+        for raw_file in raw_files:
+            try:
+                raw_size += raw_file.stat().st_size
+            except OSError:
+                pass
+        second = second_backup_status(conn, cfg)
 
         scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
         host = request.headers.get("host") or f"{cfg.hostname}:8765"
@@ -3883,9 +3885,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             mcp_stdio_command=stdio_cmd,
             preferences=prefs,
             dismissed_notes_count=dismissed_cnt,
-            backups=backups[:20],
+            backups=backups,
             scheduled_jobs=[ScheduledJobDto(**j) for j in get_job_schedules(conn)],
             ignored_instruments=[IgnoredInstrumentDto(**it) for it in list_ignored_instruments(conn)],
+            imports_path=str(cfg.imports_dir),
+            raw_statements_count=len(raw_files),
+            raw_statements_size_bytes=raw_size,
+            second_backup=SecondBackupFolderDto(**second),
         )
 
     @app.delete("/api/settings/ignored-instruments/{instrument_id}", tags=["settings"])
@@ -3918,7 +3924,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> dict[str, str]:
         require_full_session(request, conn, cfg)
         try:
-            return set_app_settings(conn, body.preferences)
+            return set_app_settings(conn, body.preferences, config=cfg)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
