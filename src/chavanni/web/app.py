@@ -532,13 +532,10 @@ def _sold_out_holding(
     ledger: Ledger,
     instrument_id: int,
     sales: list[UnmatchedSale],
-<<<<<<< HEAD
     *,
     pan: str | None = None,
     quality_note: str | None = UNMATCHED_SALE_NOTE,
-=======
     left_out_reasons: tuple[str, ...] = (),
->>>>>>> origin/main
 ) -> HoldingSummary:
     """Summary for the detail panel of an instrument that is fully sold out (no open units)."""
     inst = ledger.instruments[instrument_id]
@@ -1446,29 +1443,30 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 for s in compute_unmatched_sales(ledger, rep, pan=pan or None)
                 if s.instrument_id == instrument_id
             ]
+            left_out = returns_left_out(ledger, rep, pan=pan or None).reasons.get(instrument_id, ())
             if sales:
-                h = _sold_out_holding(ledger, instrument_id, sales, pan=pan)
+                h = _sold_out_holding(
+                    ledger, instrument_id, sales, pan=pan, left_out_reasons=left_out
+                )
             elif any(
                 m.instrument_id == instrument_id
                 and (pan is None or m.owner_pan == pan)
                 for m in rep.closed_matches
             ):
                 # Fully sold out with matched sales: reachable so its tax class can still be set.
-                h = _sold_out_holding(ledger, instrument_id, [], pan=pan, quality_note=None)
+                h = _sold_out_holding(
+                    ledger,
+                    instrument_id,
+                    [],
+                    pan=pan,
+                    quality_note=None,
+                    left_out_reasons=left_out,
+                )
             else:
                 raise HTTPException(
                     status_code=404,
                     detail="No active holding for this instrument in current scope.",
                 )
-<<<<<<< HEAD
-=======
-            h = _sold_out_holding(
-                ledger,
-                instrument_id,
-                sales,
-                returns_left_out(ledger, rep, pan=pan or None).reasons.get(instrument_id, ()),
-            )
->>>>>>> origin/main
         cur_px = h.latest_price
         held_ids = held_instrument_ids(rep, pan=pan or None)
         lots_out: list[LotDto] = []
