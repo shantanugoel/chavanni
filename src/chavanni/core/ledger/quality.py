@@ -191,6 +191,7 @@ DISCLOSURE_INVALID = "disclosure_invalid"
 NOT_EQUITY = "not_equity"
 UNKNOWN_CLASS = "unknown_class"
 PARTIAL_DISCLOSURE = "partial_disclosure"
+BONUS_STRIPPING = "bonus_stripping"
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +366,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Set fund class",
     ),
+    BONUS_STRIPPING: ReasonSpec(
+        BONUS_STRIPPING,
+        "Bonus stripping",
+        "The bonus-stripping rule ignores a loss on the original units and adds it to the cost of the "
+        "bonus units. How it applies here rests on readings the docs mark not verified, so treat the "
+        "gain and tax as an estimate.",
+        ESTIMATED,
+        None,
+        None,
+    ),
 }
 # The codes in output order (worst first, then established order), one place for every reader.
 REASON_ORDER: tuple[str, ...] = (
@@ -379,6 +390,7 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    BONUS_STRIPPING,
     NO_DISCLOSURE,
     DISCLOSURE_STALE,
     DISCLOSURE_INVALID,
@@ -396,9 +408,17 @@ _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
 _COST_CODES = frozenset({COST_UNKNOWN})
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
-_GAIN_CODES = frozenset({COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
+_GAIN_CODES = frozenset(
+    {COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, BONUS_STRIPPING}
+)
 _REALIZED_CODES = frozenset(
-    {SALE_PRICE_UNKNOWN, UNMATCHED_DISPOSAL, COST_UNKNOWN, PURCHASE_DATE_UNKNOWN}
+    {
+        SALE_PRICE_UNKNOWN,
+        UNMATCHED_DISPOSAL,
+        COST_UNKNOWN,
+        PURCHASE_DATE_UNKNOWN,
+        BONUS_STRIPPING,
+    }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(
     {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING}
@@ -1057,6 +1077,8 @@ def lot_quality(
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
         )
+    if bonus_note := getattr(lot, "bonus_stripping_note", None):
+        _add_bonus_stripping(reasons, {bonus_note}, value=value)
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -1159,7 +1181,7 @@ def holding_quality(
     staleness_days: Mapping[str, int] | None = None,
 ) -> Quality:
     """Quality of one holding row: every reason its own lots/events/mismatches have."""
-    from chavanni.core.ledger.engine import replay_lots
+    from chavanni.core.ledger.engine import due_bonuses, replay_lots
 
     rep = replay if replay is not None else replay_lots(ledger)
     price = h.latest_price
@@ -1176,16 +1198,24 @@ def holding_quality(
         and lot.remaining_units > _ZERO
         and (not pan or lot.owner_pan == pan)
     ]
+    # Bonus units that are due but not credited yet have no lot, but their cost and any
+    # bonus-stripping adjustment already count in this holding (#62).
+    due = [e for e in due_bonuses(ledger, rep, pan) if e.instrument_id == h.instrument_id]
     unit_price = price
     if lots:
         cost_lots = [lot for lot in lots if not lot.cost_known]
-        if cost_lots:
-            units = sum((lot.remaining_units for lot in cost_lots), _ZERO)
-            details = {lot.quality_note for lot in cost_lots if lot.quality_note}
+        cost_due = [e for e in due if e.bonus_stripping_cost_unknown]
+        if cost_lots or cost_due:
+            units = sum((lot.remaining_units for lot in cost_lots), _ZERO) + sum(
+                (e.credited_units for e in cost_due), _ZERO
+            )
+            details = {lot.quality_note for lot in cost_lots if lot.quality_note} | {
+                e.bonus_stripping_note for e in cost_due if e.bonus_stripping_note
+            }
             reasons.append(
                 make_reason(
                     COST_UNKNOWN,
-                    count=len(cost_lots),
+                    count=len(cost_lots) + len(cost_due),
                     value=units * unit_price if unit_price is not None else None,
                     detail=next(iter(details)) if len(details) == 1 else None,
                 )
@@ -1268,6 +1298,20 @@ def holding_quality(
         if not any(r.code == CLASSIFICATION_GUESSED for r in reasons):
             reasons.append(make_reason(CLASSIFICATION_GUESSED, value=market_value))
 
+    bonus_parts = [
+        (lot.remaining_units, lot.bonus_stripping_note)
+        for lot in lots
+        if getattr(lot, "bonus_stripping_note", None)
+    ] + [(e.credited_units, e.bonus_stripping_note) for e in due if e.bonus_stripping_note]
+    if bonus_parts:
+        units = sum((u for u, _n in bonus_parts), _ZERO)
+        _add_bonus_stripping(
+            reasons,
+            {n for _u, n in bonus_parts},
+            count=len(bonus_parts),
+            value=units * price if price is not None else None,
+        )
+
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
@@ -1307,7 +1351,7 @@ def holding_quality(
                 make_reason(
                     code,
                     value=market_value if code == COST_UNKNOWN else None,
-                    detail=getattr(h, "quality_note", None),
+                    detail=_unquoted(reasons, getattr(h, "quality_note", None)),
                 )
             )
         elif code in _REASON_SPECS:
@@ -1323,6 +1367,28 @@ def holding_quality(
     )
 
 
+def _unquoted(reasons: Collection[QualityReason], detail: str | None) -> str | None:
+    """`detail`, or None when another reason already quotes it."""
+    return None if detail and any(r.detail and detail in r.detail for r in reasons) else detail
+
+
+def _add_bonus_stripping(
+    reasons: list[QualityReason], notes: Collection[str], *, value: Decimal | None, count: int = 1
+) -> None:
+    """Add the bonus-stripping reason, with its note unless another reason already quotes it."""
+    detail = _unquoted(reasons, next(iter(notes))) if len(notes) == 1 else None
+    reasons.append(make_reason(BONUS_STRIPPING, count=count, value=value, detail=detail))
+
+
+def _split_notes(row) -> tuple[str | None, str | None]:
+    """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
+    bonus = getattr(row, "bonus_stripping_note", None)
+    note = getattr(row, "rule_note", None)
+    if note and bonus:
+        note = note.removesuffix(bonus).strip() or None
+    return note, bonus
+
+
 def realized_row_quality(
     ledger, row, *, pan_id: str | None = None, staleness_days: Mapping[str, int] | None = None
 ) -> Quality:
@@ -1330,7 +1396,7 @@ def realized_row_quality(
     reasons: list[QualityReason] = []
     value = row.sale_consideration
     guessed = _is_guessed(row)
-    rule_note = getattr(row, "rule_note", None)
+    rule_note, bonus_note = _split_notes(row)
     if guessed:
         reasons.append(
             make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note)
@@ -1339,6 +1405,8 @@ def realized_row_quality(
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
         )
+    if bonus_note:
+        _add_bonus_stripping(reasons, {bonus_note}, value=value)
     if getattr(row, "section", None) == "112A" and fmv_2018_missing(
         ledger,
         row.instrument_id,
@@ -1354,7 +1422,13 @@ def realized_row_quality(
 
 def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     """Quality of one left-out sale: the gain cannot be given, so the state is unknown."""
-    reasons = [make_reason(code, value=row.sale_consideration) for code in row.reasons]
+    # The bonus-stripping note says why this sale matters to the bonus units; it goes with the
+    # first reason, because a left-out sale has no figure for the rule to change.
+    bonus_note = getattr(row, "bonus_stripping_note", None)
+    reasons = [
+        make_reason(code, value=row.sale_consideration, detail=None if i else bonus_note)
+        for i, code in enumerate(row.reasons)
+    ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
     return build_quality(
@@ -1433,7 +1507,7 @@ def gains_report_quality(
         assigned = False
         updated: list[QualityReason] = []
         for r in reasons:
-            if r.code in (CLASSIFICATION_GUESSED, HOLDING_PERIOD_UNVERIFIED):
+            if r.code in (CLASSIFICATION_GUESSED, HOLDING_PERIOD_UNVERIFIED, BONUS_STRIPPING):
                 if not assigned:
                     updated.append(replace(r, detail=report.estimate_note))
                     assigned = True
@@ -1485,7 +1559,7 @@ def harvest_candidate_quality(
     reasons: list[QualityReason] = []
     value = getattr(cand, "market_value", None)
     guessed = classification_guessed or _is_guessed(cand)
-    rule_note = getattr(cand, "rule_note", None)
+    rule_note, bonus_note = _split_notes(cand)
     price_date = getattr(cand, "price_date", None)
     if price_date is not None and price_is_stale(
         getattr(cand, "kind", None), price_date, ledger.as_of, staleness_days=staleness_days
@@ -1497,6 +1571,8 @@ def harvest_candidate_quality(
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
         )
+    if bonus_note:
+        _add_bonus_stripping(reasons, {bonus_note}, value=value)
     if fmv_2018_missing(
         ledger,
         cand.instrument_id,

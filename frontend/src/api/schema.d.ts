@@ -1140,11 +1140,16 @@ export interface components {
             day_change: string | null;
             /**
              * Unrealized Gain
-             * @description Over priced holdings whose cost is known.
+             * @description Over priced holdings whose cost is known (includes bonus-stripping adjustment).
              */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
+            /**
+             * Bonus Stripping Adjustment
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
             /**
              * Cost Unknown Count
              * @description Priced holdings in this row left out of cost and gain because their cost is unknown (holdings with no price count in unpriced_count instead).
@@ -1384,6 +1389,16 @@ export interface components {
             description: string;
             /** Ex Date */
             ex_date: string;
+            /**
+             * Record Date
+             * @description Record date; the bonus-stripping limits count from it.
+             */
+            record_date?: string | null;
+            /**
+             * Record Date Note
+             * @description Says whether the record date or the ex-date (fallback) is used for bonus stripping.
+             */
+            record_date_note?: string | null;
             /** Allotment Date */
             allotment_date: string | null;
             /** Ratio Num */
@@ -1491,6 +1506,11 @@ export interface components {
              */
             ex_date: string;
             /**
+             * Record Date
+             * @description Optional YYYY-MM-DD record date. Bonus-stripping limits count from it; without it the ex-date is used and said so.
+             */
+            record_date?: string | null;
+            /**
              * Allotment Date
              * @description Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.
              */
@@ -1537,6 +1557,10 @@ export interface components {
             date_used: string | null;
             /** Date Used Note */
             date_used_note: string | null;
+            /** Record Date */
+            record_date?: string | null;
+            /** Record Date Note */
+            record_date_note?: string | null;
         };
         /** CorporateActionRequest */
         CorporateActionRequest: {
@@ -1552,6 +1576,11 @@ export interface components {
              * @description YYYY-MM-DD, after 1989 and not in the future.
              */
             ex_date: string;
+            /**
+             * Record Date
+             * @description Optional YYYY-MM-DD record date. Bonus-stripping limits count from it; without it the ex-date is used and said so.
+             */
+            record_date?: string | null;
             /**
              * Allotment Date
              * @description Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.
@@ -1587,6 +1616,8 @@ export interface components {
         CorporateActionUpdateRequest: {
             /** Ex Date */
             ex_date: string;
+            /** Record Date */
+            record_date?: string | null;
             /** Allotment Date */
             allotment_date?: string | null;
             /** Ratio Num */
@@ -2028,9 +2059,14 @@ export interface components {
             holding_from: string;
             /**
              * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).
+             * @description Set when the term rests on a reading marked not verified (a split lot, a guessed fund class, or bonus stripping).
              */
             rule_note?: string | null;
+            /**
+             * Bonus Stripping Adjustment
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
             /** Units */
             units: string;
             /** Cost Basis */
@@ -2168,7 +2204,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2195,6 +2231,34 @@ export interface components {
              * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
              */
             pending_bonus_note?: string | null;
+            /**
+             * Bonus Stripping Adjustment
+             * @description Bonus-stripping loss added to open lots' tax cost; paid cost stays in cost_basis.
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
+            /**
+             * Tax Cost Basis
+             * @description Paid cost plus the bonus-stripping adjustment (None when any cost is unknown).
+             */
+            tax_cost_basis?: string | null;
+            /**
+             * Paid Avg Cost
+             * @description Average of what was paid per unit, without the tax adjustment.
+             */
+            paid_avg_cost?: string | null;
+            /**
+             * Paid Unrealized Gain
+             * @description Market value minus paid cost (no tax adjustment).
+             */
+            paid_unrealized_gain?: string | null;
+            /** Paid Unrealized Gain Pct */
+            paid_unrealized_gain_pct?: string | null;
+            /**
+             * Bonus Stripping Note
+             * @description 'Not verified' note when open lots carry a bonus-stripping adjustment.
+             */
+            bonus_stripping_note?: string | null;
         };
         /**
          * HoldingsSummaryResponse
@@ -2464,7 +2528,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2711,11 +2775,28 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            /**
+             * Bonus Stripping Adjustment
+             * @description Bonus-stripping loss added to this lot's cost (#62).
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
+            /** Bonus Stripping Note */
+            bonus_stripping_note?: string | null;
+            /**
+             * Paid Remaining Cost
+             * @description What was paid for the remaining units, without the adjustment.
+             */
+            paid_remaining_cost?: string | null;
+            /** Paid Unit Cost */
+            paid_unit_cost?: string | null;
+            /** Paid Unrealized Gain */
+            paid_unrealized_gain?: string | null;
             quality: components["schemas"]["QualityDto"];
         };
         /** ManualEventRequest */
@@ -2948,6 +3029,12 @@ export interface components {
             /** Total Gain Pct */
             total_gain_pct: string | null;
             /**
+             * Bonus Stripping Adjustment
+             * @description Bonus-stripping loss added to tax cost across holdings; invested stays what was paid.
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
+            /**
              * Day Change
              * @description Sum of day changes of holdings with both a latest and previous price; for funds the earlier NAV must be on a different date at most 5 calendar days before the latest.
              */
@@ -3142,6 +3229,13 @@ export interface components {
              * @description For example '100 bonus shares are due on 10 Jan 2026.' The price has already fallen for them, so the holding can look worse than it is; the valuation is not changed.
              */
             note: string;
+            /**
+             * Bonus Stripping Adjustment
+             * @default 0.00
+             */
+            bonus_stripping_adjustment: string;
+            /** Bonus Stripping Note */
+            bonus_stripping_note?: string | null;
         };
         /** PlanAuditRowDto */
         PlanAuditRowDto: {
@@ -3342,9 +3436,32 @@ export interface components {
             rule_version: string;
             /**
              * Rule Note
-             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, and/or a fund whose class is guessed (scheme_basis_source `guess`).
+             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping.
              */
             rule_note?: string | null;
+            /**
+             * Bonus Stripping Loss Ignored
+             * @description Loss on this sale ignored under bonus stripping (#62).
+             * @default 0.00
+             */
+            bonus_stripping_loss_ignored: string;
+            /**
+             * Bonus Stripping Cost Adjustment
+             * @description Bonus-stripping adjustment included in this row's cost.
+             * @default 0.00
+             */
+            bonus_stripping_cost_adjustment: string;
+            /**
+             * Bonus Stripping Unallocated Loss
+             * @description Ignored bonus-stripping loss not added to any lot yet (moved bonus units, check cost by hand).
+             * @default 0.00
+             */
+            bonus_stripping_unallocated_loss: string;
+            /**
+             * Bonus Stripping Note
+             * @description Not verified line for bonus-stripping treatment (#62).
+             */
+            bonus_stripping_note?: string | null;
             quality: components["schemas"]["QualityDto"];
         };
         /** ReassignPanRequest */
@@ -3395,7 +3512,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */

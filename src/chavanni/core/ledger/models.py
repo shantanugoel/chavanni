@@ -20,6 +20,11 @@ ZERO = Decimal("0")
 ONE = Decimal("1")
 HUNDRED = Decimal("100")
 
+
+def bonus_lot_id(action_id: int, account_id: int) -> int:
+    """Stable lot id of the nil-cost bonus lot one action gave one account (issue #25)."""
+    return -(action_id * 1_000_000 + account_id)
+
 _FOF_RE = re.compile(r"\b(?:fof|fund\s+of\s+funds?|fund-of-funds?|feeder)\b", re.IGNORECASE)
 _ETF_WORD_RE = re.compile(r"\b(?:etfs?|exchange\s+traded)\b", re.IGNORECASE)
 _BEES_NAME_RE = re.compile(r"(?:\bbees\b|[a-z0-9]bees\b)", re.IGNORECASE)
@@ -315,6 +320,11 @@ class BonusEffect:
     # The date the bonus lot starts: the allotment date when there is one, else the ex-date.
     credited_on: date
     credited_on_is_allotment_date: bool
+    # Ignored bonus-stripping loss carried onto the bonus units while they are still due (#62).
+    bonus_stripping_adjustment: Decimal = ZERO
+    bonus_stripping_note: str | None = None
+    # True when the bonus cost is unknown because an original sale's cost/date was unknown.
+    bonus_stripping_cost_unknown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -400,14 +410,34 @@ class OpenLot:
     # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
     # original date. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1 (#68).
     split_date: date | None = None
+    # The bonus action that created this lot, when it is a bonus lot (#62).
+    bonus_action_id: int | None = None
+    # Bonus-stripping loss added to this lot's cost, and the "not verified" note (#62).
+    # `remaining_cost` includes this adjustment (it is the tax cost); `paid_remaining_cost` is
+    # what the person paid (nil for a bonus lot).
+    bonus_stripping_adjustment: Decimal = ZERO
+    bonus_stripping_note: str | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
-        """Remaining cost basis including the acquisition fees still attached to the lot.
-
-        Only meaningful when `cost_known`; otherwise it is whatever the importer had to store.
-        """
+        """Remaining tax cost including fees (includes any bonus-stripping adjustment)."""
         return self.remaining_cost + self.remaining_fees
+
+    @property
+    def paid_remaining_cost(self) -> Decimal:
+        """What was paid for the remaining units, without any bonus-stripping adjustment."""
+        return self.remaining_cost - self.bonus_stripping_adjustment
+
+    @property
+    def paid_cost_with_fees(self) -> Decimal:
+        """Paid cost basis including acquisition fees; never includes the tax adjustment."""
+        return self.paid_remaining_cost + self.remaining_fees
+
+    @property
+    def paid_unit_cost(self) -> Decimal:
+        if self.remaining_units <= ZERO:
+            return ZERO
+        return self.paid_remaining_cost / self.remaining_units
 
     @property
     def quality_reasons(self) -> tuple[str, ...]:
@@ -419,10 +449,16 @@ class OpenLot:
         return tuple(out)
 
     def unrealized_gain(self, market_value: Decimal | None) -> Decimal | None:
-        """Market value minus cost incl. fees; None without a price or a known cost. Single source for web and MCP."""
+        """Market value minus tax cost incl. fees; None without a price or a known cost."""
         if market_value is None or not self.cost_known:
             return None
         return market_value - self.cost_with_fees
+
+    def paid_unrealized_gain(self, market_value: Decimal | None) -> Decimal | None:
+        """Market value minus what was paid (no bonus-stripping adjustment)."""
+        if market_value is None or not self.cost_known:
+            return None
+        return market_value - self.paid_cost_with_fees
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,6 +486,13 @@ class ClosedLotMatch:
     sale_price_known: bool = True
     # The lot's split date when it was sold (see `OpenLot.split_date`).
     split_date: date | None = None
+    # Bonus lot origin and bonus-stripping adjustments carried onto this match (#62).
+    bonus_action_id: int | None = None
+    lot_account_id: int | None = None
+    bonus_stripping_adjustment: Decimal = ZERO
+    bonus_stripping_loss_ignored: Decimal = ZERO
+    bonus_stripping_unallocated_loss: Decimal = ZERO
+    bonus_stripping_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -643,6 +686,14 @@ class HoldingSummary:
     pending_bonus_note: str | None = None
     # Why XIRR leaves this instrument out (reason codes; empty when it does not), issue #84.
     xirr_left_out_reasons: tuple[str, ...] = ()
+    # Bonus-stripping adjustment on open lots (issue #62): paid cost stays in `cost_basis`,
+    # while `tax_cost_basis`, `avg_cost` and `unrealized_gain` include the adjustment.
+    bonus_stripping_adjustment: Decimal = ZERO
+    tax_cost_basis: Decimal | None = None
+    paid_avg_cost: Decimal | None = None
+    paid_unrealized_gain: Decimal | None = None
+    paid_unrealized_gain_pct: Decimal | None = None
+    bonus_stripping_note: str | None = None
 
     @property
     def xirr_note(self) -> str | None:

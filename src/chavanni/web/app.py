@@ -382,6 +382,12 @@ def _corporate_action_dtos(
                     draft.action_kind, draft.ratio_num, draft.ratio_den, draft.retained_cost_pct
                 ),
                 ex_date=draft.ex_date.isoformat(),
+                record_date=draft.record_date.isoformat() if draft.record_date else None,
+                record_date_note=(
+                    corp_actions.record_date_note(draft.ex_date, draft.record_date)
+                    if is_bonus
+                    else None
+                ),
                 allotment_date=draft.allotment_date.isoformat() if draft.allotment_date else None,
                 ratio_num=corp_actions.plain(draft.ratio_num),
                 ratio_den=corp_actions.plain(draft.ratio_den),
@@ -444,6 +450,8 @@ def _preview_dto(preview: corp_actions.ActionPreview) -> CorporateActionPreviewR
         warnings=preview.warnings,
         date_used=preview.date_used,
         date_used_note=preview.date_used_note,
+        record_date=preview.record_date.isoformat() if preview.record_date else None,
+        record_date_note=preview.record_date_note,
     )
 
 
@@ -496,6 +504,11 @@ def _pan_file_part(conn: sqlite3.Connection, pan: str | None) -> str:
     if label == "export" or PAN_SHAPED_RE.search(label):
         return _safe_filename_part(str(row["pan_id"]))
     return label
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _s(v: Decimal | None, places: int = 2) -> str | None:
@@ -599,10 +612,15 @@ def _lot_figures(
         "unit_cost": (_s(lot.unit_cost) or "0.00") if known else None,
         "remaining_cost": (_s(lot.remaining_cost) or "0.00") if known else None,
         "remaining_fees": (_s(lot.remaining_fees) or "0.00") if known else None,
+        "paid_remaining_cost": (_s(lot.paid_remaining_cost) or "0.00") if known else None,
+        "paid_unit_cost": (_s(lot.paid_unit_cost) or "0.00") if known else None,
+        "bonus_stripping_adjustment": _s(lot.bonus_stripping_adjustment) or "0.00",
+        "bonus_stripping_note": lot.bonus_stripping_note,
+        "paid_unrealized_gain": _s(lot.paid_unrealized_gain(mv)),
         "holding_days": decision.holding_days if decision else None,
         "holding_from": decision.holding_from.isoformat() if decision else None,
         "term_status": decision.term if decision else None,
-        "rule_note": rule_note,
+        "rule_note": _join_notes(rule_note, lot.bonus_stripping_note),
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -740,6 +758,12 @@ def _holding_dto(
             h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
         ),
         pending_bonus_note=h.pending_bonus_note,
+        bonus_stripping_adjustment=_s(h.bonus_stripping_adjustment) or "0.00",
+        tax_cost_basis=_s(h.tax_cost_basis),
+        paid_avg_cost=_s(h.paid_avg_cost),
+        paid_unrealized_gain=_s(h.paid_unrealized_gain),
+        paid_unrealized_gain_pct=_s(h.paid_unrealized_gain_pct, 1),
+        bonus_stripping_note=h.bonus_stripping_note,
     )
 
 
@@ -1495,6 +1519,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 lbl,
                 {
                     "cost": ZERO,
+                    "adj": ZERO,
                     "known_val": ZERO,
                     "val": ZERO,
                     "day": ZERO,
@@ -1518,6 +1543,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 else:
                     entry["known"] += Decimal("1")
                     entry["cost"] += h.cost_basis
+                    entry["adj"] += h.bonus_stripping_adjustment
                     entry["known_val"] += h.market_value
             if h.market_value is not None and h.day_change is not None:
                 entry["day_has"] += Decimal("1")
@@ -1530,8 +1556,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
             any_known = d["known"] > ZERO
-            ug = (d["known_val"] - d["cost"]) if any_known else None
-            ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
+            tax_cost = d["cost"] + d["adj"]
+            ug = (d["known_val"] - tax_cost) if any_known else None
+            ug_pct = (ug / tax_cost * HUNDRED) if ug is not None and tax_cost > ZERO else None
             pct = (
                 (d["val"] / tot_v * HUNDRED)
                 if d["priced"] > ZERO and tot_v > ZERO
@@ -1546,6 +1573,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     day_change=_s(d["day"]) if d["day_has"] > ZERO else None,
                     unrealized_gain=_s(ug),
                     unrealized_gain_pct=_s(ug_pct, 1),
+                    bonus_stripping_adjustment=_s(d["adj"]) or "0.00",
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
                     unpriced_count=int(d["unpriced"]),
@@ -1712,6 +1740,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_invested=_s(totals.invested),
             total_gain=_s(total_gain),
             total_gain_pct=_s(total_gain_pct, 1),
+            bonus_stripping_adjustment=_s(totals.bonus_stripping_adjustment) or "0.00",
             day_change=_s(day_change),
             day_change_pct=_s(day_chg_pct, 1),
             day_change_holdings_count=day_summary.holdings_count,
@@ -2037,6 +2066,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     units=_units_text(due.credited_units),
                     due_on=due.credited_on.isoformat(),
                     note=corp_actions.pending_bonus_note(due, whole_units=whole),
+                    bonus_stripping_adjustment=_s(due.bonus_stripping_adjustment) or "0.00",
+                    bonus_stripping_note=due.bonus_stripping_note,
                 )
             )
         fmv18 = ledger.nav_2018.get(instrument_id)
@@ -2571,6 +2602,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
                     rule_note=r.rule_note,
+                    bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
+                    bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
+                    bonus_stripping_unallocated_loss=(
+                        _s(r.bonus_stripping_unallocated_loss) or "0.00"
+                    ),
+                    bonus_stripping_note=r.bonus_stripping_note,
                     quality=_quality_dto(
                         realized_row_quality(ledger, r, pan_id=g_pan_id),
                         pan_id=g_pan_id,
@@ -2730,6 +2767,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 holding_days=c.holding_days,
                 holding_from=c.holding_from.isoformat(),
                 rule_note=c.rule_note,
+                bonus_stripping_adjustment=_s(c.bonus_stripping_adjustment) or "0.00",
                 units=f"{c.units:.4f}",
                 cost_basis=_s(c.cost_basis) or "0.00",
                 market_value=_s(c.market_value) or "0.00",
@@ -3164,6 +3202,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 instrument_id=body.instrument_id,
                 action_kind=body.action_kind,
                 ex_date=body.ex_date,
+                record_date=body.record_date,
                 allotment_date=body.allotment_date,
                 ratio_num=body.ratio_num,
                 ratio_den=body.ratio_den,
