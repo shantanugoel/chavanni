@@ -146,7 +146,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       {fmv === null && !editing && canEnter && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            Enter the value from the 31 Jan 2018 exchange price; it is kept as entered by you.
+            Enter the value per share or unit as you hold it today; it is kept as entered by you.
           </span>
           <button
             type="button"

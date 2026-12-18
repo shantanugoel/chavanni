@@ -562,13 +562,16 @@ def load_ledger(
         nav_2018_source[r["instrument_id"]] = str(r["source"])
     # Listed shares and equity ETFs/units come from the compact official exchange list shipped
     # inside the package (issue #24). A stored row (a user entry or a feed/demo value) always wins.
+    # Exact ISIN only; non-exchange-traded mutual funds use their stored NAV, never this list.
     for iid in loaded_ids:
         inst = instruments.get(iid)
         if inst is None or iid in nav_2018:
             continue
+        if inst.effective_kind not in ("equity", "etf"):
+            continue
         listed = listed_fmv_for_isin(inst.isin)
         if listed is not None:
-            fmv, source, _old_isin = listed
+            fmv, source = listed
             nav_2018[iid] = fmv
             nav_2018_source[iid] = source
 

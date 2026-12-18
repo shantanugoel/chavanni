@@ -25,7 +25,6 @@ from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     listed_fmv_2018,
     listed_fmv_for_isin,
-    predecessor_isin,
 )
 from chavanni.core.ledger.quality import fmv_2018_missing
 from chavanni.core.pans import pan_ids
@@ -133,17 +132,16 @@ def test_shipped_list_uses_high_lower_dual_listing_and_ignores_bse_6xxxxx() -> N
     assert listed_fmv_for_isin(HDFC_BANK_OLD) == (
         Decimal("2011.90"),
         "nse_bse_low",
-        None,
     )
     # Reliance: NSE 964.50, BSE 964.90 -> lower 964.50. Infosys: 1166.60 vs 1166.00 -> 1166.00.
     assert table[RELIANCE][0] == Decimal("964.50")
     assert table[INFY][0] == Decimal("1166.00")
     # BSE-only share uses the BSE high.
-    assert listed_fmv_for_isin("INE001E01012") == (Decimal("424.50"), "bse_high", None)
+    assert listed_fmv_for_isin("INE001E01012") == (Decimal("424.50"), "bse_high")
     # NSE-only share uses the NSE high.
-    assert listed_fmv_for_isin("INE025A01027") == (Decimal("80.45"), "nse_high", None)
+    assert listed_fmv_for_isin("INE025A01027") == (Decimal("80.45"), "nse_high")
     # Equity ETF: Nifty BeES lower of 1138.50 (NSE) and 1138.70 (BSE).
-    assert listed_fmv_for_isin("INF732E01011") == (Decimal("1138.50"), "nse_bse_low", None)
+    assert listed_fmv_for_isin("INF732E01011") == (Decimal("1138.50"), "nse_bse_low")
     # Bonds, gold/gold bonds, non-equity and debt funds are not in the list.
     for isin in (
         "IN0020150101",  # SGB 2016-I gold bond
@@ -159,21 +157,14 @@ def test_shipped_list_uses_high_lower_dual_listing_and_ignores_bse_6xxxxx() -> N
     assert table["INE001A01036"][0] == Decimal("1962.80")
 
 
-def test_isin_successor_mapping_is_exact_and_never_guessed() -> None:
-    # HDFC Bank's face-value split changed INE040A01026 -> INE040A01034 (last digit before the
-    # check digit +1). Only that exact immediate predecessor in the list maps.
-    assert predecessor_isin(HDFC_BANK_NEW) == HDFC_BANK_OLD
-    assert listed_fmv_for_isin(HDFC_BANK_NEW) == (
-        Decimal("2011.90"),
-        "nse_bse_low",
-        HDFC_BANK_OLD,
-    )
-    # A further step whose immediate predecessor is not in the 2018 list stays missing.
+def test_changed_isin_is_not_mapped_to_an_older_security() -> None:
+    # HDFC Bank changed ISIN after 31 Jan 2018 (INE040A01026 -> INE040A01034) because of a split.
+    # The old price is per old share, so the new ISIN must stay missing, never use its predecessor.
+    assert listed_fmv_for_isin(HDFC_BANK_NEW) is None
     assert listed_fmv_for_isin("INE040A01042") is None
-    # An unrelated / invalid ISIN stays missing.
     assert listed_fmv_for_isin(MISSING) is None
     assert listed_fmv_for_isin("INE040A01099") is None
-    assert predecessor_isin("NOTANISIN") is None
+    assert listed_fmv_for_isin("NOTANISIN") is None
 
 
 def test_source_labels_say_entered_by_you_for_user_values() -> None:
@@ -187,10 +178,12 @@ def test_source_labels_say_entered_by_you_for_user_values() -> None:
 # --------------------------------------------------------------------------------------
 
 
-def test_pre_2018_hdfc_bank_lot_is_grandfathered_from_the_shipped_value(tmp_path: Path) -> None:
+def test_pre_2018_lot_with_unchanged_isin_is_grandfathered_from_the_shipped_value(
+    tmp_path: Path,
+) -> None:
     cfg, conn = _setup(tmp_path)
     acc = _account(conn)
-    inst = _instrument(conn, HDFC_BANK_NEW, ticker="HDFCBANK", name="HDFC Bank Ltd")
+    inst = _instrument(conn, HDFC_BANK_OLD, ticker="HDFCBANK", name="HDFC Bank Ltd")
     # 10 shares bought 1 Jun 2017 for 1,000 (100 each), sold 10 Jun 2026 for 30,000 (3,000 each).
     _event(conn, acc, inst, "BUY", "2017-06-01", "10", "1000", price="100")
     _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
@@ -206,6 +199,36 @@ def test_pre_2018_hdfc_bank_lot_is_grandfathered_from_the_shipped_value(tmp_path
     assert row.cost_of_acquisition == Decimal("20119.00")
     assert row.gain == Decimal("9881.00")
     conn.close()
+
+
+def test_pre_2018_lot_with_changed_isin_gets_no_shipped_value_and_is_marked_missing(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, HDFC_BANK_NEW, ticker="HDFCBANK", name="HDFC Bank Ltd")
+    # 20 shares bought 1 Jun 2017 for 10,000 (500 each), sold 10 Jun 2026 for 40,000 (2,000 each).
+    _event(conn, acc, inst, "BUY", "2017-06-01", "20", "10000", price="500")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "20", "40000", price="2000")
+    ledger = load_ledger(conn)
+    assert inst not in ledger.nav_2018
+    assert inst not in ledger.nav_2018_source
+    rep = realized_gains(ledger, FY, PAN)
+    row = rep.rows[0]
+    assert row.grandfathered is False
+    assert row.fmv_2018_total is None
+    assert row.cost_of_acquisition == Decimal("10000.00")
+    assert row.gain == Decimal("30000.00")
+    assert any(
+        r["code"] == "fmv_2018_missing" for r in client_gains_quality(rep, ledger, row)
+    )
+    conn.close()
+
+
+def client_gains_quality(rep, ledger, row) -> list[dict]:
+    from chavanni.core.ledger.quality import realized_row_quality, quality_payload
+
+    return quality_payload(realized_row_quality(ledger, row))["reasons"]
 
 
 def test_split_after_31_jan_2018_still_gets_no_value_even_with_the_shipped_list(
@@ -423,7 +446,7 @@ def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path)
 def test_user_can_override_an_official_value_then_remove_back_to_it(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     acc = _account(conn)
-    inst = _instrument(conn, HDFC_BANK_NEW, ticker="HDFCBANK", name="HDFC Bank Ltd")
+    inst = _instrument(conn, HDFC_BANK_OLD, ticker="HDFCBANK", name="HDFC Bank Ltd")
     _event(conn, acc, inst, "BUY", "2017-06-01", "1", "100", price="100")
     with _client(cfg, conn) as client:
         base = client.get(f"/api/instruments/{inst}/fmv-2018").json()
