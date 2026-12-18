@@ -117,12 +117,14 @@ def set_app_settings(
                 """,
                 (k, clean, now),
             )
-    if "backup_second_dir" in normalized and config is not None:
+    if "backup_second_dir" in normalized:
         path_text = normalized["backup_second_dir"]
         if path_text:
             folder = Path(path_text)
             if folder.is_dir():
-                try_mark_configured_folder(folder, config.data_dir)
+                try_mark_configured_folder(
+                    folder, config.data_dir if config is not None else folder
+                )
     return get_app_settings(conn)
 
 
