@@ -253,9 +253,10 @@ def compute_risk_notes(
     ]
     if high_overlap:
         top = max(high_overlap, key=lambda c: c.overlap_pct)
-        # Key: every high-overlap pair's scheme ids and a 10-point band of its overlap. The
-        # common-stock count and exact percentage are left out so monthly disclosures inside the
-        # same band keep a dismissed alert hidden; a new pair or higher band changes the key.
+        # Key: count + digest of every high-overlap pair's scheme ids and a 10-point band of its
+        # overlap. The common-stock count and exact percentage are left out so monthly disclosures
+        # inside the same band keep a dismissed alert hidden; a new pair or higher band changes
+        # the key.
         overlap_parts = [
             f"{c.scheme_a_id}:{c.scheme_b_id}:{_band(c.overlap_pct, Decimal('10'))}"
             for c in sorted(
@@ -264,7 +265,7 @@ def compute_risk_notes(
         ]
         notes.append(
             RiskNote(
-                note_key=f"overlap:high:{','.join(overlap_parts)}",
+                note_key=f"overlap:high:{len(overlap_parts)}:{_fingerprint(overlap_parts)}",
                 severity="warning",
                 title=f"High fund overlap ({top.overlap_pct:.1f}%)",
                 body=f"{top.scheme_a_name} and {top.scheme_b_name} share {top.common_stocks} stocks.",
@@ -277,16 +278,17 @@ def compute_risk_notes(
     over_10 = [u for u in lt.underlying_stocks if u.total_pct > Decimal("10")]
     if over_10:
         top_s = over_10[0]
-        # Key: every stock over 10% by its ISIN (or a digest of its name when missing) and a
-        # 5-point band of its weight. Exact weight moves inside a band keep a dismissed alert
-        # hidden; a new stock or a move into a higher band changes the key.
+        # Key: count + digest of every stock over 10% (ISIN/ticker or name digest) and a 5-point
+        # band of its weight. Hashing the parts keeps user-typed ISIN/ticker/name text out of the
+        # key; exact weight moves inside a band keep a dismissed alert hidden, while a new stock
+        # or a move into a higher band changes the key.
         conc_parts = [
             f"{u.isin or _fingerprint([u.name])}:{_band(u.total_pct, Decimal('5'))}"
             for u in sorted(over_10, key=lambda u: (u.isin or u.name, u.name))
         ]
         notes.append(
             RiskNote(
-                note_key=f"concentration:{','.join(conc_parts)}",
+                note_key=f"concentration:{len(conc_parts)}:{_fingerprint(conc_parts)}",
                 severity="warning",
                 title=f"Single-stock weight {top_s.total_pct:.1f}%",
                 body=f"Look-through exposure to {top_s.name} exceeds 10% of equity.",
@@ -302,9 +304,10 @@ def compute_risk_notes(
         if age > threshold:
             notes.append(
                 RiskNote(
-                    # Key: source, last import date and threshold. Passing days do not change it (so
-                    # snooze works); a different/older stale statement or threshold does.
-                    note_key=f"stale:{src_kind}:{imp_date.isoformat()}:{threshold}",
+                    # Key: digest of source, last import date and threshold. Passing days do not
+                    # change it (so snooze works), a different/older stale statement or threshold
+                    # does, and a typed source kind never appears raw in the key.
+                    note_key=f"stale:{_fingerprint([f'{src_kind}:{imp_date.isoformat()}:{threshold}'])}",
                     severity="warning",
                     title=f"Stale statement: {src_kind}",
                     body=f"Last {src_kind} import was {age} days ago (threshold {threshold} d).",

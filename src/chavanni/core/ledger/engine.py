@@ -1644,11 +1644,7 @@ def compute_holdings(
             # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
             # previous close; without it there is no day change (an older stored price could be
             # from before a split or bonus, or a hand-entered/statement price).
-            is_fund = (
-                inst.kind == "mutual_fund"
-                or inst.effective_kind == "mutual_fund"
-                or pt.source == "amfi_nav"
-            )
+            is_fund = inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
             if is_fund:
                 prev_pt = previous_distinct_price(ledger, inst_id, pt)
                 if prev_pt is not None and prev_pt.price > ZERO:

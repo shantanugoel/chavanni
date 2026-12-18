@@ -14,6 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,7 +25,12 @@ from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
-from chavanni.core.ledger.engine import compute_reconcile, load_ledger, replay_lots
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    load_ledger,
+    replay_lots,
+)
 from chavanni.core.ledger.models import ZERO
 from chavanni.core.ledger.settlement import PossibleDoubleCount
 from chavanni.core.pans import pan_ids
@@ -332,6 +338,44 @@ def test_fund_day_change_requires_earlier_nav_within_five_calendar_days(tmp_path
     mcp_ov = _mcp(cfg, "get_overview", {})
     assert mcp_ov["day_change"] == "20.00"
     assert mcp_ov["day_change_holdings_count"] == 1
+    conn.close()
+
+
+def test_etf_stored_as_mutual_fund_uses_feed_prev_close_not_older_prices(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    etf = _instrument(
+        conn,
+        kind="mutual_fund",
+        isin="INF204KB14I2",
+        ticker="NIFTYBEES",
+        name="Nippon India ETF Nifty 50 BeES",
+        amfi_code="102885",
+        plan_type="direct",
+    )
+    _event(conn, acc, etf, "BUY", "2025-01-01", "10", "200", "2000.00")
+    # (a) Only the latest Bhavcopy row: its prev_close must be used.
+    _price(conn, etf, "2026-12-16", "255", source="nse_bhavcopy", prev_close="250")
+    h = compute_holdings(load_ledger(conn, as_of=date(2026, 12, 16)))[0]
+    assert h.prev_close == Decimal("250")
+    assert h.day_change == Decimal("50.00")
+    assert h.day_change_pct == Decimal("2.0")
+
+    # (b) An older pre-split Bhavcopy row must not override the feed's split-adjusted prev_close.
+    _price(conn, etf, "2026-12-15", "500", source="nse_bhavcopy", prev_close="490")
+    h = compute_holdings(load_ledger(conn, as_of=date(2026, 12, 16)))[0]
+    assert h.prev_close == Decimal("250")
+    assert h.day_change == Decimal("50.00")
+    assert h.day_change_pct == Decimal("2.0")
+
+    # (c) Without a feed prev_close, an ETF gets no day change (no older-price fallback).
+    _price(conn, etf, "2026-12-16", "255", source="nse_bhavcopy", prev_close=None)
+    _price(conn, etf, "2026-12-15", "500", source="nse_bhavcopy", prev_close=None)
+    h = compute_holdings(load_ledger(conn, as_of=date(2026, 12, 16)))[0]
+    assert h.prev_close is None
+    assert h.day_change is None
+    assert h.day_change_pct is None
     conn.close()
 
 
@@ -1005,4 +1049,249 @@ def test_other_alert_keys_ignore_a_day_passing_and_prices_moving(
         for p in prefixes
     }
     assert keys2 == keys1
+    conn.close()
+
+
+def test_concentration_alert_from_manual_pan_ticker_or_account_isin_is_dismissable(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    with _client(cfg, conn) as client:
+        for body in (
+            {
+                "pan": PAN,
+                "account_external_id": "ACCT-998877",
+                "kind": "equity",
+                "ticker": PAN,
+                "name": "My Private Shares",
+                "event_type": "BUY",
+                "trade_date": "2026-01-05",
+                "quantity": "10",
+                "price": "100",
+                "amount": "1000.00",
+            },
+            {
+                "pan": PAN,
+                "account_external_id": "ACCT-998877",
+                "kind": "equity",
+                "isin": "ACCT-998877",
+                "ticker": "OTHER",
+                "name": "My Other Shares",
+                "event_type": "BUY",
+                "trade_date": "2026-01-05",
+                "quantity": "10",
+                "price": "100",
+                "amount": "1000.00",
+            },
+        ):
+            r = client.post("/api/manual-events", json=body, headers=ORIGIN)
+            assert r.status_code == 200, r.text
+            _price(
+                conn,
+                int(r.json()["instrument_id"]),
+                "2026-12-16",
+                "120",
+                prev_close="115",
+            )
+
+        notes = client.get("/api/overview").json()["risk_notes"]
+        conc = next(n for n in notes if n["note_key"].startswith("concentration:"))
+        key = conc["note_key"]
+        assert PAN not in key
+        assert "ACCT-998877" not in key
+        r = client.post(
+            f"/api/notes/{quote(key, safe='')}/dismiss",
+            json={"action": "dismiss"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        after = client.get("/api/overview").json()["risk_notes"]
+        assert not any(n["note_key"].startswith("concentration:") for n in after)
+    conn.close()
+
+
+def test_every_alert_key_hashes_typed_pan_and_account_number_and_dismisses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, conn = _seeded(tmp_path)
+    ledger = load_ledger(conn, as_of=date(2026, 12, 16))
+    ids = pan_ids(conn)
+    target_pan = sorted(ledger.pans)[0]
+    acct = "ACCT-998877"
+    typed = f"{PAN} {acct}"
+
+    with _client(cfg, conn) as client:
+
+        def dismiss(key: str, label: str) -> None:
+            assert PAN not in key, (label, key)
+            assert acct not in key, (label, key)
+            r = client.post(
+                f"/api/notes/{quote(key, safe='')}/dismiss",
+                json={"action": "dismiss"},
+                headers=ORIGIN,
+            )
+            assert r.status_code == 200, (label, key, r.text)
+            assert r.json()["note_key"] == key
+
+        # Reconcile mismatch: typed instrument name and account label are not in the key.
+        monkeypatch.setattr(
+            risk_notes_mod,
+            "compute_reconcile",
+            lambda *_a, **_k: [
+                SimpleNamespace(
+                    status="mismatch",
+                    account_id=1,
+                    instrument_id=2,
+                    as_of=date(2026, 12, 16),
+                    reported_units=Decimal("5"),
+                    computed_units=Decimal("6"),
+                    diff_units=Decimal("-1"),
+                    instrument_name=typed,
+                    account_label=acct,
+                )
+            ],
+        )
+        notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids)
+        dismiss(_key(notes, "reconcile:mismatches"), "reconcile:mismatches")
+
+        # Double count: typed PAN/account labels are not in the key.
+        dc = PossibleDoubleCount(
+            pan=PAN,
+            instrument_id=11,
+            instrument_name=typed,
+            isin=acct,
+            units=Decimal("10.000"),
+            depository_event_ids=(101,),
+            depository_import_ids=(1,),
+            broker_event_ids=(201,),
+            depository_accounts=(acct,),
+            broker_accounts=(acct,),
+            depository_noun="depository credit",
+        )
+        monkeypatch.setattr(
+            risk_notes_mod, "find_possible_double_counts", lambda _ledger: [dc]
+        )
+        notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids)
+        dismiss(_key(notes, "reconcile:double_counts"), "reconcile:double_counts")
+
+        # Regular plan drag: typed scheme name/ISIN are not in the key.
+        plan_lt = SimpleNamespace(
+            regular_plan_value=Decimal("100000.00"),
+            estimated_annual_commission_drag=Decimal("750.00"),
+            plan_audit=[
+                SimpleNamespace(
+                    plan_type="regular",
+                    instrument_id=21,
+                    scheme_name=typed,
+                    isin=acct,
+                    market_value=Decimal("100000.00"),
+                    estimated_annual_drag=Decimal("750.00"),
+                    units=Decimal("100.0000"),
+                )
+            ],
+            overlap_matrix=[],
+            underlying_stocks=[],
+        )
+        notes = compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=plan_lt
+        )
+        dismiss(_key(notes, "plan:regular_drag"), "plan:regular_drag")
+
+        # Headroom unknown and headroom: typed sale text/label are not in the keys.
+        def _gains_report(*, complete: bool, headroom: str, count: int = 0, rows: list[Any] | None = None):
+            return SimpleNamespace(
+                totals_complete=complete,
+                ltcg_112a_headroom=Decimal(headroom),
+                excluded_sales_count=count,
+                incomplete_rows=rows or [],
+            )
+
+        incomplete = SimpleNamespace(
+            sell_event_id=101,
+            instrument_id=11,
+            sell_date=date(2026, 6, 1),
+            units=Decimal("5"),
+            reasons=("unmatched_disposal",),
+            instrument_name=typed,
+            account_label=acct,
+            isin=acct,
+        )
+        monkeypatch.setattr(
+            risk_notes_mod,
+            "realized_gains",
+            lambda *_a, **_k: _gains_report(
+                complete=False, headroom="0", count=1, rows=[incomplete]
+            ),
+        )
+        notes = compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, pan=target_pan
+        )
+        dismiss(_key(notes, "tax:headroom_unknown:"), "tax:headroom_unknown")
+
+        labelled_pans = {
+            p: dataclasses.replace(info, label=typed) for p, info in ledger.pans.items()
+        }
+        labelled = dataclasses.replace(ledger, pans=labelled_pans)
+        monkeypatch.setattr(
+            risk_notes_mod,
+            "realized_gains",
+            lambda *_a, **_k: _gains_report(complete=True, headroom="175000.00"),
+        )
+        notes = compute_risk_notes(
+            labelled, cfg, dismissed={}, pan_ids=ids, pan=target_pan
+        )
+        dismiss(_key(notes, "tax:headroom:"), "tax:headroom")
+
+        # Approaching LTCG: typed instrument name is hashed.
+        monkeypatch.setattr(
+            risk_notes_mod,
+            "has_approaching_ltcg_lot",
+            lambda *_a, **_k: [(typed, 6, date(2026, 12, 22))],
+        )
+        notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids)
+        dismiss(_key(notes, "tax:approaching_ltcg:"), "tax:approaching_ltcg")
+
+        # Overlap: typed scheme names are not in the key.
+        pair = SimpleNamespace(
+            scheme_a_id=31,
+            scheme_b_id=32,
+            scheme_a_name=PAN,
+            scheme_b_name=acct,
+            overlap_pct=Decimal("45.0"),
+            common_stocks=5,
+        )
+        overlap_lt = SimpleNamespace(
+            regular_plan_value=ZERO,
+            estimated_annual_commission_drag=ZERO,
+            plan_audit=[],
+            overlap_matrix=[pair],
+            underlying_stocks=[],
+        )
+        notes = compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=overlap_lt
+        )
+        dismiss(_key(notes, "overlap:high:"), "overlap:high")
+
+        # Concentration: typed ISIN/ticker/name are hashed.
+        stock_a = SimpleNamespace(isin=PAN, name=acct, total_pct=Decimal("20"))
+        stock_b = SimpleNamespace(isin=acct, name=PAN, total_pct=Decimal("15"))
+        conc_lt = SimpleNamespace(
+            regular_plan_value=ZERO,
+            estimated_annual_commission_drag=ZERO,
+            plan_audit=[],
+            overlap_matrix=[],
+            underlying_stocks=[stock_a, stock_b],
+        )
+        notes = compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=conc_lt
+        )
+        dismiss(_key(notes, "concentration:"), "concentration")
+
+        # Stale statement: a typed source kind is hashed.
+        typed_stale = dataclasses.replace(
+            ledger,
+            import_latest_dates={typed: date(2026, 10, 1)},
+        )
+        notes = compute_risk_notes(typed_stale, cfg, dismissed={}, pan_ids=ids)
+        dismiss(_key(notes, "stale:"), "stale")
     conn.close()
