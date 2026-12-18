@@ -184,29 +184,23 @@ def refresh_instruments(
         ok_nav, _ = _run("sync_nav", lambda: sync_amfi_nav(conn, http=http))
         if not ok_nav:
             errored_ids.update(fund_candidates)
-        # AMFI can fill in an AMFI code from the ISIN; ask for history for funds that now have one.
-        after_amfi = _read_rows(conn, fund_candidates)
-        mf_hist_ids = sorted(
-            int(r["id"])
-            for r in after_amfi
-            if r["kind"] in ("mutual_fund", "etf") and _has_text(r["amfi_code"])
+        # AMFI may fill in an AMFI code from the ISIN; pass every fund candidate so a scheme
+        # absent from today's NAVAll.txt still gets the offline casparser-isin lookup and history.
+        ok_hist, hist_res = _run(
+            "sync_historical_nav",
+            lambda: sync_historical_mf_navs(conn, http=http, instrument_ids=fund_candidates),
         )
-        if mf_hist_ids:
-            ok_hist, hist_res = _run(
-                "sync_historical_nav",
-                lambda: sync_historical_mf_navs(conn, http=http, instrument_ids=mf_hist_ids),
-            )
-            if not ok_hist:
-                errored_ids.update(mf_hist_ids)
-            else:
-                hist_errored = {
-                    int(i) for i in (hist_res or {}).get("errored_instruments", [])
-                }
-                if hist_errored:
-                    errors["sync_historical_nav"] = (
-                        f"Network error fetching history for instruments {sorted(hist_errored)}"
-                    )
-                    errored_ids.update(hist_errored)
+        if not ok_hist:
+            errored_ids.update(fund_candidates)
+        else:
+            hist_errored = {
+                int(i) for i in (hist_res or {}).get("errored_instruments", [])
+            }
+            if hist_errored:
+                errors["sync_historical_nav"] = (
+                    f"Network error fetching history for instruments {sorted(hist_errored)}"
+                )
+                errored_ids.update(hist_errored)
 
     if eq_candidates:
         ok_bhav, _ = _run(
