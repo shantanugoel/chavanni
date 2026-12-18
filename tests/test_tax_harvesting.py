@@ -1829,6 +1829,8 @@ def test_harvesting_performance_targets() -> None:
         return b.ledger()
 
     cases = (
+        # Many lots in one holding, so work over all its lots for each lot shows.
+        ("100 holdings x 200 lots", book_ledger(100, 200), 4.0),
         ("300 holdings x 10 lots", book_ledger(300, 10), 3.0),
         ("300 holdings x 10 lots, ten with a recent bonus", book_ledger(300, 10, 10), 3.0),
         ("3600 lots", book_ledger(300, 12), 4.0),

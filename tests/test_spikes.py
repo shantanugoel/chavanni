@@ -31,10 +31,11 @@ def test_spike1_50k_event_decimal_replay_under_budget() -> None:
     events: list[LedgerEvent] = []
     start_d = date(2016, 1, 1)
     expected_total_fees = ZERO
-    # 2,500 events per fund = 50,000 events (2,000 buys + 500 partial sells)
+    # 50,000 events in two funds (20,000 buys + 5,000 partial sells each): many lots in one fund, so
+    # work done over all its lots at every event is far above the limit.
     eid = 1
-    for inst_id in range(1, 21):
-        for k in range(2000):
+    for inst_id in (1, 2):
+        for k in range(20000):
             td = start_d + timedelta(days=k % 3000)
             fee = Decimal("1.25")
             expected_total_fees += fee
@@ -60,7 +61,7 @@ def test_spike1_50k_event_decimal_replay_under_budget() -> None:
                 )
             )
             eid += 1
-        for k in range(500):
+        for k in range(5000):
             td = start_d + timedelta(days=2000 + (k % 1000))
             events.append(
                 LedgerEvent(
