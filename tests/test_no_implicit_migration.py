@@ -17,6 +17,7 @@ import pytest
 
 from chavanni.cli import main as cli_main
 from chavanni.core.config import Config
+from chavanni.core.db import connect as connect_mod
 from chavanni.core.db import migrate as migrate_mod
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_ro, run_read_only
 from chavanni.core.db.migrate import MigrationError, inspect_database, migrate
@@ -930,21 +931,14 @@ def test_concurrent_delete_mode_writer_does_not_break_listings_or_inspection(
     assert errors == []
 
 
-def test_hot_rollback_journal_is_refused_by_inspection_and_recovered_by_migrate_yes(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    next_migration,
-) -> None:
-    data, cfg = _env(tmp_path, monkeypatch)
-    db = data / "chavanni.db"
-    next_migration.make_older_db(db)
+def _leave_hot_journal(db: Path) -> Path:
+    """Kill a writer in the middle of a rollback-journal transaction; returns its journal."""
     conn = sqlite3.connect(str(db), isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode = DELETE")
     finally:
         conn.close()
-    child_script = f"""
+    script = f"""
 import os, sqlite3
 conn = sqlite3.connect({str(db)!r}, isolation_level=None)
 conn.execute("PRAGMA cache_size = 1")
@@ -956,10 +950,86 @@ for i in range(400):
     )
 os.kill(os.getpid(), 9)
 """
-    child = subprocess.run([sys.executable, "-c", child_script], check=False, timeout=30)
-    assert child.returncode != 0
-    journal = data / "chavanni.db-journal"
+    assert subprocess.run([sys.executable, "-c", script], check=False, timeout=30).returncode != 0
+    journal = db.with_name(db.name + "-journal")
     assert journal.is_file()
+    return journal
+
+
+def test_a_journal_that_goes_away_is_waited_for_not_called_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another process's commit has a journal for a moment; that database needs no recovery (#113)."""
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    journal = _leave_hot_journal(db)
+    waits: list[float] = []
+
+    def other_process_finishes(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            conn = sqlite3.connect(str(db))
+            try:
+                conn.execute("SELECT count(*) FROM secrets").fetchone()
+            finally:
+                conn.close()
+            assert not journal.exists()
+
+    monkeypatch.setattr(time, "sleep", other_process_finishes)
+    state = inspect_database(db)
+    assert state.version == SCHEMA_VERSION and not state.is_new
+    assert len(waits) == 2
+
+
+def test_a_journal_gone_before_it_is_looked_for_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, _cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    real = connect_mod._execute_read
+    calls: list[int] = []
+
+    def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            exc = sqlite3.OperationalError("attempt to write a readonly database")
+            exc.sqlite_errorcode = sqlite3.SQLITE_READONLY_ROLLBACK
+            raise exc
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(connect_mod, "_execute_read", fails_once)
+    assert run_read_only(db, list_mcp_tokens) is not None
+    assert len(calls) == 2
+
+
+def test_a_journal_that_stays_is_refused_within_a_second_or_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    _seed_current_database(db)
+    _leave_hot_journal(db)
+    before = _folder_state(data, cfg)
+    waits: list[float] = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    with pytest.raises(MigrationError, match="needs recovery.*Nothing was changed"):
+        inspect_database(db)
+    assert 0 < sum(waits) <= 1
+    assert _folder_state(data, cfg) == before
+
+
+def test_hot_rollback_journal_is_refused_by_inspection_and_recovered_by_migrate_yes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    next_migration,
+) -> None:
+    data, cfg = _env(tmp_path, monkeypatch)
+    db = data / "chavanni.db"
+    next_migration.make_older_db(db)
+    journal = _leave_hot_journal(db)
     before_refusal = _folder_state(data, cfg)
 
     with pytest.raises(Exception) as exc:
