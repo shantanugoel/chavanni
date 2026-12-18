@@ -2161,3 +2161,34 @@ def test_randomized_displacing_cdsl_preview_matches_commit(env, seed: int) -> No
     after_h = holding(conn, REL)
     units_after = after_h.units if after_h else Decimal("0")
     assert labelled == units_after - units_before
+
+
+def test_shared_tradebook_undo_keeps_cdsl_settlement_and_same_day_match(env, tmp_path: Path) -> None:
+    _, conn = env
+    shared = ("RELIANCE", REL, "2026-11-23", "buy", "10", "1000.00", "T1")
+    sell = ("RELIANCE", REL, "2026-11-23", "sell", "3", "1100.00", "T2")
+    older = do_import(env, zerodha(shared), "older.csv")[1]
+    newer = zerodha(shared, sell)
+    preview, _ = do_import(env, newer, "newer.csv")
+    assert preview.duplicate_count == 1
+    credit = cdsl([("24-11-2026", REL, "CR", "7.000", "Market Purchase")], [(REL, "RELIANCE", "7.000")])
+    do_import(env, credit, "credit.csv")
+
+    cfg = Config.load(data_dir=tmp_path / "oracle-data", config_dir=tmp_path / "oracle-config")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    oracle = connect_rw(cfg.db_path)
+    do_import((cfg, oracle), newer, "newer.csv")
+    do_import((cfg, oracle), credit, "credit.csv")
+
+    reverse_import(conn, older)
+    for pan in (None, PAN):
+        actual = holding(conn, REL, pan)
+        expected = holding(oracle, REL, pan)
+        assert actual.units == expected.units == Decimal("7")
+        assert actual.cost_basis == expected.cost_basis == Decimal("7000.00")
+        assert [(r.reported_units, r.computed_units, r.status) for r in reconcile(conn, pan)] == [
+            (r.reported_units, r.computed_units, r.status) for r in reconcile(oracle, pan)
+        ]
+    assert_no_settlement_detail(conn)
+    oracle.close()

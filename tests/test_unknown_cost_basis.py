@@ -8,7 +8,6 @@ tax figure. All PANs, names, account numbers and statements here are made up.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import sqlite3
 from datetime import UTC, date, datetime
@@ -28,7 +27,6 @@ from chavanni.core.ingest.models import ImportResult
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger.mutations import edit_event
-from chavanni.core.ledger.quality import acquisition_facts
 from chavanni.core.pans import pan_ids
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains, tax_harvesting
 from chavanni.mcp.server import create_mcp_server
@@ -613,7 +611,7 @@ def test_cdsl_bonus_credit_is_known_but_other_credits_are_not(tmp_path: Path) ->
 
 
 # --------------------------------------------------------------------------------------
-# Zero-cost CDSL transfers in, and rows imported before the flags existed
+# Zero-cost CDSL transfers in
 # --------------------------------------------------------------------------------------
 
 
@@ -655,60 +653,6 @@ def test_twr_of_zero_cost_transfers_is_not_a_made_up_gain(tmp_path: Path) -> Non
     conn.close()
 
 
-def _without_flags(*_: object, **__: object) -> dict[str, bool]:
-    return {}
-
-
-def test_rows_imported_before_the_flags_are_inferred(tmp_path: Path) -> None:
-    """Older rows can't be updated (append-only), so their state comes from existing markers."""
-    cfg, conn = _setup(tmp_path)
-    funds = [
-        {"name": "Example Flexi Cap Fund - Direct Growth", "isin": FUND, "type": "EQUITY", "balance": "100", "nav": "50", "value": "5000", "total_cost": "4000"},
-        {"name": "Example Large Cap Fund - Direct Growth", "isin": FUND2, "type": "EQUITY", "balance": "10", "nav": "100", "value": "1000"},
-    ]
-    with (
-        patch("chavanni.core.ingest.parsers.cas_pdf._opening_quality", _without_flags),
-        patch("chavanni.core.ingest.parsers.cdsl_dpc9.transfer_quality", _without_flags),
-    ):
-        _import_cas(conn, cfg, _demat_cas([EQUITIES[0]], funds), b"%PDF-1.4 old-style demat cas")
-        _import_file(conn, cfg, (FIXTURES / "cdsl_udiff_sot_soh.csv").read_bytes(), "cdsl_udiff_sot_soh.csv")
-    assert all(
-        "cost_known" not in json.loads(r["detail"]) for r in conn.execute("SELECT detail FROM ledger_events")
-    )
-    with write_tx(conn):
-        acc = conn.execute(
-            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) VALUES ('demat', 'Manual', 'M1', ?, '2026-01-01')",
-            (PAN,),
-        ).lastrowid
-        tcs = conn.execute("INSERT INTO instruments (kind, isin, name) VALUES ('equity', ?, 'TCS Ltd')", (TCS,)).lastrowid
-        # A manual opening balance without statement markers is a cost the user typed in.
-        conn.execute(
-            """
-            INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                                       source_kind, dedup_key, detail, created_at)
-            VALUES ('OPENING_LOT', ?, ?, '2022-05-02', '3', '3000', '9000', '0', 'manual', 'm-open', '{}', '2026-01-01')
-            """,
-            (acc, tcs),
-        )
-    ledger = load_ledger(conn)
-    lots = {(ledger.instruments[lot.instrument_id].isin): lot for lot in replay_lots(ledger).open_lots}
-    assert (lots[HDFC].cost_known, lots[HDFC].acquired_known) == (False, False)
-    assert (lots[FUND].cost_known, lots[FUND].acquired_known) == (True, False)  # total_cost differs from value
-    assert (lots[FUND2].cost_known, lots[FUND2].acquired_known) == (False, False)  # cost was the value
-    assert (lots["INE002A01018"].cost_known, lots["INE002A01018"].acquired_known) == (False, False)
-    assert (lots[TCS].cost_known, lots[TCS].acquired_known) == (True, True)
-
-    # An old row edited without confirming the cost stays unknown.
-    fund2_open = _active_event_id(conn, FUND2)
-    out = edit_event(conn, fund2_open, quantity="11")
-    assert out["cost_known"] is False
-    lots = {
-        load_ledger(conn).instruments[lot.instrument_id].isin: lot for lot in replay_lots(load_ledger(conn)).open_lots
-    }
-    assert lots[FUND2].cost_known is False
-    conn.close()
-
-
 # --------------------------------------------------------------------------------------
 # Tax helpers that would otherwise run on a made-up date or cost
 # --------------------------------------------------------------------------------------
@@ -733,7 +677,7 @@ def test_harvest_and_ltcg_alerts_skip_unknown_lots(tmp_path: Path) -> None:
             INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
                                        source_kind, dedup_key, detail, created_at)
             VALUES ('OPENING_LOT', ?, ?, '2025-12-31', '10', '1000', '10000', '0', 'cas_cdsl', 'o1',
-                    '{"opening_balance_only": true, "demat_opening_balance": true}', '2026-01-01')
+                    '{"opening_balance_only": true, "demat_opening_balance": true, "cost_known": false, "acquired_known": false}', '2026-01-01')
             """,
             (acc, inst),
         )
@@ -848,34 +792,6 @@ def test_112a_headroom_is_unknown_while_sales_are_left_out(tmp_path: Path) -> No
     conn.close()
 
 
-def test_old_demat_rows_never_read_a_market_value_as_cost(tmp_path: Path) -> None:
-    """Shares and bonds in a demat CAS never had a cost, even when one statement lists an ISIN twice."""
-    cfg, conn = _setup(tmp_path)
-    twice = [(INFY, "INFY Ltd", "5", "1900"), (INFY, "INFY Ltd", "2", "1900")]
-    funds = [
-        {"name": "Example Large Cap Fund - Direct Growth", "isin": FUND2, "type": "EQUITY", "balance": "10", "nav": "100", "value": "1000"},
-        {"name": "Example Large Cap Fund - Direct Growth", "isin": FUND2, "type": "EQUITY", "balance": "4", "nav": "100", "value": "400"},
-    ]
-    with patch("chavanni.core.ingest.parsers.cas_pdf._opening_quality", _without_flags):
-        _import_cas(conn, cfg, _demat_cas(twice, funds), b"%PDF-1.4 old-style demat cas, isin twice")
-    rows = conn.execute(
-        "SELECT i.isin, le.amount, le.detail FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id"
-    ).fetchall()
-    assert sorted((r["isin"], r["amount"]) for r in rows) == sorted(
-        [(INFY, "9500"), (INFY, "3800"), (FUND2, "1000"), (FUND2, "400")]
-    )
-    assert all("cost_known" not in json.loads(r["detail"]) for r in rows)
-    ledger = load_ledger(conn)
-    lots = [lot for lot in replay_lots(ledger).open_lots]
-    assert len(lots) == 4
-    assert all(lot.cost_known is False and lot.acquired_known is False for lot in lots)
-    _price(conn, INFY, "1950")
-    with _client(cfg, conn) as client:
-        for lot in client.get("/api/lots").json():
-            assert lot["remaining_cost"] is None and lot["unrealized_gain"] is None
-    conn.close()
-
-
 def test_overview_allocation_adds_up_to_invested_and_says_what_is_left_out(tmp_path: Path) -> None:
     cfg, conn = _demat_with_prices(tmp_path)
     with _client(cfg, conn) as client:
@@ -938,7 +854,7 @@ def test_patch_rejects_unsafe_or_unclear_cost_and_date_edits(tmp_path: Path) -> 
     conn.close()
 
 
-def test_demat_cas_etf_under_mutual_funds_total_cost_rule_matches_docstring(tmp_path: Path) -> None:
+def test_demat_cas_etf_under_mutual_funds_uses_positive_total_cost(tmp_path: Path) -> None:
     """An ETF listed under mutual funds keeps a positive statement total_cost as a known cost."""
     cfg, conn = _setup(tmp_path)
     etf_cost = "INF999Z01ET1"
@@ -983,10 +899,6 @@ def test_demat_cas_etf_under_mutual_funds_total_cost_rule_matches_docstring(tmp_
     unknown_detail = json.loads(unknown["detail"])
     assert unknown_detail["cost_known"] is False and unknown_detail["acquired_known"] is False
 
-    # The rule and its docstring agree: an ETF under mutual funds can report a real total cost.
-    doc = inspect.getdoc(acquisition_facts) or ""
-    assert "ETFs and bonds never had one" not in doc
-    assert "ETF listed under mutual funds" in doc
     conn.close()
 
 
@@ -1079,4 +991,103 @@ def test_patch_quantity_only_recomputes_price(tmp_path: Path) -> None:
             "SELECT COUNT(*) FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id = ?",
             (open_id,),
         ).fetchone()[0] == 1
+    conn.close()
+
+
+@pytest.mark.parametrize("dataset", ["seed-demo", "cdsl-fixtures"])
+def test_unaffected_api_and_mcp_outputs_match_main(tmp_path: Path, dataset: str) -> None:
+    """Hashes of the complete response bodies captured on main (b4b0018)."""
+    from hashlib import sha256
+
+    from chavanni.core.seed_demo import seed_demo_data
+
+    cfg, conn = _setup(tmp_path)
+    if dataset == "seed-demo":
+        seed_demo_data(conn)
+    else:
+        for fixture in ("cdsl_udiff_sot_soh.csv", "cdsl_dpc9_multicolumn.dpc9"):
+            _import_file(conn, cfg, (FIXTURES / fixture).read_bytes(), fixture)
+    pan = conn.execute("SELECT pan FROM pans ORDER BY pan LIMIT 1").fetchone()[0]
+    pid = pan_ids(conn)[pan]
+    outputs = {}
+    with _client(cfg, conn) as client:
+        for route in ("holdings", "lots"):
+            for bucket, pan_id in (("all", None), ("equity", pid)):
+                params = {"bucket": bucket}
+                if pan_id is not None:
+                    params["pan_id"] = pan_id
+                response = client.get(f"/api/{route}", params=params)
+                assert response.status_code == 200, response.text
+                outputs[f"api/{route}/{bucket}"] = sha256(response.content).hexdigest()
+    for tool in ("get_holdings", "get_lots", "get_overview"):
+        for bucket, scoped_pan, as_of in (("all", None, TODAY), ("equity", pan, date(2026, 11, 30))):
+            output = _mcp(cfg, tool, {"pan": scoped_pan, "bucket": bucket, "as_of": as_of.isoformat()})
+            outputs[f"mcp/{tool}/{bucket}"] = sha256(json.dumps(output).encode()).hexdigest()
+    conn.close()
+    main_outputs = {
+        "seed-demo": {
+            "api/holdings/all": "c0c45295b73d86a19c01736be87e247e0b5d67fd27f680088aaf98cee3b0cf85",
+            "api/holdings/equity": "f2bf341beaa90444c10bc0615549fbc53fc5453e89e269937373baf992449ad8",
+            "api/lots/all": "d5f1a84cd8f7bc457a11eea3bee91f9758ae48f18729adf2062b8187530fcc66",
+            "api/lots/equity": "7eb19d97c1f907a4cc8b9e489a538c4b93d64df4ee660dedb784a9bcdac033ac",
+            "mcp/get_holdings/all": "79669607734d0c19b6c4850b6314d2564b708f1b92469efdd9aab88203818504",
+            "mcp/get_holdings/equity": "00c63fefb38351b2cf8ca8d202a97f6d549e887bb601709e565c6f5d30a1b973",
+            "mcp/get_lots/all": "b8ae444b8ff17e87937e315993941613f3678f3db9992c0646824937919cb588",
+            "mcp/get_lots/equity": "d0a9c0b2f6f28ccfbcce8f2392418e2f57f80a80211a4210146c71de065a0ba1",
+            "mcp/get_overview/all": "8d7163c83f60cfc11fa472ae2405c371d5a5adc275725491b201acde020b4dd7",
+            "mcp/get_overview/equity": "70a647977c632719f16f633e5306d8eb3fc65ce7eb760e642b95086ff4d5bc7d",
+        },
+        "cdsl-fixtures": {
+            "api/holdings/all": "4ff3bd6cc220410203ee9e910303bcc1d799d4b4f6a1b52de398726cdd04b8fa",
+            "api/holdings/equity": "4ff3bd6cc220410203ee9e910303bcc1d799d4b4f6a1b52de398726cdd04b8fa",
+            "api/lots/all": "1ea49c7b9a9dd3d692467889f744dd99ccfcc156f34a606cc272e3a283533bce",
+            "api/lots/equity": "1ea49c7b9a9dd3d692467889f744dd99ccfcc156f34a606cc272e3a283533bce",
+            "mcp/get_holdings/all": "96558cfe58065cea40a2bf0f0032c3fc90ddddd768c3244f7ce14f7fbfcc7e06",
+            "mcp/get_holdings/equity": "96558cfe58065cea40a2bf0f0032c3fc90ddddd768c3244f7ce14f7fbfcc7e06",
+            "mcp/get_lots/all": "7f8c299a09a7df5144f4dd3f7a0868c23e413227ba577a7fb9990de56bf663c3",
+            "mcp/get_lots/equity": "7f8c299a09a7df5144f4dd3f7a0868c23e413227ba577a7fb9990de56bf663c3",
+            "mcp/get_overview/all": "4078f6a5bf3b7b3f5c73aaf8592339f6674c23c461e777157ee57640d022c6f9",
+            "mcp/get_overview/equity": "a195a90c82f51dd8650bee79cc980ac076556acfc6e0617667694a290694a0e2",
+        },
+    }
+    assert outputs == main_outputs[dataset]
+
+
+@pytest.mark.parametrize("txn_type", ["GIFT_IN", "TRANSMISSION_IN"])
+def test_zero_cost_cas_gift_and_transmission_are_unknown(tmp_path: Path, txn_type: str) -> None:
+    cfg, conn = _setup(tmp_path)
+    cas = {
+        "file_type": "CAMS",
+        "cas_type": "DETAILED",
+        "statement_period": {"from": "2026-11-01", "to": STMT_END},
+        "folios": [
+            {
+                "folio": "123/45",
+                "amc": "Example Mutual Fund",
+                "PAN": PAN,
+                "schemes": [{
+                    "scheme": "Example Flexi Cap Direct Growth",
+                    "isin": FUND,
+                    "type": "EQUITY",
+                    "close": "10",
+                    "transactions": [{
+                        "date": "2026-11-12",
+                        "type": txn_type,
+                        "description": "Transfer credit",
+                        "units": "10",
+                        "nav": "80",
+                        "amount": "0",
+                        "balance": "10",
+                    }],
+                }],
+            },
+        ],
+    }
+    _import_cas(conn, cfg, cas, b"%PDF-1.4 made-up transfer credit")
+    event = load_ledger(conn).events[0]
+    assert event.event_type == "TRANSFER_IN"
+    assert event.detail["cost_known"] is False and event.detail["acquired_known"] is False
+    lot, = replay_lots(load_ledger(conn)).open_lots
+    assert lot.remaining_units == Decimal("10")
+    assert lot.cost_known is False and lot.acquired_known is False
     conn.close()

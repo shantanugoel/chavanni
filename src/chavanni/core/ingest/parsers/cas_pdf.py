@@ -827,6 +827,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                     elif raw_type_str in ("TRANSMISSION_IN", "TRANSMISSION_OUT"):
                         detail["transfer_reason"] = "transmission"
                     if raw_type_str in ("GIFT_IN", "TRANSMISSION_IN") and amt == Decimal("0"):
+                        detail.update(cost_known=False, acquired_known=False)
                         warnings.append(
                             f"{raw_type_str} on {t_date.isoformat()} in folio {folio_no} has zero cost; verify donor/original acquisition cost."
                         )

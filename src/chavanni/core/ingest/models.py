@@ -157,6 +157,8 @@ class DiffEvent:
     event: ParsedEvent
     row_index: int = 0
     conflicting_event_id: int | None = None
+    # Internal commit metadata for duplicates backed by existing ledger history.
+    record_duplicate: bool = False
     # Depository rows (issue #14): how many units broker trades already settle, and for a
     # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")
@@ -279,4 +281,4 @@ class ReverseImportResult:
 
     import_file_id: int
     reversed_events: int  # events of this import that the undo removed
-    restored_events: int  # older events this import had replaced or superseded, now back
+    restored_events: int  # shared or previously replaced events that are now active

@@ -41,12 +41,10 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
-    COST_KNOWN_KEY,
     KNOWN,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
-    is_opening_balance,
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
@@ -236,8 +234,8 @@ def load_ledger(
     events = settled.events
 
     if any("restored_root" in ev.detail for ev in events):
-        # An event restored by import undo is a new row; list it at the original row's place.
-        events.sort(key=lambda ev: (ev.trade_date, int(ev.detail.get("restored_root") or ev.id), ev.id))
+        # Place appended copies at their recorded positions in the source files.
+        events.sort(key=lambda ev: (ev.trade_date, *_event_position(ev)))
 
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
     for r in conn.execute(
@@ -397,45 +395,11 @@ def load_ledger(
     )
 
 
-def _statement_values(ledger: Ledger, ev: LedgerEvent) -> tuple[Decimal, ...]:
-    """Market values the event's own statement reported for its account, instrument and date."""
-    if ev.import_file_id is None:
-        return ()
-    idx: dict[tuple[int | None, int, int, date], tuple[Decimal, ...]] | None = ledger.memo.get(
-        "statement_values"
-    )
-    if idx is None:
-        idx = {}
-        # Every row is kept: a statement can list one instrument twice in an account.
-        for snap in ledger.snapshots:
-            if snap.reported_value is None:
-                continue
-            key = (snap.import_file_id, snap.account_id, snap.instrument_id, snap.as_of)
-            idx[key] = (*idx.get(key, ()), snap.reported_value)
-        ledger.memo["statement_values"] = idx
-    return idx.get((ev.import_file_id, ev.account_id, ev.instrument_id, ev.trade_date), ())
-
-
-def event_facts(ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
-    """Whether an acquisition event's cost and purchase date are known (core/ledger/quality.py)."""
+def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
+    """Whether an acquisition event's cost and purchase date are known."""
     if ev.event_type not in ACQUISITION_EVENTS:
         return KNOWN
-    stmt_vals: tuple[Decimal, ...] = ()
-    if (
-        ev.event_type == "OPENING_LOT"
-        and COST_KNOWN_KEY not in ev.detail
-        and is_opening_balance(ev.detail)
-    ):
-        stmt_vals = _statement_values(ledger, ev)
-    inst = ledger.instruments.get(ev.instrument_id)
-    return acquisition_facts(
-        ev.event_type,
-        ev.detail,
-        ev.amount,
-        ev.fees,
-        statement_values=stmt_vals,
-        instrument_kind=inst.kind if inst is not None else None,
-    )
+    return acquisition_facts(ev.event_type, ev.detail, ev.amount, ev.fees)
 
 
 def acquisition_date(ev: LedgerEvent) -> date:
@@ -524,7 +488,15 @@ def _apply_corporate_action(
                 )
 
 
-def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
+def _event_position(ev: LedgerEvent) -> tuple[int, int, int]:
+    return (
+        int(ev.detail.get("restored_root") or ev.id),
+        int(ev.detail.get("restored_row_index") or 0),
+        ev.id,
+    )
+
+
+def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int, int]:
     # Same-day buys sort before sells. Intraday matching (match_same_day_trades) owns the
     # speculative rule; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":
@@ -536,9 +508,7 @@ def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int]:
     else:
         prio = 3
     exec_time = str(ev.detail.get("order_execution_time") or "")
-    # An event restored by import undo is a new row; it keeps the original row's position.
-    position = int(ev.detail.get("restored_root") or ev.id)
-    return (ev.trade_date, prio, exec_time, position, ev.id)
+    return (ev.trade_date, prio, exec_time, *_event_position(ev))
 
 
 PAISE = Decimal("0.01")
@@ -815,7 +785,7 @@ def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[obje
     also use stable content instead of ids, so import order and row order cannot change FIFO lots
     or tax. Pure non-CDSL groups keep `_event_sort_key()` exactly as on main.
     """
-    trade_date, prio, exec_time, _position, _ev_id = _event_sort_key(ev)
+    trade_date, prio, exec_time, *_ = _event_sort_key(ev)
     acc = ledger.accounts.get(ev.account_id)
     if is_depository_row(ev):
         if acc is not None:

@@ -242,6 +242,9 @@ _VOLATILE_DETAIL_KEYS = frozenset(
     {
         "user_added",
         "restored_root",
+        "restored_row_index",
+        "restored_from",
+        "restored_by_undo_of_import_file_id",
         "replaces_event_id",
         "replaced_by_import_file_id",
         "reversed_event_id",

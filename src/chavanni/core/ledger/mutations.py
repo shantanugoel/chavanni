@@ -567,31 +567,11 @@ def _event_result(
     }
 
 
-def _stored_facts(conn: sqlite3.Connection, row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
-    """Cost/date knowledge of a stored event, inferred the same way as the ledger engine."""
+def _stored_facts(row: sqlite3.Row, detail: dict[str, object]) -> AcquisitionFacts:
+    """Read cost and purchase-date flags on a stored acquisition."""
     if row["event_type"] not in ACQUISITION_EVENT_TYPES:
         return KNOWN
-    stmt_vals: tuple[Decimal, ...] = ()
-    if row["event_type"] == "OPENING_LOT" and COST_KNOWN_KEY not in detail and row["import_file_id"] is not None:
-        snaps = conn.execute(
-            """
-            SELECT s.reported_value FROM statement_snapshots s
-            JOIN import_files f ON f.id = s.import_file_id
-            WHERE s.import_file_id = ? AND s.account_id = ? AND s.instrument_id = ? AND s.as_of = ?
-              AND f.status = 'committed' AND s.reported_value IS NOT NULL
-            """,
-            (row["import_file_id"], row["account_id"], row["instrument_id"], row["trade_date"]),
-        ).fetchall()
-        stmt_vals = tuple(Decimal(r["reported_value"]) for r in snaps)
-    kind = conn.execute("SELECT kind FROM instruments WHERE id = ?", (row["instrument_id"],)).fetchone()
-    return acquisition_facts(
-        str(row["event_type"]),
-        detail,
-        Decimal(row["amount"]),
-        Decimal(row["fees"]),
-        statement_values=stmt_vals,
-        instrument_kind=str(kind["kind"]) if kind is not None else None,
-    )
+    return acquisition_facts(str(row["event_type"]), detail, Decimal(row["amount"]), Decimal(row["fees"]))
 
 
 def edit_event(
@@ -779,7 +759,7 @@ def edit_event(
     detail_changed = False
     old_facts = KNOWN
     if ev_type in ACQUISITION_EVENT_TYPES:
-        old_facts = _stored_facts(conn, row, old_detail)
+        old_facts = _stored_facts(row, old_detail)
         if cost_known and not old_facts.cost_known and amount is None:
             raise ValueError(
                 "Send the amount you paid with cost_known: the recorded amount came from the statement "
@@ -828,7 +808,7 @@ def edit_event(
         or detail_changed
     ):
         facts = (
-            _stored_facts(conn, row, old_detail)
+            _stored_facts(row, old_detail)
             if stored_event_type in ACQUISITION_EVENT_TYPES
             else KNOWN
         )
