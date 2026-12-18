@@ -451,3 +451,73 @@ def test_a_change_made_on_an_edit_that_was_not_done_again_goes_back_to_the_row_i
     assert [replay._resolve(o) for o in ("e5", "e7", "e9")] == [None] * 3
     replay.db.close()
     conn.close()
+
+
+@pytest.mark.parametrize("choice", ["replace_existing", "keep_both"])
+def test_a_row_the_commit_skips_as_deleted_neither_replaces_a_row_nor_comes_back(
+    tmp_path: Path, choice: str
+) -> None:
+    """A row the user deleted stays deleted. If the commit finds, in the account it files the row to,
+    that this is that row, it is skipped: the row it was to replace must stay (it did not, and so
+    both rows were gone), and kept beside another it does not come back (it did). The preview saw
+    another account, so it called the row a conflict."""
+    cfg, conn = _setup_ledger(tmp_path)
+    conn.execute(
+        "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, '2026-01-01')", (PAN,)
+    )
+    demat = conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
+        "owner_confirmed_at, status, created_at) VALUES ('demat', 'CDSL', '1208160011112222', ?, 'single', "
+        "'2026-01-01', 'active', '2026-01-01')",
+        (PAN,),
+    ).lastrowid
+    first = zerodha(("INFY", INFY, "2026-04-13", "buy", "3", "1815.00", ""))
+    other = zerodha(("INFY", INFY, "2026-04-13", "buy", "3", "1810.00", ""))
+
+    def commit(raw: bytes, name: str, *, link: bool, resolution: str | None = None, reparse: bool = False) -> None:
+        prev = preview_import(conn, raw, name, force_reparse=reparse)
+        commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+            conflict_resolutions={d.row_index: resolution for d in prev.diff_events if d.status == "conflict"}
+            if resolution
+            else None,
+            account_overrides={u.account_key: demat for u in prev.unconfirmed_accounts} if link else None,
+            force_reparse=reparse,
+        )
+
+    commit(first, "first.csv", link=True)
+    delete_events(conn, [_one(conn, INFY, lambda r: True)])
+    commit(other, "other.csv", link=False)
+    kept = [(r["price"], r["origin"]) for r in _active(conn, INFY)]
+    assert [p for p, _ in kept] == ["1810.00"] or [p for p, _ in kept] == ["1810"]
+    commit(first, "first.csv", link=True, resolution=choice, reparse=True)
+    assert [r["price"] for r in _active(conn, INFY)] == [kept[0][0]]  # the deleted row is not back
+    conn.close()
+
+
+HDFC = "INE040A01034"
+
+
+def test_a_row_kept_beside_another_is_told_about_when_the_user_has_edited_the_other(tmp_path: Path) -> None:
+    """The row it was kept beside still stands when the user edited it: the edited row is that row.
+    (An undo dropped the decision, and so the user was never told it had kept both.)"""
+    cfg, conn = _setup_ledger(tmp_path)
+    sold = lambda price: ("HDFCBANK", HDFC, "2026-04-10", "sell", "4", price, "")  # noqa: E731
+    first = _import(conn, cfg, zerodha(sold("1650.00")), "first.csv")
+    row = _one(conn, HDFC, lambda r: True)
+    edited = edit_event(conn, row, quantity="5", confirm_shortfall=True)["id"]
+    delete_events(conn, [edited], confirm_shortfall=True)  # the user dropped this trade for good
+    _import(conn, cfg, zerodha(sold("1655.00")), "second.csv")
+    # The third file has the trade the user dropped (no row), and one more row to tell it from the first.
+    _import(conn, cfg, zerodha(sold("1650.00"), ("INFY", INFY, "2026-04-12", "buy", "1", "1800.00", "")), "third.csv")
+    assert [r["quantity"] for r in _active(conn, HDFC)] == ["4"]  # only the second file's row
+    edit_event(conn, _one(conn, HDFC, lambda r: True), quantity="6", confirm_shortfall=True)
+    result = reverse_import(conn, first)
+    assert [d.kind for d in result.decisions] == ["kept_both"]
+    # The third file's row, beside the second file's row as the user edited it.
+    assert sorted((r["event_type"], r["quantity"]) for r in _active(conn, HDFC)) == [("SELL", "4"), ("SELL", "6")]
+    conn.close()

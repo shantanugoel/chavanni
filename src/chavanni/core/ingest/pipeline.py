@@ -2097,11 +2097,32 @@ def _import_transaction(
             if action == "skip":
                 skipped_dups += 1
                 continue
+            if action == "keep_both" and diff.event.occurrence_index < _user_suppressed_count_for_dedup(
+                conn, preview.source_kind, account_ids[diff.event.account_key], diff.event.dedup_key
+            ):
+                # The user deleted or edited this row: keeping it beside another does not bring it back.
+                skipped_dups += 1
+                continue
             if action == "replace_existing":
                 if diff.conflicting_event_id is None:
                     raise IngestionError(
                         f"Conflict row #{diff.row_index} has no conflicting_event_id to replace."
                     )
+                # A row this commit would skip (it is held, or the user deleted or edited it, in the
+                # account it is filed to; the preview may have seen another) replaces nothing.
+                replacing = diff.event
+                others = [
+                    r
+                    for r in _active_events_for_dedup(
+                        conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
+                    )
+                    if int(r["id"]) != int(diff.conflicting_event_id)
+                ]
+                if replacing.occurrence_index < len(others) + _user_suppressed_count_for_dedup(
+                    conn, preview.source_kind, account_ids[replacing.account_key], replacing.dedup_key
+                ):
+                    skipped_dups += 1
+                    continue
                 if _append_reversal_for_event(
                     conn,
                     diff.conflicting_event_id,
@@ -2570,6 +2591,25 @@ def _is_active(conn: sqlite3.Connection, event_id: int) -> bool:
     )
 
 
+def _stands(conn: sqlite3.Connection, event_id: int) -> bool:
+    """The row is active, or the user edited it and the row the edit made (or its edits) is."""
+    if _is_active(conn, event_id):
+        return True
+    if conn.execute(
+        "SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = ? "
+        "AND json_extract(r.detail, '$.user_edited') = 1",
+        (event_id,),
+    ).fetchone() is None:
+        return False
+    return any(
+        _stands(conn, int(r[0]))
+        for r in conn.execute(
+            "SELECT id FROM ledger_events WHERE json_extract(detail, '$.edited_from_event_id') = ?",
+            (event_id,),
+        )
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class _StoredCommit:
     """One row of `import_commits`, read: everything a replay needs to commit it again."""
@@ -3004,10 +3044,11 @@ class _Replay:
                 Decimal("0"),
             )
             decision = make(left)
-            # A row kept beside another stands while that one is held; it is held only because of the
-            # choice, even if the user has deleted the new row since.
+            # A row kept beside another stands while that one is held (or is the row the user made of
+            # it by an edit); it is held only because of the choice, even if the user has deleted the
+            # new row since.
             if (decision.kind not in ("kept_both", "replaced") and left <= 0) or not all(
-                _is_active(self.db, e) for e in beside
+                _stands(self.db, e) for e in beside
             ):
                 continue
             self.unasked.append((file_id, key))
