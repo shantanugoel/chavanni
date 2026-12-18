@@ -530,9 +530,12 @@ def test_every_reason_code_appears_with_the_right_link_or_no_dead_link(tmp_path:
     sale_link = codes["sale_price_unknown"][0]["link_path"]
     assert sale_link.startswith("/inbox?") and "tab=upload" in sale_link and f"pan_id={pid}" in sale_link
     assert codes["disposal_value_unknown"][0]["link_path"].startswith("/holdings?")
-    for code in ("price_missing", "fmv_2018_missing", "price_stale"):
+    for code in ("price_missing", "price_stale"):
         link = codes[code][0]["link_path"]
         assert link.startswith("/inbox?") and "tab=jobs" in link and f"pan_id={pid}" in link
+    fmv_link = codes["fmv_2018_missing"][0]["link_path"]
+    assert fmv_link.startswith("/holdings?") and "fmv=1" in fmv_link and f"pan_id={pid}" in fmv_link
+    assert "instrument=" in fmv_link
     assert codes["holding_period_unverified"][0]["link_path"] is None
     assert codes["classification_guessed"][0]["link_path"].startswith("/holdings?")
     assert codes["unmatched_disposal"][0]["link_path"].startswith("/holdings?")
@@ -998,7 +1001,8 @@ def test_sold_out_tax_rows_reasons_values_and_no_duplicate_for_held(tmp_path: Pa
         assert q["link_path"].startswith("/holdings?")
         fmv = by_code_name[("fmv_2018_missing", "Sold Old Share")]
         assert fmv["value"] == "50000.00"
-        assert fmv["link_path"].startswith("/inbox?") and "tab=jobs" in fmv["link_path"]
+        assert fmv["link_path"].startswith("/holdings?")
+        assert "fmv=1" in fmv["link_path"] and "instrument=" in fmv["link_path"]
         split_item = by_code_name[("holding_period_unverified", "Sold Split Share")]
         assert split_item["value"] == "2400.00"
         bonus_item = by_code_name[("bonus_stripping", "Sold Bonus Share")]
@@ -1178,17 +1182,26 @@ def test_price_and_fmv_reason_links_go_to_auto_sync_and_backups(tmp_path: Path) 
     _price(conn, old, "2026-12-17", "70")
     with _client(cfg, conn) as client:
         hs = {h["ticker"]: h for h in client.get(f"/api/holdings?pan_id={_pid(conn)}").json()}
-        for ticker, code in (("NP", "price_missing"), ("ST", "price_stale"), ("OLD", "fmv_2018_missing")):
+        for ticker, code in (("NP", "price_missing"), ("ST", "price_stale")):
             reason = next(r for r in hs[ticker]["quality"]["reasons"] if r["code"] == code)
             assert reason["link_path"] == "/inbox?tab=jobs"
             assert reason["link_label"]
+        fmv_reason = next(
+            r for r in hs["OLD"]["quality"]["reasons"] if r["code"] == "fmv_2018_missing"
+        )
+        assert fmv_reason["link_path"] == f"/holdings?instrument={old}&fmv=1"
         d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
         pid = _pid(conn)
-        for code in ("price_missing", "price_stale", "fmv_2018_missing"):
+        for code in ("price_missing", "price_stale"):
             item = _items_by_code(d)[code][0]
             assert item["link_path"].startswith("/inbox?")
             assert "tab=jobs" in item["link_path"]
             assert f"pan_id={pid}" in item["link_path"]
+        fmv_item = _items_by_code(d)["fmv_2018_missing"][0]
+        assert fmv_item["link_path"].startswith("/holdings?")
+        assert "fmv=1" in fmv_item["link_path"]
+        assert f"instrument={old}" in fmv_item["link_path"]
+        assert f"pan_id={pid}" in fmv_item["link_path"]
     conn.close()
 
 
