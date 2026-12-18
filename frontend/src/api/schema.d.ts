@@ -2377,13 +2377,13 @@ export interface components {
             cost_unknown_value?: string | null;
             /**
              * Xirr Excluded Count
-             * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
+             * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, a holding with no price, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
              * @default 0
              */
             xirr_excluded_count: number;
             /**
              * Twr Excluded Count
-             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price, value or purchase.
+             * @description Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.
              * @default 0
              */
             twr_excluded_count: number;
@@ -2838,7 +2838,7 @@ export interface components {
         ReturnsLeftOutDto: {
             /**
              * Code
-             * @description A reason code: cost_unknown, purchase_date_unknown, sale_price_unknown, disposal_value_unknown or unmatched_disposal.
+             * @description A reason code: cost_unknown, purchase_date_unknown, sale_price_unknown, disposal_value_unknown, price_missing or unmatched_disposal.
              */
             code: string;
             /**

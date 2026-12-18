@@ -35,6 +35,9 @@ UNMATCHED_DISPOSAL = "unmatched_disposal"
 # A transfer out (not a fund merger) recorded with no amount, so what the units were worth is not
 # known (issue #84).
 DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
+# Units are held but there is no current price, so their value and return cannot be worked out
+# (issue #111).
+PRICE_MISSING = "price_missing"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -57,11 +60,14 @@ RETURN_LEFT_OUT_LABELS = {
     PURCHASE_DATE_UNKNOWN: "an acquisition has no known purchase date",
     SALE_PRICE_UNKNOWN: "a sale has no known price",
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
+    PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
 }
-# Reasons that also leave an instrument out of TWR: the units left, but what they fetched is unknown
-# or has no purchase behind it. An unknown cost is not one: TWR values those units at market.
-TWR_LEFT_OUT_REASONS = frozenset({SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, UNMATCHED_DISPOSAL})
+# Reasons that also leave an instrument out of TWR: the units left without a value, or with no
+# purchase behind them. An unknown cost is not one: TWR values those units at market.
+TWR_LEFT_OUT_REASONS = frozenset(
+    {SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, PRICE_MISSING, UNMATCHED_DISPOSAL}
+)
 
 def left_out_note(reasons: Collection[str]) -> str | None:
     """The sentence shown when an instrument's return is left out, or None when it is not."""
@@ -199,7 +205,6 @@ STATE_SEVERITY = {
 #   - `classification_guessed`: a fund's tax class is a guess (issue #21 / PR #117).
 #   - `fmv_2018_missing`: a pre-1-Feb-2018 lot has no 31-Jan-2018 value (issue #24).
 #   - `units_mismatch`: a statement balance differs from the ledger (issue #14/#15).
-PRICE_MISSING = "price_missing"
 PRICE_STALE = "price_stale"
 CLASSIFICATION_GUESSED = "classification_guessed"
 FMV_2018_MISSING = "fmv_2018_missing"
@@ -839,6 +844,14 @@ def holding_quality(
         )
     if classification_guessed or getattr(h, "scheme_basis_source", None) == "guess":
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=market_value))
+    # Keep every reason the one returns rule (returns_left_out) gives, including a sold-out
+    # instrument's history reason (issue #84) and a missing current price (issue #111).
+    covered = {r.code for r in reasons}
+    for code in getattr(h, "xirr_left_out_reasons", ()):
+        if code in covered:
+            continue
+        reasons.append(make_reason(code, value=None if code == PRICE_MISSING else market_value))
+        covered.add(code)
     return build_quality(
         reasons,
         figure_known=True,
@@ -951,6 +964,56 @@ def harvest_candidate_quality(ledger, cand, *, pan_id: str | None = None) -> Qua
         pan_id=pan_id,
         link_path=_link_for("/tax", pan_id=pan_id),
         link_label="Review tax",
+    )
+
+
+def returns_quality(
+    left_out,
+    holdings: Collection,
+    holding_qualities: Mapping[int, Quality],
+    *,
+    mode: str = "xirr",
+    figure_known: bool = True,
+    empty: bool = False,
+    pan_id: str | None = None,
+) -> Quality:
+    """Quality of XIRR or TWR from the one `returns_left_out` rule (`mode` = xirr | twr).
+
+    One reason once with the number of instruments left out for it and their current market value
+    where known; a missing price has no known value. Reasons that make a return an estimate
+    (`price_stale`, `classification_guessed`, ...) are carried from the holding qualities.
+    """
+    if empty:
+        return empty_quality()
+    ids = left_out.xirr_ids if mode == "xirr" else left_out.twr_ids
+    values_by_id = {h.instrument_id: h.market_value for h in holdings}
+    reasons: list[QualityReason] = []
+    for code in RETURN_LEFT_OUT_LABELS:
+        if mode != "xirr" and code not in TWR_LEFT_OUT_REASONS:
+            continue
+        affected = [i for i in ids if code in left_out.reasons.get(i, ())]
+        if not affected:
+            continue
+        vals = [values_by_id.get(i) for i in affected]
+        value = None if any(v is None for v in vals) else sum(vals, _ZERO)  # type: ignore[arg-type]
+        reasons.append(make_reason(code, count=len(affected), value=value))
+    estimate_codes = {
+        PRICE_STALE,
+        CLASSIFICATION_GUESSED,
+        FMV_2018_MISSING,
+        UNITS_MISMATCH,
+        HOLDING_PERIOD_UNVERIFIED,
+    }
+    for q in holding_qualities.values():
+        for r in q.reasons:
+            if r.code in estimate_codes:
+                reasons.append(r)
+    return build_quality(
+        reasons,
+        figure_known=figure_known,
+        cap_unknown=figure_known,
+        empty=False,
+        pan_id=pan_id,
     )
 
 

@@ -20,7 +20,7 @@ from starlette.routing import Mount
 
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
-from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
+from chavanni.core.analytics.returns import portfolio_totals, returns_left_out, twr_and_series
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
@@ -52,6 +52,7 @@ from chavanni.core.ledger.quality import (
     quality_payload,
     realized_row_quality,
     reconcile_row_quality,
+    returns_quality,
     total_quality,
 )
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
@@ -549,11 +550,24 @@ def create_mcp_server(
         gain_quality = total_quality(
             hq.values(), figure_known=gain is not None, empty=is_empty, pan_id=ov_pid
         )
-        xirr_quality = total_quality(
-            hq.values(), figure_known=xirr_res.rate_pct is not None, empty=is_empty, pan_id=ov_pid
+        mcp_left_out = returns_left_out(ledger, rep, pan=eff_pan, bucket=bucket)
+        xirr_quality = returns_quality(
+            mcp_left_out,
+            hs,
+            hq,
+            mode="xirr",
+            figure_known=xirr_res.rate_pct is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
         )
-        twr_quality = total_quality(
-            hq.values(), figure_known=twr_res.twr_pct is not None, empty=is_empty, pan_id=ov_pid
+        twr_quality = returns_quality(
+            mcp_left_out,
+            hs,
+            hq,
+            mode="twr",
+            figure_known=twr_res.twr_pct is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
         )
         prov = provenance_dates(ledger, hs)
         return {
@@ -971,13 +985,12 @@ def create_mcp_server(
         fam_empty = not any(r.rows or r.incomplete_rows for r in reps)
         fam_figure_known = any(r.rows for r in reps) or not any(r.incomplete_rows for r in reps)
         fam_pan_id = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
-        fam_tax_link = f"/tax?pan_id={fam_pan_id}" if fam_pan_id else "/tax"
         fam_gains_q = total_quality(
             rep_gains_q.values(),
             figure_known=fam_figure_known,
             empty=fam_empty,
             pan_id=fam_pan_id,
-            link_path=fam_tax_link,
+            link_path="/tax",
             link_label="Review gains",
         )
         fam_tax_q = total_quality(
@@ -985,7 +998,7 @@ def create_mcp_server(
             figure_known=fam_figure_known,
             empty=fam_empty,
             pan_id=fam_pan_id,
-            link_path=fam_tax_link,
+            link_path="/tax",
             link_label="Review tax",
         )
         out: dict[str, Any] = {
@@ -1149,7 +1162,7 @@ def create_mcp_server(
             figure_known=fam_h_figure,
             empty=fam_h_empty,
             pan_id=fam_h_pid,
-            link_path=f"/tax?pan_id={fam_h_pid}" if fam_h_pid else "/tax",
+            link_path="/tax",
             link_label="Review tax",
         )
         gain_pairs = sorted(

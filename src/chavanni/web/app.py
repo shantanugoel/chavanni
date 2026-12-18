@@ -117,6 +117,7 @@ from chavanni.core.ledger.quality import (
     quality_payload,
     realized_row_quality,
     reconcile_row_quality,
+    returns_quality,
     total_quality,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
@@ -1035,14 +1036,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             empty=is_empty_ov,
             pan_id=ov_pid,
         )
-        xirr_quality = total_quality(
-            hq_by_inst.values(),
+        ov_left_out = returns_left_out(ledger, rep, pan=pan or None, bucket=bucket)
+        xirr_quality = returns_quality(
+            ov_left_out,
+            holdings_list,
+            hq_by_inst,
+            mode="xirr",
             figure_known=xirr_res.rate_pct is not None,
             empty=is_empty_ov,
             pan_id=ov_pid,
         )
-        twr_quality = total_quality(
-            hq_by_inst.values(),
+        twr_quality = returns_quality(
+            ov_left_out,
+            holdings_list,
+            hq_by_inst,
+            mode="twr",
             figure_known=twr_res.twr_pct is not None,
             empty=is_empty_ov,
             pan_id=ov_pid,
@@ -1100,11 +1108,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
                     "with an unknown cost for units already sold."
                 )
-            n_sales = totals.twr_excluded_count
+            n_price_missing = sum(n for code, n in totals.left_out_counts if code == "price_missing")
+            n_sales = max(0, totals.twr_excluded_count - n_price_missing)
             if n_sales > 0:
                 lead += (
                     f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
                     "with a sale or transfer out whose price, value or earlier purchase is unknown."
+                )
+            if n_price_missing > 0:
+                lead += (
+                    f" XIRR and TWR leave out {n_price_missing} instrument"
+                    f"{'s' if n_price_missing != 1 else ''} with no price."
                 )
 
         # Freshness chips (honoring live app_settings staleness overrides)

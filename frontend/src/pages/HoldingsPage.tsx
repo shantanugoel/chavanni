@@ -217,6 +217,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     {unmatchedBadgeLabel(unmatchedSales)}
                   </span>
                 )}
+                {h.quality.state !== "exact" && (
+                  <QualityBadge quality={h.quality} compact />
+                )}
               </div>
               <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code">
                 {h.isin || h.ticker || h.kind.toUpperCase()}
@@ -294,26 +297,17 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "cost_basis",
         accessorFn: (r) => (r.cost_basis !== null ? Number(r.cost_basis) : -1),
         header: "Invested",
-        cell: ({ row }) => {
-          const h = row.original;
-          return h.cost_basis === null ? (
-            <QualityBadge quality={h.quality} compact />
-          ) : (
-            <span className="inline-flex flex-col items-end">
-              <Money value={h.cost_basis} privacy={privacy} />
-              {!h.acquired_known && <QualityBadge quality={h.quality} />}
-            </span>
-          );
-        },
+        cell: ({ row }) => (
+          <Money value={row.original.cost_basis} privacy={privacy} />
+        ),
       },
       {
         id: "market_value",
         accessorFn: (r) => (r.market_value !== null ? Number(r.market_value) : -1),
         header: "Market value",
         cell: ({ row }) => (
-          <span className="font-semibold inline-flex items-center gap-1">
+          <span className="font-semibold">
             <Money value={row.original.market_value} privacy={privacy} />
-            {row.original.market_value === null && <QualityBadge quality={row.original.quality} compact />}
           </span>
         ),
       },

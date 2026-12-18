@@ -13,6 +13,7 @@ from decimal import Decimal, DecimalException, localcontext
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
+    HELD_UNITS_MIN,
     acquisition_date,
     event_facts,
     latest_price,
@@ -22,6 +23,7 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, LedgerEvent, ReplayResult
 from chavanni.core.ledger.quality import (
     DISPOSAL_VALUE_UNKNOWN,
+    PRICE_MISSING,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
@@ -285,6 +287,25 @@ def returns_left_out(
         if pan and acc.owner_pan != pan:
             continue
         found.setdefault(ud.instrument_id, set()).add(UNMATCHED_DISPOSAL)
+    # A holding with units but no price cannot be valued (issue #111): leave it out of XIRR and TWR
+    # with `price_missing`, so its flows are not counted without a terminal value.
+    units_by_inst: dict[int, Decimal] = defaultdict(Decimal)
+    for lot in rep.open_lots:
+        if lot.remaining_units <= HELD_UNITS_MIN:
+            continue
+        if pan and lot.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(lot.instrument_id)
+        if inst is None or inst.kind in CASH_LEDGER_KINDS:
+            continue
+        if not inst.matches_bucket(bucket):
+            continue
+        units_by_inst[lot.instrument_id] += lot.remaining_units
+    for inst_id, units in units_by_inst.items():
+        if units <= HELD_UNITS_MIN:
+            continue
+        if latest_price(ledger, inst_id, ledger.as_of) is None:
+            found.setdefault(inst_id, set()).add(PRICE_MISSING)
     order = list(RETURN_LEFT_OUT_LABELS)
     return ReturnsLeftOut(
         reasons={
@@ -467,7 +488,9 @@ def _portfolio_values_on_dates(
             # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
             total_cost += known_cost
             if inst_id not in px_cache:
-                pt = latest_price(ledger, inst_id, d, max_step_back_days=45)
+                # Use the last stored price however old it is: a missing price on some dates must
+                # not look like a loss or gain by falling back to cost (issue #111).
+                pt = latest_price(ledger, inst_id, d, max_step_back_days=36500)
                 if pt is not None:
                     px_cache[inst_id] = pt.price
                 else:

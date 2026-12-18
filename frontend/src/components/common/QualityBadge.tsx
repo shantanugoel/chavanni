@@ -22,13 +22,9 @@ function badgeTone(state: string): string {
 }
 
 function fullExplanation(quality: QualityDto): string {
-  const lines = (quality.reasons ?? []).map((r) => {
-    const amount = r.value_unknown || r.value === null ? "affected value not known" : `affected value ₹${r.value}`;
-    return `${r.label} (${r.count} ${r.count === 1 ? "item" : "items"}, ${amount}): ${r.note}`;
-  });
-  const head = quality.note || "";
-  if (lines.length === 0) return head;
-  return `${head}\n${lines.join("\n")}`;
+  const lines = (quality.reasons ?? []).map((r) => `${r.label}: ${r.note}`);
+  if (lines.length === 0) return quality.note || "";
+  return lines.join("\n");
 }
 
 export const QualityBadge: React.FC<QualityBadgeProps> = ({ quality, compact = false }) => {
@@ -42,13 +38,11 @@ export const QualityBadge: React.FC<QualityBadgeProps> = ({ quality, compact = f
         linkLabel={quality.link_label}
       >
         <span
-          className={`px-1.5 py-0.5 text-[10.5px] font-semibold rounded-[4px] border whitespace-nowrap ${badgeTone(
+          className={`px-1.5 py-0.5 ${compact ? "text-[10px]" : "text-[10.5px]"} font-semibold rounded-[4px] border whitespace-nowrap ${badgeTone(
             quality.state
           )}`}
         >
-          {compact && (quality.reasons?.length ?? 0) > 1
-            ? quality.reasons![0].label
-            : quality.label}
+          {quality.label}
         </span>
       </InfoTip>
     </span>

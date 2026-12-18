@@ -235,7 +235,7 @@ class ReturnsLeftOutDto(BaseModel):
     """One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84)."""
 
     code: str = Field(description="A reason code: cost_unknown, purchase_date_unknown, sale_price_unknown, "
-        "disposal_value_unknown or unmatched_disposal.")
+        "disposal_value_unknown, price_missing or unmatched_disposal.")
     label: str = Field(description="The reason in words, for example 'a sale has no known price'.")
     count: int = Field(description="Instruments left out for this reason; one instrument can have several.")
     twr: bool = Field(description="Whether TWR leaves those instruments out too.")
@@ -286,13 +286,13 @@ class OverviewResponse(BaseModel):
         default=0,
         description=(
             "Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, "
-            "a sale with no known price, a transfer out with no value, or a sale with no matching "
-            "earlier purchase. The reasons are in `returns_left_out`."
+            "a sale with no known price, a transfer out with no value, a holding with no price, or a sale "
+            "with no matching earlier purchase. The reasons are in `returns_left_out`."
         ),
     )
     twr_excluded_count: int = Field(
         default=0,
-        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price, value or purchase.",
+        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.",
     )
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."

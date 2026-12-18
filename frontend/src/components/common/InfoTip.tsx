@@ -104,8 +104,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       if (!tip || !button) return;
       const { clientWidth, clientHeight } = document.documentElement;
       tip.style.maxHeight = `${clientHeight - 2 * EDGE_GAP}px`;
-      // Only a popover taller than the window needs the pointer, to scroll its text.
-      tip.style.pointerEvents = tip.scrollHeight > tip.clientHeight ? "auto" : "none";
+      // A popover taller than the window needs the pointer to scroll its text; one with a fix link
+      // needs it so the link is clickable/tappable by mouse, keyboard and touch.
+      tip.style.pointerEvents = linkPath || tip.scrollHeight > tip.clientHeight ? "auto" : "none";
       const anchor = button.getBoundingClientRect();
       const { width, height } = tip.getBoundingClientRect();
       const left = anchor.left + anchor.width / 2 - width / 2;
@@ -212,7 +213,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
             {linkPath && (
               <a
                 href={linkPath}
-                onClick={() => setOpen(false)}
+                onClick={(e) => e.stopPropagation()}
                 className="mt-1.5 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
               >
                 {linkLabel || "Open the fix"} →

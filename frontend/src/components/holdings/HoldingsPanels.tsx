@@ -324,6 +324,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   <span className="text-[var(--cv-ink-muted)]" title="No units held">
                     —
                   </span>
+                ) : detail.holding.market_value === null ? (
+                  <QualityBadge quality={detail.holding.quality} />
                 ) : (
                   <Money value={detail.holding.market_value} privacy={privacy} decimals={2} />
                 )}
@@ -338,7 +340,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   <span className="text-[var(--cv-ink-muted)]" title="No units held">
                     —
                   </span>
-                ) : detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
+                ) : detail.holding.unrealized_gain === null ? (
                   <QualityBadge quality={detail.holding.quality} />
                 ) : (
                   <Money
