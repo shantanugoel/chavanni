@@ -710,6 +710,7 @@ export const App: React.FC = () => {
         detail={holdingDetail}
         selectedPan={selectedPan}
         privacy={privacy}
+        allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
         onClose={() => setSelectedInstrumentId(null)}
         onQuickAddTransaction={(holding) => {
@@ -723,14 +724,7 @@ export const App: React.FC = () => {
           });
           setManualPanelOpen(true);
         }}
-        onAddCorporateAction={async (payload) => {
-          await apiJson("/api/corporate-actions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          await refreshData();
-        }}
+        onCorporateActionsChanged={refreshData}
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}

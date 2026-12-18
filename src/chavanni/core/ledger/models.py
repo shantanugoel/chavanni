@@ -268,6 +268,30 @@ class CorporateAction:
     ratio_den: Decimal
     detail: dict[str, Any]
     source: str
+    # The date a bonus was credited, when known. The bonus lot starts on it, else on `ex_date`.
+    allotment_date: date | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class BonusEffect:
+    """What one bonus did to one account (issue #25), recorded by the replay that applied it.
+
+    `units_held` is what the account held before the ex-date; `exact_units` is that times the ratio.
+    Shares and ETFs are credited whole, so `credited_units` is `exact_units` rounded down and
+    `dropped_units` is the fraction left over (a company normally pays cash for it; the amount is
+    not known and is not counted). Funds keep their fraction, so nothing is dropped.
+    """
+
+    action_id: int
+    account_id: int
+    instrument_id: int
+    units_held: Decimal
+    exact_units: Decimal
+    credited_units: Decimal
+    dropped_units: Decimal
+    # The date the bonus lot starts: the allotment date when there is one, else the ex-date.
+    credited_on: date
+    credited_on_is_allotment_date: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,6 +555,10 @@ class ReplayResult:
     unmatched_disposals: list[UnmatchedDisposal] = field(default_factory=list)
     # Same-day buy/sell slices matched as speculative/intraday (issue #16), outside FIFO lots.
     speculative_matches: list[SpeculativeMatch] = field(default_factory=list)
+    # One entry per bonus applied to an account (issue #25).
+    corporate_action_effects: list[BonusEffect] = field(default_factory=list)
+    # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
+    pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,6 +599,11 @@ class HoldingSummary:
     cost_unknown_units: Decimal = ZERO
     quality_note: str | None = None
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
+    # Bonus shares entitled but not credited yet (issue #25): valued at today's price from the
+    # ex-date, but never in open lots/lots/tax until the allotment date.
+    pending_bonus_units: Decimal = ZERO
+    pending_bonus_due_on: date | None = None
+    pending_bonus_note: str | None = None
     # Why XIRR leaves this instrument out (reason codes; empty when it does not), issue #84.
     xirr_left_out_reasons: tuple[str, ...] = ()
 

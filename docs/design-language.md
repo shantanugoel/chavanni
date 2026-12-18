@@ -26,7 +26,7 @@ Tokens live in `frontend/src/styles/theme.css` as CSS custom properties (`--cv-*
 | `--cv-accent` / `--cv-gold` | `#0f5c4d` / `#a97524` | `#38b296` / `#dfa74b` | Primary actions, focus, secondary series |
 | `--cv-gain` / `--cv-loss` | `#136f4a` / `#b83b2e` | `#4cc990` / `#ee7b70` | Positive/negative deltas (always with `▲`/`▼`) |
 | `--cv-warning` / `--cv-error` | `#a86207` / `#b3261e` | `#eab052` / `#f28b82` | Stale chips, conflicts, validation errors |
-| `--cv-warning-ink` | `#ffffff` | `#161816` | Text on `--cv-warning` fills (passes WCAG AA 4.5:1 in both themes) |
+| `--cv-warning-ink` / `--cv-error-ink` | `#ffffff` / `#ffffff` | `#161816` / `#161816` | Text on `--cv-warning` / `--cv-error` fills (passes WCAG AA 4.5:1 in both themes) |
 
 - **Self-hosted fonts (no CDN):** `@fontsource/inter` (global UI and `tabular-nums` numbers), `@fontsource/source-serif-4` (Overview lead sentence), and `@fontsource/ibm-plex-mono` (ISINs, folios, PANs, recovery keys, keyboard badges), using weights `400` and `600` only.
 - **Motion:** Short transitions (110–200ms ease-out) for hover states and the slide-over panel; disabled under `prefers-reduced-motion`. Numbers never animate.

@@ -31,6 +31,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ledger.cache import LedgerCache
+from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -635,6 +636,9 @@ def create_mcp_server(
             "price_dates": prov["price_dates"],
             "statement_dates": prov["statement_dates"],
             "look_through_dates": prov["look_through_dates"],
+            "pending_bonus_note": (
+                " ".join(h.pending_bonus_note for h in hs if h.pending_bonus_note) or None
+            ),
         }
 
     @mcp.tool()
@@ -703,6 +707,11 @@ def create_mcp_server(
                     or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
                     instrument_id=h.instrument_id,
                 ),
+                "pending_bonus_units": units_text(h.pending_bonus_units),
+                "pending_bonus_due_on": (
+                    h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
+                ),
+                "pending_bonus_note": h.pending_bonus_note,
                 "unmatched_sales": [
                     {
                         "event_id": s.event_id,
