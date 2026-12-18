@@ -1,4 +1,4 @@
--- Schema v2: corporate actions keep every earlier version, and a bonus can have an allotment date
+-- Schema v3: corporate actions keep every earlier version, and a bonus can have an allotment date
 -- (issue #25).
 --
 -- An edit does not change a row. It retires the row (`retired_at`, `retired_reason = 'edited'`)
@@ -12,7 +12,7 @@
 -- `allotment_date`: the date a bonus was credited, when the user knows it. The bonus lot starts on
 -- it, else on the ex-date.
 
-CREATE TABLE corporate_actions_v2 (
+CREATE TABLE corporate_actions_new (
     id INTEGER PRIMARY KEY,
     instrument_id INTEGER NOT NULL REFERENCES instruments(id),
     action_kind TEXT NOT NULL,
@@ -24,13 +24,13 @@ CREATE TABLE corporate_actions_v2 (
     detail TEXT NOT NULL DEFAULT '{}',
     source TEXT NOT NULL DEFAULT 'manual',
     created_at TEXT NOT NULL,
-    replaces_id INTEGER REFERENCES corporate_actions_v2(id),
+    replaces_id INTEGER REFERENCES corporate_actions_new(id),
     retired_at TEXT,
     retired_reason TEXT CHECK (retired_reason IN ('edited', 'deleted')),
     CHECK ((retired_at IS NULL) = (retired_reason IS NULL))
 ) STRICT;
 
-INSERT INTO corporate_actions_v2 (
+INSERT INTO corporate_actions_new (
     id, instrument_id, action_kind, ex_date, record_date, ratio_num, ratio_den, detail, source,
     created_at
 )
@@ -39,7 +39,7 @@ SELECT id, instrument_id, action_kind, ex_date, record_date, ratio_num, ratio_de
 FROM corporate_actions;
 
 DROP TABLE corporate_actions;
-ALTER TABLE corporate_actions_v2 RENAME TO corporate_actions;
+ALTER TABLE corporate_actions_new RENAME TO corporate_actions;
 
 CREATE UNIQUE INDEX uq_corporate_actions_live
     ON corporate_actions(instrument_id, action_kind, ex_date)

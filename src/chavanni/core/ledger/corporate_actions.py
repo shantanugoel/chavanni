@@ -9,7 +9,7 @@ action added, changed or removed, and writes nothing.
 An edit never changes a row: it retires the row (`retired_reason = 'edited'`) and adds a new one
 that names it in `replaces_id`. A delete retires the row (`'deleted'`). The ledger loads only
 `retired_at IS NULL`, and the table's trigger stops an importer from bringing a retired action back.
-See migration 002.
+See migration 003.
 """
 
 from __future__ import annotations

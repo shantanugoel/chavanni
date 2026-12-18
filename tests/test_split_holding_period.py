@@ -522,7 +522,12 @@ def test_split_lot_with_unknown_purchase_date_has_no_term(tmp_path: Path) -> Non
         "2025-01-31",
         "100",
         "100000",
-        detail={"opening_balance_only": True, "demat_opening_balance": True, "cost_known": True},
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": True,
+            "acquired_known": False,
+        },
     )
     b.split("2025-03-01", "5")
     b.sell("2025-09-01", "500", "300000")

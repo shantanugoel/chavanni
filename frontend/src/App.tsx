@@ -23,6 +23,7 @@ import { apiJson } from "./lib/api";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
 type MetaResponse = components["schemas"]["MetaResponse"];
+type ReverseImportDto = components["schemas"]["ReverseImportDto"];
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -972,9 +973,12 @@ export const App: React.FC = () => {
                 void fetchForTab("overview", epochRef.current);
               }}
               onReverseImport={async (id) => {
-                await apiJson(`/api/imports/${id}/reverse`, { method: "POST" });
+                const res = await apiJson<ReverseImportDto>(`/api/imports/${id}/reverse`, {
+                  method: "POST",
+                });
                 await refreshData();
                 void fetchForTab("overview", epochRef.current);
+                return res.decisions;
               }}
               onRunJob={async (jobName) => {
                 await apiJson(`/api/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST" });
