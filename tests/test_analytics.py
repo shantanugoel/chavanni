@@ -10,7 +10,7 @@ from chavanni.core.analytics.lookthrough import effective_stocks, overlap
 from chavanni.core.analytics.returns import xirr
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.models import MfHoldingRow
@@ -65,6 +65,11 @@ def test_effective_stocks_and_risk_notes(tmp_path: Path) -> None:
     migrate(cfg.db_path)
     conn = connect_rw(cfg.db_path)
     seed_demo_data(conn)
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE statement_snapshots SET reported_units = '999.000' "
+            "WHERE id = (SELECT MIN(id) FROM statement_snapshots)"
+        )
     ledger = load_ledger(conn)
     notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn))
     keys = {n.note_key for n in notes}

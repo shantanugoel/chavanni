@@ -493,6 +493,12 @@ def _key(notes: list[Any], prefix: str) -> str:
 def _seeded(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
     cfg, conn = _setup(tmp_path)
     seed_demo_data(conn)
+    # The alert-key tests need a Reconcile mismatch; seed-demo itself has none.
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE statement_snapshots SET reported_units = '999.000' "
+            "WHERE id = (SELECT MIN(id) FROM statement_snapshots)"
+        )
     return cfg, conn
 
 

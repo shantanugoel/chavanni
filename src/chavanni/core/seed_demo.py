@@ -386,7 +386,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         if today > fy_start + timedelta(days=5):
             add_ev("PPF-30991122", "PPF", "CONTRIBUTION", fy_start + timedelta(days=4), "1", "1", "150000.00", "0", "manual", None)
 
-        # Statement snapshots for Reconcile (exact matches + 1 intentional +12.500 mismatch on Axis Small Cap)
+        # Statement snapshots for Reconcile: each matches the ledger on its statement date.
         snap_date = today - timedelta(days=4)
         conn.execute(
             "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) VALUES (?, ?, ?, ?, '22000.000', '3612400.00', 'cas_cams')",
@@ -407,7 +407,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         axis_computed = sum((Decimal(str(r[0])) for r in axis_rows), Decimal("0"))
         conn.execute(
             "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, source_kind) VALUES (?, ?, ?, ?, ?, 'cas_cams')",
-            (imp_cas, acc_ids["33445566/07"], inst_ids["AXIS_SMALL"], snap_date.isoformat(), f"{axis_computed + Decimal('12.500'):.3f}"),
+            (imp_cas, acc_ids["33445566/07"], inst_ids["AXIS_SMALL"], snap_date.isoformat(), f"{axis_computed:.3f}"),
         )
         # CDSL DPC9 snapshots for stocks
         for tk, qty_s in (("HDFCBANK", "1200"), ("INFY", "800"), ("RELIANCE", "1400"), ("BHARTIARTL", "700")):

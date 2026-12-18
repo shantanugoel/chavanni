@@ -423,7 +423,11 @@ def _portfolio_values_on_dates(
         return []
     cps = replay_checkpoints(ledger, dates)
 
-    trade_px_events: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+    # Fallback price when no stored market price exists on a date: a trade price from the last
+    # trade date on or before it. Trades on the same day are averaged weighted by units, so the
+    # chosen price comes from the trades themselves and not from import / event-id order
+    # (issue #79, from #110).
+    trade_px_totals: dict[int, dict[date, tuple[Decimal, Decimal]]] = defaultdict(dict)
     for ev in ledger.events:
         if ev.price > ZERO:
             acc = ledger.accounts.get(ev.account_id)
@@ -431,14 +435,24 @@ def _portfolio_values_on_dates(
                 continue
             if pan and acc.owner_pan != pan:
                 continue
-            trade_px_events[ev.instrument_id].append((ev.trade_date, ev.price))
+            weight = abs(ev.quantity)
+            if weight <= ZERO:
+                continue
+            by_date = trade_px_totals[ev.instrument_id]
+            prev = by_date.get(ev.trade_date)
+            if prev is None:
+                by_date[ev.trade_date] = (ev.price * weight, weight)
+            else:
+                by_date[ev.trade_date] = (prev[0] + ev.price * weight, prev[1] + weight)
 
     trade_px_dates: dict[int, list[date]] = {}
     trade_px_vals: dict[int, list[Decimal]] = {}
-    for inst_id, pairs in trade_px_events.items():
-        pairs.sort(key=lambda x: x[0])
-        trade_px_dates[inst_id] = [p[0] for p in pairs]
-        trade_px_vals[inst_id] = [p[1] for p in pairs]
+    for inst_id, by_date in trade_px_totals.items():
+        dates_for_inst = sorted(by_date)
+        trade_px_dates[inst_id] = dates_for_inst
+        trade_px_vals[inst_id] = [
+            by_date[day][0] / by_date[day][1] for day in dates_for_inst
+        ]
 
     ca_dates_by_inst: dict[int, list[date]] = {}
     for inst_id, cas in ledger.corporate_actions.items():

@@ -72,7 +72,7 @@ _SEPARATOR_RE = re.compile(r"[\s_-]+")
 def _normalize_narration(text: str) -> str:
     return _SEPARATOR_RE.sub(" ", text).strip()
 # The parser's own placeholder when a row has no narration: not text from the statement.
-_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(?:DPC9\s+)?(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
 
 
 def narration_of(detail: Mapping[str, Any]) -> str:

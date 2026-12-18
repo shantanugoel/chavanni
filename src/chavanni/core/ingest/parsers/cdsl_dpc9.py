@@ -21,12 +21,13 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ledger.quality import is_bonus_credit
 
-PARSER_VERSION = "cdsl-dpc9-v2"
+PARSER_VERSION = "cdsl-dpc9-v3"
 
 ISIN_RE = re.compile(r"^IN[A-Z0-9]{10}$")
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 BOID_RE = re.compile(r"^\d{16}$")
 DPID_RE = re.compile(r"^\d{8}$")
+DPC9_ID_RE = re.compile(r"^(?:[A-Za-z]{1,5}[-_]?)?\d[\w./-]*$")
 PERIOD_RANGE_RE = re.compile(
     r"(\d{2}[-/]\d{2}[-/]\d{4}|\d{4}-\d{2}-\d{2})\s+to\s+(\d{2}[-/]\d{2}[-/]\d{4}|\d{4}-\d{2}-\d{2})",
     re.I,
@@ -99,8 +100,35 @@ def _ensure_instrument(
     )
 
 
-def _parse_dpc9_txn_fields(parts: list[str]) -> tuple[str, str, str, date, Decimal, Decimal, str] | None:
-    """Extract (isin, name, ev_type, trade_date, qty, price, drcr) from multi-column DPC9 txn row."""
+def _dpc9_narration(candidates: list[str], name: str) -> str:
+    """The statement's own free-text remarks, without the instrument name or row ids."""
+    extras: list[str] = []
+    for cand in candidates:
+        text = cand.strip()
+        if not text or text == name:
+            continue
+        if DPC9_ID_RE.match(text):
+            continue
+        if ISIN_RE.match(text.upper()) or PAN_RE.match(text.upper()):
+            continue
+        if BOID_RE.match(text) or DPID_RE.match(text):
+            continue
+        extras.append(text)
+    return " ".join(dict.fromkeys(extras))
+
+
+def _dpc9_detail(drcr: str, name: str, narration: str) -> tuple[str, dict[str, Any]]:
+    desc = narration or f"CDSL DPC9 {drcr} {name}"
+    detail: dict[str, Any] = {"cdsl_depository_txn": True, "description": desc}
+    if narration:
+        detail["narration"] = narration
+    return desc, detail
+
+
+def _parse_dpc9_txn_fields(
+    parts: list[str],
+) -> tuple[str, str, str, date, Decimal, Decimal, str, str] | None:
+    """Extract (isin, name, ev_type, trade_date, qty, price, drcr, narration) from a DPC9 txn row."""
     isin_idx = next((i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None)
     if isin_idx is None:
         return None
@@ -156,8 +184,27 @@ def _parse_dpc9_txn_fields(parts: list[str]) -> tuple[str, str, str, date, Decim
         return None
     price = nums[1] if len(nums) >= 2 else Decimal("0")
     name = max(text_candidates, key=len) if text_candidates else isin
+    narration = _dpc9_narration(text_candidates, name)
     ev_type = "TRANSFER_IN" if drcr in ("CR", "IN", "C", "BUY", "CREDIT") else "TRANSFER_OUT"
-    return isin, name, ev_type, t_date, qty, price, drcr
+    return isin, name, ev_type, t_date, qty, price, drcr, narration
+
+
+def _parse_dpc9_positional_fields(
+    parts: list[str], isin: str | None, name: str | None
+) -> tuple[str, str, str, date, Decimal, Decimal, str, str] | None:
+    """Parse the documented DPC9 line 04: date, particulars, C/D, qty, balance, ids..."""
+    if not isin or len(parts) < 5:
+        return None
+    t_date = _parse_cdsl_date(parts[1])
+    narration = parts[2].strip()
+    drcr = parts[3].strip().upper()
+    qty = _dec(parts[4])
+    if t_date is None or qty is None or qty <= Decimal("0"):
+        return None
+    if drcr not in ("CR", "DR", "CREDIT", "DEBIT", "C", "D", "IN", "OUT", "BUY", "SELL"):
+        return None
+    ev_type = "TRANSFER_IN" if drcr in ("CR", "IN", "C", "BUY", "CREDIT") else "TRANSFER_OUT"
+    return isin, name or isin, ev_type, t_date, abs(qty), Decimal("0"), drcr, narration
 
 
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
@@ -165,6 +212,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     text = data.decode("utf-8-sig", errors="replace")
     cur_bo_id = "CDSL-DEMAT"
     cur_stmt_date = today_ist()
+    cur_isin: str | None = None
+    cur_name: str | None = None
     pan_by_bo: dict[str, str] = {}
     stmt_date_by_bo: dict[str, date] = {}
     cov_start_by_bo: dict[str, date] = {}
@@ -222,6 +271,19 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                     cur_bo_id = p
                 elif PAN_RE.match(up):
                     pan_by_bo[cur_bo_id] = up
+            if rec == "02":
+                isin_idx = next(
+                    (i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None
+                )
+                if isin_idx is not None:
+                    cur_isin = parts[isin_idx].upper()
+                    next_name = (
+                        parts[isin_idx + 1].strip()
+                        if isin_idx + 1 < len(parts) and parts[isin_idx + 1].strip()
+                        else ""
+                    )
+                    cur_name = next_name if next_name and not ISIN_RE.match(next_name.upper()) else cur_isin
+                    _ensure_instrument(instruments, cur_isin, cur_name)
             _register_bo(cur_bo_id)
         elif rec == "04" and len(parts) >= 4:
             if len(parts) <= 7 and ISIN_RE.match(parts[1].upper()):
@@ -248,12 +310,15 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                         pan_by_bo[cur_bo_id] = up
                 _register_bo(cur_bo_id)
                 parsed_txn = _parse_dpc9_txn_fields(parts)
+                if parsed_txn is None:
+                    parsed_txn = _parse_dpc9_positional_fields(parts, cur_isin, cur_name)
                 if parsed_txn is not None:
-                    isin, name, ev_type, t_date, qty, price, drcr = parsed_txn
+                    isin, name, ev_type, t_date, qty, price, drcr, narration = parsed_txn
                     _ensure_instrument(instruments, isin, name)
                     prev_cs = cov_start_by_bo.get(cur_bo_id)
                     if prev_cs is None or t_date < prev_cs:
                         cov_start_by_bo[cur_bo_id] = t_date
+                    desc, detail = _dpc9_detail(drcr, name, narration)
                     raw_events.append(
                         (
                             cur_bo_id,
@@ -262,8 +327,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                             t_date,
                             qty,
                             price,
-                            f"CDSL DPC9 {drcr} {name}",
-                            {"cdsl_depository_txn": True},
+                            desc,
+                            detail,
                         )
                     )
                 elif any(ISIN_RE.match(p.upper()) for p in parts):
@@ -295,6 +360,13 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 prev_cs = cov_start_by_bo.get(cur_bo_id)
                 if prev_cs is None or t_date < prev_cs:
                     cov_start_by_bo[cur_bo_id] = t_date
+                extra_texts = [
+                    p.strip()
+                    for p in parts[7:]
+                    if p.strip() and _dec(p) is None
+                ]
+                narration = _dpc9_narration([*extra_texts, name], name)
+                desc, detail = _dpc9_detail(drcr, name, narration)
                 raw_events.append(
                     (
                         cur_bo_id,
@@ -303,18 +375,19 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                         t_date,
                         qty,
                         price,
-                        f"CDSL DPC9 {drcr} {name}",
-                        {"cdsl_depository_txn": True},
+                        desc,
+                        detail,
                     )
                 )
             else:
                 parsed_txn = _parse_dpc9_txn_fields(parts)
                 if parsed_txn is not None:
-                    isin, name, ev_type, t_date, qty, price, drcr = parsed_txn
+                    isin, name, ev_type, t_date, qty, price, drcr, narration = parsed_txn
                     _ensure_instrument(instruments, isin, name)
                     prev_cs = cov_start_by_bo.get(cur_bo_id)
                     if prev_cs is None or t_date < prev_cs:
                         cov_start_by_bo[cur_bo_id] = t_date
+                    desc, detail = _dpc9_detail(drcr, name, narration)
                     raw_events.append(
                         (
                             cur_bo_id,
@@ -323,8 +396,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                             t_date,
                             qty,
                             price,
-                            f"CDSL DPC9 {drcr} {name}",
-                            {"cdsl_depository_txn": True},
+                            desc,
+                            detail,
                         )
                     )
                 elif any(ISIN_RE.match(p.upper()) for p in parts):

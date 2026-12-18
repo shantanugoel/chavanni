@@ -33,6 +33,7 @@ from chavanni.core.ingest.depository import (
     group_question_kind,
     group_reason,
     load_accounts,
+    qty_text,
     question_kind_for,
     select_settled_rows,
     snapshot_without_rows,
@@ -308,11 +309,14 @@ def _find_other_pan_history_account(
     pan: str,
     instrument_id: int,
     exclude_account_id: int | None,
-    inst_kind: str,
 ) -> sqlite3.Row | None:
-    allowed_kinds = ("mf_folio", "demat", "broker") if inst_kind == "mutual_fund" else ("demat", "broker")
-    placeholders = ",".join("?" for _ in allowed_kinds)
-    params: list[object] = [pan, instrument_id, *allowed_kinds]
+    """Another demat/broker account of the PAN with active history in this instrument.
+
+    Mutual-fund folios are never included: two distinct folios holding the same scheme are separate
+    holdings (issue #86). The order is by account content, never by account id / import order.
+    """
+    placeholders = ",".join("?" for _ in DEPOSITORY_ACCOUNT_KINDS)
+    params: list[object] = [pan, instrument_id, *DEPOSITORY_ACCOUNT_KINDS]
     excl_sql = ""
     if exclude_account_id is not None:
         excl_sql = "AND a.id != ?"
@@ -331,11 +335,39 @@ def _find_other_pan_history_account(
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
-        ORDER BY CASE WHEN a.institution = 'Zerodha' THEN 0 WHEN a.kind = 'mf_folio' THEN 0 ELSE 1 END, a.id ASC
+        ORDER BY CASE WHEN a.institution = 'Zerodha' THEN 0 ELSE 1 END,
+                 a.institution, a.kind, a.external_id, a.id
         LIMIT 1
         """,
         tuple(params),
     ).fetchone()
+
+
+def _opening_balance_duplicate_reason(
+    conn: sqlite3.Connection,
+    *,
+    pan: str | None,
+    account_id: int | None,
+    account_kind: str,
+    instrument_id: int,
+) -> str | None:
+    """The one decision that an opening balance is duplicate history, shared by preview and commit.
+
+    A mutual-fund folio is duplicate only against its own account (another folio is a separate
+    holding). A demat/broker opening balance is duplicate against its own account or another
+    demat/broker account of the same PAN; its closing snapshot is still saved for Reconcile.
+    """
+    if account_id is not None and _has_active_history(conn, account_id, instrument_id):
+        return "Account already has ledger history (closing balance saved for Reconcile only)"
+    if pan and account_kind in DEPOSITORY_ACCOUNT_KINDS:
+        other_acc = _find_other_pan_history_account(conn, pan, instrument_id, account_id)
+        if other_acc is not None:
+            other_lbl = f"{other_acc['institution']} · {other_acc['external_id']}"
+            return (
+                f"PAN already has ledger history in {other_lbl} "
+                "(closing balance saved for Reconcile only)"
+            )
+    return None
 
 
 def _active_events_for_dedup(
@@ -563,6 +595,8 @@ def preview_statement(
     )
 
     acc_by_key = {a.account_key: a for a in parsed.accounts}
+    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
+    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     unconfirmed: list[UnconfirmedAccount] = []
     existing_acc_ids: dict[str, int] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
@@ -638,8 +672,6 @@ def preview_statement(
     incoming_rows: list[IncomingRow] = []
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
-    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
-    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
     suppressed_cache: dict[tuple[str, int, str], int] = {}
     ignored_list = list_ignored_instruments(conn)
@@ -743,21 +775,16 @@ def preview_statement(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
         )
         if status == "new" and is_opening_only and inst_row is not None:
-            inst_id = int(inst_row["id"])
-            if acc_id is not None and _has_active_history(conn, acc_id, inst_id):
+            dup_reason = _opening_balance_duplicate_reason(
+                conn,
+                pan=eff_pan or assumed_pan,
+                account_id=acc_id,
+                account_kind=acc.kind,
+                instrument_id=int(inst_row["id"]),
+            )
+            if dup_reason is not None:
                 status = "duplicate"
-                reason = "Account already has ledger history (closing balance saved for Reconcile only)"
-            elif eff_pan:
-                other_acc = _find_other_pan_history_account(
-                    conn, eff_pan, inst_id, acc_id, inst.kind
-                )
-                if other_acc is not None:
-                    status = "duplicate"
-                    other_lbl = f"{other_acc['institution']} · {other_acc['external_id']}"
-                    reason = (
-                        f"PAN already has ledger history in {other_lbl} "
-                        "(closing balance saved for Reconcile only)"
-                    )
+                reason = dup_reason
 
         clashing: list[int] = []
         if (
@@ -1168,7 +1195,17 @@ def _preview_depository_groups(
                 reason = group_reason(ginfo.instrument_name, qkind, add_change - skip_change)
             else:
                 qkind = None
-                reason = ""
+                if ginfo.has_broker_trades and add_change != 0:
+                    if add_change < 0:
+                        change_text = f"removes {qty_text(abs(add_change))} units"
+                    else:
+                        change_text = f"adds {qty_text(add_change)} units"
+                    reason = (
+                        f"This file {change_text} of {ginfo.instrument_name} by replacing an "
+                        "existing opening balance; its rows settle broker trades."
+                    )
+                else:
+                    reason = ""
                 # A group without a question always stores all its rows.
                 skip_ids = all_indices
                 skip_snap = add_snap
@@ -1215,7 +1252,18 @@ def _preview_depository_groups(
             )
             if d.row_index in set(group_preview.skip_row_indices) and full_skip:
                 _settled, remainder, alloc_text = skip_state
-                row_reason = f"Settles existing broker trades: {alloc_text}. No units are added."
+                change = group_preview.add_units
+                if change != 0:
+                    if change < 0:
+                        change_text = f"removes {qty_text(abs(change))} units"
+                    else:
+                        change_text = f"adds {qty_text(change)} units"
+                    row_reason = (
+                        f"Settles existing broker trades: {alloc_text}. Replaces an existing "
+                        f"opening balance: {change_text}."
+                    )
+                else:
+                    row_reason = f"Settles existing broker trades: {alloc_text}. No units are added."
                 settled_qty = max(Decimal("0"), abs(d.quantity) - remainder)
                 updated_diffs[idx] = dataclasses.replace(
                     d,
@@ -1828,27 +1876,31 @@ def _import_transaction(
         ev = diff.event
         if ev.occurrence_index < _occurrences_held(acc_id, ev):
             return
-        pan = account_pans[ev.account_key]
-        if _is_opening_only(ev.detail) and (
-            _has_active_history(conn, acc_id, inst_id)
-            or (
-                pan
-                and _find_other_pan_history_account(
-                    conn, pan, inst_id, acc_id, preview.instruments[ev.instrument_key].kind
-                )
-            )
-        ):
+        if _is_opening_only(ev.detail) and _opening_balance_duplicate_reason(
+            conn,
+            pan=account_pans[ev.account_key],
+            account_id=acc_id,
+            account_kind=account_identities[ev.account_key][0],
+            instrument_id=inst_id,
+        ) is not None:
             return
         raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
 
-    def _supersede_opening_balances(acc_id: int, inst_id: int) -> None:
+    def _supersede_opening_balances(
+        acc_id: int,
+        inst_id: int,
+        *,
+        incoming_kind: str,
+        incoming_pan: str | None,
+    ) -> None:
         if (acc_id, inst_id) in reversed_demat_pairs:
             return
         reversed_demat_pairs.add((acc_id, inst_id))
         superseded_lots = conn.execute(
             """
             SELECT le.id FROM ledger_events le
-            WHERE le.account_id = ? AND le.instrument_id = ?
+            JOIN accounts a ON a.id = le.account_id
+            WHERE le.instrument_id = ?
               AND le.event_type = 'OPENING_LOT'
               AND (
                   json_extract(le.detail, '$.demat_opening_balance') = 1
@@ -1858,8 +1910,18 @@ def _import_transaction(
                   SELECT 1 FROM ledger_events rev
                   WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
               )
+              AND (
+                  le.account_id = ?
+                  OR (
+                      ? IN ('demat', 'broker')
+                      AND ? IS NOT NULL
+                      AND a.kind IN ('demat', 'broker')
+                      AND a.owner_pan = ?
+                      AND a.status = 'active'
+                  )
+              )
             """,
-            (acc_id, inst_id),
+            (inst_id, acc_id, incoming_kind, incoming_pan, incoming_pan),
         ).fetchall()
         for slot in superseded_lots:
             _append_reversal_for_event(
@@ -1872,11 +1934,24 @@ def _import_transaction(
 
     if not dry_run:
         for diff in preview.diff_events:
+            ev = diff.event
             if diff.held_duplicate:
-                ev = diff.event
                 _check_duplicate_is_held(
                     diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
                 )
+            elif diff.status == "new" and _is_opening_only(ev.detail):
+                acc_id = account_ids[ev.account_key]
+                inst_id = instrument_ids[ev.instrument_key]
+                if _opening_balance_duplicate_reason(
+                    conn,
+                    pan=account_pans[ev.account_key],
+                    account_id=acc_id,
+                    account_kind=account_identities[ev.account_key][0],
+                    instrument_id=inst_id,
+                ) is not None:
+                    raise IngestionError(
+                        "Commit refused: a duplicate row changed. Preview the file again."
+                    )
 
     incoming_rows: list[IncomingRow] = []
     conflict_actions = {
@@ -2182,7 +2257,12 @@ def _import_transaction(
             ):
                 detail[USER_ADDED_KEY] = True
         if not is_opening_only:
-            _supersede_opening_balances(acc_id, inst_id)
+            _supersede_opening_balances(
+                acc_id,
+                inst_id,
+                incoming_kind=account_identities[ev.account_key][0],
+                incoming_pan=account_pans[ev.account_key],
+            )
         eid = _append_import_event(
             conn, import_file_id, preview.source_kind, acc_id, inst_id,
             ev.dedup_key, ev.occurrence_index, _import_event_values(ev, detail), now,
@@ -2205,44 +2285,6 @@ def _import_transaction(
             continue
         acc_id = account_ids[snap.account_key]
         inst_id = instrument_ids[snap.instrument_key]
-        inst_obj = preview.instruments[snap.instrument_key]
-        eff_pan = account_pans.get(snap.account_key)
-
-        snap_acc_id = acc_id
-        if preview.source_kind != "cdsl_dpc9" and eff_pan and not _has_active_history(conn, acc_id, inst_id):
-            allowed_kinds = (
-                ("mf_folio", "demat", "broker")
-                if inst_obj.kind == "mutual_fund"
-                else ("demat", "broker")
-            )
-            placeholders = ",".join("?" for _ in allowed_kinds)
-            primary_matches = conn.execute(
-                f"""
-                SELECT DISTINCT a.id, a.institution, a.kind
-                FROM ledger_events le
-                JOIN accounts a ON a.id = le.account_id
-                WHERE a.owner_pan = ? AND a.status = 'active' AND a.id != ?
-                  AND a.kind IN ({placeholders})
-                  AND le.instrument_id = ?
-                  AND le.event_type != 'REVERSAL'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                ORDER BY CASE WHEN a.institution = 'Zerodha' THEN 0 WHEN a.kind = 'mf_folio' THEN 0 ELSE 1 END, a.id ASC
-                """,
-                (eff_pan, acc_id, *allowed_kinds, inst_id),
-            ).fetchall()
-            if len(primary_matches) == 1:
-                snap_acc_id = int(primary_matches[0]["id"])
-            elif len(primary_matches) > 1:
-                preferred = [
-                    r
-                    for r in primary_matches
-                    if r["institution"] == "Zerodha" or r["kind"] == "mf_folio"
-                ]
-                if len(preferred) == 1:
-                    snap_acc_id = int(preferred[0]["id"])
 
         conn.execute(
             """
@@ -2253,7 +2295,7 @@ def _import_transaction(
             """,
             (
                 import_file_id,
-                snap_acc_id,
+                acc_id,
                 inst_id,
                 snap.as_of.isoformat(),
                 str(snap.reported_units),

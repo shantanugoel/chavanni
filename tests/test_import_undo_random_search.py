@@ -570,6 +570,7 @@ class Run:
         # Which row each conflict row of a commit was answered about: (commit, statement row) -> name
         self.partner_of: dict[tuple[tuple, str], tuple] = {}
         self.problem: str | None = None  # an answer the expected result had to give about another row
+        self.gone_partners: set[tuple[tuple, str]] = set()  # answered rows absent at their commit
 
     # Which rows are the same row: one file's row that another file's row already held.
     def _root(self, h: tuple) -> tuple:
@@ -647,11 +648,30 @@ class Run:
         inst["alive"] = False
         self.ops.append(("undo", inst))
         self.decided = {k: v for k, v in self.decided.items() if k[0] != name}
-        for seq, key, answer in DEFAULTED:
+        # Before copying what the undo defaulted into the expected result, check on our own that the
+        # row the user had answered about is really gone at that commit in the fresh database. If it
+        # is still there, the undo dropped an answer it should have kept: leave the expected answer
+        # as it was so the comparison catches the difference.
+        defaulted = list(DEFAULTED)
+        conflict_defaults: list[tuple[tuple, str]] = []
+        for seq, key, _answer in defaulted:
             inst_id, n = self.book.commits[seq]
+            which = (inst_id, n)
+            if (which, key) in self.partner_of:
+                conflict_defaults.append((which, key))
+        gone: set[tuple[tuple, str]] = set()
+        if conflict_defaults:
+            self.fresh()
+            gone = set(self.gone_partners)
+            self.problem = None
+        for seq, key, answer in defaulted:
+            inst_id, n = self.book.commits[seq]
+            which = (inst_id, n)
+            if (which, key) in self.partner_of and (which, key) not in gone:
+                continue
             self.decided[(self.insts[inst_id]["name"], n, key)] = answer
             if (seq, key) in ABOUT:
-                self.partner_of[((inst_id, n), key)] = self.book.handle({"origin": ABOUT[(seq, key)]})
+                self.partner_of[(which, key)] = self.book.handle({"origin": ABOUT[(seq, key)]})
         for _, _, kind in UNASKED:
             assert ANSWERED[kind] in {a for _, _, a in DEFAULTED}, (kind, DEFAULTED)
             STATS[f"decided: {kind}"] += 1
@@ -783,6 +803,7 @@ class Run:
                 if book.handle(row) in self.same_as(saved)
             ]
             if not here:
+                self.gone_partners.add((which, str(d.row_index)))
                 self.problem = (
                     f"row {d.row_index} of {name} (commit {which}) clashes with row {d.conflicting_event_id} but was "
                     f"answered about {saved}, which is not here, and no undo decided it"
@@ -806,6 +827,7 @@ class Run:
         cfg, conn = setup(self.tmp / "fresh", self.primary)
         book = Book(conn)
         self.problem = None
+        self.gone_partners = set()
         for op in self.ops:
             if op[0] in ("imp", "reparse"):
                 if op[1]["alive"]:

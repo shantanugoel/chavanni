@@ -682,6 +682,13 @@ def test_r8_nb1_identical_add_skip_snapshots_do_not_ask_question(env) -> None:
     )
     acc_id = _insert_account(conn, "demat", "CDSL", BO)
     inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (INFY,)).fetchone()[0])
+    do_import(
+        env,
+        zerodha(("INFY", INFY, "2025-02-01", "buy", "10", "1000.00", "B1")),
+        "tb.csv",
+    )
+    # The opening balance is already in the ledger beside the broker account's trades (as an
+    # opening balance imported before broker history wins over it, issue #79).
     _insert_event(
         conn,
         event_type="OPENING_LOT",
@@ -695,11 +702,6 @@ def test_r8_nb1_identical_add_skip_snapshots_do_not_ask_question(env) -> None:
             "acquired_known": False,
         },
         dedup_key="opening-nb1",
-    )
-    do_import(
-        env,
-        zerodha(("INFY", INFY, "2025-02-01", "buy", "10", "1000.00", "B1")),
-        "tb.csv",
     )
     raw = cdsl(
         [("02-02-2025", INFY, "CR", "10", "Market Purchase")],

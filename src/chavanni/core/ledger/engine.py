@@ -1671,12 +1671,13 @@ def compute_reconcile(
 ) -> list[ReconcileRow]:
     """Compare the latest statement closing balances with the units the ledger computes.
 
-    A mutual fund folio is compared on its own. Demat and broker statements are compared by PAN and
-    instrument (issue #14): the statement balances of all of a PAN's demat accounts are added up and
-    compared with all units the ledger holds in those accounts, as of the latest statement date. A
+    A mutual fund folio is compared on its own. Demat and broker statements with the same statement
+    date are compared by PAN and instrument (issue #14): their balances are added up and compared
+    with all units the ledger holds across that PAN's live demat and broker accounts at that date. A
     depository statement lists the same shares as the broker's tradebook, so a per-account check lets
-    a double count look like a match. If you hold the same security in two demat accounts, import both
-    statements; with only one, the other account's units show up as a difference.
+    a double count look like a match. When such accounts have statements of different dates, each
+    account's snapshot is compared with the units held in that account at its own statement date, so
+    balances from different dates are never added together (issue #79).
     """
     latest_by_key: dict[tuple[int, int], StatementSnapshot] = {}
     for snap in ledger.snapshots:
@@ -1705,9 +1706,9 @@ def compute_reconcile(
         else:
             groups[("account", acc_id, inst_id)].append(snap)
 
-    # Reconcile each group at its latest statement date using one forward replay pass.
+    # Reconcile each group at its statement date(s) using one forward replay pass.
     group_dates = {gk: max(sn.as_of for sn in sns) for gk, sns in groups.items()}
-    snap_dates = sorted(set(group_dates.values()))
+    snap_dates = sorted({sn.as_of for sns in groups.values() for sn in sns})
     date_idx = {d: i for i, d in enumerate(snap_dates)}
     cps = replay_checkpoints(ledger, snap_dates)
 
@@ -1725,6 +1726,41 @@ def compute_reconcile(
             key=lambda sn: (-sn.as_of.toordinal(), account_order_key(ledger.accounts[sn.account_id])),
         )
         top = sns[0]
+        # Same-date PAN snapshots are summed and compared with all of the PAN's demat/broker units
+        # (issue #14). With different statement dates, each account is compared only with its own
+        # units at its own statement date: adding balances from different dates is meaningless.
+        if kind == "pan" and len({sn.as_of for sn in sns}) > 1:
+            for sn in sns:
+                acc = ledger.accounts[sn.account_id]
+                computed = _computed(sn.account_id, inst_id, sn.as_of)
+                diff = computed - sn.reported_units
+                status = "match" if abs(diff) <= Decimal("0.005") else "mismatch"
+                rows.append(
+                    ReconcileRow(
+                        account_id=sn.account_id,
+                        account_label=f"{acc.institution} · {acc.external_id}",
+                        owner_pan=acc.owner_pan,
+                        instrument_id=inst_id,
+                        instrument_name=inst.name,
+                        isin=inst.isin,
+                        as_of=sn.as_of,
+                        source_kind=sn.source_kind,
+                        reported_units=sn.reported_units,
+                        computed_units=computed,
+                        diff_units=diff,
+                        reported_value=sn.reported_value,
+                        status=status,
+                        scope="account",
+                        breakdown=(
+                            ReconcileAccountPart(
+                                account_label=f"{acc.institution} · {acc.external_id}",
+                                computed_units=computed,
+                                reported_units=sn.reported_units,
+                            ),
+                        ),
+                    )
+                )
+            continue
         if kind == "pan":
             parts_accounts = sorted(
                 {
