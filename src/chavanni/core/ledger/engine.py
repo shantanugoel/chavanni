@@ -46,6 +46,7 @@ from chavanni.core.ledger.models import (
     StatementSnapshot,
     UnmatchedDisposal,
     UnmatchedSale,
+    bonus_lot_id,
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
@@ -66,6 +67,12 @@ from chavanni.core.ledger.settlement import (
     event_content_hash,
     is_depository_row,
     is_market_sale,
+)
+from chavanni.core.tax.bonus_stripping import (
+    BonusTransferTracker,
+    PendingBonusUpdate,
+    apply_bonus_stripping_day,
+    bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
     SOURCE_GUESS,
@@ -695,12 +702,14 @@ def _bonus_effect(
 
 
 def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | None) -> None:
-    """Add one nil-cost lot with the account's whole bonus, dated the allotment date or ex-date."""
+    """Credit one bonus lot, carrying any bonus-stripping cost or unknown-cost mark from pending."""
     if effect.credited_units <= ZERO:
         return
+    adjustment = effect.bonus_stripping_adjustment
+    cost_known = not effect.bonus_stripping_cost_unknown
     lots.append(
         OpenLot(
-            lot_id=-(effect.action_id * 1_000_000 + effect.account_id),
+            lot_id=bonus_lot_id(effect.action_id, effect.account_id),
             account_id=effect.account_id,
             instrument_id=effect.instrument_id,
             owner_pan=owner_pan,
@@ -708,12 +717,88 @@ def _credit_bonus(lots: deque[OpenLot], effect: BonusEffect, owner_pan: str | No
             event_type="BONUS",
             original_units=effect.credited_units,
             remaining_units=effect.credited_units,
-            unit_cost=ZERO,
-            remaining_cost=ZERO,
+            unit_cost=(adjustment / effect.credited_units if adjustment > ZERO else ZERO),
+            remaining_cost=(adjustment if cost_known else ZERO),
             remaining_fees=ZERO,
+            cost_known=cost_known,
+            quality_note=(effect.bonus_stripping_note if not cost_known else None),
             fifo_key=(effect.credited_on, -1, effect.action_id),
+            bonus_action_id=effect.action_id,
+            bonus_stripping_adjustment=(adjustment if cost_known else ZERO),
+            bonus_stripping_note=effect.bonus_stripping_note,
         )
     )
+
+
+def _retained_pct(ca: CorporateAction) -> Decimal | None:
+    raw_pct = ca.detail.get("retained_cost_pct", "100")
+    try:
+        pct_val = Decimal(str(raw_pct if raw_pct not in (None, "") else "100"))
+    except InvalidOperation:
+        return None
+    if not pct_val.is_finite() or pct_val < ZERO or pct_val > HUNDRED:
+        return None
+    return pct_val / HUNDRED
+
+
+def _scale_pending_demerger(
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    account_id: int,
+    ca: CorporateAction,
+    effects: list[BonusEffect],
+) -> None:
+    pct = _retained_pct(ca)
+    if pct is None or pct == ONE:
+        return
+    for key, pending in list(awaiting_credit.items()):
+        if key[1] != account_id or pending.effect.bonus_stripping_adjustment <= ZERO:
+            continue
+        new_adj = pending.effect.bonus_stripping_adjustment * pct
+        effect = replace(
+            pending.effect,
+            bonus_stripping_adjustment=new_adj,
+            bonus_stripping_note=(
+                bonus_cost_adjustment_note(new_adj)
+                if pending.effect.bonus_stripping_note
+                else pending.effect.bonus_stripping_note
+            ),
+        )
+        effects[effects.index(pending.effect)] = effect
+        awaiting_credit[key] = _PendingBonus(effect, pending.scaled, pending.den)
+
+
+def _apply_pending_updates(
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    effects: list[BonusEffect],
+    updates: Sequence[PendingBonusUpdate],
+) -> None:
+    for upd in updates:
+        key = (upd.action_id, upd.account_id)
+        pending = awaiting_credit.get(key)
+        if pending is None:
+            continue
+        effect = pending.effect
+        if (
+            upd.add_amount == ZERO
+            and not upd.add_note
+            and not upd.cost_unknown_note
+        ):
+            continue
+        new_effect = replace(
+            effect,
+            bonus_stripping_adjustment=effect.bonus_stripping_adjustment + upd.add_amount,
+            bonus_stripping_note=_join_notes(
+                effect.bonus_stripping_note, upd.add_note, upd.cost_unknown_note
+            ),
+            bonus_stripping_cost_unknown=(
+                effect.bonus_stripping_cost_unknown or bool(upd.cost_unknown_note)
+            ),
+        )
+        try:
+            effects[effects.index(effect)] = new_effect
+        except ValueError:
+            pass
+        awaiting_credit[key] = _PendingBonus(new_effect, pending.scaled, pending.den)
 
 
 def _run_action_step(
@@ -732,6 +817,8 @@ def _run_action_step(
             _apply_corporate_action(lots_by_acc[aid], ca, owner_pan, aid)
             if ca.action_kind == "SPLIT":
                 _rescale_pending(awaiting_credit, aid, ca, instrument_kind, effects)
+            elif ca.action_kind == "DEMERGER":
+                _scale_pending_demerger(awaiting_credit, aid, ca, effects)
         elif step.phase == "credit":
             pending = awaiting_credit.pop((ca.id, aid), None)
             if pending is not None:
@@ -779,18 +866,19 @@ def _apply_corporate_action(
                 )
                 lot.split_date = ca.ex_date
     elif ca.action_kind == "DEMERGER":
-        raw_pct = ca.detail.get("retained_cost_pct", "100")
-        try:
-            pct_val = Decimal(str(raw_pct if raw_pct not in (None, "") else "100"))
-        except InvalidOperation:
+        pct = _retained_pct(ca)
+        if pct is None:
             return
-        if not pct_val.is_finite() or pct_val < ZERO or pct_val > HUNDRED:
-            return
-        pct = pct_val / HUNDRED
         for lot in lots:
             if lot.acq_date < ca.ex_date:
+                old_adj = lot.bonus_stripping_adjustment
                 lot.remaining_cost = lot.remaining_cost * pct
                 lot.remaining_fees = lot.remaining_fees * pct
+                lot.bonus_stripping_adjustment = old_adj * pct
+                if old_adj > ZERO and lot.bonus_stripping_note:
+                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
+                        lot.bonus_stripping_adjustment
+                    )
                 lot.unit_cost = (
                     lot.remaining_cost / lot.remaining_units
                     if lot.remaining_units > ZERO
@@ -1076,15 +1164,28 @@ def _lots_checkpoint(lots: deque[OpenLot], pending_units: Decimal = ZERO) -> Che
     for lot in lots:
         if lot.remaining_units > ZERO:
             units += lot.remaining_units
-            cost += lot.remaining_cost + lot.remaining_fees
+            cost += lot.paid_cost_with_fees
             if lot.cost_known:
-                known_cost += lot.remaining_cost + lot.remaining_fees
+                known_cost += lot.paid_cost_with_fees
     return (units, cost, None, known_cost, pending_units)
 
 
 def pending_bonus_units(effects: Iterable[BonusEffect]) -> Decimal:
     """The one place that adds up shares due but not yet credited (issue #25)."""
     return sum((e.credited_units for e in effects if e.credited_units > ZERO), ZERO)
+
+
+def due_bonuses(ledger: Ledger, rep: ReplayResult, pan: str | None = None) -> list[BonusEffect]:
+    """Bonuses due but not yet credited to the accounts in scope (issue #25)."""
+    out: list[BonusEffect] = []
+    for effect in rep.pending_bonus_credits:
+        acc = ledger.accounts.get(effect.account_id)
+        if acc is None or (pan and acc.owner_pan != pan):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        out.append(effect)
+    return out
 
 
 def _pending_units_for(
@@ -1094,6 +1195,11 @@ def _pending_units_for(
     return pending_bonus_units(
         pending.effect for (_, aid), pending in awaiting_credit.items() if aid == account_id
     )
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _plain_decimal_text(value: Decimal) -> str:
@@ -1364,44 +1470,98 @@ def _replay(
         cash_balances[key] = state
         units_by_acc_inst[key] = state.balance
 
+    # Group pools by (instrument, owner PAN or account) so bonus stripping sees all of a
+    # person's accounts for one instrument at the end of each day, while FIFO pool boundaries
+    # stay exactly as built above (RTA/CAS folios never pool; demat/broker accounts of one PAN
+    # keep their existing pooling).
+    pool_groups: dict[tuple, list[tuple[tuple, list[tuple[int, int]]]]] = defaultdict(list)
     for pkey, keys in pools.items():
         instrument_id = keys[0][1]
-        account_ids = sorted(
-            {aid for aid, _ in keys}, key=lambda aid: _account_order_key(ledger, aid)
+        acc0 = ledger.accounts[keys[0][0]]
+        owner = acc0.owner_pan
+        gkey = (instrument_id, owner) if owner else (instrument_id, f"account:{keys[0][0]}")
+        pool_groups[gkey].append((pkey, keys))
+
+    for gkey, pool_entries in pool_groups.items():
+        instrument_id = gkey[0]
+        inst = ledger.instruments[instrument_id]
+        instrument_kind = inst.effective_kind
+        all_account_ids = sorted(
+            {aid for _pkey, keys in pool_entries for aid, _iid in keys},
+            key=lambda aid: _account_order_key(ledger, aid),
         )
-        owner_pan = ledger.accounts[account_ids[0]].owner_pan
-        pooled = pkey[0] == "pan"
-        if pooled:
-            events_all = _merge_pool_events(ledger, keys, grouped_events, account_ids)
-        else:
-            events_all = []
-            for key in keys:
-                events_all.extend(grouped_events[key])
-            if any(is_depository_row(ev) for ev in events_all):
-                events_all.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
+        group_owner_pan = (
+            ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
+        )
+        pool_by_account: dict[int, tuple[bool, list[int], bool]] = {}
+        group_events_by_pool: list[tuple[tuple, list[int], bool, list]] = []
+        group_events_all: list[LedgerEvent] = []
+        for pkey, keys in pool_entries:
+            p_account_ids = sorted(
+                {aid for aid, _iid in keys}, key=lambda aid: _account_order_key(ledger, aid)
+            )
+            pooled = pkey[0] == "pan"
+            if pooled:
+                events_pool = _merge_pool_events(ledger, keys, grouped_events, p_account_ids)
             else:
-                events_all.sort(key=_event_sort_key)
-        # Same-day matching owns the speculative/intraday rule (issue #16). It is per account,
-        # so #14 pan pooling does not net trades across accounts or brokers.
-        intraday = match_same_day_trades(
-            events_all,
-            instrument_kind=ledger.instruments[instrument_id].effective_kind,
-            accounts=ledger.accounts,
-        )
-        speculative_matches.extend(intraday.matches)
-        remainders = intraday.remainders
-        has_depository = any(is_depository_row(ev) for ev in events_all)
+                events_pool = []
+                for key in keys:
+                    events_pool.extend(grouped_events[key])
+                if any(is_depository_row(ev) for ev in events_pool):
+                    events_pool.sort(
+                        key=lambda ev: _deterministic_event_sort_key(ledger, ev)
+                    )
+                else:
+                    events_pool.sort(key=_event_sort_key)
+            has_dep = any(is_depository_row(ev) for ev in events_pool)
+            for aid in p_account_ids:
+                pool_by_account[aid] = (pooled, p_account_ids, has_dep)
+            group_events_by_pool.append((pkey, p_account_ids, pooled, events_pool))
+            group_events_all.extend(events_pool)
+
+        # Same-day matching owns the speculative/intraday rule (issue #16). It is per account
+        # and per pool, so #14 pan pooling does not net trades across accounts or brokers.
+        remainders: dict[int, FillRemainder] = {}
+        for _pkey, _p_acc, _pooled, events_pool in group_events_by_pool:
+            intraday = match_same_day_trades(
+                events_pool,
+                instrument_kind=instrument_kind,
+                accounts=ledger.accounts,
+            )
+            speculative_matches.extend(intraday.matches)
+            remainders.update(intraday.remainders)
+
+        if len(group_events_by_pool) == 1:
+            events_all = group_events_by_pool[0][3]
+        else:
+            # Merge pools day by day without changing the order inside any pool: a depository
+            # row in one account must not change another account's same-day FIFO order.
+            by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+            for _pkey, _p_acc, _pooled, events_pool in group_events_by_pool:
+                for ev in events_pool:
+                    by_day[ev.trade_date].append(ev)
+            events_all = [
+                ev
+                for day in sorted(by_day)
+                for ev in by_day[day]
+            ]
+
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
         action_steps = _action_steps(actions, cutoff)
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
-        instrument_kind = ledger.instruments[instrument_id].effective_kind
+        transfer_tracker = BonusTransferTracker()
+        transfer_in_events = [
+            (ev.trade_date, ev.account_id, abs(ev.quantity))
+            for ev in events_all
+            if ev.event_type == "TRANSFER_IN" and abs(ev.quantity) > ZERO
+        ]
 
         ca_idx = 0
-        lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in account_ids}
-        lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in account_ids}
+        lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
+        lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
         timeline_dates = sorted(
             {ev.trade_date for ev in events_all} | (cps_set if n_cps else set())
         )
@@ -1410,14 +1570,15 @@ def _replay(
             while ca_idx < len(action_steps) and action_steps[ca_idx].on <= day:
                 _run_action_step(
                     action_steps[ca_idx],
-                    account_ids,
+                    all_account_ids,
                     lots_by_acc,
-                    owner_pan,
+                    group_owner_pan,
                     instrument_kind,
                     awaiting_credit,
                     corporate_action_effects,
                 )
                 ca_idx += 1
+            match_start = len(closed_matches)
             while ev_idx < len(events_all) and events_all[ev_idx].trade_date == day:
                 ev = events_all[ev_idx]
                 ev_idx += 1
@@ -1458,7 +1619,7 @@ def _replay(
                         lot_id=ev.id,
                         account_id=aid,
                         instrument_id=instrument_id,
-                        owner_pan=owner_pan,
+                        owner_pan=group_owner_pan,
                         acq_date=acq_date,
                         event_type=ev.event_type,
                         original_units=qty,
@@ -1474,8 +1635,9 @@ def _replay(
                         recorded_on=ev.trade_date,
                         split_date=split_date,
                     )
+                    pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     if lots and new_lot.acq_date < lots[-1].acq_date:
-                        if pooled or has_depository:
+                        if pooled_flag or has_dep:
                             # Events already arrive in deterministic FIFO order; a stable sort by
                             # acquisition date keeps that order for equal dates. Never fall back to
                             # `lot_id` (CSV insertion order) when depository rows are present.
@@ -1506,17 +1668,18 @@ def _replay(
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
                     sale_price_known = not is_market_sale(ev.event_type, ev.detail)
 
-                    # FIFO per account first, then this PAN's other live accounts (broker before
-                    # demat) when the disposal exceeds its own account's units.
+                    # FIFO per account first, then this pool's other live accounts when pooled
+                    # (broker before demat) if the disposal exceeds its own account's units.
                     sale_amt_rem = total_sale_amt
                     sell_fees_rem = total_sell_fees
                     stt_rem = total_stt
                     source_aids = [aid]
-                    if pooled and (
+                    pooled_flag, pool_account_ids, _has_dep = pool_by_account[aid]
+                    if pooled_flag and (
                         ev.event_type in ("SELL", "REDEMPTION") or is_depository_row(ev)
                     ):
                         source_aids.extend(
-                            other for other in account_ids if other != aid
+                            other for other in pool_account_ids if other != aid
                         )
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
@@ -1532,17 +1695,26 @@ def _replay(
                             if take == lot.remaining_units:
                                 cost_amt = lot.remaining_cost
                                 acq_fee = lot.remaining_fees
+                                adj_amt = lot.bonus_stripping_adjustment
                                 lot.remaining_units = ZERO
                                 lot.remaining_cost = ZERO
                                 lot.remaining_fees = ZERO
+                                lot.bonus_stripping_adjustment = ZERO
                                 source_lots.popleft()
                             else:
                                 frac = take / lot.remaining_units
                                 cost_amt = lot.remaining_cost * frac
                                 acq_fee = lot.remaining_fees * frac
+                                adj_amt = lot.bonus_stripping_adjustment * frac
                                 lot.remaining_units -= take
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
+                                lot.bonus_stripping_adjustment -= adj_amt
+                                if adj_amt > ZERO and lot.cost_known and lot.bonus_stripping_note:
+                                    # The note quotes what is left on this lot, not what was sold.
+                                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
+                                        lot.bonus_stripping_adjustment
+                                    )
 
                             if take == qty_to_close:
                                 slice_sale = sale_amt_rem
@@ -1565,7 +1737,7 @@ def _replay(
                                     lot_event_type=lot.event_type,
                                     account_id=aid,
                                     instrument_id=instrument_id,
-                                    owner_pan=owner_pan,
+                                    owner_pan=group_owner_pan,
                                     acq_date=lot.acq_date,
                                     sell_date=ev.trade_date,
                                     units=take,
@@ -1580,6 +1752,9 @@ def _replay(
                                     quality_note=lot.quality_note,
                                     sale_price_known=sale_price_known,
                                     split_date=lot.split_date,
+                                    bonus_action_id=lot.bonus_action_id,
+                                    lot_account_id=lot.account_id,
+                                    bonus_stripping_adjustment=adj_amt,
                                 )
                             )
                             qty_to_close -= take
@@ -1607,8 +1782,30 @@ def _replay(
                             )
                         )
 
+            # End of the day: every event of the day is applied, so bonus stripping sees the
+            # bonus units still held at the end of the day (whatever order sales were entered).
+            day_match_indices = list(range(match_start, len(closed_matches)))
+            pending_effects = [p.effect for p in awaiting_credit.values()]
+            updates = apply_bonus_stripping_day(
+                ledger,
+                instrument_id=instrument_id,
+                owner_pan=group_owner_pan,
+                day=day,
+                actions=actions,
+                closed_matches=closed_matches,
+                day_match_indices=day_match_indices,
+                lots_by_acc=lots_by_acc,
+                account_ids=all_account_ids,
+                pending_effects=pending_effects,
+                tracker=transfer_tracker,
+                transfer_in_events=transfer_in_events,
+                scheme_class_fn=scheme_class_on,
+            )
+            if updates:
+                _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
+
             if n_cps and day in cps_set:
-                for aid in account_ids:
+                for aid in all_account_ids:
                     lot_cps[aid].append(
                         _lots_checkpoint(
                             lots_by_acc[aid], _pending_units_for(awaiting_credit, aid)
@@ -1618,9 +1815,9 @@ def _replay(
         while ca_idx < len(action_steps):
             _run_action_step(
                 action_steps[ca_idx],
-                account_ids,
+                all_account_ids,
                 lots_by_acc,
-                owner_pan,
+                group_owner_pan,
                 instrument_kind,
                 awaiting_credit,
                 corporate_action_effects,
@@ -1631,7 +1828,7 @@ def _replay(
             p.effect for p in awaiting_credit.values() if p.effect.credited_units > ZERO
         )
 
-        for aid in account_ids:
+        for aid in all_account_ids:
             lots = lots_by_acc[aid]
             key = (aid, instrument_id)
             units_by_acc_inst[key] = sum((lot.remaining_units for lot in lots), ZERO)
@@ -1652,7 +1849,6 @@ def _replay(
         ),
         cp_out,
     )
-
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
 # than this is not a day change: a month-old NAV must not show a month's move as one day.
@@ -2055,12 +2251,7 @@ def compute_holdings(
     # Shares entitled at an ex-date but not yet credited are valued from the ex-date on (issue #25)
     # while staying out of lots, units and tax. Group them here in one place.
     pending_by_inst: dict[int, list[BonusEffect]] = defaultdict(list)
-    for effect in rep.pending_bonus_credits:
-        acc = ledger.accounts.get(effect.account_id)
-        if acc is None or (pan and acc.owner_pan != pan):
-            continue
-        if acc.status == "superseded" or acc.superseded_by is not None:
-            continue
+    for effect in due_bonuses(ledger, rep, pan):
         pending_by_inst[effect.instrument_id].append(effect)
 
     inst_ids = sorted(
@@ -2143,25 +2334,82 @@ def compute_holdings(
         unmatched = tuple(unmatched_by_inst.get(inst_id, ()))
         if units <= HELD_UNITS_MIN and pending_units <= ZERO:
             continue
-        # A holding's cost is only known when every open lot's cost is; never total a guess.
+        # A holding's cost is only known when every open lot's cost (and every pending bonus
+        # effect that could carry an unknown ignored loss) is known; never total a guess.
         unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]
-        cost_known = not unknown_cost_lots
+        pending_unknown = [e for e in pending_effects if e.bonus_stripping_cost_unknown]
+        cost_known = not unknown_cost_lots and not pending_unknown
         acquired_known = all(lot.acquired_known for lot in inst_lots)
-        quality_note = next(
-            (lot.quality_note for lot in inst_lots if lot.quality_note and not (lot.cost_known and lot.acquired_known)),
-            None,
+        quality_note = _join_notes(
+            *list(
+                dict.fromkeys(
+                    n
+                    for n in (
+                        [
+                            lot.quality_note
+                            for lot in inst_lots
+                            if lot.quality_note
+                            and not (lot.cost_known and lot.acquired_known)
+                        ]
+                        + [
+                            e.bonus_stripping_note
+                            for e in pending_unknown
+                            if e.bonus_stripping_note
+                        ]
+                    )
+                    if n
+                )
+            )
         )
         if unmatched and quality_note is None:
             quality_note = UNMATCHED_SALE_NOTE
         cost_basis: Decimal | None = (
-            sum((lot.remaining_cost + lot.remaining_fees for lot in inst_lots), ZERO) if cost_known else None
+            sum((lot.paid_cost_with_fees for lot in inst_lots), ZERO) if cost_known else None
         )
-        avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
+        pending_adjustment = sum(
+            (e.bonus_stripping_adjustment for e in pending_effects), ZERO
+        )
+        bonus_adjustment = (
+            sum((lot.bonus_stripping_adjustment for lot in inst_lots), ZERO)
+            + pending_adjustment
+        )
+        tax_cost_basis: Decimal | None = (
+            sum((lot.cost_with_fees for lot in inst_lots), ZERO) + pending_adjustment
+            if cost_known
+            else None
+        )
+        valued_units = units + pending_units
+        tax_cost_units = valued_units if valued_units > ZERO else units
+        paid_avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
+        avg_cost = (
+            tax_cost_basis / tax_cost_units
+            if tax_cost_basis is not None and tax_cost_units > ZERO
+            else None
+        )
+        bonus_note = _join_notes(
+            *list(
+                dict.fromkeys(
+                    n
+                    for n in (
+                        [
+                            lot.bonus_stripping_note
+                            for lot in inst_lots
+                            if lot.bonus_stripping_note
+                        ]
+                        + [
+                            e.bonus_stripping_note
+                            for e in pending_effects
+                            if e.bonus_stripping_note
+                        ]
+                    )
+                    if n
+                )
+            )
+        )
 
         pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
         basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
-        valued_units = units + pending_units
         market_val = (valued_units * price_val) if price_val is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
@@ -2183,11 +2431,25 @@ def compute_holdings(
                 day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
-            (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
+            (market_val - tax_cost_basis)
+            if market_val is not None and tax_cost_basis is not None
+            else None
         )
         unrealized_pct = (
-            (unrealized / cost_basis * HUNDRED)
-            if unrealized is not None and cost_basis is not None and cost_basis > ZERO
+            (unrealized / tax_cost_basis * HUNDRED)
+            if unrealized is not None
+            and tax_cost_basis is not None
+            and tax_cost_basis > ZERO
+            else None
+        )
+        paid_unrealized = (
+            (market_val - cost_basis)
+            if market_val is not None and cost_basis is not None
+            else None
+        )
+        paid_unrealized_pct = (
+            (paid_unrealized / cost_basis * HUNDRED)
+            if paid_unrealized is not None and cost_basis is not None and cost_basis > ZERO
             else None
         )
         # XIRR needs every amount and date the money went in, including lots already sold, and a
@@ -2254,6 +2516,12 @@ def compute_holdings(
                 pending_bonus_due_on=pending_due_on,
                 pending_bonus_note=pending_note,
                 xirr_left_out_reasons=left_out.get(inst_id, ()),
+                bonus_stripping_adjustment=bonus_adjustment,
+                tax_cost_basis=tax_cost_basis,
+                paid_avg_cost=paid_avg_cost,
+                paid_unrealized_gain=paid_unrealized,
+                paid_unrealized_gain_pct=paid_unrealized_pct,
+                bonus_stripping_note=bonus_note,
             )
         )
 

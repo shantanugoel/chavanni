@@ -686,6 +686,32 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             />
           )}
 
+          {Number(detail.holding.bonus_stripping_adjustment ?? "0") > 0 && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+            >
+              <div className="font-semibold text-[var(--cv-warning)]">
+                Bonus-stripping adjustment{" "}
+                <Money
+                  value={detail.holding.bonus_stripping_adjustment}
+                  privacy={privacy}
+                  decimals={2}
+                />
+              </div>
+              <p className="text-[var(--cv-ink-muted)] leading-snug">
+                Paid cost stays <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />.
+                Tax cost is <Money value={detail.holding.tax_cost_basis} privacy={privacy} decimals={2} />,
+                which includes the ignored loss added to the bonus units.
+              </p>
+              {detail.holding.bonus_stripping_note && (
+                <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+                  {detail.holding.bonus_stripping_note}
+                </p>
+              )}
+            </div>
+          )}
+
           {detail.pending_bonus.length > 0 && (
             <div
               role="note"
@@ -835,7 +861,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                         {l.remaining_cost === null ? (
                           <span className="text-[var(--cv-ink-muted)]">—</span>
                         ) : (
-                          <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                          <>
+                            <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                            {Number(l.bonus_stripping_adjustment ?? "0") > 0 && (
+                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">
+                                paid <Money value={l.paid_remaining_cost} privacy={privacy} decimals={2} />
+                                {" + "}adj.{" "}
+                                <Money value={l.bonus_stripping_adjustment} privacy={privacy} decimals={2} />
+                              </span>
+                            )}
+                          </>
                         )}
                         {l.event_id !== null && (!l.cost_known || !l.acquired_known) && (
                           <button
