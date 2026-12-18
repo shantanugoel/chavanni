@@ -36,6 +36,7 @@ instrument across all of that person's accounts:
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import ROUND_FLOOR, Decimal
@@ -220,15 +221,18 @@ def ignored_loss_note(
     total_units = tracked_units + moved_units
     text = (
         f"Not verified: the bonus-stripping loss of ₹{_money(loss)} on the sale of "
-        f"{sale_date.isoformat()} is ignored under s.94(8) / s.175(9)-(10) and added to the cost "
+        f"{sale_date.isoformat()} is ignored under s.94(8) / s.175(9)-(10) and belongs to the cost "
         f"of {_plain(total_units)} bonus units still held at the end of that day, in proportion "
         f"to their number ({_date_text(record_date, used_ex_date)}; spreading over several bonus "
         f"lots is not verified — {BONUS_STRIPPING_RULE_REF})."
     )
     if moved_units > ZERO:
+        if tracked_units > ZERO:
+            text += (
+                f" {_plain(tracked_units)} tracked bonus units carry ₹{_money(loss - moved_loss)}."
+            )
         text += (
-            f" {_plain(tracked_units)} tracked bonus units carry ₹{_money(loss - moved_loss)}; "
-            f"₹{_money(moved_loss)} for {_plain(moved_units)} moved bonus units is NOT added to "
+            f" ₹{_money(moved_loss)} for {_plain(moved_units)} moved bonus units is NOT added to "
             "any lot yet because those units left by transfer and the lot cannot be identified; "
             "the cost must be checked by hand."
         )
@@ -334,8 +338,26 @@ def bonus_cost_adjustment_note(adjustment: Decimal) -> str:
 class BonusTransferTracker:
     """Bonus units that left by TRANSFER_OUT (any date), and adjustment already on them."""
 
-    left_units: dict[int, Decimal] = field(default_factory=dict)
+    left: dict[int, list[tuple[date, Decimal]]] = field(default_factory=lambda: defaultdict(list))
     left_adjustment: dict[int, Decimal] = field(default_factory=dict)
+
+
+def _units_as_on(
+    moves: Iterable[tuple[date, Decimal]], day: date, actions: Iterable[CorporateAction]
+) -> Decimal:
+    """Total of units moved on earlier dates, counted as they are on `day` after splits since."""
+    splits = [
+        ca
+        for ca in actions
+        if ca.action_kind == "SPLIT" and ca.ratio_num > ZERO and ca.ratio_den > ZERO
+    ]
+    total = ZERO
+    for moved_on, units in moves:
+        for ca in splits:
+            if moved_on < ca.ex_date <= day:
+                units = units * ca.ratio_num / ca.ratio_den
+        total += units
+    return total
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,9 +432,7 @@ def apply_bonus_stripping_day(
             and m.bonus_action_id is not None
             and m.units > ZERO
         ):
-            tracker.left_units[m.bonus_action_id] = (
-                tracker.left_units.get(m.bonus_action_id, ZERO) + m.units
-            )
+            tracker.left[m.bonus_action_id].append((day, m.units))
             if m.bonus_stripping_adjustment > ZERO:
                 tracker.left_adjustment[m.bonus_action_id] = (
                     tracker.left_adjustment.get(m.bonus_action_id, ZERO)
@@ -462,10 +482,13 @@ def apply_bonus_stripping_day(
             (eff.credited_units for eff in pending_by_action.get(action_id, [])), ZERO
         )
 
+    def left_units(action_id: int) -> Decimal:
+        return _units_as_on(tracker.left.get(action_id, ()), day, actions)
+
     def transfer_counts(ca: CorporateAction) -> tuple[Decimal, Decimal, Decimal]:
         """(tracked, moved, incoming_units) for one bonus action at the end of this day."""
         tracked = tracked_units(ca.id)
-        left = tracker.left_units.get(ca.id, ZERO)
+        left = left_units(ca.id)
         if left <= ZERO:
             return tracked, ZERO, ZERO
         rec, _used = effective_record_date(ca)
@@ -474,7 +497,7 @@ def apply_bonus_stripping_day(
             for d, aid, units in transfer_in_events
             if rec <= d <= day and units > ZERO
         ]
-        incoming_units = sum((units for _d, _aid, units in incoming), ZERO)
+        incoming_units = _units_as_on(((d, units) for d, _aid, units in incoming), day, actions)
         incoming_accounts = {aid for _d, aid, _units in incoming}
         held_in_incoming_accounts = sum(
             (
@@ -542,14 +565,14 @@ def apply_bonus_stripping_day(
                     break
                 if (
                     tracked + moved <= ZERO
-                    and tracker.left_units.get(ca.id, ZERO) > ZERO
+                    and left_units(ca.id) > ZERO
                     and gone is None
                 ):
                     gone = (
                         ca,
                         rec,
                         used_ex,
-                        tracker.left_units.get(ca.id, ZERO),
+                        left_units(ca.id),
                         incoming_units,
                     )
             if chosen is not None:
@@ -612,12 +635,12 @@ def apply_bonus_stripping_day(
             if tracked + moved > ZERO:
                 chosen = (ca, rec, used_ex, tracked, moved)
                 break
-            if gone is None and tracker.left_units.get(ca.id, ZERO) > ZERO:
+            if gone is None and left_units(ca.id) > ZERO:
                 gone = (
                     ca,
                     rec,
                     used_ex,
-                    tracker.left_units.get(ca.id, ZERO),
+                    left_units(ca.id),
                     incoming_units,
                 )
         if chosen is not None:
@@ -775,6 +798,7 @@ def harvest_loss_ignored_note(
         if ca.action_kind == "BONUS" and ca.ex_date <= on_date
     ]
     actions.sort(key=_effective_sort_key)
+    splits = ledger.corporate_actions.get(lot.instrument_id, [])
     acct = ledger.accounts.get(lot.account_id)
     lot_owner = acct.owner_pan if acct is not None else lot.owner_pan
     if lot_owner is None:
@@ -806,9 +830,9 @@ def harvest_loss_ignored_note(
             ),
             ZERO,
         )
-        left = sum(
+        left = _units_as_on(
             (
-                match.units
+                (match.sell_date, match.units)
                 for match in replay.closed_matches
                 if match.instrument_id == lot.instrument_id
                 and match.sell_event_type == "TRANSFER_OUT"
@@ -817,7 +841,8 @@ def harvest_loss_ignored_note(
                 and match.sell_date <= on_date
                 and match.units > ZERO
             ),
-            ZERO,
+            on_date,
+            splits,
         )
         incoming = [
             ev
@@ -828,7 +853,9 @@ def harvest_loss_ignored_note(
             and rec <= ev.trade_date <= on_date
             and abs(ev.quantity) > ZERO
         ]
-        incoming_units = sum((abs(ev.quantity) for ev in incoming), ZERO)
+        incoming_units = _units_as_on(
+            ((ev.trade_date, abs(ev.quantity)) for ev in incoming), on_date, splits
+        )
         incoming_accounts = {ev.account_id for ev in incoming}
         held_in_incoming = sum(
             (
@@ -837,6 +864,8 @@ def harvest_loss_ignored_note(
                 if other.instrument_id == lot.instrument_id
                 and other.remaining_units > ZERO
                 and other.account_id in incoming_accounts
+                # The lot that would be sold is no longer held after the sale.
+                and (other.lot_id, other.account_id) != (lot.lot_id, lot.account_id)
             ),
             ZERO,
         )

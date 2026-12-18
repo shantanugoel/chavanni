@@ -20,6 +20,7 @@ from ca_world import PAN_A, World
 from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
+from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.gains import (
     export_schedule_112a_csv,
     realized_gains,
@@ -1273,9 +1274,11 @@ def test_all_units_moved_then_all_sold_has_no_bonus_held_so_rule_is_off(world: W
     assert all(r.bonus_stripping_unallocated_loss == D(0) for r in gains.rows)
 
 
+@pytest.mark.parametrize(("num", "den"), [("1", "1"), ("10", "1"), ("1", "5")])
 def test_partial_move_spreads_the_loss_between_tracked_and_moved_bonus_units(
-    world: World,
+    world: World, num: str, den: str
 ) -> None:
+    """A split or consolidation after the move changes the units, never the money."""
     inst = world.instrument()
     other = world.account(PAN_A, "A2")
     world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
@@ -1300,8 +1303,11 @@ def test_partial_move_spreads_the_loss_between_tracked_and_moved_bonus_units(
         "1",
         detail={"original_acq_date": "2025-06-01", "acquired_known": True},
     )
-    world.sell(other, inst, "2025-07-01", "100", "10000")
-    world.sell(world.acc_a, inst, "2025-07-05", "50", "5000")
+    if num != den:
+        _action(world, inst, kind="SPLIT", ex="2025-06-15", num=num, den=den)
+    scale = D(num) / D(den)
+    world.sell(other, inst, "2025-07-01", str(100 * scale), "10000")
+    world.sell(world.acc_a, inst, "2025-07-05", str(50 * scale), "5000")
     ledger = load_ledger(world.conn, as_of=date(2025, 7, 6))
     gains = realized_gains(ledger, "2025-26", PAN_A)
     first = next(r for r in gains.rows if r.sell_date == date(2025, 7, 1))
@@ -1320,6 +1326,31 @@ def test_partial_move_spreads_the_loss_between_tracked_and_moved_bonus_units(
         if lot.instrument_id == inst and lot.account_id == other
     ]
     assert moved_bonus and all(lot.bonus_stripping_adjustment == D(0) for lot in moved_bonus)
+
+
+def test_harvesting_does_not_count_the_lot_to_be_sold_as_still_held(world: World) -> None:
+    inst = world.instrument()
+    other = world.account(PAN_A, "A2")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    # The originals move to A2; the bonus units are given away later.
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-10", "100", "1")
+    detail = {"original_acq_date": "2025-05-10", "acquired_known": True}
+    world.event(other, inst, "TRANSFER_IN", "2025-06-10", "100", "20000", detail=detail)
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2025-06-20", "100", "1")
+    on = date(2025, 7, 1)
+    ledger = load_ledger(world.conn, as_of=on)
+    rep = replay_lots(ledger)
+    (lot,) = rep.open_lots
+    assert (
+        harvest_loss_ignored_note(
+            ledger, rep, lot, on_date=on, market_value=D("10000"), cost=lot.remaining_cost
+        )
+        is None
+    )
+    world.sell(other, inst, "2025-07-01", "100", "10000")
+    (row,) = _gains(world, "2025-26", on).rows
+    assert (row.gain, row.bonus_stripping_loss_ignored) == (D("-10000.00"), D("0.00"))
 
 
 def test_a_later_gift_of_remaining_bonus_does_not_turn_off_moved_bonus_units(
