@@ -19,7 +19,7 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any
@@ -28,10 +28,9 @@ from chavanni.core import clock
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import (
     BONUS_WHOLE_UNIT_KINDS,
-    replay_with_actions,
     load_ledger,
     pending_bonus_units,
-    replay_lots,
+    replay_with_actions,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,

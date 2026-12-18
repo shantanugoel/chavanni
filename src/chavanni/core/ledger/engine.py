@@ -1831,7 +1831,6 @@ def _replay(
             {aid for _pkey, keys in pool_entries for aid, _iid in keys},
             key=lambda aid: _account_order_key(ledger, aid),
         )
-        account_ids = all_account_ids
         group_owner_pan = (
             ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
         )

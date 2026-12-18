@@ -10,7 +10,6 @@ import pytest
 
 from fix122c_helpers import (
     HDFC,
-    INFY,
     PAN,
     SUMMARY_ISIN,
     assert_all_same,
@@ -20,7 +19,6 @@ from fix122c_helpers import (
     mf_pseudo_cas,
     run_every_order,
     setup,
-    snapshot,
     summary_cas_model,
     udiff_credit_file,
     zerodha_file,
@@ -234,8 +232,8 @@ def test_demats_same_day_solve_together_and_move_surplus_lots(tmp_path: Path) ->
         for lot in first["lots"]
         if lot[0] == "demat" and lot[2].replace("-", "") == "1208160022222222" and lot[3] == HDFC
     ]
-    assert sum(D(l[5]) for l in a_lots) == 100
-    assert sum(D(l[5]) for l in b_lots) == 30
+    assert sum(D(lot[5]) for lot in a_lots) == 100
+    assert sum(D(lot[5]) for lot in b_lots) == 30
     assert len(a_lots) >= 2
 
 
@@ -346,7 +344,7 @@ def test_folios_from_numberless_then_numbered_move_lots_and_redemption_finds_the
 
         ledger = load_ledger(conn)
         rep = replay_lots(ledger)
-        assert sum(l.remaining_units for l in rep.open_lots) == D("120")
+        assert sum(lot.remaining_units for lot in rep.open_lots) == D("120")
         closed = [m for m in rep.closed_matches if m.sell_event_type == "REDEMPTION"]
         assert len(closed) == 1 and closed[0].units == D("30")
         assert closed[0].cost_amount == D("2400")
@@ -356,8 +354,8 @@ def test_folios_from_numberless_then_numbered_move_lots_and_redemption_finds_the
 
 
 def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Path) -> None:
-    from chavanni.core.ingest.pipeline import preview_import, commit_import
     from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_dpc9
+    from chavanni.core.ingest.pipeline import commit_import, preview_import
 
     # Parsers produce the same normalized account number.
     dpc9 = (
@@ -371,8 +369,9 @@ def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Pat
         [{"dp_id": "IN300123", "client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 100, 100)]}],
         file_type=__import__("casparser.enums", fromlist=["FileType"]).FileType.NSDL,
     )
-    from chavanni.core.ingest.parsers.cas_pdf import parse_cas_pdf
     from unittest.mock import patch
+
+    from chavanni.core.ingest.parsers.cas_pdf import parse_cas_pdf
 
     with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=nsdl):
         parsed = parse_cas_pdf(b"%PDF-1.4 nsdl")
@@ -436,7 +435,7 @@ def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Pat
 def test_user_entered_cost_belongs_to_the_units_it_was_entered_for(tmp_path: Path) -> None:
     from fastapi.testclient import TestClient
 
-    from chavanni.core.ingest.pipeline import preview_import, reverse_import
+    from chavanni.core.ingest.pipeline import reverse_import
     from chavanni.core.ledger.engine import load_ledger, replay_lots
     from chavanni.web.app import create_app
     from chavanni.web.auth import create_session, session_cookie_name
@@ -454,7 +453,6 @@ def test_user_entered_cost_belongs_to_the_units_it_was_entered_for(tmp_path: Pat
             "SELECT id FROM ledger_events WHERE event_type = 'OPENING_LOT'"
         ).fetchone()[0]
     )
-    pan_id = str(conn.execute("SELECT pan_id FROM pans").fetchone()[0])
     sess = create_session(conn, scope="full")
     client = TestClient(create_app(cfg), base_url="https://localhost")
     client.cookies.set(session_cookie_name(cfg), sess.session_id)
@@ -617,7 +615,6 @@ def test_zero_added_statement_balance_is_not_an_acquisition_or_cashflow(
 
 def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) -> None:
     from chavanni.core.ledger.corporate_actions import (
-        _replay_actions,
         create_action,
         delete_action,
         parse_draft,
@@ -634,11 +631,11 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
             by_acc.setdefault(lot.account_id, []).append(lot)
         out = {}
         for aid, lots in by_acc.items():
-            units = sum((l.remaining_units for l in lots), D("0"))
-            if not all(l.cost_known for l in lots):
+            units = sum((lot.remaining_units for lot in lots), D("0"))
+            if not all(lot.cost_known for lot in lots):
                 cost = None
             else:
-                cost = sum((l.cost_with_fees for l in lots), D("0"))
+                cost = sum((lot.cost_with_fees for lot in lots), D("0"))
             out[aid] = (units, cost)
         return out
 
@@ -797,8 +794,9 @@ def test_dpc9_cut_off_rows_are_refused_with_a_warning() -> None:
 
 
 def test_same_share_twice_in_one_statement_adds_the_balance_rows(tmp_path: Path) -> None:
-    from casparser.enums import FileType
+    from casparser.enums import CASFileType, FileType
     from casparser.types import (
+        CASData,
         DematAccount,
         DematOwner,
         Equity,
@@ -808,10 +806,7 @@ def test_same_share_twice_in_one_statement_adds_the_balance_rows(tmp_path: Path)
         Scheme,
         SchemeValuation,
         StatementPeriod,
-        CASData,
-        FileType as FT,
     )
-    from casparser.enums import CASFileType
 
     investor = InvestorInfo(name="Aarav Sharma", email="a@example.com", address="X", mobile="9")
     period = StatementPeriod(**{"from": "2025-01-01", "to": "2025-03-31"})
@@ -887,3 +882,40 @@ def test_same_share_twice_in_one_statement_adds_the_balance_rows(tmp_path: Path)
     )
     parsed_dpc9 = parse_cdsl_dpc9(dpc9)
     assert sum((s.reported_units for s in parsed_dpc9.snapshots), D("0")) == D("15")
+
+
+def test_preview_warnings_are_grouped_and_sentences_are_clear(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from chavanni.core.ingest.pipeline import preview_import
+
+    cfg, conn = setup(tmp_path)
+    equities = [
+        (f"INE{i:09d}", f"SHARE{i} Ltd", 100, 100) for i in range(400)
+    ]
+    cas = demat_cas_model(
+        "2025-03-31",
+        [{"client_id": "12345678", "equities": equities}],
+    )
+    with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas):
+        prev = preview_import(conn, b"%PDF-1.4 400-shares", "big-cas.pdf")
+    assert len(prev.warnings) <= 8, prev.warnings
+    assert any("400" in w for w in prev.warnings), prev.warnings
+    for w in prev.warnings:
+        assert "changes holdings" not in w.lower()
+        assert "adds adds" not in w.lower()
+        assert "holdings changes holdings" not in w.lower()
+
+    rows = [
+        (f"SYM{i}", f"INE{i:09d}", "2025-01-10", "buy", "10", "100.00", f"T{i}")
+        for i in range(400)
+    ]
+    tb = zerodha_file(rows)
+    prev2 = preview_import(conn, tb, "big-tb.csv")
+    assert len(prev2.warnings) <= 8, prev2.warnings
+    assert any("400" in w for w in prev2.warnings), prev2.warnings
+    for w in prev2.warnings:
+        assert "changes holdings" not in w.lower()
+        assert "adds adds" not in w.lower()
+        assert "holdings changes holdings" not in w.lower()
+    conn.close()

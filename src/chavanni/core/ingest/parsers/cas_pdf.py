@@ -15,7 +15,6 @@ from casparser.exceptions import CASParseError, IncorrectPasswordError, ParserEx
 from casparser_isin import MFISINDb
 
 from chavanni.core.clock import today_ist
-from chavanni.core.ledger.quality import normalize_demat_id
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -27,6 +26,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "cas-v3"
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")

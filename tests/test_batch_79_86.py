@@ -1255,7 +1255,7 @@ def test_later_broker_trade_before_statement_shows_opening_balance_removal(
     assert any(
         "Opening balance" in w and "removes 5 units" in w for w in prev.warnings
     ), prev.warnings
-    assert any("Total holdings change: changes holdings by 0 units." in w for w in prev.warnings)
+    assert not any("changes holdings" in w.lower() for w in prev.warnings)
     commit_import(
         conn,
         cfg,
@@ -1352,10 +1352,10 @@ def test_preview_stated_change_equals_actual_holdings_change_random(tmp_path: Pa
 
     def delta_words(change: Decimal) -> str:
         if change > 0:
-            return f"adds {qty_text(change)} units (change +{qty_text(change)} units)"
+            return f"adds {qty_text(change)} units"
         if change < 0:
-            return f"removes {qty_text(abs(change))} units (change {qty_text(change)} units)"
-        return "changes holdings by 0 units"
+            return f"removes {qty_text(abs(change))} units"
+        return "leaves holdings unchanged"
 
     rng = random.Random(79086)
     for case in range(18):
@@ -1474,12 +1474,14 @@ def test_preview_stated_change_equals_actual_holdings_change_random(tmp_path: Pa
             assert changes[ans] == expected, (
                 case, ans, pattern, extra_kind, opening_day, a_units, b_units, broker_rows, txn_rows
             )
-            phrase = delta_words(expected)
-            assert phrase in group.reason, (case, ans, phrase, group.reason)
+            phrases = [delta_words(expected)]
+            if expected == 0:
+                phrases.append("Holdings unchanged")
+            assert any(p in group.reason for p in phrases), (case, ans, phrases, group.reason)
             hdfc_rows = [d for d in prev.diff_events if d.isin == HDFC and d.status != "duplicate"]
             if hdfc_rows:
-                assert any(phrase in d.reason for d in hdfc_rows), (
-                    case, ans, phrase, [d.reason for d in hdfc_rows]
+                assert any(any(p in d.reason for p in phrases) for d in hdfc_rows), (
+                    case, ans, phrases, [d.reason for d in hdfc_rows]
                 )
             conn.close()
 

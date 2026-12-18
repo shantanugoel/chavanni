@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 import sqlite3
-from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -26,10 +25,15 @@ from casparser.types import (
 )
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, load_ledger, replay_lots
+from chavanni.core.ledger.engine import (
+    compute_holdings,
+    compute_reconcile,
+    load_ledger,
+    replay_lots,
+)
 
 PAN = "ABCDE1234F"
 OTHER_PAN = "QQQQQ1111Q"

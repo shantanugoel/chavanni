@@ -73,7 +73,7 @@ from chavanni.core.ledger.mutations import (
     match_ignored_instrument,
     remove_instrument_events,
 )
-from chavanni.core.ledger.quality import folio_parts, normalize_demat_id, normalize_folio_key
+from chavanni.core.ledger.quality import folio_parts, normalize_demat_id
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
@@ -1011,16 +1011,18 @@ def _dry_run_import(
 
 def _delta_words(change: Decimal) -> str:
     if change > Decimal("0"):
-        return f"adds {qty_text(change)} units (change +{qty_text(change)} units)"
+        return f"adds {qty_text(change)} units"
     if change < Decimal("0"):
-        return f"removes {qty_text(abs(change))} units (change {qty_text(change)} units)"
-    return "changes holdings by 0 units"
+        return f"removes {qty_text(abs(change))} units"
+    return "leaves holdings unchanged"
 
 
 def _change_sentence(add: Decimal, skip: Decimal) -> str:
     if add == skip:
-        return f"Holdings {_delta_words(add)}."
-    return f"Add: holdings {_delta_words(add)}; skip: holdings {_delta_words(skip)}."
+        if add == Decimal("0"):
+            return "Holdings unchanged."
+        return f"Holdings: {_delta_words(add)}."
+    return f"If added, {_delta_words(add)}; if skipped, {_delta_words(skip)}."
 
 
 def _statement_note(units: Decimal, explained: Decimal) -> str:
@@ -1339,12 +1341,12 @@ def _preview_depository_groups(
                     if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
                 }
 
-            def _opening_lines(ledger_obj, new_rows: dict[int, int]) -> list[tuple[int | None, str]]:
+            def _opening_lines(ledger_obj, new_rows: dict[int, int]):
                 if ledger_obj is None:
                     return []
                 before_open = _opening_map(before_ledger)
                 after_open = _opening_map(ledger_obj)
-                lines: list[tuple[int | None, str]] = []
+                lines: list[tuple[int | None, str, str, Decimal]] = []
                 for eid, ev in after_open.items():
                     acc = ledger_obj.accounts.get(ev.account_id)
                     inst_obj = ledger_obj.instruments.get(ev.instrument_id)
@@ -1365,13 +1367,14 @@ def _preview_depository_groups(
                                     f"removes {qty_text(removed)} units from the balance counted "
                                     f"({_statement_note(q, explained)} It now adds {qty_text(added)} units.)"
                                 )
+                                lines.append((None, line, "lowered", removed))
                             else:
                                 line = (
                                     f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
                                     f"adds {qty_text(-removed)} more units ({_statement_note(q, explained)} "
                                     f"It now adds {qty_text(added)} units.)"
                                 )
-                            lines.append((None, line))
+                                lines.append((None, line, "raised", -removed))
                     else:
                         if explained > 0:
                             line = (
@@ -1383,8 +1386,26 @@ def _preview_depository_groups(
                                 f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
                                 f"adds {qty_text(added)} units."
                             )
-                        lines.append((row_index, line))
+                        lines.append((row_index, line, "added" if added > ZERO_DEC else "unchanged", added))
                 return lines
+
+            def _opening_warning_lines(lines) -> list[str]:
+                if len(lines) <= 5:
+                    return [line for _, line, _, _ in lines]
+                added_n = sum(1 for _, _, kind, _ in lines if kind == "added")
+                lowered_n = sum(1 for _, _, kind, _ in lines if kind == "lowered")
+                raised_n = sum(1 for _, _, kind, _ in lines if kind == "raised")
+                unchanged_n = sum(1 for _, _, kind, _ in lines if kind == "unchanged")
+                parts: list[str] = []
+                if added_n:
+                    parts.append(f"{added_n} added")
+                if lowered_n:
+                    parts.append(f"{lowered_n} lowered")
+                if raised_n:
+                    parts.append(f"{raised_n} raised")
+                if unchanged_n:
+                    parts.append(f"{unchanged_n} unchanged")
+                return [f"Opening balances: {', '.join(parts)}."]
 
             add_lines = _opening_lines(add_ledger, add_new_rows)
             skip_lines = (
@@ -1392,7 +1413,7 @@ def _preview_depository_groups(
                 if skip_ledger is not add_ledger
                 else add_lines
             )
-            for row_index, line in add_lines:
+            for row_index, line, _kind, _units in add_lines:
                 if row_index is not None:
                     for idx, d in enumerate(updated_diffs):
                         if d.row_index == row_index:
@@ -1431,21 +1452,12 @@ def _preview_depository_groups(
             add_units = _unit_map(add_ledger)
             skip_units = _unit_map(skip_ledger)
             keys = set(before_units) | set(add_units) | set(skip_units)
-            total_add = sum(
-                (add_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC) for k in keys),
-                ZERO_DEC,
-            )
-            total_skip = sum(
-                (skip_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC) for k in keys),
-                ZERO_DEC,
-            )
             if skip_ledger is not add_ledger and skip_lines != add_lines:
-                for _, line in add_lines:
-                    warnings.append(f"If added: {line}")
-                for _, line in skip_lines:
-                    warnings.append(f"If skipped: {line}")
+                warnings.extend(f"If added: {line}" for line in _opening_warning_lines(add_lines))
+                warnings.extend(f"If skipped: {line}" for line in _opening_warning_lines(skip_lines))
             else:
-                warnings.extend(line for _, line in add_lines)
+                warnings.extend(_opening_warning_lines(add_lines))
+            affected: list[tuple[str, Decimal, Decimal]] = []
             for k in sorted(keys, key=lambda x: (x[0] or "", x[1])):
                 d_add = add_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
                 d_skip = skip_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
@@ -1455,20 +1467,37 @@ def _preview_depository_groups(
                 any_ledger = add_ledger or skip_ledger
                 if any_ledger is not None and k[1] in any_ledger.instruments:
                     name = any_ledger.instruments[k[1]].name
-                if d_add == d_skip:
-                    warnings.append(f"Holdings change for {name}: {_delta_words(d_add)}.")
+                affected.append((name, d_add, d_skip))
+            if len(affected) <= 5:
+                for name, d_add, d_skip in affected:
+                    if d_add == d_skip:
+                        warnings.append(f"Holdings change for {name}: {_change_sentence(d_add, d_add)}")
+                    else:
+                        warnings.append(f"Holdings change for {name}: {_change_sentence(d_add, d_skip)}")
+            else:
+                def _counts(ds: list[Decimal]) -> str:
+                    pos = sum(1 for d in ds if d > 0)
+                    neg = sum(1 for d in ds if d < 0)
+                    zero = sum(1 for d in ds if d == 0)
+                    bits = []
+                    if pos:
+                        bits.append(f"{pos} add units")
+                    if neg:
+                        bits.append(f"{neg} remove units")
+                    if zero:
+                        bits.append(f"{zero} unchanged")
+                    return ", ".join(bits)
+
+                if all(a == s for _, a, s in affected):
+                    warnings.append(
+                        f"Holdings change: {_counts([a for _, a, _ in affected])}."
+                    )
                 else:
                     warnings.append(
-                        f"Holdings change for {name}: add {_delta_words(d_add)}; "
-                        f"skip {_delta_words(d_skip)}."
+                        "Holdings change: if added, "
+                        f"{_counts([a for _, a, _ in affected])}; if skipped, "
+                        f"{_counts([s for _, _, s in affected])}."
                     )
-            if total_add == total_skip:
-                warnings.append(f"Total holdings change: {_delta_words(total_add)}.")
-            else:
-                warnings.append(
-                    f"Total holdings change: add {_delta_words(total_add)}; "
-                    f"skip {_delta_words(total_skip)}."
-                )
 
         settled_stored = [
             SettledDepositoryRow(

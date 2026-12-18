@@ -233,22 +233,27 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                     </td>
                     <td className="text-[12px]">
                       <div>{r.account_label}</div>
-                      {r.scope === "pan" && (r.breakdown ?? []).length > 0 && (
-                        <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
-                          {(r.breakdown ?? [])
-                            .map(
-                              (b) =>
-                                `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
-                                  b.reported_units != null
-                                    ? `${Number(b.reported_units).toFixed(4)} statement, `
-                                    : ""
-                                }${Number(b.computed_units).toFixed(4)} ledger`
-                            )
-                            .join(" + ")}
-                        </div>
-                      )}
-                      {r.note && (
-                        <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">{r.note}</div>
+                      {((r.breakdown ?? []).length > 0 || r.note) && (
+                        <details className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
+                          <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold whitespace-nowrap">
+                            Details
+                          </summary>
+                          {(r.breakdown ?? []).length > 0 && (
+                            <div className="mt-0.5">
+                              {(r.breakdown ?? [])
+                                .map(
+                                  (b) =>
+                                    `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
+                                      b.reported_units != null
+                                        ? `${Number(b.reported_units).toFixed(4)} statement, `
+                                        : ""
+                                    }${Number(b.computed_units).toFixed(4)} ledger`
+                                )
+                                .join(" · ")}
+                            </div>
+                          )}
+                          {r.note && <div className="mt-0.5">{r.note}</div>}
+                        </details>
                       )}
                     </td>
                     <td className="font-mono-code text-[12px] whitespace-nowrap">{r.as_of}</td>
