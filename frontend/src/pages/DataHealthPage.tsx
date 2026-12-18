@@ -3,12 +3,12 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  RefreshCw,
   ShieldCheck,
   Upload,
 } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
+import { BackupHealthSection } from "../components/datahealth/BackupHealthSection";
 import { Money } from "../components/money/Money";
 import {
   attentionCountLabel,
@@ -142,8 +142,6 @@ const HealthFacts: React.FC<{
   privacy: boolean;
   onNavigate: (path: string) => void;
 }> = ({ data, privacy, onNavigate }) => {
-  const backup = data.backup;
-  const damaged = backup.damaged_files ?? [];
   const backupLink = data.pan_id
     ? `/settings?tab=system&pan_id=${data.pan_id}`
     : "/settings?tab=system";
@@ -301,84 +299,15 @@ const HealthFacts: React.FC<{
         </section>
 
         {/* Backup */}
-        <section className="cv-card p-4 sm:p-5 space-y-3">
-          <h2 className="text-[15px] font-semibold text-[var(--cv-ink)]">Last good backup</h2>
-          {backup.last_good_date ? (
-            <div
-              className={`rounded-[8px] border p-3.5 space-y-1 ${
-                backup.stale
-                  ? "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60"
-                  : "border-[var(--cv-rule)] bg-[var(--cv-surface-sunken)]"
-              }`}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-[15px] font-semibold text-[var(--cv-ink)]">
-                  {formatDayMonth(backup.last_good_date)}
-                </div>
-                {backup.stale && (
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10.5px] font-semibold whitespace-nowrap">
-                    <AlertTriangle className="w-3 h-3" />
-                    <span>Old</span>
-                  </span>
-                )}
-              </div>
-              {backup.stale && backup.limit_days !== null && backup.age_days !== null && (
-                <div className="text-[11.5px] text-[var(--cv-warning)]">
-                  {backup.age_days} days old; the limit is {backup.limit_days} days.
-                </div>
-              )}
-              <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
-                {backup.kind ? `${backup.kind} · ` : ""}
-                {backup.file}
-              </div>
-            </div>
-          ) : (
-            <div className="rounded-[8px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)]/60 p-3.5 space-y-2 text-[12px] text-[var(--cv-ink)]">
-              <div className="flex items-start gap-2">
-                <AlertTriangle className="w-3.5 h-3.5 text-[var(--cv-warning)] shrink-0 mt-0.5" />
-                <span>No good backup yet. Run one in Settings so the database can be restored.</span>
-              </div>
-              <LinkButton path={backupLink} label="Open backup settings" onNavigate={onNavigate} />
-            </div>
-          )}
-          {damaged.length > 0 && (
-            <div className="rounded-[8px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-3 py-2 text-[11.5px] text-[var(--cv-error)] leading-relaxed break-words">
-              <span className="font-semibold">Damaged backup files skipped: </span>
-              {damaged.map((f) => f.name).join(", ")}
-            </div>
-          )}
-          {(backup.last_run_status || backup.last_run_at) && (
-            <div className="text-[12px] text-[var(--cv-ink)] space-y-1">
-              <div>
-                <span className="text-[var(--cv-ink-muted)]">Last backup run: </span>
-                <span
-                  className={
-                    backup.last_run_status === "failed"
-                      ? "font-semibold text-[var(--cv-error)]"
-                      : ""
-                  }
-                >
-                  {runStatusLabel(backup.last_run_status)}
-                </span>
-                {backup.last_run_at && (
-                  <span className="text-[var(--cv-ink-muted)]">
-                    {" "}
-                    · {formatIst(backup.last_run_at)}
-                  </span>
-                )}
-              </div>
-              {backup.last_error && (
-                <div className="rounded-[6px] border border-[var(--cv-error)]/50 bg-[var(--cv-error-soft)] px-2.5 py-1.5 text-[11.5px] text-[var(--cv-error)] break-words leading-relaxed">
-                  {maskText(backup.last_error, privacy)}
-                </div>
-              )}
-            </div>
-          )}
-          <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
-            <RefreshCw className="w-3 h-3" />
-            <span>Backups are checked with the same restore check before they are shown.</span>
-          </div>
-        </section>
+        <BackupHealthSection
+          backup={data.backup}
+          privacy={privacy}
+          backupLink={backupLink}
+          onNavigate={onNavigate}
+          maskText={maskText}
+          runStatusLabel={runStatusLabel}
+          LinkButton={LinkButton}
+        />
       </div>
     </div>
   );

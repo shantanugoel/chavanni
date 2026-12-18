@@ -691,7 +691,7 @@ def test_patch_priced_other_event_checks_mismatch_only_when_numbers_sent(env) ->
     [
         "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,100,1000,0\n",
         "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,100,,0\n",
-        "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01\n",
+        "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,,1000,0\n",
     ],
 )
 def test_chavanni_csv_refuses_blank_quantity_on_unit_events(env, row: str) -> None:

@@ -1137,6 +1137,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/backup/full": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Full Backup Api */
+        post: operations["create_full_backup_api_api_backup_full_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/export/ledger.csv": {
         parameters: {
             query?: never;
@@ -1146,6 +1163,23 @@ export interface paths {
         };
         /** Export Ledger Csv */
         get: operations["export_ledger_csv_api_export_ledger_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/export/ledger.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Ledger Zip */
+        get: operations["export_ledger_zip_api_export_ledger_zip_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1262,6 +1296,15 @@ export interface components {
             size_bytes: number;
             /** Modified At */
             modified_at: string;
+            /** Path */
+            path?: string | null;
+            /** Restore Command */
+            restore_command?: string | null;
+            /**
+             * Verified
+             * @default true
+             */
+            verified: boolean;
         };
         /** Body_api_import_preview_api_imports_preview_post */
         Body_api_import_preview_api_imports_preview_post: {
@@ -1726,6 +1769,7 @@ export interface components {
             last_run_status?: string | null;
             /** Last Error */
             last_error?: string | null;
+            second?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /**
          * DataHealthCheckedDto
@@ -3902,6 +3946,21 @@ export interface components {
             preferences: {
                 [key: string]: string;
             };
+            /**
+             * Confirm Backup Second Dir
+             * @default false
+             */
+            confirm_backup_second_dir: boolean;
+        };
+        /** PreferencesUpdateResponse */
+        PreferencesUpdateResponse: {
+            /** Preferences */
+            preferences: {
+                [key: string]: string;
+            };
+            /** Warning */
+            warning?: string | null;
+            second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /** PricePointDto */
         PricePointDto: {
@@ -4459,6 +4518,54 @@ export interface components {
             /** Last Data Date */
             last_data_date?: string | null;
         };
+        /**
+         * SecondBackupFolderDto
+         * @description The optional second backup folder (mounted drive) and its newest good copy.
+         */
+        SecondBackupFolderDto: {
+            /** Configured Path */
+            configured_path?: string | null;
+            /**
+             * Available
+             * @default false
+             */
+            available: boolean;
+            /**
+             * Status
+             * @description not_configured | ok | old | missing | failed | unavailable.
+             */
+            status: string;
+            /** Last Good Date */
+            last_good_date?: string | null;
+            /** File */
+            file?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Modified At */
+            modified_at?: string | null;
+            /** Age Days */
+            age_days?: number | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /**
+             * Limit Days
+             * @default 7
+             */
+            limit_days: number;
+            /** Error */
+            error?: string | null;
+            /** Last Attempt At */
+            last_attempt_at?: string | null;
+            /** Last Attempt Status */
+            last_attempt_status?: string | null;
+            /** Same Device */
+            same_device?: boolean | null;
+        };
         /** SecretSetRequest */
         SecretSetRequest: {
             /** Name */
@@ -4511,6 +4618,22 @@ export interface components {
             scheduled_jobs?: components["schemas"]["ScheduledJobDto"][];
             /** Ignored Instruments */
             ignored_instruments?: components["schemas"]["IgnoredInstrumentDto"][];
+            /**
+             * Imports Path
+             * @default
+             */
+            imports_path: string;
+            /**
+             * Raw Statements Count
+             * @default 0
+             */
+            raw_statements_count: number;
+            /**
+             * Raw Statements Size Bytes
+             * @default 0
+             */
+            raw_statements_size_bytes: number;
+            second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /**
          * SettledDepositoryRowDto
@@ -6826,9 +6949,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["PreferencesUpdateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -7309,7 +7430,58 @@ export interface operations {
             };
         };
     };
+    create_full_backup_api_api_backup_full_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     export_ledger_csv_api_export_ledger_csv_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_ledger_zip_api_export_ledger_zip_get: {
         parameters: {
             query?: {
                 pan_id?: string | null;

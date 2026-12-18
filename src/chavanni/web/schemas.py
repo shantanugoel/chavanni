@@ -965,6 +965,28 @@ class DataHealthDamagedBackupDto(BaseModel):
     modified_at: str
 
 
+class SecondBackupFolderDto(BaseModel):
+    """The optional second backup folder (mounted drive) and its newest good copy."""
+
+    configured_path: str | None = None
+    available: bool = False
+    status: str = Field(
+        description="not_configured | ok | old | missing | failed | unavailable."
+    )
+    last_good_date: str | None = None
+    file: str | None = None
+    kind: str | None = None
+    size_bytes: int | None = None
+    modified_at: str | None = None
+    age_days: int | None = None
+    stale: bool = False
+    limit_days: int = 7
+    error: str | None = None
+    last_attempt_at: str | None = None
+    last_attempt_status: str | None = None
+    same_device: bool | None = None
+
+
 class DataHealthBackupDto(BaseModel):
     last_good_date: str | None
     file: str | None
@@ -982,6 +1004,7 @@ class DataHealthBackupDto(BaseModel):
     last_run_at: str | None = Field(default=None, description="Latest backup job run time, UTC ISO.")
     last_run_status: str | None = None
     last_error: str | None = None
+    second: SecondBackupFolderDto | None = None
 
 
 class DataHealthResponse(BaseModel):
@@ -2106,6 +2129,9 @@ class BackupFileDto(BaseModel):
     kind: str
     size_bytes: int
     modified_at: str
+    path: str | None = None
+    restore_command: str | None = None
+    verified: bool = True
 
 
 class ScheduledJobDto(BaseModel):
@@ -2314,10 +2340,21 @@ class SettingsSummaryResponse(BaseModel):
     backups: list[BackupFileDto]
     scheduled_jobs: list[ScheduledJobDto] = Field(default_factory=list)
     ignored_instruments: list[IgnoredInstrumentDto] = Field(default_factory=list)
+    imports_path: str = ""
+    raw_statements_count: int = 0
+    raw_statements_size_bytes: int = 0
+    second_backup: SecondBackupFolderDto | None = None
 
 
 class PreferencesUpdateRequest(BaseModel):
     preferences: dict[str, str]
+    confirm_backup_second_dir: bool = False
+
+
+class PreferencesUpdateResponse(BaseModel):
+    preferences: dict[str, str]
+    warning: str | None = None
+    second_backup: SecondBackupFolderDto | None = None
 
 
 

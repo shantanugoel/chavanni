@@ -14,6 +14,7 @@ from casparser.enums import TransactionType
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import compute_reconcile, load_ledger
 from chavanni.core.ledger.mutations import delete_events
+from chavanni.core.ledger_export import export_ledger_archive
 from fix122c_helpers import (
     HDFC,
     PAN,
@@ -336,3 +337,24 @@ def test_statements_of_two_demats_add_nothing_the_tradebook_has(
     specs = [_book(trades), *(_cas(day, (client, qty)) for day, client, qty in statements)]
     first = assert_all_same(run_every_order(tmp_path, specs))
     assert _units(first, HDFC) == units
+
+
+def test_the_ledger_archive_brings_the_statements_account_lists_back(tmp_path: Path) -> None:
+    """Without the list, a share missing from a later statement would keep its old balance."""
+    cfg, conn = setup(tmp_path / "from")
+    for spec in (
+        _cas("2025-04-30", ("11111111", 40), ("22222222", 0)),
+        _cas("2025-05-31", ("11111111", 0), ("22222222", 40)),
+    ):
+        import_file(conn, cfg, spec)
+    before = snapshot(conn)
+    archive = export_ledger_archive(conn)
+    rows = [tuple(r) for r in conn.execute("SELECT * FROM statement_account_lists ORDER BY id")]
+    conn.close()
+    assert len(rows) == 4
+
+    new_cfg, new = setup(tmp_path / "to")
+    commit_import(new, new_cfg, preview_import(new, archive, "ledger.zip"), archive)
+    assert [tuple(r) for r in new.execute("SELECT * FROM statement_account_lists ORDER BY id")] == rows
+    assert snapshot(new) == before
+    new.close()

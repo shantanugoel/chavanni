@@ -27,6 +27,11 @@ def _keyfile_path(config: Config) -> Path:
     return config.config_dir / "master.key"
 
 
+def master_key_path(config: Config) -> Path:
+    """Where this install reads and writes its 32-byte master key."""
+    return _keyfile_path(config)
+
+
 def load_master_key(config: Config) -> bytes:
     """Load the 32-byte AES-256 master key, rejecting group/world-readable files."""
     path = _keyfile_path(config)
