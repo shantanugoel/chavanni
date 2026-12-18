@@ -32,10 +32,14 @@ from chavanni.core.ledger.quality import (
     PRICE_STALE,
     UNITS_MISMATCH,
     build_quality,
+    harvest_candidate_quality,
     holding_quality,
+    incomplete_row_quality,
+    lot_quality,
     make_reason,
     price_is_stale,
     quality_payload,
+    realized_row_quality,
     reconcile_row_quality,
     worst_state,
 )
@@ -451,7 +455,7 @@ def test_classification_guessed_code_is_estimated_and_worst_order_respected(tmp_
     ledger = load_ledger(conn)
     inst = ledger.instruments[_inst_id(conn, HDFC)]
     # The PR #117 "guess" source is not on main yet; the code exists and the builder accepts it.
-    q = holding_quality(ledger, SimpleNamespace(
+    holding = SimpleNamespace(
         instrument_id=inst.id,
         units=Decimal("10"),
         cost_known=True,
@@ -466,11 +470,54 @@ def test_classification_guessed_code_is_estimated_and_worst_order_respected(tmp_
         kind="mutual_fund",
         owner_pans=(PAN,),
         scheme_basis="equity_oriented",
-    ), replay=replay_lots(ledger), classification_guessed=True)
+    )
+    q = holding_quality(ledger, holding, replay=replay_lots(ledger), classification_guessed=True)
     assert q.state == "estimated"
     assert any(r.code == CLASSIFICATION_GUESSED for r in q.reasons)
     payload = quality_payload(q, pan_id=_pid(conn), instrument_id=inst.id)
     assert payload["reasons"][0]["code"] == CLASSIFICATION_GUESSED
+    # The field shape PR #117 adds (`scheme_basis_source == "guess"`) is picked up without a
+    # separate quality flag on holding, lot, realized row, incomplete row and harvest candidate.
+    h_guess = SimpleNamespace(**{**vars(holding), "scheme_basis_source": "guess"})
+    q2 = holding_quality(ledger, h_guess, replay=replay_lots(ledger))
+    assert any(r.code == CLASSIFICATION_GUESSED for r in q2.reasons)
+    lot = SimpleNamespace(
+        instrument_id=inst.id,
+        remaining_units=Decimal("10"),
+        cost_known=True,
+        acquired_known=True,
+        acq_date=date(2025, 1, 10),
+        quality_note=None,
+        split_date=None,
+        scheme_basis_source="guess",
+    )
+    assert any(r.code == CLASSIFICATION_GUESSED for r in lot_quality(ledger, lot).reasons)
+    row = SimpleNamespace(
+        instrument_id=inst.id,
+        sale_consideration=Decimal("1000"),
+        section="112A",
+        acq_date=date(2025, 1, 10),
+        rule_note="Not verified: fund class guessed.",
+        scheme_basis_source="guess",
+    )
+    rq = realized_row_quality(ledger, row)
+    assert rq.state == "estimated"
+    assert [r.code for r in rq.reasons] == [CLASSIFICATION_GUESSED]
+    incomplete = SimpleNamespace(
+        sale_consideration=Decimal("500"),
+        reasons=("unmatched_disposal",),
+        scheme_basis_source="guess",
+    )
+    assert any(r.code == CLASSIFICATION_GUESSED for r in incomplete_row_quality(incomplete).reasons)
+    cand = SimpleNamespace(
+        instrument_id=inst.id,
+        market_value=Decimal("1200"),
+        acq_date=date(2025, 1, 10),
+        rule_note="Not verified: fund class guessed.",
+        scheme_basis_source="guess",
+    )
+    cq = harvest_candidate_quality(ledger, cand)
+    assert [r.code for r in cq.reasons] == [CLASSIFICATION_GUESSED]
     conn.close()
 
 

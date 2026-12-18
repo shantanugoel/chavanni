@@ -689,6 +689,16 @@ def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
     return q
 
 
+def _is_guessed(obj) -> bool:
+    """One flag for a guessed fund tax class, whichever field a caller/PR #117 provides."""
+    return bool(
+        getattr(obj, "classification_guessed", False) is True
+        or getattr(obj, "guessed", False) is True
+        or getattr(obj, "scheme_basis_source", None) == "guess"
+        or getattr(obj, "basis_source", None) == "guess"
+    )
+
+
 def lot_quality(
     ledger,
     lot,
@@ -712,8 +722,8 @@ def lot_quality(
     # A split lot (or an SGB term) rests on a reading the docs mark not verified (#116 / #60).
     if getattr(lot, "split_date", None) is not None or rule_note:
         reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note))
-    # PR #117 (not merged yet): `scheme_basis_source == "guess"` is connected when that field exists.
-    if classification_guessed or getattr(lot, "scheme_basis_source", None) == "guess":
+    # PR #117 (still open): `scheme_basis_source == "guess"` is connected when that field exists.
+    if classification_guessed or _is_guessed(lot):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
     return build_quality(
         reasons,
@@ -843,7 +853,7 @@ def holding_quality(
                 value=market_value,
             )
         )
-    if classification_guessed or getattr(h, "scheme_basis_source", None) == "guess":
+    if classification_guessed or _is_guessed(h):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=market_value))
     # Keep every reason the one returns rule (returns_left_out) gives, including a sold-out
     # instrument's history reason (issue #84) and a missing current price (issue #111).
@@ -880,8 +890,7 @@ def realized_row_quality(ledger, row, *, pan_id: str | None = None) -> Quality:
     """Quality of one complete realized-gain tax row."""
     reasons: list[QualityReason] = []
     value = row.sale_consideration
-    basis_source = getattr(row, "basis_source", None)
-    guessed = basis_source == "guess"
+    guessed = _is_guessed(row)
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
     rule_note = getattr(row, "rule_note", None)
@@ -904,7 +913,7 @@ def realized_row_quality(ledger, row, *, pan_id: str | None = None) -> Quality:
 def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     """Quality of one left-out sale: the gain cannot be given, so the state is unknown."""
     reasons = [make_reason(code, value=row.sale_consideration) for code in row.reasons]
-    if getattr(row, "basis_source", None) == "guess":
+    if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
     return build_quality(
         reasons,
@@ -953,10 +962,11 @@ def gains_report_quality(
 def harvest_candidate_quality(ledger, cand, *, pan_id: str | None = None) -> Quality:
     reasons: list[QualityReason] = []
     value = getattr(cand, "market_value", None)
-    if getattr(cand, "basis_source", None) == "guess":
+    guessed = _is_guessed(cand)
+    if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
     rule_note = getattr(cand, "rule_note", None)
-    if rule_note and getattr(cand, "basis_source", None) != "guess":
+    if rule_note and not guessed:
         reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note))
     if fmv_2018_missing(ledger, cand.instrument_id, getattr(cand, "acq_date", None)):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
