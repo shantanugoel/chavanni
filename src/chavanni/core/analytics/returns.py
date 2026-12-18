@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
@@ -93,7 +93,22 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
         returned = sum((amt for _, amt in filtered if amt > ZERO), ZERO)
         if invested <= ZERO:
             return XirrResult(rate_pct=None, annualised=False)
-        simple_pct = ((returned - invested) / invested * HUNDRED).quantize(Decimal("0.1"))
+        try:
+            # Accepted edits can make a tiny cost against a huge value. Compute the simple return
+            # in a wide context and report unknown if it still overflows or is non-finite.
+            with localcontext() as ctx:
+                ctx.prec = 120
+                ctx.Emax = 999_999_999
+                ctx.Emin = -999_999_999
+                simple_pct = ((returned - invested) / invested * HUNDRED).quantize(Decimal("0.1"))
+                if not simple_pct.is_finite():
+                    raise ValueError("non-finite XIRR")
+        except (DecimalException, OverflowError, ValueError):
+            return XirrResult(
+                rate_pct=None,
+                annualised=False,
+                multi_root_warning=sign_changes > 1,
+            )
         return XirrResult(
             rate_pct=simple_pct,
             annualised=False,
@@ -393,6 +408,23 @@ def _sample_dates(start: date, end: date, flow_dates: set[date]) -> list[date]:
     return sorted(dates)
 
 
+def _annualised_twr_pct(factor: Decimal, span_days: int) -> Decimal | None:
+    """Annualise a TWR growth factor; None when the result is not a finite number."""
+    try:
+        if span_days <= 0:
+            return None
+        total_factor = float(factor)
+        if not math.isfinite(total_factor) or total_factor <= 0:
+            return None
+        ann_rate = (total_factor ** (365.0 / span_days)) - 1.0
+        if not math.isfinite(ann_rate):
+            return None
+        pct = Decimal(str(round(ann_rate * 100.0, 1)))
+    except (DecimalException, OverflowError, ValueError):
+        return None
+    return pct if pct.is_finite() else None
+
+
 def twr_and_series(
     ledger: Ledger,
     start: date,
@@ -437,19 +469,25 @@ def twr_and_series(
     eff_start = max(start, first_event_date)
     if eff_start >= end:
         val, inv = _portfolio_value_on(ledger, end, pan=pan, bucket=bucket)
-        return TwrSeries(
-            twr_pct=ZERO,
-            annualised=False,
-            benchmark_twr_pct=None,
-            points=[
-                TwrPoint(
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 120
+                ctx.Emax = 999_999_999
+                ctx.Emin = -999_999_999
+                point = TwrPoint(
                     as_of=end,
                     portfolio_value=val.quantize(Decimal("0.01")),
                     invested=inv.quantize(Decimal("0.01")),
                     twr_pct=ZERO,
                     benchmark_pct=None,
                 )
-            ],
+        except (DecimalException, OverflowError, ValueError):
+            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        return TwrSeries(
+            twr_pct=ZERO,
+            annualised=False,
+            benchmark_twr_pct=None,
+            points=[point],
         )
 
     dates = _sample_dates(eff_start, end, set(flows_by_date.keys()))
@@ -463,71 +501,89 @@ def twr_and_series(
                 bench_start = bp
                 break
 
-    cumulative_factor = Decimal("1")
-    prev_val = ZERO
-    points: list[TwrPoint] = []
-    values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
+    try:
+        # Use a wide local context so chain-linking many large (but accepted) flows cannot raise
+        # decimal.InvalidOperation in quantize or overflow float conversion while reading the
+        # dashboard. If it still overflows, report TWR as unknown instead of a made-up figure.
+        with localcontext() as ctx:
+            ctx.prec = 120
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            cumulative_factor = Decimal("1")
+            prev_val = ZERO
+            points: list[TwrPoint] = []
+            values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
 
-    for i, d in enumerate(dates):
-        val, inv = values[i]
-        if i > 0:
-            net_flow = flows_by_date.get(d, ZERO)
-            if prev_val > ZERO:
-                sub_return = (val - net_flow) / prev_val
-                if sub_return > ZERO:
-                    cumulative_factor *= sub_return
-        prev_val = val
+            for i, d in enumerate(dates):
+                val, inv = values[i]
+                if i > 0:
+                    net_flow = flows_by_date.get(d, ZERO)
+                    if prev_val > ZERO:
+                        sub_return = (val - net_flow) / prev_val
+                        if sub_return > ZERO:
+                            cumulative_factor *= sub_return
+                prev_val = val
 
-        bench_pct: Decimal | None = None
-        if bench_id and bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
-            b_pt = latest_price(ledger, bench_id, d, max_step_back_days=15)
-            if b_pt is not None:
-                bench_pct = ((b_pt.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                    Decimal("0.1")
+                bench_pct: Decimal | None = None
+                if bench_id and bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
+                    b_pt = latest_price(ledger, bench_id, d, max_step_back_days=15)
+                    if b_pt is not None:
+                        bench_pct = ((b_pt.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
+                            Decimal("0.1")
+                        )
+
+                twr_so_far = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
+                points.append(
+                    TwrPoint(
+                        as_of=d,
+                        portfolio_value=val.quantize(Decimal("0.01")),
+                        invested=inv.quantize(Decimal("0.01")),
+                        twr_pct=twr_so_far,
+                        benchmark_pct=bench_pct,
+                    )
                 )
 
-        twr_so_far = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
-        points.append(
-            TwrPoint(
-                as_of=d,
-                portfolio_value=val.quantize(Decimal("0.01")),
-                invested=inv.quantize(Decimal("0.01")),
-                twr_pct=twr_so_far,
-                benchmark_pct=bench_pct,
-            )
-        )
-
-    span_days = (end - eff_start).days
-    total_factor = float(cumulative_factor)
-    annualised = span_days >= 365
-    if annualised and total_factor > 0:
-        ann_rate = (total_factor ** (365.0 / span_days)) - 1.0
-        headline_twr = Decimal(str(round(ann_rate * 100.0, 1)))
-    else:
-        headline_twr = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
-
-    bench_headline: Decimal | None = None
-    if bench_id and bench_start and bench_start.price > ZERO:
-        b_end = latest_price(ledger, bench_id, end, max_step_back_days=15)
-        if b_end is not None and b_end.as_of >= bench_start.as_of:
-            bench_span_days = (b_end.as_of - bench_start.as_of).days
-            ratio = float(b_end.price / bench_start.price)
-            if annualised and bench_span_days > 0 and ratio > 0:
-                b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
-                bench_headline = Decimal(str(round(b_ann * 100.0, 1)))
-            elif bench_span_days == 0:
-                bench_headline = ZERO
+            span_days = (end - eff_start).days
+            annualised = span_days >= 365
+            if annualised:
+                headline_twr = _annualised_twr_pct(cumulative_factor, span_days)
+                if headline_twr is None:
+                    # Unknown, never a made-up figure such as Infinity.
+                    raise OverflowError("Annualised TWR is not finite.")
             else:
-                bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                    Decimal("0.1")
-                )
+                headline_twr = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
 
-    return TwrSeries(
-        twr_pct=headline_twr,
-        annualised=annualised,
-        benchmark_twr_pct=bench_headline,
-        points=_downsample(points, max_points) if max_points else points,
-    )
+            bench_headline: Decimal | None = None
+            if bench_id and bench_start and bench_start.price > ZERO:
+                b_end = latest_price(ledger, bench_id, end, max_step_back_days=15)
+                if b_end is not None and b_end.as_of >= bench_start.as_of:
+                    bench_span_days = (b_end.as_of - bench_start.as_of).days
+                    ratio = float(b_end.price / bench_start.price)
+                    if annualised and bench_span_days > 0 and ratio > 0:
+                        if math.isfinite(ratio):
+                            b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
+                            bench_headline = (
+                                Decimal(str(round(b_ann * 100.0, 1)))
+                                if math.isfinite(b_ann)
+                                else None
+                            )
+                        else:
+                            bench_headline = None
+                    elif bench_span_days == 0:
+                        bench_headline = ZERO
+                    else:
+                        bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
+                            Decimal("0.1")
+                        )
+
+            return TwrSeries(
+                twr_pct=headline_twr,
+                annualised=annualised,
+                benchmark_twr_pct=bench_headline,
+                points=_downsample(points, max_points) if max_points else points,
+            )
+    except (DecimalException, OverflowError, ValueError):
+        return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
 
 
 @dataclass(frozen=True, slots=True)
@@ -550,7 +606,7 @@ class PortfolioTotals:
     xirr_excluded_count: int
 
 
-def portfolio_totals(
+def _portfolio_totals_impl(
     ledger: Ledger,
     holdings_list: list,
     *,
@@ -599,3 +655,26 @@ def portfolio_totals(
         xirr=xirr(cfs),
         xirr_excluded_count=len(xirr_excluded),
     )
+
+
+def portfolio_totals(
+    ledger: Ledger,
+    holdings_list: list,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> PortfolioTotals:
+    """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
+
+    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
+    known (`cost_unknown_count` are left out). XIRR also needs every purchase date, so it leaves out
+    any instrument with an unknown cost or date anywhere in its history (`xirr_excluded_count`).
+    See core/ledger/quality.py. Web and MCP both use this.
+    """
+    with localcontext() as ctx:
+        # Accepted 15-digit edits can push products past the default 28-digit context; TWR/XIRR
+        # still report unknown if they overflow, while totals stay computable.
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        return _portfolio_totals_impl(ledger, holdings_list, pan=pan, bucket=bucket)

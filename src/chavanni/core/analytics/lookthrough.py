@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from chavanni.core.feeds.equity_metadata import classify_etf_metadata
 from chavanni.core.ledger.engine import compute_holdings, replay_lots
@@ -80,32 +80,40 @@ class LookThroughReport:
 
 def overlap(a: list[MfHoldingRow], b: list[MfHoldingRow]) -> tuple[Decimal, int]:
     """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), excluding hedged equity."""
-    wa: dict[str, Decimal] = defaultdict(Decimal)
-    for r in a:
-        if not r.is_hedged and r.asset_type == "equity":
-            wa[r.holding_isin] += r.weight
-    wb: dict[str, Decimal] = defaultdict(Decimal)
-    for r in b:
-        if not r.is_hedged and r.asset_type == "equity":
-            wb[r.holding_isin] += r.weight
-    common = set(wa.keys()) & set(wb.keys())
-    total = sum((min(wa[k], wb[k]) for k in common), ZERO)
-    return total.quantize(Decimal("0.1")), len(common)
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        wa: dict[str, Decimal] = defaultdict(Decimal)
+        for r in a:
+            if not r.is_hedged and r.asset_type == "equity":
+                wa[r.holding_isin] += r.weight
+        wb: dict[str, Decimal] = defaultdict(Decimal)
+        for r in b:
+            if not r.is_hedged and r.asset_type == "equity":
+                wb[r.holding_isin] += r.weight
+        common = set(wa.keys()) & set(wb.keys())
+        total = sum((min(wa[k], wb[k]) for k in common), ZERO)
+        return total.quantize(Decimal("0.1")), len(common)
 
 
 def effective_stocks(weights_fraction: list[Decimal]) -> Decimal | None:
     """Herfindahl inverse: 1 / Σ w_i^2 where Σ w_i = 1."""
-    clean = [w for w in weights_fraction if w > ZERO]
-    if not clean:
-        return None
-    s = sum(clean, ZERO)
-    if s <= ZERO:
-        return None
-    norm = [w / s for w in clean]
-    denom = sum((w * w for w in norm), ZERO)
-    if denom <= ZERO:
-        return None
-    return (Decimal("1") / denom).quantize(Decimal("0.1"))
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        clean = [w for w in weights_fraction if w > ZERO]
+        if not clean:
+            return None
+        s = sum(clean, ZERO)
+        if s <= ZERO:
+            return None
+        norm = [w / s for w in clean]
+        denom = sum((w * w for w in norm), ZERO)
+        if denom <= ZERO:
+            return None
+        return (Decimal("1") / denom).quantize(Decimal("0.1"))
 
 
 def _latest_month_rows(rows: list[MfHoldingRow]) -> list[MfHoldingRow]:
@@ -129,6 +137,23 @@ def compute_look_through(
     holdings_list: list[HoldingSummary] | None = None,
 ) -> LookThroughReport:
     """Compute look-through equity exposure, SEBI overlap, sector/market-cap splits, and plan audit."""
+    with localcontext() as ctx:
+        # Accepted 15-digit event edits can make values exceed the default 28-digit context.
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        return _compute_look_through(
+            ledger, pan=pan, bucket=bucket, holdings_list=holdings_list
+        )
+
+
+def _compute_look_through(
+    ledger: Ledger,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+    holdings_list: list[HoldingSummary] | None = None,
+) -> LookThroughReport:
     if holdings_list is None:
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=pan, bucket=bucket)

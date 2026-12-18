@@ -60,8 +60,9 @@ def _real_total_cost(raw: object) -> Decimal | None:
 def _opening_quality(*, cost_known: bool) -> dict[str, bool]:
     """Flags for an opening balance (see core/ledger/quality.py).
 
-    The amount stored is the statement's market value unless it reported a real total cost, and the
-    trade date is the statement date, never the purchase date.
+    The amount stored is the statement's market value unless it reported a real total cost
+    (including for an ETF listed under mutual funds), and the trade date is the statement date,
+    never the purchase date.
     """
     return {"cost_known": cost_known, "acquired_known": False}
 

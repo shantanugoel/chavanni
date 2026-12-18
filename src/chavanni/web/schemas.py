@@ -925,14 +925,71 @@ class ScheduleUpdateRequest(BaseModel):
 
 
 class EventUpdateRequest(BaseModel):
-    """Fields left out keep their current value. If amount changes without a price, price = amount / quantity."""
+    """Fields left out keep their current value. A PATCH that changes nothing appends no rows.
+
+    Only fields present in the request are validated; stored database values are read as Decimal
+    as-is, so imported opening balances with long division prices stay editable. A sent number
+    numerically equal to the stored value (Decimal comparison, e.g. 57.20 == 57.2000, compared before
+    the decimal-place bound so stored values with more than 8 decimals round-trip) counts as not
+    sent: it triggers no derivation and, if nothing else changes, appends no rows.
+
+    For BUY and SELL events, quantity x price = amount is checked on the final event values; the
+    amount is the cost or proceeds figure the engine uses and the price is derived from it:
+    - quantity only: the amount is kept and price = amount / quantity (stored to up to 8 decimals);
+    - amount only (or quantity + amount): price = amount / quantity (stored to up to 8 decimals);
+    - price only (or quantity + price without amount): amount = quantity x price;
+    - all three given: |quantity x price - amount| <= quantity x 0.00005 + price x 0.0005 + 0.01
+      (prices rounded to 4 decimals, units rounded to 3 decimals), otherwise HTTP 400;
+    - changing another event type to BUY or SELL without enough fields to resolve a mismatch is
+      refused with HTTP 400;
+    - quantity must be greater than zero on BUY and SELL;
+    - a non-zero amount requires a price greater than zero; a derived price that would round to zero
+      is refused when the amount is non-zero, and a derived amount that would round to zero while
+      quantity and price are non-zero is refused too.
+
+    Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
+    optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
+    Unicode digits, inner whitespace and non-finite values are refused. Negative zero is stored and
+    returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
+    after today in IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; only an explicit
+    empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
+    other event type, even when empty. A BUY's acquisition date is its trade date: switching to BUY
+    or changing a BUY's trade date sets acquired_known true and drops any stale original_acq_date.
+    """
 
     event_type: str | None = None
-    trade_date: str | None = None
-    quantity: str | None = None
-    price: str | None = None
-    amount: str | None = None
-    fees: str | None = None
+    trade_date: str | None = Field(
+        default=None, description="Strict YYYY-MM-DD, not after today in IST."
+    )
+    quantity: str | None = Field(
+        default=None,
+        description=(
+            "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places; "
+            "> 0 on BUY/SELL. A value numerically equal to the stored one counts as not sent."
+        ),
+    )
+    price: str | None = Field(
+        default=None,
+        description=(
+            "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places; "
+            "derived prices are stored to up to 8 decimals. A value numerically equal to the stored "
+            "one counts as not sent."
+        ),
+    )
+    amount: str | None = Field(
+        default=None,
+        description=(
+            "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. "
+            "A value numerically equal to the stored one counts as not sent."
+        ),
+    )
+    fees: str | None = Field(
+        default=None,
+        description=(
+            "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. "
+            "A value numerically equal to the stored one counts as not sent."
+        ),
+    )
     cost_known: StrictBool | None = Field(
         default=None,
         description=(
@@ -943,8 +1000,10 @@ class EventUpdateRequest(BaseModel):
     acquired_on: str | None = Field(
         default=None,
         description=(
-            "Real purchase date (YYYY-MM-DD) of an opening balance or transfer in; the trade date stays "
-            "the date the units were recorded. Empty string clears it. Left out: unchanged."
+            "Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade "
+            "date stays the date the units were recorded. Only an explicit empty string clears it; "
+            "whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any "
+            "other event type, even when empty."
         ),
     )
 

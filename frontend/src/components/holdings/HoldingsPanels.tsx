@@ -9,6 +9,17 @@ import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { todayIst } from "../../lib/istDate";
+import {
+  changedEventFields,
+  derivedPriceHint,
+  eventEditHint,
+  eventFormValues,
+  rupeesInput,
+  type EventEditPayload,
+  type EventFormValues,
+} from "../../lib/eventEdit";
+
+export type { EventEditPayload } from "../../lib/eventEdit";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
@@ -16,35 +27,8 @@ type RecentEventDto = components["schemas"]["RecentEventDto"];
 type PanDto = components["schemas"]["PanDto"];
 type InstrumentSearchDto = components["schemas"]["InstrumentSearchDto"];
 
-/** PATCH /api/events/{id}. Fields left out keep their current value. */
-export interface EventEditPayload {
-  event_type?: string;
-  trade_date?: string;
-  quantity?: string;
-  price?: string;
-  amount?: string;
-  fees?: string;
-  /** True: amount + fees are what was paid (the cost is known). */
-  cost_known?: boolean;
-  /** Real purchase date of an opening balance or transfer in; "" clears it. */
-  acquired_on?: string;
-}
-
 /** Events whose purchase date can differ from the date the statement recorded them. */
 export const ACQUIRED_ON_EVENT_TYPES = new Set(["OPENING_LOT", "TRANSFER_IN"]);
-
-/**
- * Turns a rupee amount typed with or without digit grouping ("1,20,000.50", "120000") into the
- * plain decimal the API takes, or null if it is not a non-negative amount.
- */
-export function rupeesInput(text: string): string | null {
-  const t = text.trim().replace(/^₹\s*/, "");
-  const plain = /^\d+(\.\d+)?$/;
-  const indian = /^\d{1,2}(,\d{2})*,\d{3}(\.\d+)?$/; // 1,20,000.50
-  const western = /^\d{1,3}(,\d{3})+(\.\d+)?$/; // 120,000.50
-  if (!plain.test(t) && !indian.test(t) && !western.test(t)) return null;
-  return t.replace(/,/g, "");
-}
 
 /** Whether a stored event still lacks a real cost or purchase date. */
 export function needsCostOrDate(ev: Pick<RecentEventDto, "quality_reasons">): boolean {
@@ -70,21 +54,17 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
   const [acquiredOn, setAcquiredOn] = useState(event.acquired_on || "");
   const [err, setErr] = useState<string | null>(null);
   const units = Number.isFinite(Number(event.quantity)) ? Number(event.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 }) : event.quantity;
+  const costHint = derivedPriceHint(cost, event.quantity);
   return (
     <form
+      noValidate
       onSubmit={async (e) => {
         e.preventDefault();
         setErr(null);
         const payload: EventEditPayload = {};
         if (cost.trim()) {
-          const amount = rupeesInput(cost);
-          const fees = rupeesInput(charges || "0");
-          if (amount === null || fees === null) {
-            setErr("Enter amounts in rupees, like 120000 or 1,20,000.50.");
-            return;
-          }
-          payload.amount = amount;
-          payload.fees = fees;
+          payload.amount = rupeesInput(cost);
+          payload.fees = rupeesInput(charges.trim() ? charges : "0");
           payload.cost_known = true;
         }
         if (dateField && acquiredOn) payload.acquired_on = acquiredOn;
@@ -119,9 +99,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           <label className="space-y-0.5">
             <span className="block text-[11px] text-[var(--cv-ink-muted)]">Purchase date</span>
             <input
-              aria-label="Purchase date"
               type="date"
-              max={event.trade_date}
               value={acquiredOn}
               onChange={(e) => setAcquiredOn(e.target.value)}
               className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
@@ -131,7 +109,6 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
         <label className="space-y-0.5">
           <span className="block text-[11px] text-[var(--cv-ink-muted)]">Total cost (₹)</span>
           <input
-            aria-label="Total cost"
             type="text"
             inputMode="decimal"
             placeholder="e.g. 15000.00"
@@ -143,7 +120,6 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
         <label className="space-y-0.5">
           <span className="block text-[11px] text-[var(--cv-ink-muted)]">Charges (₹)</span>
           <input
-            aria-label="Charges"
             type="text"
             inputMode="decimal"
             value={charges}
@@ -152,6 +128,11 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           />
         </label>
       </div>
+      {costHint && (
+        <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
+          {costHint}
+        </p>
+      )}
       <div className="flex items-center gap-2">
         <button
           type="submit"
@@ -229,7 +210,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   });
 
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
-  const [evDraft, setEvDraft] = useState<EventEditPayload>({
+  const [evDraft, setEvDraft] = useState<EventFormValues>({
     event_type: "BUY",
     trade_date: "",
     quantity: "",
@@ -534,6 +515,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => {
+                              setMutErr(null);
                               setEditingEvId(null);
                               setCostEntryEvId(l.event_id ?? null);
                             }}
@@ -577,7 +559,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   event={ev}
                   privacy={privacy}
                   busy={mutBusy}
-                  onCancel={() => setCostEntryEvId(null)}
+                  onCancel={() => {
+                    setMutErr(null);
+                    setCostEntryEvId(null);
+                  }}
                   onSubmit={async (payload) => {
                     setMutBusy(true);
                     try {
@@ -594,105 +579,145 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           <div className="space-y-1.5">
             <h4 className="font-semibold text-[13px]">Transactions ({detail.events.length})</h4>
             {mutErr && (
-              <div className="p-2 rounded-[5px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
+              <div
+                role="alert"
+                className="p-2 rounded-[5px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]"
+              >
                 {mutErr}
               </div>
             )}
 
-            {editingEvId !== null && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setMutBusy(true);
-                  setMutErr(null);
-                  try {
-                    await onEditEvent(editingEvId, evDraft);
-                    setEditingEvId(null);
-                  } catch (err) {
-                    setMutErr(err instanceof Error ? err.message : "Failed to update transaction");
-                  } finally {
-                    setMutBusy(false);
-                  }
-                }}
-                className="p-2.5 rounded-[6px] border border-[var(--cv-accent)] bg-[var(--cv-surface)] space-y-2 text-[12px]"
-              >
-                <div className="font-semibold">Edit transaction #{editingEvId}</div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <select
-                    aria-label="Edit event type"
-                    value={evDraft.event_type}
-                    onChange={(e) => setEvDraft({ ...evDraft, event_type: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+            {editingEvId !== null &&
+              (() => {
+                const original = detail.events.find((e) => e.id === editingEvId);
+                const hint = original
+                  ? eventEditHint(eventFormValues(original), evDraft)
+                  : null;
+                return (
+                  <form
+                    noValidate
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setMutBusy(true);
+                      setMutErr(null);
+                      try {
+                        const payload = original
+                          ? changedEventFields(eventFormValues(original), evDraft)
+                          : evDraft;
+                        await onEditEvent(editingEvId, payload);
+                        setEditingEvId(null);
+                      } catch (err) {
+                        setMutErr(
+                          err instanceof Error ? err.message : "Failed to update transaction"
+                        );
+                      } finally {
+                        setMutBusy(false);
+                      }
+                    }}
+                    className="p-2.5 rounded-[6px] border border-[var(--cv-accent)] bg-[var(--cv-surface)] space-y-2 text-[12px]"
                   >
-                    {EDIT_EVENT_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    aria-label="Edit trade date"
-                    type="date"
-                    required
-                    value={evDraft.trade_date}
-                    onChange={(e) => setEvDraft({ ...evDraft, trade_date: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    aria-label="Edit quantity"
-                    type="text"
-                    required
-                    placeholder="Units"
-                    value={evDraft.quantity}
-                    onChange={(e) => setEvDraft({ ...evDraft, quantity: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    aria-label="Edit price"
-                    type="text"
-                    required
-                    placeholder="Price"
-                    value={evDraft.price}
-                    onChange={(e) => setEvDraft({ ...evDraft, price: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    aria-label="Edit amount"
-                    type="text"
-                    required
-                    placeholder="Amount"
-                    value={evDraft.amount}
-                    onChange={(e) => setEvDraft({ ...evDraft, amount: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    aria-label="Edit fees"
-                    type="text"
-                    required
-                    placeholder="Fees"
-                    value={evDraft.fees}
-                    onChange={(e) => setEvDraft({ ...evDraft, fees: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={mutBusy}
-                    className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
-                  >
-                    {mutBusy ? "Saving…" : "Save changes"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingEvId(null)}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            )}
+                    <div className="font-semibold">Edit transaction #{editingEvId}</div>
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5">
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                          Event type
+                        </span>
+                        <select
+                          value={evDraft.event_type}
+                          onChange={(e) => setEvDraft({ ...evDraft, event_type: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        >
+                          {EDIT_EVENT_TYPES.map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                          Trade date
+                        </span>
+                        <input
+                          type="date"
+                          required
+                          value={evDraft.trade_date}
+                          onChange={(e) => setEvDraft({ ...evDraft, trade_date: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Units</span>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Units"
+                          value={evDraft.quantity}
+                          onChange={(e) => setEvDraft({ ...evDraft, quantity: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Price</span>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Price"
+                          value={evDraft.price}
+                          onChange={(e) => setEvDraft({ ...evDraft, price: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Amount</span>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Amount"
+                          value={evDraft.amount}
+                          onChange={(e) => setEvDraft({ ...evDraft, amount: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        />
+                      </label>
+                      <label className="block space-y-0.5">
+                        <span className="block text-[11px] text-[var(--cv-ink-muted)]">Fees</span>
+                        <input
+                          type="text"
+                          required
+                          placeholder="Fees"
+                          value={evDraft.fees}
+                          onChange={(e) => setEvDraft({ ...evDraft, fees: e.target.value })}
+                          className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                        />
+                      </label>
+                    </div>
+                    {hint && (
+                      <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
+                        {hint}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={mutBusy}
+                        className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+                      >
+                        {mutBusy ? "Saving…" : "Save changes"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMutErr(null);
+                          setEditingEvId(null);
+                        }}
+                        className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)]"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
 
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-auto max-h-[300px]">
               <table className="cv-ledger-table cv-ledger-table-compact">
@@ -765,6 +790,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setMutErr(null);
                                   setEditingEvId(null);
                                   setConfirmDeleteEvId(null);
                                   setCostEntryEvId(ev.id);
@@ -779,17 +805,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                               aria-label={`Edit transaction ${ev.id}`}
                               title="Edit transaction"
                               onClick={() => {
+                                setMutErr(null);
                                 setConfirmDeleteEvId(null);
                                 setCostEntryEvId(null);
                                 setEditingEvId(ev.id);
-                                setEvDraft({
-                                  event_type: ev.event_type,
-                                  trade_date: ev.trade_date,
-                                  quantity: ev.quantity,
-                                  price: ev.price,
-                                  amount: ev.amount,
-                                  fees: ev.fees,
-                                });
+                                setEvDraft(eventFormValues(ev));
                               }}
                               className="text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
                             >

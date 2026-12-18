@@ -100,7 +100,8 @@ def acquisition_facts(
     `statement_values` are the market values the same statement reported for this account,
     instrument and date, and `instrument_kind` is the instrument's kind. Both are only used for
     opening balances imported before the flags existed. Then the importer used the market value as
-    the cost unless a mutual fund row gave a real total cost; shares, ETFs and bonds never had one.
+    the cost unless a mutual fund row gave a real total cost; shares and bonds never had one, while
+    an ETF listed under mutual funds may report one too and keeps it as a known cost.
     """
     explicit_cost = _explicit(detail, COST_KNOWN_KEY)
     explicit_date = _explicit(detail, ACQUIRED_KNOWN_KEY)
@@ -112,9 +113,9 @@ def acquisition_facts(
     if event_type == "OPENING_LOT" and is_opening_balance(detail):
         note = OPENING_BALANCE_NOTE
         inferred_date = has_acq_date
-        # Rows from before the flags: only a mutual fund row can carry a real total cost, and only
-        # when it differs from every market value the statement reported for it. No value to
-        # compare with means unknown.
+        # Rows from before the flags: only a mutual_fund-kind row is inferred to carry a real total
+        # cost, and only when it differs from every market value the statement reported for it. No
+        # value to compare with means unknown.
         inferred_cost = (
             instrument_kind == "mutual_fund"
             and bool(statement_values)

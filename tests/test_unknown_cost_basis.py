@@ -8,6 +8,7 @@ tax figure. All PANs, names, account numbers and statements here are made up.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import sqlite3
 from datetime import UTC, date, datetime
@@ -27,6 +28,7 @@ from chavanni.core.ingest.models import ImportResult
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger.mutations import edit_event
+from chavanni.core.ledger.quality import acquisition_facts
 from chavanni.core.pans import pan_ids
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains, tax_harvesting
 from chavanni.mcp.server import create_mcp_server
@@ -933,4 +935,148 @@ def test_patch_rejects_unsafe_or_unclear_cost_and_date_edits(tmp_path: Path) -> 
         cur = next(e for e in ev if e.id == _active_event_id(conn, HDFC))
         assert cur.trade_date == date(2019, 1, 1) and cur.detail["original_acq_date"] == "2018-05-02"
         assert cur.detail["cost_known"] is True and cur.amount == Decimal("15000")
+    conn.close()
+
+
+def test_demat_cas_etf_under_mutual_funds_total_cost_rule_matches_docstring(tmp_path: Path) -> None:
+    """An ETF listed under mutual funds keeps a positive statement total_cost as a known cost."""
+    cfg, conn = _setup(tmp_path)
+    etf_cost = "INF999Z01ET1"
+    etf_no_cost = "INF999Z01ET2"
+    funds = [
+        {
+            "name": "Example Nifty 50 ETF - Direct Plan - Growth",
+            "isin": etf_cost,
+            "type": "EQUITY",
+            "balance": "100",
+            "nav": "50",
+            "value": "5000",
+            "total_cost": "4000",
+            "avg_cost": "40",
+        },
+        {
+            "name": "Example Gold ETF - Direct Plan - Growth",
+            "isin": etf_no_cost,
+            "type": "EQUITY",
+            "balance": "100",
+            "nav": "50",
+            "value": "5000",
+        },
+    ]
+    _import_cas(conn, cfg, _demat_cas([EQUITIES[0]], funds), b"%PDF-1.4 made-up demat cas etf under mf")
+    rows = {
+        r["isin"]: r
+        for r in conn.execute(
+            "SELECT i.isin, i.kind, le.amount, le.detail FROM ledger_events le "
+            "JOIN instruments i ON i.id = le.instrument_id"
+        )
+    }
+    known = rows[etf_cost]
+    assert known["kind"] == "etf"
+    assert known["amount"] == "4000"
+    known_detail = json.loads(known["detail"])
+    assert known_detail["cost_known"] is True and known_detail["acquired_known"] is False
+
+    unknown = rows[etf_no_cost]
+    assert unknown["kind"] == "etf"
+    assert unknown["amount"] == "5000"
+    unknown_detail = json.loads(unknown["detail"])
+    assert unknown_detail["cost_known"] is False and unknown_detail["acquired_known"] is False
+
+    # The rule and its docstring agree: an ETF under mutual funds can report a real total cost.
+    doc = inspect.getdoc(acquisition_facts) or ""
+    assert "ETFs and bonds never had one" not in doc
+    assert "ETF listed under mutual funds" in doc
+    conn.close()
+
+
+def test_patch_rejects_non_finite_numbers_with_their_own_message(tmp_path: Path) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    open_id = _active_event_id(conn, HDFC)
+    with _client(cfg, conn) as client:
+        before = conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
+        for field in ("amount", "quantity", "price", "fees"):
+            for raw in ("NaN", "nan", "Infinity", "-Infinity", "inf"):
+                r = client.patch(f"/api/events/{open_id}", json={field: raw}, headers=ORIGIN)
+                assert r.status_code == 400, (field, raw, r.text)
+                assert r.json()["detail"] == f"The {field} must be a finite number."
+        assert _active_event_id(conn, HDFC) == open_id
+        assert conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == before
+    conn.close()
+
+
+def test_patch_rejects_exponent_notation_and_stores_plain_decimal(tmp_path: Path) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    open_id = _active_event_id(conn, HDFC)
+    with _client(cfg, conn) as client:
+        before = conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
+        for field in ("amount", "quantity", "price", "fees"):
+            for raw in ("1e5", "1E+5", "1.5e3"):
+                r = client.patch(f"/api/events/{open_id}", json={field: raw}, headers=ORIGIN)
+                assert r.status_code == 400, (field, raw, r.text)
+                assert r.json()["detail"] == (
+                    f"Write the {field} in plain decimal notation, e.g. 120000.50, not an exponent."
+                )
+        assert _active_event_id(conn, HDFC) == open_id
+        assert conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == before
+
+        r = client.patch(f"/api/events/{open_id}", json={"amount": "100000"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        new_id = r.json()["id"]
+        row = conn.execute(
+            "SELECT quantity, price, amount, fees FROM ledger_events WHERE id = ?", (new_id,)
+        ).fetchone()
+        assert row["amount"] == "100000"
+        assert all("e" not in str(row[k]).lower() for k in ("quantity", "price", "amount", "fees"))
+    conn.close()
+
+
+def test_patch_rejects_future_trade_date_using_ist_clock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    open_id = _active_event_id(conn, HDFC)
+    # 18:29 UTC on 10 Dec is 23:59 IST on 10 Dec, so 11 Dec is still in the future.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 10, 18, 29, tzinfo=UTC))
+    with _client(cfg, conn) as client:
+        before = conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]
+        r = client.patch(f"/api/events/{open_id}", json={"trade_date": "2026-12-11"}, headers=ORIGIN)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "The trade date can't be after today."
+        assert _active_event_id(conn, HDFC) == open_id
+        assert conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0] == before
+
+        # 18:31 UTC on 10 Dec is 00:01 IST on 11 Dec, so 11 Dec is today; 12 Dec is in the future.
+        monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 10, 18, 31, tzinfo=UTC))
+        r = client.patch(f"/api/events/{open_id}", json={"trade_date": "2026-12-11"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert r.json()["trade_date"] == "2026-12-11"
+        new_id = r.json()["id"]
+        r = client.patch(f"/api/events/{new_id}", json={"trade_date": "2026-12-12"}, headers=ORIGIN)
+        assert r.status_code == 400, r.text
+        assert r.json()["detail"] == "The trade date can't be after today."
+    conn.close()
+
+
+def test_patch_quantity_only_recomputes_price(tmp_path: Path) -> None:
+    cfg, conn = _demat_with_prices(tmp_path)
+    open_id = _active_event_id(conn, HDFC)
+    with _client(cfg, conn) as client:
+        r = client.patch(f"/api/events/{open_id}", json={"quantity": "5"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["quantity"] == "5.0000"
+        assert body["amount"] == "17800.00"
+        assert body["price"] == "3560.00"
+        assert Decimal(body["quantity"]) * Decimal(body["price"]) == Decimal(body["amount"])
+        assert body["cost_known"] is False
+
+        row = conn.execute(
+            "SELECT quantity, price, amount FROM ledger_events WHERE id = ?", (body["id"],)
+        ).fetchone()
+        assert Decimal(row["quantity"]) * Decimal(row["price"]) == Decimal(row["amount"])
+        assert conn.execute(
+            "SELECT COUNT(*) FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id = ?",
+            (open_id,),
+        ).fetchone()[0] == 1
     conn.close()
