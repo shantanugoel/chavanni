@@ -1617,3 +1617,29 @@ def test_a_company_with_future_in_its_name_is_a_company(tmp_path: Path) -> None:
         ],
     )
     assert {u.name for u in lt.underlying_stocks} == {"Sample Future Tek Ltd"}
+
+
+def test_metal_and_repo_rows_are_never_companies(tmp_path: Path) -> None:
+    """Real row shapes: metal under an equity heading, and house codes that look like ISINs."""
+    lt, fund = _synced_fund(
+        tmp_path,
+        [
+            (EQ, "SILVER PHYSICAL -PURITY 999", "", "Precious Metals", 30),
+            ("Others", "GOLD 995 Finnese", "IDIA00190068", "OTHERS", 15),
+            ("", "SILVER", "IDIA00269689", None, 5),
+            ("", "Silver", "IDIA00500002", None, 5),  # this house code passes the check digit
+            ("", "Gold - Mumbai", "IDIA00500001", None, 5),
+            ("TREPS / Reverse Repo Investments", "Reverse Repo", "GSECREPO1222", "Sovereign", 10),
+            ("Reverse Repo / TREPS", "Clearing Corporation of India Ltd", "GSECREPO1179", None, 5),
+            (EQ, "Bank Central Asia Tbk PT", "ID1000109507", "Banks", 10),
+            (EQ, "Gold Circuit Electronics Ltd", "TW0002368008", "Electronic Components", 5),
+            (EQ, "Sample Finance Ltd", "DUMMY2697584", "Finance", 5),
+            (EQ, "Gold Sample Jewellers Ltd", "", None, 5),
+        ],
+    )
+    assert {u.name for u in lt.underlying_stocks} == {
+        "Bank Central Asia Tbk PT", "Gold Circuit Electronics Ltd", "Sample Finance Ltd",
+        "Gold Sample Jewellers Ltd",
+    }
+    assert fund.status == "covered"
+    assert fund.not_in_shares_value == Decimal("750.00")

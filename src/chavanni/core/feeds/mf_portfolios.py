@@ -232,7 +232,7 @@ _HEDGED_SECTION_RE = re.compile(r"deriv|hedg|future|option", re.IGNORECASE)
 # A name says it is a future or option with the plural, at its end, or before an expiry date.
 # "Quadrant Future Tek Ltd" is a company.
 _HEDGED_NAME_RE = re.compile(
-    r"deriv|hedg|\b(?:futures|options)\b|\b(?:future|option)\b(?=\W*$|.*\d)", re.IGNORECASE
+    r"deriv|hedg|\b(?:futures|options)\b|\b(?:stock|index)\s+future\b|\b(?:future|option)\b(?=\W*$|.*\d)", re.IGNORECASE
 )
 
 
