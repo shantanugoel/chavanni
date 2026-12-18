@@ -435,7 +435,7 @@ def test_missing_purchase_import_shows_unmatched_units_on_tax_and_mcp(env) -> No
 
     mh = _mcp(cfg, "get_tax_harvesting", {"pan": PAN, "fy": FY})
     assert mh["totals_complete"] is False and mh["ltcg_112a_headroom"] is None
-    assert mh["gain_candidates"] == []
+    assert mh["gain_suggestions"] == []
 
     # Schedule 112A CSV lists it with a status and no gain.
     csv_r = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={_pid(conn)}")

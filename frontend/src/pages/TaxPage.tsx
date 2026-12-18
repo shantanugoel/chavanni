@@ -49,6 +49,12 @@ function fmtCompactInrAxis(val: number, privacy: boolean): string {
   return `₹${abs.toFixed(0)}`;
 }
 
+function trimUnits(val: string): string {
+  if (!val.includes(".")) return val;
+  const trimmed = val.replace(/0+$/, "").replace(/\.$/, "");
+  return trimmed === "" || trimmed === "-0" ? "0" : trimmed;
+}
+
 export const TaxPage: React.FC<TaxPageProps> = ({
   pans,
   selectedPan,
@@ -571,12 +577,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       ? "bg-[var(--cv-warning)]"
       : "bg-[var(--cv-accent)]";
 
-  const totalHarvestGain = (harvest?.gain_harvest_candidates || []).reduce(
-    (s, c) => s + Number(c.unrealized_gain || 0),
+  const totalHarvestGain = (harvest?.gain_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
     0
   );
-  const totalHarvestLoss = (harvest?.loss_harvest_candidates || []).reduce(
-    (s, c) => s + Number(c.unrealized_gain || 0),
+  const totalHarvestLoss = (harvest?.loss_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
     0
   );
 
@@ -1128,157 +1134,241 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
-              <strong>LTCG Exemption Harvesting:</strong>{" "}
+              <strong>Harvesting options to discuss:</strong>{" "}
               {harvest.ltcg_112a_headroom == null ? (
                 <>
                   The tax-free room left for Section 112A gains in FY {selectedFy} is unknown:{" "}
                   {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost, purchase
                   date or earlier purchase on record, and each may be a gain or a loss. Resolve them
-                  on the Realized gains tab. Until then no gain-harvesting candidates are listed,
-                  because selling could add to the tax.
+                  on the Realized gains tab. Until then no gain suggestions are listed, because
+                  selling could add to the tax.
                 </>
               ) : harvestHeadroomNum <= 0 ? (
                 <>
-                  No tax-free room is left for Section 112A long-term gains in FY {selectedFy}.
-                  New 112A gains would add to the estimated tax.
+                  No tax-free room is left for Section 112A long-term gains in FY {selectedFy} at
+                  the recorded gains and losses. New 112A gains would add to the estimated tax.
                 </>
               ) : (
                 <>
-                  You can realize about{" "}
+                  At recorded prices, up to about{" "}
                   <strong className="text-[var(--cv-accent)]">
                     <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
                   </strong>{" "}
-                  more Section 112A long-term gains in FY {selectedFy} without adding to the
-                  estimated tax.{" "}
+                  more Section 112A long-term gains in FY {selectedFy} fits within the remaining
+                  room without raising the estimated tax.{" "}
                   {harvestHeadroomNum > harvestLimitNum
                     ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
                     : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
-                  Selling &amp; re-buying eligible long-term equity lots up to this amount resets
-                  your cost basis higher.
+                  Each suggestion below is one option to discuss with a tax adviser, not advice.
                 </>
               )}
               {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
                 <p className="mt-1.5 text-[var(--cv-warning)]">{harvest.estimate_note}</p>
               )}
+              {harvest.option_note && (
+                <p className="mt-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  {harvest.option_note}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-semibold">
-                  LTCG Exemption Candidates ({harvest.gain_harvest_candidates.length})
-                </h2>
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">
-                  Total: <Money value={totalHarvestGain} privacy={privacy} signed />
-                </span>
-              </div>
-              <div className="cv-card overflow-x-auto">
-                <table className="cv-ledger-table">
-                  <thead>
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-[14px] font-semibold">
+                Gain suggestions to discuss ({harvest.gain_suggestions.length})
+              </h2>
+              <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                Total: <Money value={totalHarvestGain} privacy={privacy} signed />
+              </span>
+            </div>
+            <div className="cv-card overflow-x-auto">
+              <table className="cv-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Instrument / account</th>
+                    <th>Sell</th>
+                    <th className="num">Short term</th>
+                    <th className="num">Long term</th>
+                    <th className="num">Total gain</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {harvest.gain_suggestions.length === 0 ? (
                     <tr>
-                      <th>Instrument</th>
-                      <th>Acq</th>
-                      <th className="num">Value</th>
-                      <th className="num">Unrealized LTCG</th>
+                      <td colSpan={5} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        {harvest.ltcg_112a_headroom == null
+                          ? "Tax-free room unknown until every sale has a cost, date, price or earlier purchase, so no gain suggestions are listed."
+                          : harvestHeadroomNum <= 0
+                          ? "No tax-free room left, so no gain suggestions are listed."
+                          : "No gain options to discuss at recorded prices."}
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {harvest.gain_harvest_candidates.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          {harvest.ltcg_112a_headroom == null
-                            ? "Tax-free room unknown until every sale has a cost, date or earlier purchase, so no lots are listed."
-                            : harvestHeadroomNum <= 0
-                            ? "No tax-free room left, so no lots are listed."
-                            : "No open LTCG equity lots eligible."}
+                  ) : (
+                    harvest.gain_suggestions.map((c) => (
+                      <tr key={`${c.account_id}-${c.instrument_id}`}>
+                        <td>
+                          <div className="font-semibold">{c.instrument_name}</div>
+                          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                            {c.account_label} · {c.sale_date}
+                          </div>
+                          {(c.rule_notes || []).map((note) => (
+                            <div key={note} className="mt-0.5">
+                              <NotVerifiedChip note={note} />
+                            </div>
+                          ))}
+                          {c.warnings.map((w) => (
+                            <div
+                              key={w.code}
+                              className="mt-1 max-w-xl text-[11px] leading-snug text-[var(--cv-warning)]"
+                            >
+                              {w.message}
+                            </div>
+                          ))}
+                        </td>
+                        <td className="num whitespace-nowrap">
+                          <div>{trimUnits(c.units)} units</div>
+                          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                            at <Money value={c.price} privacy={privacy} decimals={2} />
+                          </div>
+                        </td>
+                        <td className="num">
+                          <Money value={c.short_term_gain} privacy={privacy} signed showArrow />
+                        </td>
+                        <td className="num">
+                          <Money value={c.long_term_gain} privacy={privacy} signed showArrow />
+                        </td>
+                        <td className="num">
+                          <Money value={c.total_gain} privacy={privacy} signed showArrow />
                         </td>
                       </tr>
-                    ) : (
-                      harvest.gain_harvest_candidates.map((c) => (
-                        <tr key={c.lot_id}>
-                          <td className="font-semibold">
-                            {c.instrument_name}
-                            {c.rule_note && (
-                              <div className="mt-0.5">
-                                <NotVerifiedChip note={c.rule_note} />
-                              </div>
-                            )}
-                          </td>
-                          <td className="font-mono-code text-[11px]">
-                            {c.acq_date}
-                            {c.holding_from !== c.acq_date && (
-                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">
-                                from {c.holding_from}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num">
-                            <Money value={c.market_value} privacy={privacy} />
-                          </td>
-                          <td className="num">
-                            <Money value={c.unrealized_gain} privacy={privacy} signed showArrow />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
 
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-semibold">
-                  Tax-Loss Harvesting Candidates ({harvest.loss_harvest_candidates.length})
-                </h2>
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">
-                  Total: <Money value={totalHarvestLoss} privacy={privacy} signed />
-                </span>
-              </div>
-              <div className="cv-card overflow-x-auto">
-                <table className="cv-ledger-table">
-                  <thead>
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-[14px] font-semibold">
+                Loss suggestions to discuss ({harvest.loss_suggestions.length})
+              </h2>
+              <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                Total: <Money value={totalHarvestLoss} privacy={privacy} signed />
+              </span>
+            </div>
+            {harvest.loss_offset_note && (
+              <p className="text-[12px] text-[var(--cv-warning)]">{harvest.loss_offset_note}</p>
+            )}
+            <div className="cv-card overflow-x-auto">
+              <table className="cv-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Instrument / account</th>
+                    <th>Sell</th>
+                    <th className="num">Short term</th>
+                    <th className="num">Long term</th>
+                    <th className="num">Total loss</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {harvest.loss_suggestions.length === 0 ? (
                     <tr>
-                      <th>Instrument</th>
-                      <th>Term</th>
-                      <th className="num">Value</th>
-                      <th className="num">Unrealized Loss</th>
+                      <td colSpan={5} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        No loss options to discuss at recorded prices.
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {harvest.loss_harvest_candidates.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          No unrealized loss lots found.
+                  ) : (
+                    harvest.loss_suggestions.map((c) => (
+                      <tr key={`${c.account_id}-${c.instrument_id}`}>
+                        <td>
+                          <div className="font-semibold">{c.instrument_name}</div>
+                          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                            {c.account_label} · {c.sale_date}
+                          </div>
+                          {(c.rule_notes || []).map((note) => (
+                            <div key={note} className="mt-0.5">
+                              <NotVerifiedChip note={note} />
+                            </div>
+                          ))}
+                          {c.warnings.map((w) => (
+                            <div
+                              key={w.code}
+                              className="mt-1 max-w-xl text-[11px] leading-snug text-[var(--cv-warning)]"
+                            >
+                              {w.message}
+                            </div>
+                          ))}
+                        </td>
+                        <td className="num whitespace-nowrap">
+                          <div>{trimUnits(c.units)} units</div>
+                          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                            at <Money value={c.price} privacy={privacy} decimals={2} />
+                          </div>
+                        </td>
+                        <td className="num">
+                          <Money value={c.short_term_gain} privacy={privacy} signed showArrow />
+                        </td>
+                        <td className="num">
+                          <Money value={c.long_term_gain} privacy={privacy} signed showArrow />
+                        </td>
+                        <td className="num">
+                          <Money value={c.total_gain} privacy={privacy} signed showArrow />
                         </td>
                       </tr>
-                    ) : (
-                      harvest.loss_harvest_candidates.map((c) => (
-                        <tr key={c.lot_id}>
-                          <td className="font-semibold">
-                            {c.instrument_name}
-                            {c.rule_note && (
-                              <div className="mt-0.5">
-                                <NotVerifiedChip note={c.rule_note} />
-                              </div>
-                            )}
-                          </td>
-                          <td>{c.term}</td>
-                          <td className="num">
-                            <Money value={c.market_value} privacy={privacy} />
-                          </td>
-                          <td className="num">
-                            <Money value={c.unrealized_gain} privacy={privacy} signed showArrow />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="text-[14px] font-semibold">
+              Left out, with the reason ({harvest.left_out.length})
+            </h2>
+            <div className="cv-card overflow-x-auto">
+              <table className="cv-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Instrument / account</th>
+                    <th className="num">Units</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {harvest.left_out.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="text-center py-5 text-[var(--cv-ink-muted)]">
+                        Nothing was left out for an unknown cost, date, price, class or lock-in.
+                      </td>
+                    </tr>
+                  ) : (
+                    harvest.left_out.map((e, idx) => (
+                      <tr key={`${e.account_id}-${e.instrument_id}-${e.reason_code}-${idx}`}>
+                        <td>
+                          <div className="font-semibold">{e.instrument_name}</div>
+                          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                            {e.account_label}
+                          </div>
+                        </td>
+                        <td className="num">{trimUnits(e.units)}</td>
+                        <td className="text-[12px] max-w-2xl">
+                          {e.reason}
+                          {e.unlocks_on && (
+                            <span className="block mt-0.5 font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
+                              Unlocks {e.unlocks_on}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
         </div>
       )}
 

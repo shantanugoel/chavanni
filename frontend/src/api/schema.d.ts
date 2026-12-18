@@ -1915,10 +1915,12 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** HarvestCandidateDto */
-        HarvestCandidateDto: {
-            /** Lot Id */
-            lot_id: number;
+        /** HarvestLeftOutDto */
+        HarvestLeftOutDto: {
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
             /** Instrument Id */
             instrument_id: number;
             /** Instrument Name */
@@ -1927,31 +1929,90 @@ export interface components {
             isin: string | null;
             /** Kind */
             kind: string;
-            /** Account Label */
-            account_label: string;
-            /** Acq Date */
-            acq_date: string;
-            /** Holding Days */
-            holding_days: number;
-            /** Holding From */
-            holding_from: string;
             /**
-             * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).
+             * Reason Code
+             * @description Why nothing (or only part) is suggested: cost_unknown, purchase_date_unknown, price_unknown, price_stale, elss_unknown, elss_locked, tax_class_guessed, intraday_match, sale_not_matched, exempt_disposal, below_minimum_quantity, not_112a_long_term_gain, no_offsettable_gains, long_term_loss_needs_long_term_gains or offset_capacity_used.
              */
-            rule_note?: string | null;
+            reason_code: string;
+            /** Reason */
+            reason: string;
             /** Units */
             units: string;
-            /** Cost Basis */
-            cost_basis: string;
-            /** Market Value */
-            market_value: string;
-            /** Unrealized Gain */
-            unrealized_gain: string;
-            /** Term */
-            term: string;
-            /** Eligible For */
-            eligible_for: string;
+            /**
+             * Unlocks On
+             * @description For elss_locked: the date the lot unlocks (3 years from purchase).
+             */
+            unlocks_on?: string | null;
+        };
+        /** HarvestSuggestionDto */
+        HarvestSuggestionDto: {
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
+            /**
+             * Scheme Basis Source
+             * @description Who decided the tax class: user | amfi | guess | kind.
+             */
+            scheme_basis_source: string;
+            /**
+             * Sale Date
+             * @description Date the hypothetical sale is placed at (the price date).
+             */
+            sale_date: string;
+            /** Price */
+            price: string;
+            /** Price Date */
+            price_date: string;
+            /** Sale Amount */
+            sale_amount: string;
+            /**
+             * Units
+             * @description Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds.
+             */
+            units: string;
+            /**
+             * Short Term Gain
+             * @description Signed sum of the sale's short-term rows.
+             */
+            short_term_gain: string;
+            /**
+             * Long Term Gain
+             * @description Signed sum of the sale's long-term rows.
+             */
+            long_term_gain: string;
+            /**
+             * Total Gain
+             * @description short_term_gain + long_term_gain.
+             */
+            total_gain: string;
+            /** Warnings */
+            warnings: components["schemas"]["HarvestWarningDto"][];
+            /**
+             * Rule Notes
+             * @description Not-verified notes from the sale's rows (for example split shares).
+             */
+            rule_notes?: string[];
+        };
+        /** HarvestWarningDto */
+        HarvestWarningDto: {
+            /**
+             * Code
+             * @description Warning code: exit_load_unknown, short_term_part or bonus_stripping.
+             */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -3548,7 +3609,7 @@ export interface components {
             stcg_realized: string;
             /**
              * Excluded Sales Count
-             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain suggestions are listed.
              * @default 0
              */
             excluded_sales_count: number;
@@ -3557,10 +3618,36 @@ export interface components {
              * @default true
              */
             totals_complete: boolean;
-            /** Gain Harvest Candidates */
-            gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
-            /** Loss Harvest Candidates */
-            loss_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
+            /**
+             * Headroom Note
+             * @description Why ltcg_112a_headroom is null while excluded_sales_count > 0.
+             */
+            headroom_note?: string | null;
+            /**
+             * Gain Suggestions
+             * @description One option per account and instrument: sell the oldest units FIFO. Total gain never exceeds the remaining 112A headroom, including after set-off with realised gains/losses.
+             */
+            gain_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Loss Suggestions
+             * @description One option per account and instrument: a sale whose total result is a loss, sized to the realised gains it can offset under the set-off rules (long-term only against long-term). Shares the same offset budget.
+             */
+            loss_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Left Out
+             * @description Holdings or lots left out with the reason shown: unknown cost, purchase date, price, stale price, guessed tax class where it matters, unknown or locked ELSS, or a loss with no gains to offset.
+             */
+            left_out: components["schemas"]["HarvestLeftOutDto"][];
+            /**
+             * Loss Offset Note
+             * @description Set when a loss sale was left out because there was nothing (or nothing of the right term) to offset it against, or the gains were already used up.
+             */
+            loss_offset_note?: string | null;
+            /**
+             * Option Note
+             * @description These are options to discuss, not advice; no CA or tax professional has reviewed them.
+             */
+            option_note: string;
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.

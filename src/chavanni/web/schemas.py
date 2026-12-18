@@ -861,26 +861,64 @@ class GainsResponse(BaseModel):
     )
 
 
-class HarvestCandidateDto(BaseModel):
-    lot_id: int
+class HarvestWarningDto(BaseModel):
+    code: str = Field(
+        description=(
+            "Warning code: exit_load_unknown, short_term_part or bonus_stripping."
+        )
+    )
+    message: str
+
+
+class HarvestSuggestionDto(BaseModel):
+    account_id: int
+    account_label: str
     instrument_id: int
     instrument_name: str
     isin: str | None
     kind: str
-    account_label: str
-    acq_date: str
-    holding_days: int
-    holding_from: str
-    rule_note: str | None = Field(
-        default=None,
-        description="Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).",
+    scheme_basis: str
+    scheme_basis_source: str = Field(
+        description="Who decided the tax class: user | amfi | guess | kind."
     )
+    sale_date: str = Field(description="Date the hypothetical sale is placed at (the price date).")
+    price: str
+    price_date: str
+    sale_amount: str
+    units: str = Field(
+        description="Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds."
+    )
+    short_term_gain: str = Field(description="Signed sum of the sale's short-term rows.")
+    long_term_gain: str = Field(description="Signed sum of the sale's long-term rows.")
+    total_gain: str = Field(description="short_term_gain + long_term_gain.")
+    warnings: list[HarvestWarningDto]
+    rule_notes: list[str] = Field(
+        default_factory=list,
+        description="Not-verified notes from the sale's rows (for example split shares).",
+    )
+
+
+class HarvestLeftOutDto(BaseModel):
+    account_id: int
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    reason_code: str = Field(
+        description=(
+            "Why nothing (or only part) is suggested: cost_unknown, purchase_date_unknown, "
+            "price_unknown, price_stale, elss_unknown, elss_locked, tax_class_guessed, "
+            "intraday_match, sale_not_matched, exempt_disposal, below_minimum_quantity, "
+            "not_112a_long_term_gain, no_offsettable_gains, "
+            "long_term_loss_needs_long_term_gains or offset_capacity_used."
+        )
+    )
+    reason: str
     units: str
-    cost_basis: str
-    market_value: str
-    unrealized_gain: str
-    term: str
-    eligible_for: str
+    unlocks_on: str | None = Field(
+        default=None, description="For elss_locked: the date the lot unlocks (3 years from purchase)."
+    )
 
 
 class TaxHarvestResponse(BaseModel):
@@ -908,12 +946,46 @@ class TaxHarvestResponse(BaseModel):
         default=0,
         description=(
             "Sales of this PAN and FY left out of the realized figures because a cost or purchase date "
-            "is unknown. While above 0, no gain-harvesting candidates are listed."
+            "is unknown. While above 0, no gain suggestions are listed."
         ),
     )
     totals_complete: bool = True
-    gain_harvest_candidates: list[HarvestCandidateDto]
-    loss_harvest_candidates: list[HarvestCandidateDto]
+    headroom_note: str | None = Field(
+        default=None,
+        description="Why ltcg_112a_headroom is null while excluded_sales_count > 0.",
+    )
+    gain_suggestions: list[HarvestSuggestionDto] = Field(
+        description=(
+            "One option per account and instrument: sell the oldest units FIFO. Total gain never "
+            "exceeds the remaining 112A headroom, including after set-off with realised gains/losses."
+        )
+    )
+    loss_suggestions: list[HarvestSuggestionDto] = Field(
+        description=(
+            "One option per account and instrument: a sale whose total result is a loss, sized to "
+            "the realised gains it can offset under the set-off rules (long-term only against "
+            "long-term). Shares the same offset budget."
+        )
+    )
+    left_out: list[HarvestLeftOutDto] = Field(
+        description=(
+            "Holdings or lots left out with the reason shown: unknown cost, purchase date, price, "
+            "stale price, guessed tax class where it matters, unknown or locked ELSS, or a loss "
+            "with no gains to offset."
+        )
+    )
+    loss_offset_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when a loss sale was left out because there was nothing (or nothing of the right "
+            "term) to offset it against, or the gains were already used up."
+        ),
+    )
+    option_note: str = Field(
+        description=(
+            "These are options to discuss, not advice; no CA or tax professional has reviewed them."
+        )
+    )
     rows_filter: str = Field(
         default="all",
         description=(
@@ -921,7 +993,6 @@ class TaxHarvestResponse(BaseModel):
             "headroom always cover all of the PAN's assets."
         ),
     )
-
 
 class UnderlyingStockDto(BaseModel):
     isin: str

@@ -698,7 +698,7 @@ def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(env: Env
     mine = next(line for line in csv_text.splitlines() if "Test Nifty 50 ETF Fund of Fund" in line)
     assert mine.endswith(",Complete")
     harvest = env.client.get(f"/api/gains/harvest?fy=2025-26&pan_id={env.pan_id()}").json()
-    assert any(c["instrument_id"] == fof for c in harvest["gain_harvest_candidates"])
+    assert any(c["instrument_id"] == fof for c in harvest["gain_suggestions"])
 
 
 # --- Review B fixes -----------------------------------------------------------------------------

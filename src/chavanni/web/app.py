@@ -150,6 +150,7 @@ from chavanni.core.tax.gains import (
     SPECULATIVE_RULE_STATUS,
     _csv_safe,
     export_schedule_112a_csv,
+    harvest_decimal_text,
     realized_gains,
     tax_harvesting,
 )
@@ -207,7 +208,9 @@ from chavanni.web.schemas import (
     EventUpdateRequest,
     FreshnessChipDto,
     GainsResponse,
-    HarvestCandidateDto,
+    HarvestLeftOutDto,
+    HarvestSuggestionDto,
+    HarvestWarningDto,
     HealthResponse,
     HoldingDetailResponse,
     HoldingDto,
@@ -2341,24 +2344,42 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = ledger_cache.get()
         res = tax_harvesting(ledger, clean_fy, pan, bucket=bucket)
 
-        def _map_cand(c) -> HarvestCandidateDto:
-            return HarvestCandidateDto(
-                lot_id=c.lot_id,
+        def _map_suggestion(c) -> HarvestSuggestionDto:
+            return HarvestSuggestionDto(
+                account_id=c.account_id,
+                account_label=c.account_label,
                 instrument_id=c.instrument_id,
                 instrument_name=c.instrument_name,
                 isin=c.isin,
                 kind=c.kind,
-                account_label=c.account_label,
-                acq_date=c.acq_date.isoformat(),
-                holding_days=c.holding_days,
-                holding_from=c.holding_from.isoformat(),
-                rule_note=c.rule_note,
-                units=f"{c.units:.4f}",
-                cost_basis=_s(c.cost_basis) or "0.00",
-                market_value=_s(c.market_value) or "0.00",
-                unrealized_gain=_s(c.unrealized_gain) or "0.00",
-                term=c.term,
-                eligible_for=c.eligible_for,
+                scheme_basis=c.scheme_basis,
+                scheme_basis_source=c.scheme_basis_source,
+                sale_date=c.sale_date.isoformat(),
+                price=harvest_decimal_text(c.price, 2),
+                price_date=c.price_date.isoformat(),
+                sale_amount=f"{c.sale_amount:.2f}",
+                units=harvest_decimal_text(c.units, 4),
+                short_term_gain=f"{c.short_term_gain:.2f}",
+                long_term_gain=f"{c.long_term_gain:.2f}",
+                total_gain=f"{c.total_gain:.2f}",
+                warnings=[
+                    HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
+                ],
+                rule_notes=list(c.rule_notes),
+            )
+
+        def _map_left_out(e) -> HarvestLeftOutDto:
+            return HarvestLeftOutDto(
+                account_id=e.account_id,
+                account_label=e.account_label,
+                instrument_id=e.instrument_id,
+                instrument_name=e.instrument_name,
+                isin=e.isin,
+                kind=e.kind,
+                reason_code=e.reason_code,
+                reason=e.reason,
+                units=harvest_decimal_text(e.units, 4),
+                unlocks_on=e.unlocks_on.isoformat() if e.unlocks_on else None,
             )
 
         return TaxHarvestResponse(
@@ -2371,8 +2392,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
-            gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
-            loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
+            headroom_note=res.headroom_note,
+            gain_suggestions=[_map_suggestion(c) for c in res.gain_suggestions],
+            loss_suggestions=[_map_suggestion(c) for c in res.loss_suggestions],
+            left_out=[_map_left_out(e) for e in res.left_out],
+            loss_offset_note=res.loss_offset_note,
+            option_note=res.option_note,
             rows_filter=res.rows_filter,
         )
 

@@ -240,8 +240,8 @@ def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) 
     fam_harv = _tool_payload(asyncio.run(mcp.call_tool("get_tax_harvesting", {"limit": 10})))
     assert fam_harv["scope"] == "Family"
     assert len(fam_harv["by_pan"]) == 2
-    assert len(fam_harv["gain_candidates"]) >= 1
-    assert all(c["owner_pan"] in ("******234F", "******678K") for c in fam_harv["gain_candidates"])
+    assert len(fam_harv["gain_suggestions"]) >= 1
+    assert all(c["owner_pan"] in ("******234F", "******678K") for c in fam_harv["gain_suggestions"])
 
     # 4. Full look-through allocations, plan audit, and min_overlap_pct filtering
     lt = _tool_payload(asyncio.run(mcp.call_tool("get_look_through", {"top_n": 10, "min_overlap_pct": 0.0})))
