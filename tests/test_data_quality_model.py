@@ -525,15 +525,15 @@ def test_quality_links_never_contain_a_pan() -> None:
     text = json.dumps(payload)
     assert raw not in text
     assert "QQQQQ" not in text
-    assert payload["link_path"] == "/holdings?instrument=42"
+    assert payload["link_path"] == "/holdings"
     q2 = build_quality(
         [make_reason(PRICE_MISSING)],
         pan_id="p123456789012",
         instrument_id=42,
     )
     payload2 = quality_payload(q2, pan_id="p123456789012", instrument_id=42)
-    assert "p123456789012" in payload2["link_path"]
-    assert payload2["link_path"].startswith("/inbox")
+    assert "p123456789012" not in payload2["link_path"]
+    assert payload2["link_path"] == "/inbox"
 
 
 def test_quality_payload_shape_is_identical_for_web_and_mcp(tmp_path: Path) -> None:

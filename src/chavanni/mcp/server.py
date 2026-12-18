@@ -40,6 +40,8 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.ledger.quality import (
+    RETURN_LEFT_OUT_LABELS,
+    TWR_LEFT_OUT_REASONS,
     event_quality,
     gains_report_quality,
     harvest_candidate_quality,
@@ -507,7 +509,7 @@ def create_mcp_server(
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
         hs = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
-        totals = portfolio_totals(ledger, hs, pan=eff_pan, bucket=bucket)
+        totals = portfolio_totals(ledger, hs, pan=eff_pan, bucket=bucket, replay=rep)
         valued = [h for h in hs if h.market_value is not None]
         net_worth = sum((h.market_value for h in valued), ZERO) if valued else None
         day_changes = [h.day_change for h in hs if h.day_change is not None]
@@ -518,6 +520,7 @@ def create_mcp_server(
             eff_date,
             pan=eff_pan,
             bucket=bucket,
+            replay=rep,
         )
         xirr_res = totals.xirr
         invested = totals.invested
@@ -567,6 +570,18 @@ def create_mcp_server(
             "cost_unknown_count": totals.cost_unknown_count,
             "cost_unknown_value": f"{totals.cost_unknown_value:.2f}" if totals.cost_unknown_count else None,
             "xirr_excluded_count": totals.xirr_excluded_count,
+            # XIRR also leaves out instruments with a sale that has no known price, a transfer out
+            # with no value, or a sale with no matching earlier purchase; TWR leaves those out too.
+            "twr_excluded_count": totals.twr_excluded_count,
+            "returns_left_out": [
+                {
+                    "code": code,
+                    "label": RETURN_LEFT_OUT_LABELS[code],
+                    "count": n,
+                    "twr": code in TWR_LEFT_OUT_REASONS,
+                }
+                for code, n in totals.left_out_counts
+            ],
             "day_change": f"{day_change:.2f}" if day_change is not None else None,
             "twr_pct": str(twr_res.twr_pct) if twr_res.twr_pct is not None else None,
             "twr_annualised": twr_res.annualised,
@@ -626,6 +641,8 @@ def create_mcp_server(
                 "day_change_pct": str(h.day_change_pct) if h.day_change_pct is not None else None,
                 "xirr_pct": str(h.xirr_pct) if h.xirr_pct is not None else None,
                 "xirr_annualised": h.xirr_annualised,
+                "xirr_left_out_reasons": list(h.xirr_left_out_reasons),
+                "xirr_note": h.xirr_note,
                 "scheme_basis": h.scheme_basis,
                 "owner_pans": [mask_pan(p) for p in h.owner_pans],
                 "cost_known": h.cost_known,

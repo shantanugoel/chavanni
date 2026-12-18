@@ -44,6 +44,7 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     portfolio_totals,
+    returns_left_out,
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
@@ -101,6 +102,10 @@ from chavanni.core.ledger.mutations import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    RETURN_LEFT_OUT_LABELS,
+    TWR_LEFT_OUT_REASONS,
     UNMATCHED_SALE_NOTE,
     event_quality,
     gains_report_quality,
@@ -233,6 +238,7 @@ from chavanni.web.schemas import (
     RegisterVerifyRequest,
     RemoveInstrumentRequest,
     RemoveInstrumentResponse,
+    ReturnsLeftOutDto,
     RiskNoteDto,
     ScheduledJobDto,
     ScheduleUpdateRequest,
@@ -531,6 +537,8 @@ def _holding_dto(
         unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
         xirr_pct=_s(h.xirr_pct, 1),
         xirr_annualised=h.xirr_annualised,
+        xirr_left_out_reasons=list(h.xirr_left_out_reasons),
+        xirr_note=h.xirr_note,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
         **_holding_quality(ledger, h, replay=replay, reconcile_rows=reconcile_rows, pan=pan),
@@ -538,7 +546,10 @@ def _holding_dto(
 
 
 def _sold_out_holding(
-    ledger: Ledger, instrument_id: int, sales: list[UnmatchedSale]
+    ledger: Ledger,
+    instrument_id: int,
+    sales: list[UnmatchedSale],
+    left_out_reasons: tuple[str, ...] = (),
 ) -> HoldingSummary:
     """Summary for the detail panel of an instrument whose only record is unmatched sales."""
     inst = ledger.instruments[instrument_id]
@@ -589,6 +600,7 @@ def _sold_out_holding(
         cost_unknown_units=ZERO,
         quality_note=UNMATCHED_SALE_NOTE,
         unmatched_sales=tuple(sales),
+        xirr_left_out_reasons=left_out_reasons,
     )
 
 
@@ -967,7 +979,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
         # Invested, gain and XIRR leave out holdings whose cost or purchase date is unknown
         # (core/ledger/quality.py); net worth still includes their market value.
-        totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket)
+        totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket, replay=rep)
         net_worth_opt = totals.net_worth
         total_gain = totals.gain
         total_gain_pct = totals.gain_pct
@@ -981,7 +993,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
         start_d = _period_start(period.upper(), today)
         twr_res = twr_and_series(
-            ledger, start_d, today, pan=pan or None, bucket=bucket, max_points=_MAX_CHART_POINTS
+            ledger,
+            start_d,
+            today,
+            pan=pan or None,
+            bucket=bucket,
+            max_points=_MAX_CHART_POINTS,
+            replay=rep,
         )
         xirr_res = totals.xirr
 
@@ -1059,11 +1077,34 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
                     f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
                 )
-            n_date_only = totals.xirr_excluded_count - totals.cost_unknown_count
+            # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+            n_date_only = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+            )
+            n_sold_cost = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None
+                and COST_UNKNOWN in h.xirr_left_out_reasons
+                and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+            )
             if n_date_only > 0:
                 lead += (
                     f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
                     "with an unknown purchase date."
+                )
+            if n_sold_cost > 0:
+                lead += (
+                    f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
+                    "with an unknown cost for units already sold."
+                )
+            n_sales = totals.twr_excluded_count
+            if n_sales > 0:
+                lead += (
+                    f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
+                    "with a sale or transfer out whose price, value or earlier purchase is unknown."
                 )
 
         # Freshness chips (honoring live app_settings staleness overrides)
@@ -1364,7 +1405,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     as_of=p.as_of.isoformat(),
                     portfolio_value=_s(p.portfolio_value) or "0.00",
                     invested=_s(p.invested) or "0.00",
-                    twr_pct=_s(p.twr_pct, 1) or "0.0",
+                    twr_pct=_s(p.twr_pct, 1),
                     benchmark_pct=_s(p.benchmark_pct, 1),
                 )
                 for p in twr_res.points
@@ -1398,6 +1439,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
             xirr_excluded_count=totals.xirr_excluded_count,
+            twr_excluded_count=totals.twr_excluded_count,
+            returns_left_out=[
+                ReturnsLeftOutDto(
+                    code=code,
+                    label=RETURN_LEFT_OUT_LABELS[code],
+                    count=n,
+                    twr=code in TWR_LEFT_OUT_REASONS,
+                )
+                for code, n in totals.left_out_counts
+            ],
             net_worth_quality=_quality_dto(net_quality, pan_id=ov_pid),
             invested_quality=_quality_dto(invested_quality, pan_id=ov_pid),
             gain_quality=_quality_dto(gain_quality, pan_id=ov_pid),
@@ -1469,7 +1520,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     status_code=404,
                     detail="No active holding for this instrument in current scope.",
                 )
-            h = _sold_out_holding(ledger, instrument_id, sales)
+            h = _sold_out_holding(
+                ledger,
+                instrument_id,
+                sales,
+                returns_left_out(ledger, rep, pan=pan or None).reasons.get(instrument_id, ()),
+            )
         cur_px = h.latest_price
         held_ids = held_instrument_ids(rep, pan=pan or None)
         lots_out: list[LotDto] = []
@@ -1667,7 +1723,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         _schedule_price_refresh_if_needed(conn)
         updated = dict(updated)
         ledger = ledger_cache.get()
-        ev = next((e for e in ledger.events if e.id == updated.get("id")), None)
+        source_event = ledger.memo.get("_source_events", {}).get(updated.get("id"))
+        ev = source_event or next((e for e in ledger.events if e.id == updated.get("id")), None)
         if ev is not None:
             acc = ledger.accounts.get(ev.account_id)
             updated["quality"] = quality_payload(

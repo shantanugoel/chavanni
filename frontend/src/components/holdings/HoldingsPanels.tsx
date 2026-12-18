@@ -377,6 +377,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   kind="XIRR"
                   ratePct={detail.holding.xirr_pct}
                   annualised={detail.holding.xirr_annualised}
+                  leftOutNote={detail.holding.xirr_note}
                   compact
                 />
               </div>

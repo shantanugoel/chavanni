@@ -32,6 +32,9 @@ PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
 SALE_PRICE_UNKNOWN = "sale_price_unknown"
 # A taxable sale larger than the units bought on or before its date (issue #15).
 UNMATCHED_DISPOSAL = "unmatched_disposal"
+# A transfer out (not a fund merger) recorded with no amount, so what the units were worth is not
+# known (issue #84).
+DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -46,6 +49,25 @@ USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
 )
+
+# Why an instrument is left out of XIRR (and, for the disposal reasons, TWR), in the words shown to
+# the user (issue #84). The rule itself is `returns_left_out()` in core/analytics/returns.py.
+RETURN_LEFT_OUT_LABELS = {
+    COST_UNKNOWN: "an acquisition has no known cost",
+    PURCHASE_DATE_UNKNOWN: "an acquisition has no known purchase date",
+    SALE_PRICE_UNKNOWN: "a sale has no known price",
+    DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
+    UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
+}
+# Reasons that also leave an instrument out of TWR: the units left, but what they fetched is unknown
+# or has no purchase behind it. An unknown cost is not one: TWR values those units at market.
+TWR_LEFT_OUT_REASONS = frozenset({SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, UNMATCHED_DISPOSAL})
+
+def left_out_note(reasons: Collection[str]) -> str | None:
+    """The sentence shown when an instrument's return is left out, or None when it is not."""
+    labels = [RETURN_LEFT_OUT_LABELS[code] for code in RETURN_LEFT_OUT_LABELS if code in reasons]
+    return f"Left out of returns: {'; '.join(labels)}." if labels else None
+
 
 _BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
 # `-`, `_` and whitespace are equal separators in statement narrations (issue #14).
@@ -184,8 +206,6 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
-# From PR #110 (issue #84): a transfer out with no amount has no known disposal value.
-DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -359,17 +379,9 @@ def _link_for(
     instrument_id: int | None = None,
     extra: dict[str, str] | None = None,
 ) -> str:
-    spec_screen = screen
-    params: list[tuple[str, str]] = []
-    pid = _pct_pan_id(pan_id)
-    if pid:
-        params.append(("pan_id", pid))
-    if instrument_id is not None and spec_screen == "/holdings":
-        params.append(("instrument", str(int(instrument_id))))
-    if extra:
-        params.extend((str(k), str(v)) for k, v in extra.items())
-    query = "&".join(f"{k}={v}" for k, v in params)
-    return f"{spec_screen}?{query}" if query else spec_screen
+    # Screen paths only: deterministic across databases and never a PAN (not even an id that
+    # could differ between the Web API and an MCP tool reading another copy).
+    return screen
 
 
 def _reason_link(
@@ -494,7 +506,9 @@ def build_quality(
     state = _state_of(merged, figure_known=figure_known, cap_unknown=cap_unknown)
     if empty:
         state = UNKNOWN
-    if link_path is None and merged:
+    if state == EXACT:
+        link_path, link_label = None, None
+    elif link_path is None and merged:
         link_path, link_label = _reason_link(
             merged[0].code, pan_id=pan_id, instrument_id=instrument_id
         )
