@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import { expect, signInWithCreateSession, test } from "./fixtures";
 import {
   ADD_BUY_CSV,
@@ -21,6 +21,29 @@ async function selectPan(page: Page, label: string): Promise<void> {
   const value = await option.getAttribute("value");
   if (!value) throw new Error(`PAN option ${label} was not found`);
   await select.selectOption(value);
+}
+
+/** The cell of one row under the given column header, so a figure from another column can't pass. */
+async function cell(page: Page, row: Locator, header: RegExp): Promise<Locator> {
+  const headers = await page.getByRole("columnheader").allTextContents();
+  const index = headers.findIndex((text) => header.test(text));
+  if (index < 0) throw new Error(`Column ${header} was not found in ${headers.join(" | ")}`);
+  return row.getByRole("cell").nth(index);
+}
+
+async function expectHoldingRow(page: Page, units: number): Promise<void> {
+  const row = page.getByRole("row", { name: new RegExp(HOLDING.name) });
+  await expect(row).toContainText(unitsLabel(units));
+  const gain = holdingValue(units) - holdingCost(units);
+  await expect(await cell(page, row, /^Invested/)).toContainText(inr(holdingCost(units)));
+  await expect(await cell(page, row, /Market value/)).toHaveText(inr(holdingValue(units)));
+  await expect(await cell(page, row, /Unrealized P&L/)).toContainText(inr(gain));
+}
+
+/** Plain numbers drawn in a chart, such as the prices on its axis. */
+async function chartNumbers(scope: Locator): Promise<string[]> {
+  const labels = await scope.locator("svg text").allTextContents();
+  return labels.filter((text) => /^[\d,.]+$/.test(text.trim()));
 }
 
 function metricCard(page: Page, label: string) {
@@ -75,9 +98,7 @@ test("import preview and commit update Holdings and Overview without reloading",
   );
   // Load Holdings before the import so the test notices a missing refresh after commit.
   await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
-  await expect(
-    page.getByRole("row", { name: new RegExp(HOLDING.name) })
-  ).toContainText(unitsLabel(HOLDING.initialUnits));
+  await expectHoldingRow(page, HOLDING.initialUnits);
   await primaryNav(page).getByRole("button", { name: "Overview" }).click();
   await expect(metricCard(page, "Invested Capital")).toContainText(
     inr(holdingCost(HOLDING.initialUnits))
@@ -97,10 +118,7 @@ test("import preview and commit update Holdings and Overview without reloading",
 
   const newUnits = HOLDING.initialUnits + HOLDING.addUnits;
   await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
-  const holdingRow = page.getByRole("row", { name: new RegExp(HOLDING.name) });
-  await expect(holdingRow).toBeVisible();
-  await expect(holdingRow).toContainText(unitsLabel(newUnits));
-  await expect(holdingRow).toContainText(inr(holdingValue(newUnits)));
+  await expectHoldingRow(page, newUnits);
 
   await primaryNav(page).getByRole("button", { name: "Overview" }).click();
   await expect(metricCard(page, "Invested Capital")).toContainText(
@@ -248,8 +266,35 @@ test("privacy mode hides amounts on Overview, Holdings and the holding panel", a
   await expectNoRupeeAmounts(page);
   await expect(page.getByLabel("amount hidden").first()).toBeVisible();
   await holdingRow.click();
-  await expect(page.getByRole("button", { name: "Record transaction for this holding" })).toBeVisible();
+  const panel = page.getByRole("complementary", { name: HOLDING.name });
+  await expect(panel.getByRole("button", { name: "Record transaction for this holding" })).toBeVisible();
+  // The price chart is drawn, but shows no price: units are visible, so a price gives the value away.
+  await expect(panel.locator("svg text").filter({ hasText: "₹••••" }).first()).toBeVisible();
+  expect(await chartNumbers(panel)).toEqual([]);
   await expectNoRupeeAmounts(page);
+});
+
+test("privacy mode hides amounts on the Tax page", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/tax`);
+  await page.getByLabel("Financial Year").selectOption(TAX_FY);
+  const [person] = TAX_PEOPLE;
+  await page.getByRole("button", { name: new RegExp(panLabel(person.pan)) }).click();
+  const taxCard = page.getByText("Est. CG Tax (all capital gains)", { exact: true }).locator("..");
+  await expect(taxCard).toContainText(inr(taxEstimate(person)));
+  await page.getByRole("button", { name: "Privacy" }).click();
+  await expect(taxCard.getByLabel("amount hidden").first()).toBeVisible();
+  for (const amount of [taxGain(person), taxEstimate(person)]) {
+    await expect(page.locator("main")).not.toContainText(inr(amount));
+  }
+});
+
+test("opens the panel to add a transaction", async ({ page, appServer }) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(`${appServer.url}/holdings`);
+  await page.getByRole("button", { name: "Add transaction / asset" }).click();
+  const panel = page.getByRole("complementary", { name: "Add manual transaction or asset" });
+  await expect(panel.getByLabel(/Quantity|Units/).first()).toBeVisible();
 });
 
 test("opens a holding panel with its values", async ({ page, appServer }) => {
@@ -264,6 +309,8 @@ test("opens a holding panel with its values", async ({ page, appServer }) => {
   await expect(panel).toBeVisible();
   await expect(panel).toContainText("Market value");
   await expect(panel).toContainText(inr(holdingValue(HOLDING.initialUnits), 2));
+  await expect(panel).toContainText(inr(holdingCost(HOLDING.initialUnits), 2));
+  await expect.poll(async () => (await chartNumbers(panel)).length).toBeGreaterThan(0);
   await expect(
     panel.getByRole("button", { name: "Record transaction for this holding" })
   ).toBeVisible();

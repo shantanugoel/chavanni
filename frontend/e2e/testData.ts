@@ -13,6 +13,9 @@ export const HOLDING = {
   buyDate: "2025-04-10",
   initialUnits: 10,
   price: 100,
+  // Unlike what was paid, so cost, value and gain can't be mistaken for each other.
+  earlierPrice: 110,
+  currentPrice: 120,
   addDate: "2025-07-01",
   addUnits: 5,
 } as const;
@@ -80,7 +83,7 @@ export function taxEstimate(person: TaxPerson): number {
 }
 
 export function holdingValue(units: number): number {
-  return units * HOLDING.price;
+  return units * HOLDING.currentPrice;
 }
 
 export function holdingCost(units: number): number {

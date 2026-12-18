@@ -595,6 +595,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           backgroundColor: tokens.surfaceRaised,
           borderColor: tokens.rule,
           textStyle: { color: tokens.ink, fontSize: 12 },
+          ...(privacy ? { valueFormatter: () => "₹ •••••" } : {}),
         },
         grid: { left: 48, right: 12, top: 12, bottom: 24 },
         xAxis: {
@@ -605,7 +606,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
         yAxis: {
           type: "value" as const,
           scale: true,
-          axisLabel: { color: tokens.inkMuted, fontSize: 10 },
+          axisLabel: {
+            color: tokens.inkMuted,
+            fontSize: 10,
+            ...(privacy ? { formatter: () => "₹••••" } : {}),
+          },
           splitLine: { lineStyle: { color: tokens.rule, type: "dashed" as const } },
         },
         series: [
@@ -620,7 +625,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
         ],
       };
     };
-  }, [detail]);
+  }, [detail, privacy]);
 
   return (
     <QualityUiContext.Provider value={panelQualityUi}>
@@ -852,13 +857,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               title="Price / NAV history"
               ariaSummary="Historical price chart"
               height={170}
-              themeKey={themeKey}
+              themeKey={`${themeKey}-${privacy}`}
               buildOption={detailPriceOption}
               tableHeaders={["Date", "Price (₹)", "Source"]}
               tableRows={detail.price_history
                 .slice(-20)
                 .reverse()
-                .map((p) => [p.as_of, p.price, p.source])}
+                .map((p) => [p.as_of, privacy ? "₹ •••••" : p.price, p.source])}
             />
           )}
 

@@ -372,7 +372,7 @@ async function startServer(): Promise<AppServer> {
       throw new Error(`The browser-test seed data was not imported:\n${imported}`);
     }
     const pricePairs = [
-      `${HOLDING.ticker}=${HOLDING.price}`,
+      `${HOLDING.ticker}=${HOLDING.earlierPrice},${HOLDING.currentPrice}`,
       ...TAX_PEOPLE.map((person) => `${person.ticker}=${person.buyPrice}`),
       `${UNKNOWN_TAX_PERSON.ticker}=${UNKNOWN_TAX_PERSON.sellPrice}`,
     ];
