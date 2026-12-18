@@ -2632,9 +2632,10 @@ def tax_harvesting(
             if locked_units > ZERO:
                 first = min(unlock_dates)
                 last = max(unlock_dates)
+                locked_text = harvest_decimal_text(locked_units, 0).rstrip(".") or "0"
                 unit_word = "unit" if locked_units == 1 else "units"
                 message = (
-                    f"These ELSS units are locked for three years from purchase: {locked_units} "
+                    f"These ELSS units are locked for three years from purchase: {locked_text} "
                     f"{unit_word} unlock from {first.isoformat()}"
                     + (f" to {last.isoformat()}" if last != first else "")
                     + ". The locked lot stops any newer units behind it."
