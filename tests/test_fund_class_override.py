@@ -672,7 +672,10 @@ def test_guessed_open_lot_without_a_price_has_an_unknown_term(env: Env) -> None:
     assert mcp_lot["rule_note"] and mcp_lot["rule_note"].startswith("Not verified")
 
 
-def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(env: Env) -> None:
+def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 3, 20, 6, 0, tzinfo=UTC))
     fof = env.instrument(
         kind="mutual_fund",
         isin="INF000C00020",
@@ -698,7 +701,7 @@ def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(env: Env
     mine = next(line for line in csv_text.splitlines() if "Test Nifty 50 ETF Fund of Fund" in line)
     assert mine.endswith(",Complete")
     harvest = env.client.get(f"/api/gains/harvest?fy=2025-26&pan_id={env.pan_id()}").json()
-    assert any(c["instrument_id"] == fof for c in harvest["gain_harvest_candidates"])
+    assert any(c["instrument_id"] == fof for c in harvest["gain_suggestions"])
 
 
 # --- Review B fixes -----------------------------------------------------------------------------
