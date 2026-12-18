@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 
 from chavanni.core.ledger.engine import fy_bounds, indian_fy, replay_lots
-from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent
+from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent, ReplayResult
 from chavanni.core.ledger.quality import (
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
@@ -207,6 +207,7 @@ def compute_income(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    replay: ReplayResult | None = None,
 ) -> IncomeReport:
     """Aggregate dividends, SGB coupons, and EPF/PPF interest for an Indian FY."""
     with localcontext() as ctx:
@@ -214,7 +215,7 @@ def compute_income(
         ctx.prec = 120
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
-        return _compute_income(ledger, fy, pan=pan, bucket=bucket)
+        return _compute_income(ledger, fy, pan=pan, bucket=bucket, replay=replay)
 
 
 def _compute_income(
@@ -223,9 +224,10 @@ def _compute_income(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    replay: ReplayResult | None = None,
 ) -> IncomeReport:
     fy_start, fy_end = fy_bounds(fy)
-    rep = replay_lots(ledger)
+    rep = replay if replay is not None else replay_lots(ledger)
 
     # Pre-allocate the s.115BBDA annual threshold per owner PAN across all of that owner's
     # domestic-company dividends in this FY, before any bucket display filter. The threshold is

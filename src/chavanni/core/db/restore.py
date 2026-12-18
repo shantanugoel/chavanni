@@ -182,6 +182,24 @@ def _inspect(staged: Path, source: Path) -> int:
     return version
 
 
+def check_backup_file(source: Path) -> None:
+    """Check one backup file exactly as restore does, without changing it.
+
+    Stages a private copy (with any `-wal`/`-journal` sidecar) and runs the same `_inspect` that
+    `restore_database()` uses, so Data Health accepts only files restore would accept. Raises
+    `RestoreError` when the file is missing, damaged, not a Chavanni database or too new.
+    """
+    source = source.expanduser()
+    if not source.is_file():
+        raise RestoreError(f"Backup file not found: {source}.")
+    with tempfile.TemporaryDirectory(prefix="chavanni-check-") as tmp:
+        try:
+            staged = _stage(source, Path(tmp))
+        except OSError as exc:
+            raise RestoreError(f"Could not copy {source} for checking ({exc}).") from exc
+        _inspect(staged, source)
+
+
 def _primary_code(exc: sqlite3.Error) -> int:
     return int(getattr(exc, "sqlite_errorcode", 0) or 0) & 0xFF
 

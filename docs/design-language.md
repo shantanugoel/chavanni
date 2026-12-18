@@ -54,10 +54,10 @@ flowchart LR
   rail["Left rail: Portfolio, Operations, Tax & System"] --- main["Top scope bar + main ledger area"] --- panel["Slide-over right panel: detail / manual entry"]
 ```
 
-- **Navigation (`AppShell.tsx`):** Three grouped sections on the left rail—**Portfolio** (`Overview`, `Holdings`, `Overlap & Risk`), **Operations** (`Inbox & Sync`, `Reconcile`), and **Tax & System** (`Tax & Income`, `Settings`)—with live warning badges on `Inbox & Sync` (stale feeds/statements) and `Reconcile` (unit mismatches).
-- **Scope bar:** Anchored at the top on portfolio, tax, reconcile, and overlap views (`Family` or individual PAN + bucket filter `All`, `MFs`, `Stocks`, `ETFs`, `Fixed/Gold`), alongside privacy toggle, theme switcher, command palette trigger, shortcuts help, and sign-out.
+- **Navigation (`AppShell.tsx`):** Three grouped sections on the left rail—**Portfolio** (`Overview`, `Holdings`, `Data Health`, `Overlap & Risk`), **Operations** (`Inbox & Sync`, `Reconcile`), and **Tax & System** (`Tax & Income`, `Settings`)—with live warning badges on `Data Health` (items to fix, readable at 390 px), `Inbox & Sync` (stale feeds/statements) and `Reconcile` (unit mismatches).
+- **Scope bar:** Anchored at the top on portfolio, data health, tax, reconcile, and overlap views (`Family` or individual PAN + bucket filter `All`, `MFs`, `Stocks`, `ETFs`, `Fixed/Gold`), alongside privacy toggle, theme switcher, command palette trigger, shortcuts help, and sign-out.
 - **Non-modal right panel (`RightPanel.tsx`):** Houses `HoldingDetailPanel` and `ManualEventPanel` without obscuring the underlying table, deep-linked via URL hash (`#holdings?instrument=<id>`).
-- **Keyboard shortcuts:** `⌘/Ctrl+K` opens `CommandPalette`, `P` toggles privacy masking, `/` filters the active `LedgerTable`, `?` opens the shortcut reference, `Esc` closes drawers/dialogs, and `g` + `o / h / t / i / r / l / s` jumps directly to each screen.
+- **Keyboard shortcuts:** `⌘/Ctrl+K` opens `CommandPalette`, `P` toggles privacy masking, `/` filters the active `LedgerTable`, `?` opens the shortcut reference, `Esc` closes drawers/dialogs, and `g` + `o / h / d / t / i / r / l / s` jumps directly to each screen.
 
 ## Components, States & Copy
 

@@ -40,6 +40,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
+from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
@@ -224,6 +225,7 @@ from chavanni.web.schemas import (
     CorporateActionRequest,
     CorporateActionSavedResponse,
     CorporateActionUpdateRequest,
+    DataHealthResponse,
     DeleteEventRequest,
     DepositoryGroupDto,
     DiffEventDto,
@@ -1877,6 +1879,27 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             import_dates=dict(provenance["import_dates"]),
             look_through_dates=list(provenance["look_through_dates"]),
         )
+
+    @app.get("/api/data-health", response_model=DataHealthResponse, tags=["portfolio"])
+    def get_data_health(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        bucket: str = Query(default="all"),
+    ) -> DataHealthResponse:
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
+        payload = build_data_health(
+            ledger,
+            conn,
+            cfg,
+            pan=pan,
+            pan_id=_pan_id_for(ledger, pan),
+            bucket=bucket,
+            family_scope="Family",
+        )
+        return DataHealthResponse(**payload)
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
     def get_holdings(
