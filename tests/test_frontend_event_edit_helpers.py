@@ -16,6 +16,9 @@ SCRIPT = r"""
 import assert from "node:assert/strict";
 import {
   changedEventFields,
+  derivedAmountHint,
+  derivedPriceHint,
+  eventEditHint,
   eventFormValues,
   rupeesInput,
 } from "./frontend/src/lib/eventEdit.ts";
@@ -51,6 +54,33 @@ assert.deepEqual(
   changedEventFields(original, { ...original, trade_date: "2026-04-11", fees: "25.00" }),
   { trade_date: "2026-04-11", fees: "25.00" }
 );
+
+// Quantity-only edit previews the derived price (and price-only previews the derived amount).
+const lt = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "300.0000",
+  price: "2790.00",
+  amount: "837000.00",
+  fees: "418.00",
+});
+assert.equal(
+  eventEditHint(lt, { ...lt, quantity: "150" }),
+  "Price will become ₹5,580.00"
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "3000" }),
+  "Amount will become ₹9,00,000.00"
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, quantity: "100", price: "3000" }),
+  "Amount will become ₹3,00,000.00"
+);
+assert.equal(eventEditHint(lt, lt), null);
+assert.equal(derivedPriceHint("1,20,000", "10"), "Price will become ₹12,000.00");
+assert.equal(derivedAmountHint("10", "1,20,000"), "Amount will become ₹12,00,000.00");
+assert.equal(derivedPriceHint("1e5", "10"), null);
+assert.equal(derivedPriceHint("1000", "0"), null);
 """
 
 

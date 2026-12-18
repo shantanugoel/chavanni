@@ -821,19 +821,44 @@ class ScheduleUpdateRequest(BaseModel):
 
 
 class EventUpdateRequest(BaseModel):
-    """Fields left out keep their current value.
+    """Fields left out keep their current value. A PATCH that changes nothing appends no rows.
 
-    If amount or quantity changes without a price, price = amount / quantity, so quantity x price =
-    amount. Amounts must be finite plain decimal numbers (no exponents). The trade date cannot be
-    after today in IST.
+    For BUY and SELL events, quantity x price = amount; the amount is the cost or proceeds figure
+    the engine uses and the price is derived from it:
+    - quantity only: the amount is kept and price = amount / quantity;
+    - amount only (or quantity + amount): price = amount / quantity;
+    - price only (or quantity + price without amount): amount = quantity x price;
+    - all three given: |quantity x price - amount| <= quantity x 0.00005 (at least 0.01), otherwise
+      HTTP 400;
+    - quantity must be greater than zero on BUY and SELL.
+
+    Numbers (quantity, price, amount, fees) are plain ASCII decimals with an optional sign, at most
+    15 integer digits and 8 decimal places; exponents, underscores, commas, Unicode digits, inner
+    whitespace and non-finite values are refused. Negative zero is stored and returned as zero.
+    trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be after today in
+    IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; an empty string clears it.
     """
 
     event_type: str | None = None
-    trade_date: str | None = None
-    quantity: str | None = None
-    price: str | None = None
-    amount: str | None = None
-    fees: str | None = None
+    trade_date: str | None = Field(
+        default=None, description="Strict YYYY-MM-DD, not after today in IST."
+    )
+    quantity: str | None = Field(
+        default=None,
+        description="Plain ASCII decimal, up to 15 integer digits and 8 decimal places; > 0 on BUY/SELL.",
+    )
+    price: str | None = Field(
+        default=None,
+        description="Plain ASCII decimal, up to 15 integer digits and 8 decimal places.",
+    )
+    amount: str | None = Field(
+        default=None,
+        description="Plain ASCII decimal, up to 15 integer digits and 8 decimal places.",
+    )
+    fees: str | None = Field(
+        default=None,
+        description="Plain ASCII decimal, up to 15 integer digits and 8 decimal places.",
+    )
     cost_known: StrictBool | None = Field(
         default=None,
         description=(
@@ -844,8 +869,9 @@ class EventUpdateRequest(BaseModel):
     acquired_on: str | None = Field(
         default=None,
         description=(
-            "Real purchase date (YYYY-MM-DD) of an opening balance or transfer in; the trade date stays "
-            "the date the units were recorded. Empty string clears it. Left out: unchanged."
+            "Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade "
+            "date stays the date the units were recorded. Empty string clears it. Left out: "
+            "unchanged. Refused on any other event type, even when empty."
         ),
     )
 

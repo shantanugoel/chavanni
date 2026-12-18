@@ -8,6 +8,7 @@ import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
 import {
   changedEventFields,
+  eventEditHint,
   eventFormValues,
   type EventFormValues,
 } from "../lib/eventEdit";
@@ -553,6 +554,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     ],
     [privacy, selectedEventIds, confirmDeleteEvId, actionBusy, onDeleteEvent]
   );
+  const editHint = editingEv
+    ? eventEditHint(eventFormValues(editingEv), editDraft)
+    : null;
 
   return (
     <div className="space-y-4">
@@ -657,12 +661,18 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       )}
 
       {actionMsg && (
-        <div className="p-2.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold">
+        <div
+          role="status"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold"
+        >
           {actionMsg}
         </div>
       )}
       {actionErr && (
-        <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]">
+        <div
+          role="alert"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]"
+        >
           {actionErr}
         </div>
       )}
@@ -759,6 +769,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         <div className="space-y-3">
           {editingEv && (
             <form
+              noValidate
               onSubmit={async (e) => {
                 e.preventDefault();
                 setActionBusy(true);
@@ -792,63 +803,80 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 </p>
               )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
-                <select
-                  aria-label="Event type"
-                  value={editDraft.event_type}
-                  onChange={(e) => setEditDraft({ ...editDraft, event_type: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                >
-                  {EDIT_EVENT_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  aria-label="Trade date"
-                  type="date"
-                  required
-                  value={editDraft.trade_date}
-                  onChange={(e) => setEditDraft({ ...editDraft, trade_date: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                />
-                <input
-                  aria-label="Units"
-                  type="text"
-                  required
-                  placeholder="Units"
-                  value={editDraft.quantity}
-                  onChange={(e) => setEditDraft({ ...editDraft, quantity: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                />
-                <input
-                  aria-label="Price"
-                  type="text"
-                  required
-                  placeholder="Price"
-                  value={editDraft.price}
-                  onChange={(e) => setEditDraft({ ...editDraft, price: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                />
-                <input
-                  aria-label="Amount"
-                  type="text"
-                  required
-                  placeholder="Amount"
-                  value={editDraft.amount}
-                  onChange={(e) => setEditDraft({ ...editDraft, amount: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                />
-                <input
-                  aria-label="Fees"
-                  type="text"
-                  required
-                  placeholder="Fees"
-                  value={editDraft.fees}
-                  onChange={(e) => setEditDraft({ ...editDraft, fees: e.target.value })}
-                  className="px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
-                />
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Event type</span>
+                  <select
+                    value={editDraft.event_type}
+                    onChange={(e) => setEditDraft({ ...editDraft, event_type: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  >
+                    {EDIT_EVENT_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Trade date</span>
+                  <input
+                    type="date"
+                    required
+                    value={editDraft.trade_date}
+                    onChange={(e) => setEditDraft({ ...editDraft, trade_date: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Units</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Units"
+                    value={editDraft.quantity}
+                    onChange={(e) => setEditDraft({ ...editDraft, quantity: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Price</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Price"
+                    value={editDraft.price}
+                    onChange={(e) => setEditDraft({ ...editDraft, price: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Amount</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Amount"
+                    value={editDraft.amount}
+                    onChange={(e) => setEditDraft({ ...editDraft, amount: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  />
+                </label>
+                <label className="block space-y-0.5">
+                  <span className="block text-[11px] text-[var(--cv-ink-muted)]">Fees</span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Fees"
+                    value={editDraft.fees}
+                    onChange={(e) => setEditDraft({ ...editDraft, fees: e.target.value })}
+                    className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                  />
+                </label>
               </div>
+              {editHint && (
+                <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
+                  {editHint}
+                </p>
+              )}
               <div className="flex items-center gap-2">
                 <button
                   type="submit"
@@ -859,7 +887,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEditingEv(null)}
+                  onClick={() => {
+                    setEditingEv(null);
+                    setActionErr(null);
+                  }}
                   className="px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule)] text-[12px]"
                 >
                   Cancel

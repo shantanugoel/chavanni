@@ -71,3 +71,66 @@ export function rupeesInput(text: string): string {
   if (indian.test(t) || western.test(t)) return t.replace(/,/g, "");
   return t;
 }
+
+const PLAIN_INPUT = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/;
+
+function parseInputNumber(text: string): number | null {
+  const plain = rupeesInput(text);
+  if (!PLAIN_INPUT.test(plain)) return null;
+  const num = Number(plain);
+  return Number.isFinite(num) ? num : null;
+}
+
+function formatRupees(value: number): string {
+  return `₹${value.toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+/** "Price will become ₹5,580.00" from an amount (total) and quantity. */
+export function derivedPriceHint(amountText: string, quantityText: string): string | null {
+  const amount = parseInputNumber(amountText);
+  const qty = parseInputNumber(quantityText);
+  if (amount === null || qty === null || amount < 0 || qty <= 0) return null;
+  const price = amount / qty;
+  if (!Number.isFinite(price)) return null;
+  return `Price will become ${formatRupees(price)}`;
+}
+
+/** "Amount will become ₹8,37,000.00" from a quantity and price. */
+export function derivedAmountHint(quantityText: string, priceText: string): string | null {
+  const qty = parseInputNumber(quantityText);
+  const price = parseInputNumber(priceText);
+  if (qty === null || price === null || qty <= 0 || price < 0) return null;
+  const amount = qty * price;
+  if (!Number.isFinite(amount)) return null;
+  return `Amount will become ${formatRupees(amount)}`;
+}
+
+/**
+ * Live hint for the edit form, mirroring the API's BUY/SELL rules:
+ * price-only derives amount; quantity/amount-only derives price.
+ */
+export function eventEditHint(
+  original: EventFormValues,
+  draft: EventFormValues
+): string | null {
+  const changed = changedEventFields(original, draft);
+  const has = (key: keyof EventFormValues) =>
+    Object.prototype.hasOwnProperty.call(changed, key);
+  const evType = (draft.event_type || original.event_type).trim().toUpperCase();
+  const changedQty = has("quantity");
+  const changedPrice = has("price");
+  const changedAmount = has("amount");
+  if (evType === "BUY" || evType === "SELL") {
+    if (changedPrice && changedAmount) return null;
+    if (changedPrice) return derivedAmountHint(draft.quantity, draft.price);
+    if (changedQty || changedAmount) return derivedPriceHint(draft.amount, draft.quantity);
+    return null;
+  }
+  if (!changedPrice && (changedQty || changedAmount)) {
+    return derivedPriceHint(draft.amount, draft.quantity);
+  }
+  return null;
+}

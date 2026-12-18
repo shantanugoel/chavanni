@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import re
 import secrets
 import sqlite3
@@ -29,7 +30,8 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.routing import APIRoute
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
@@ -483,6 +485,23 @@ def _tighten_data_permissions(cfg: Config) -> None:
         )
 
 
+def _json_safe_error_value(value: object) -> object:
+    """Make FastAPI validation details JSON-safe even for non-finite JSON literals."""
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "NaN"
+        if math.isinf(value):
+            return "Infinity" if value > 0 else "-Infinity"
+        return value
+    if isinstance(value, dict):
+        return {str(k): _json_safe_error_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_error_value(v) for v in value]
+    if value is None or isinstance(value, (str, int, bool)):
+        return value
+    return str(value)
+
+
 def create_app(config: Config | None = None, *, tighten_permissions: bool = True) -> FastAPI:
     """Build the web app.
 
@@ -517,6 +536,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         redirect_slashes=False,
     )
     app.add_exception_handler(Exception, internal_error_response)
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_error(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _json_safe_error_value(exc.errors())},
+        )
+
     app.state.config = cfg
     app.state.auth_limits = AuthRateLimits()
     ledger_cache = LedgerCache(cfg.db_path)
@@ -1346,7 +1374,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 acquired_on=body.acquired_on,
             )
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            detail = str(exc.args[0]) if exc.args else str(exc)
+            raise HTTPException(status_code=404, detail=detail) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return RecentEventDto(**updated)
