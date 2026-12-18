@@ -5,6 +5,7 @@ All PANs, ISINs, accounts and statements here are made-up samples.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 from datetime import date
@@ -1013,6 +1014,24 @@ def test_preview_api_no_raw_pan_in_depository_groups_and_group_key(env) -> None:
             if d.get("group_key"):
                 assert PAN not in d["group_key"]
         group = body["depository_groups"][0]
+        # A plain hash of the PAN next to its masked form lets anyone recover the PAN by trying all.
+        assert hashlib.sha256(PAN.encode()).hexdigest()[:8] not in group["group_key"]
+        again = client.post(
+            "/api/imports/preview",
+            files={"file": ("pan.csv", raw, "text/csv")},
+            headers=hdrs,
+        ).json()
+        assert again["depository_groups"][0]["group_key"] == group["group_key"]
+        unknown = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": again["preview_token"],
+                "pan_confirmations": {u["account_key"]: PAN for u in again["unconfirmed_accounts"]},
+                "depository_answers": {"no-such-group": "add"},
+            },
+            headers=hdrs,
+        )
+        assert unknown.status_code == 400, unknown.text
         confirmations = {u["account_key"]: PAN for u in body["unconfirmed_accounts"]}
         c = client.post(
             "/api/imports/commit",

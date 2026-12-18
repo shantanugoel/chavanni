@@ -108,11 +108,7 @@ export const RecoveryKeyNotice: React.FC<RecoveryKeyNoticeProps> = ({
         </button>
       </div>
       <span className="sr-only" aria-live="polite">
-        {copied
-          ? "Copied recovery key"
-          : copyFailed
-          ? "Could not copy automatically. Select the recovery key and copy it by hand."
-          : ""}
+        {copied ? "Copied recovery key" : ""}
       </span>
       {copyFailed && (
         <p role="status" className="text-[11px] text-[var(--cv-warning)]">

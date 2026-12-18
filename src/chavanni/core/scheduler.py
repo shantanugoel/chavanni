@@ -416,7 +416,6 @@ class SchedulerLoop:
         # Per-job time a startup catch-up run finished, and jobs currently queued/running.
         self._job_done_at: dict[str, datetime] = {}
         self._active_jobs: set[str] = set()
-        self._startup_caught_up: set[str] = set()
 
     def due_jobs(self, conn: sqlite3.Connection, now: datetime) -> list[tuple[str, datetime]]:
         from chavanni.core.settings import get_app_settings
@@ -444,15 +443,12 @@ class SchedulerLoop:
                 ok_at = last_ok.get(spec.job_name)
                 missed = ok_at is None or ok_at < prev
             else:
+                # A catch-up that finished after the scheduled time covers it. One that finished
+                # before it does not: that run could not have seen the newer data.
                 basis = max(self._last_tick, self._job_done_at.get(spec.job_name, self._last_tick))
                 missed = prev > basis
             if missed and spec.job_name in self._active_jobs:
                 # This job is already queued or running: the new scheduled time is covered.
-                self._triggered[spec.job_name] = prev
-                continue
-            if missed and spec.job_name in self._startup_caught_up:
-                # The startup catch-up run covers the occurrence that arrived before the first
-                # regular tick, so a slow catch-up cannot cause a second run back to back.
                 self._triggered[spec.job_name] = prev
                 continue
             if missed:
@@ -469,15 +465,12 @@ class SchedulerLoop:
             conn.close()
         first = self._last_tick is None
         self._last_tick = now_ist
-        if not first and self._startup_caught_up:
-            self._startup_caught_up.clear()
         for job_name, scheduled in due:
             self._triggered[job_name] = scheduled
         names = [job_name for job_name, _ in due]
         if not names:
             return names
         if first:
-            self._startup_caught_up.update(names)
             self._active_jobs.update(names)
             print(f"[scheduler] catching up missed runs: {', '.join(names)}", file=sys.stdout, flush=True)
 

@@ -6,6 +6,7 @@ import contextlib
 import csv
 import fcntl
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -641,16 +642,19 @@ def _json_safe_error_value(value: object, *, depth: int = 0) -> object:
     return str(value)
 
 
+_GROUP_KEY_SECRET = secrets.token_bytes(32)
+
+
 def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[str, str]]:
-    """Map internal (PAN, instrument) group keys to opaque keys safe for the browser."""
+    """Map internal (PAN, instrument) group keys to opaque keys safe for the browser.
+
+    Keyed with a per-process secret: a plain hash could be reversed by trying every possible PAN.
+    The same group keeps its key when a file is previewed again, so given answers stay with it.
+    """
     public_by_internal: dict[str, str] = {}
     internal_by_public: dict[str, str] = {}
     for g in groups:
-        if g.pan:
-            token = f"{mask_pan(g.pan)}-{hashlib.sha256(str(g.pan).encode()).hexdigest()[:8]}"
-        else:
-            token = "unknown"
-        public = f"{token}:{g.instrument_key}"
+        public = hmac.new(_GROUP_KEY_SECRET, g.group_key.encode(), hashlib.sha256).hexdigest()[:32]
         public_by_internal[g.group_key] = public
         internal_by_public[public] = g.group_key
     return public_by_internal, internal_by_public
@@ -2069,10 +2073,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         _public_by_internal, internal_by_public = _public_depository_group_keys(
             prev.depository_groups
         )
-        public_answers = {
-            internal_by_public[str(k)]: v
-            for k, v in body.depository_answers.items()
-            if str(k) in internal_by_public
+        if not body.depository_answers.keys() <= internal_by_public.keys():
+            raise HTTPException(
+                status_code=400,
+                detail="An answer does not match this preview. Please preview the file again.",
+            )
+        depository_answers = {
+            internal_by_public[k]: v for k, v in body.depository_answers.items()
         }
         try:
             res = commit_import(
@@ -2083,7 +2090,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 pan_confirmations=body.pan_confirmations,
                 include_conflicts=body.include_conflicts,
                 conflict_resolutions=body.conflict_resolutions,
-                depository_answers=public_answers,
+                depository_answers=depository_answers,
                 account_overrides=body.account_overrides,
             )
         except IngestionError as exc:

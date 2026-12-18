@@ -247,15 +247,15 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
     its finish time is never shown as the feed's last check.
     """
     part_key = FEED_JOBS[job_name]
-    rows = conn.execute(
+    runs = conn.execute(
         """
         SELECT job_name, finished_at, summary FROM job_runs
         WHERE job_name IN (?, 'sync-all') AND status = 'ok'
         ORDER BY id DESC
         """,
         (job_name,),
-    ).fetchall()
-    for row in rows:
+    )
+    for row in runs:
         summary: object = None
         try:
             summary = json.loads(row["summary"]) if row["summary"] else None

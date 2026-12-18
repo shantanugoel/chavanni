@@ -482,6 +482,26 @@ def test_startup_catch_up_and_first_regular_tick_do_not_run_a_job_twice(
     assert "sync-bhavcopy" in loop.tick(_ist(2026, 12, 15, 19, 0, 10))
 
 
+def test_catch_up_finished_before_the_scheduled_time_does_not_cancel_it(tmp_path: Path) -> None:
+    """A quick catch-up at 18:59:50 can't have seen the 19:00 data, so 19:00 still runs."""
+    cfg = _cfg(tmp_path)
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 14, 18, 0))
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute("DELETE FROM job_runs WHERE job_name = 'sync-bhavcopy'")
+    conn.close()
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 11, 18, 0))
+
+    calls: list[str] = []
+    start = _ist(2026, 12, 14, 18, 59, 50)
+    with pytest.MonkeyPatch.context() as mp:
+        _pin_clock(mp, start)
+        loop = SchedulerLoop(cfg, runner=lambda _c, job: calls.append(job), spawn=lambda _n, fn: fn())
+        assert loop.tick(start) == ["sync-bhavcopy"]
+        assert loop.tick(_ist(2026, 12, 14, 19, 0, 10)) == ["sync-bhavcopy"]
+    assert calls == ["sync-bhavcopy", "sync-bhavcopy"]
+
+
 # ---------------------------------------------------------------------------
 # Data dates
 # ---------------------------------------------------------------------------

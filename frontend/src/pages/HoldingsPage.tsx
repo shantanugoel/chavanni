@@ -196,7 +196,6 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         cell: ({ row }) => {
           const h = row.original;
           const unmatchedSales = h.unmatched_sales ?? [];
-          const unitVerb = unmatchedUnitVerb(unmatchedSales);
           return (
             <div className="min-w-[165px]">
               <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
@@ -211,7 +210,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     title={unmatchedSales
                       .map(
                         (s) =>
-                          `${s.units} units ${unitVerb} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                          `${s.units} units ${unmatchedUnitVerb([s])} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
                       )
                       .join("\n")}
                     className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0"
