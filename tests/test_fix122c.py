@@ -613,3 +613,140 @@ def test_zero_added_statement_balance_is_not_an_acquisition_or_cashflow(
     assert twr3.twr_pct is not None
     assert holdings_units(c3, SUMMARY_ISIN) == 100
     c3.close()
+
+
+def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) -> None:
+    from chavanni.core.ledger.corporate_actions import (
+        _replay_actions,
+        create_action,
+        delete_action,
+        parse_draft,
+        preview_action,
+    )
+    from chavanni.core.ledger.engine import load_ledger, replay_lots
+
+    def states_from_replay(ledger, instrument_id):
+        rep = replay_lots(ledger)
+        by_acc = {}
+        for lot in rep.open_lots:
+            if lot.instrument_id != instrument_id or lot.remaining_units <= 0:
+                continue
+            by_acc.setdefault(lot.account_id, []).append(lot)
+        out = {}
+        for aid, lots in by_acc.items():
+            units = sum((l.remaining_units for l in lots), D("0"))
+            if not all(l.cost_known for l in lots):
+                cost = None
+            else:
+                cost = sum((l.cost_with_fees for l in lots), D("0"))
+            out[aid] = (units, cost)
+        return out
+
+    # Review B: split before the statement date: preview must show 20 -> 20, same as saving.
+    cfg, conn = setup(tmp_path / "split-before")
+    import_file(
+        conn,
+        cfg,
+        {"raw": zerodha_file([("HDFCBANK", HDFC, "2025-01-10", "buy", "10", "100.00", "B1")]), "name": "z.csv"},
+    )
+    import_file(
+        conn,
+        cfg,
+        cas_spec(
+            "cas20",
+            demat_cas_model(
+                "2025-03-31",
+                [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 20, 100)]}],
+            ),
+        ),
+    )
+    inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+    ledger = load_ledger(conn)
+    draft = parse_draft(
+        instrument_id=inst_id,
+        action_kind="SPLIT",
+        ex_date="2025-02-03",
+        ratio_num="2",
+        ratio_den="1",
+    )
+    preview = preview_action(ledger, instrument_id=inst_id, draft=draft)
+    assert preview.units_before == D("20") and preview.units_after == D("20")
+    action_id = create_action(conn, draft)
+    after_ledger = load_ledger(conn)
+    saved = states_from_replay(after_ledger, inst_id)
+    preview_after = {
+        a.account_id: (a.after.units, a.after.cost)
+        for a in preview.accounts
+        if a.after.units > 0
+    }
+    assert preview_after == saved, (preview_after, saved)
+    # Delete preview matches the saved result too.
+    ledger2 = load_ledger(conn)
+    del_preview = preview_action(ledger2, instrument_id=inst_id, draft=None, replacing_id=action_id)
+    assert del_preview.units_before == D("20")
+    delete_action(conn, action_id)
+    restored = states_from_replay(load_ledger(conn), inst_id)
+    assert {
+        a.account_id: (a.after.units, a.after.cost) for a in del_preview.accounts if a.after.units > 0
+    } == restored
+    conn.close()
+
+    # Splits and bonuses dated before and after statement balances: preview always equals saved.
+    for idx, (kind, ex_day, opening_day) in enumerate(
+        [
+            ("SPLIT", "2025-02-03", "2025-03-31"),
+            ("SPLIT", "2025-04-15", "2025-03-31"),
+            ("SPLIT", "2025-03-31", "2025-03-31"),
+            ("BONUS", "2025-02-03", "2025-03-31"),
+            ("BONUS", "2025-04-15", "2025-03-31"),
+            ("BONUS", "2025-03-31", "2025-03-31"),
+            ("SPLIT", "2025-05-05", "2025-04-30"),
+        ]
+    ):
+        cfg, conn = setup(tmp_path / f"ca_{idx}")
+        import_file(
+            conn,
+            cfg,
+            {"raw": zerodha_file([("HDFCBANK", HDFC, "2025-01-10", "buy", "10", "100.00", "B1")]), "name": "z.csv"},
+        )
+        import_file(
+            conn,
+            cfg,
+            cas_spec(
+                f"cas{idx}",
+                demat_cas_model(
+                    opening_day,
+                    [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 10, 100)]}],
+                ),
+            ),
+        )
+        inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+        ledger = load_ledger(conn)
+        draft = parse_draft(
+            instrument_id=inst_id,
+            action_kind=kind,
+            ex_date=ex_day,
+            record_date=ex_day if kind == "BONUS" else None,
+            ratio_num="2" if kind == "SPLIT" else "1",
+            ratio_den="1",
+        )
+        preview = preview_action(ledger, instrument_id=inst_id, draft=draft)
+        action_id = create_action(conn, draft)
+        saved = states_from_replay(load_ledger(conn), inst_id)
+        preview_after = {
+            a.account_id: (a.after.units, a.after.cost)
+            for a in preview.accounts
+            if a.after.units > 0
+        }
+        assert preview_after == saved, (kind, ex_day, opening_day, preview_after, saved)
+        assert preview.units_after == sum((v[0] for v in saved.values()), D("0"))
+        ledger2 = load_ledger(conn)
+        del_preview = preview_action(ledger2, instrument_id=inst_id, draft=None, replacing_id=action_id)
+        delete_action(conn, action_id)
+        restored = states_from_replay(load_ledger(conn), inst_id)
+        assert {
+            a.account_id: (a.after.units, a.after.cost)
+            for a in del_preview.accounts
+            if a.after.units > 0
+        } == restored
+        conn.close()

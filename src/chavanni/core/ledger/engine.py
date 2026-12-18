@@ -1125,6 +1125,42 @@ The first four fields are credited units/lots only; the last is the value of sha
 earlier ex-date and credited later, valued alongside units from that ex-date on."""
 
 
+def replay_with_actions(
+    ledger: Ledger,
+    instrument_id: int,
+    actions: list[CorporateAction],
+    *,
+    as_of: date | None = None,
+) -> ReplayResult:
+    """Replay one instrument with `actions`, working out statement balances again from their Q."""
+    raw_events: list[LedgerEvent] = []
+    for ev in ledger.events:
+        if ev.instrument_id != instrument_id:
+            continue
+        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+            ev = replace(
+                ev,
+                quantity=ev.statement_units,
+                statement_units=None,
+                statement_explained=None,
+            )
+        raw_events.append(ev)
+    scoped = replace(
+        ledger,
+        events=raw_events,
+        corporate_actions={
+            instrument_id: sorted(actions, key=corporate_action_order),
+        },
+        memo={
+            k: v
+            for k, v in ledger.memo.items()
+            if k in ("_source_events", "_settlement_matches")
+        },
+    )
+    rep, _ = _replay(scoped, as_of or ledger.as_of, None)
+    return rep
+
+
 def replay_lots(ledger: Ledger, as_of: date | None = None) -> ReplayResult:
     """Replay FIFO lots per (account_id, instrument_id) up to `as_of`."""
     return _replay(ledger, as_of or ledger.as_of, None)[0]
