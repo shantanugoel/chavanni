@@ -448,6 +448,18 @@ def test_feeds_amfi_parentheses_and_bhavcopy_sgb_coupon(tmp_path: Path) -> None:
                 (json.dumps({"issue_date": "2020-09-09", "face_value": "1000"}),),
             ).lastrowid
         )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+                "VALUES ('demat', 'Broker', 'SGB1', 'ABCDE1234F', '2026-01-01')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-01-01', '10', '7400', '74000', '0', 'manual', 'sgb1', '2026-01-01')",
+            (acc, sgb_id),
+        )
 
     csv_body = (
         "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"

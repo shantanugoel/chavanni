@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import sys
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -24,6 +25,7 @@ from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -58,10 +60,11 @@ from chavanni.core.tax.gains import (
     HarvestCandidate,
     IncompleteGainRow,
     SpeculativeGainRow,
+    TaxHarvestReport,
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import open_lot_term
+from chavanni.core.tax.rules import open_lot_term, split_term_unknown_note
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -199,6 +202,17 @@ _HEADROOM_UNKNOWN_NOTE = (
 )
 
 
+def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str | None:
+    """One line for the household totals; each person's own note is in `by_pan`."""
+    n = sum(1 for r in reps if r.estimate_note)
+    return (
+        f"Not verified: the household totals include {n} {'person' if n == 1 else 'people'} with sales of "
+        "split shares, whose holding period no official source settles. See estimate_note in by_pan."
+        if n
+        else None
+    )
+
+
 def _headroom(value: Decimal, complete: bool) -> str | None:
     """The 112A room left as text, or None while any sale is left out (#13, #15)."""
     return f"{value:.2f}" if complete else None
@@ -218,6 +232,7 @@ def _format_gains_report(
         "ltcg_112a_gain": f"{rep.ltcg_112a_gain:.2f}",
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
+        "estimate_note": rep.estimate_note,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -261,6 +276,7 @@ def _format_gains_report(
                 "acq_date": r.acq_date.isoformat(),
                 "sell_date": r.sell_date.isoformat(),
                 "holding_days": r.holding_days,
+                "holding_from": r.holding_from.isoformat(),
                 "units": f"{r.units:.4f}",
                 "cost_of_acquisition": f"{r.cost_of_acquisition:.2f}",
                 "sale_consideration": f"{r.sale_consideration:.2f}",
@@ -336,15 +352,19 @@ def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dic
         "owner_pan": mask_pan(owner_pan) if owner_pan else None,
         "acq_date": c.acq_date.isoformat(),
         "holding_days": c.holding_days,
+        "holding_from": c.holding_from.isoformat(),
         "units": f"{c.units:.4f}",
         "cost_basis": f"{c.cost_basis:.2f}",
         "market_value": f"{c.market_value:.2f}",
         "unrealized_gain": f"{c.unrealized_gain:.2f}",
         "term": c.term,
+        "rule_note": c.rule_note,
     }
 
 
-def create_mcp_server(config: Config | None = None) -> MCPServer:
+def create_mcp_server(
+    config: Config | None = None, *, ledger_cache: LedgerCache | None = None
+) -> MCPServer:
     cfg = config or Config.load()
     mcp = MCPServer("Chavanni")
     # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
@@ -358,10 +378,17 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
 
     def _ledger(conn, as_of: date | None = None) -> Ledger:
         """Load the ledger, limited to the PANs the request's token may read (stdio: all)."""
-        ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
+        shared = ledger_cache is not None
+        if ledger_cache is not None:
+            # Inside the web app, share the same cache (and invalidation) as /api endpoints.
+            ledger = ledger_cache.get(as_of)
+        else:
+            ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
         scope = _TOKEN_SCOPE.get()
         if scope is None or scope.allowed_pan_ids is None:
-            return ledger
+            # MCP tools memoise derived indexes; give them a fresh memo so the cached Ledger is
+            # never changed by a read tool.
+            return dataclasses.replace(ledger, memo={}) if shared else ledger
         wanted = set(scope.allowed_pan_ids)
         allowed = {
             str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted
@@ -597,13 +624,18 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis_now = scheme_class_on(ledger, lot.instrument_id, eff_date)
             basis = basis_now.basis
-            # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
+            # An unknown purchase date has no term; an unknown cost no cost or gain. A split lot's
+            # term depends on whether it is at a gain, so with no price or cost it has none. Never a
+            # guess.
             decision = (
                 open_lot_term(
                     kind=inst.effective_kind,
                     scheme_basis=basis,
                     acq_date=lot.acq_date,
                     on_date=eff_date,
+                    split_date=lot.split_date,
+                    market_value=mv,
+                    cost=lot.cost_with_fees if lot.cost_known else None,
                 )
                 if lot.acquired_known
                 else None
@@ -634,6 +666,16 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "market_value": f"{mv:.2f}" if mv is not None else None,
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
+                    "holding_from": decision.holding_from.isoformat() if decision else None,
+                    "rule_note": (
+                        decision.not_verified_note
+                        if decision
+                        else (
+                            split_term_unknown_note(lot.split_date)
+                            if lot.split_date is not None and lot.acquired_known
+                            else None
+                        )
+                    ),
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,
@@ -790,6 +832,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "ltcg_112a_headroom": _headroom(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
+            "estimate_note": _family_estimate_note(reps),
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -880,6 +923,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "scope": mask_pan(eff_pan),
                 "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                 "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                "estimate_note": res.estimate_note,
                 "stcg_realized": f"{res.stcg_realized:.2f}",
                 "excluded_sales_count": res.excluded_sales_count,
                 "totals_complete": res.totals_complete,
@@ -912,6 +956,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
+            "estimate_note": _family_estimate_note(res for _, res in results),
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
@@ -920,6 +965,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "pan": mask_pan(p),
                     "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                     "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                    "estimate_note": res.estimate_note,
                     "stcg_realized": f"{res.stcg_realized:.2f}",
                     "excluded_sales_count": res.excluded_sales_count,
                 }

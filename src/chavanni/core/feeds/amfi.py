@@ -11,6 +11,7 @@ import httpx
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ledger.scope import instruments_that_matter
 
 AMFI_NAV_URL = "https://portal.amfiindia.com/spages/NAVAll.txt"
 
@@ -137,9 +138,8 @@ def sync_amfi_nav(
     http: httpx.Client | None = None,
     *,
     raw_text: str | None = None,
-    held_only: bool = False,
 ) -> dict[str, object]:
-    """Download bulk AMFI NAVAll.txt and upsert prices + scheme classifications."""
+    """Download bulk AMFI NAVAll.txt: keep the full catalogue, store prices only for instruments that matter."""
     if raw_text is None:
         if http is None:
             with httpx.Client(timeout=30.0, follow_redirects=True) as client:
@@ -167,6 +167,7 @@ def sync_amfi_nav(
     schemes_upserted = 0
 
     with write_tx(conn):
+        matter = instruments_that_matter(conn).priced
         for r in parsed:
             isins = [x for x in (r.isin_growth, r.isin_reinvest) if x]
             matched_id = None
@@ -176,9 +177,6 @@ def sync_amfi_nav(
                     break
             if matched_id is None and r.amfi_code in existing_by_amfi:
                 matched_id = existing_by_amfi[r.amfi_code]
-
-            if held_only and matched_id is None:
-                continue
 
             primary_isin = r.isin_growth or r.isin_reinvest
             if matched_id is None:
@@ -251,16 +249,17 @@ def sync_amfi_nav(
                     ),
                 )
 
-            conn.execute(
-                """
-                INSERT INTO prices (instrument_id, as_of, source, price, currency)
-                VALUES (?, ?, 'amfi_nav', ?, 'INR')
-                ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
-                    price = excluded.price
-                """,
-                (matched_id, r.nav_date.isoformat(), str(r.nav)),
-            )
-            prices_upserted += 1
+            if matched_id in matter:
+                conn.execute(
+                    """
+                    INSERT INTO prices (instrument_id, as_of, source, price, currency)
+                    VALUES (?, ?, 'amfi_nav', ?, 'INR')
+                    ON CONFLICT(instrument_id, as_of, source) DO UPDATE SET
+                        price = excluded.price
+                    """,
+                    (matched_id, r.nav_date.isoformat(), str(r.nav)),
+                )
+                prices_upserted += 1
 
     # The NAV date of the file (latest date in it); some schemes in it carry older NAVs.
     data_date = max((r.nav_date for r in parsed), default=None)

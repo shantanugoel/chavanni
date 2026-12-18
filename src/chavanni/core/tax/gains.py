@@ -28,11 +28,12 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
-    add_months,
     classify_disposal,
     equity_ltcg_exemption,
+    grandfathering_applies,
     ltcg_112a_rate,
     open_lot_term,
+    split_lot_is_gain,
 )
 
 
@@ -50,6 +51,8 @@ class RealizedGainRow:
     acq_date: date
     sell_date: date
     holding_days: int
+    # The date `holding_days` counts from: `acq_date`, or the split date for a gain on split shares.
+    holding_from: date
     units: Decimal
     actual_cost: Decimal
     fmv_2018_total: Decimal | None
@@ -63,8 +66,8 @@ class RealizedGainRow:
     section: str  # 112A | 111A | 112 | 50AA | EXEMPT | SLAB
     tax_rate_pct: Decimal | None
     rule_version: str
-    # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as listed
-    # or not listed, or a fund whose tax class is a guess.
+    # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as
+    # listed or not listed, shares that went through a split, or a fund whose tax class is a guess.
     rule_note: str | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
@@ -213,6 +216,9 @@ class GainsReport:
     # Sales in `rows` (the whole PAN, whatever `rows_filter` is) whose tax class is a guess. Their
     # section and rate, and so every total above, are "not verified".
     guessed_class_count: int = 0
+    # Set when a sale counted in the totals has a `rule_note`: the tax estimate and the 112A headroom
+    # then rest on that reading too. Covers the whole PAN, whatever `rows_filter` lists.
+    estimate_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
@@ -235,6 +241,10 @@ class HarvestCandidate:
     unrealized_gain: Decimal
     term: str  # LTCG | STCG
     eligible_for: str  # LTCG_EXEMPTION | LOSS_OFFSET
+    # The date `holding_days` counts from (the split date for a gain on split shares), and the
+    # "not verified" line for such a lot.
+    holding_from: date
+    rule_note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,10 +267,25 @@ class TaxHarvestReport:
     # Sales this FY left out of the realized figures because a cost or purchase date is unknown.
     # While any are, the 112A headroom is not known, so no gain-harvesting candidates are listed.
     excluded_sales_count: int = 0
+    # See GainsReport.estimate_note
+    estimate_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
         return self.excluded_sales_count == 0
+
+
+def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
+    """Say so when the totals count a sale whose term is not verified (split shares)."""
+    n = len({r.sell_event_id for r in rows if r.rule_note})
+    if not n:
+        return None
+    return (
+        f"Not verified: the estimated tax and the tax-free room count {n} sale{'' if n == 1 else 's'} of "
+        "split shares, and no official source says which holding period applies. With the other reading "
+        "the tax could be higher and the room smaller. "
+        "(docs/tax-rules.md#corporate-actions-and-transfers)"
+    )
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -574,6 +599,8 @@ def realized_gains(
         if not (m.cost_known and m.acquired_known):
             # See core/ledger/quality.py: never work out a gain or tax class from a made-up
             # cost or date. The sale stays visible and out of the totals.
+            # A split lot's term depends on whether the sale is a gain or a loss. With the cost or the
+            # date unknown that is not known, so no term is shown (docs/tax-rules.md, decision 1, #68).
             known_decision = (
                 classify_disposal(
                     kind=inst.effective_kind,
@@ -583,7 +610,7 @@ def realized_gains(
                     sell_event_type=m.sell_event_type,
                     lot_event_type=m.lot_event_type,
                 )
-                if m.acquired_known
+                if m.acquired_known and m.split_date is None
                 else None
             )
             reasons = tuple(
@@ -624,6 +651,25 @@ def realized_gains(
             )
             continue
 
+        actual_cost = m.cost_amount + m.allocated_acq_fees
+        cost_of_acq = actual_cost
+        fmv_total: Decimal | None = None
+        grandfathered = False
+
+        # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
+        # decision 1.) The gain decides the date, and the date decides whether the 31-Jan-2018
+        # value applies, so the gain is worked out from the actual cost alone, never from the
+        # value: otherwise the rule would go round in a circle. It does not need the value: a lot
+        # split after 31 Jan 2018 gets none at a gain or a loss (`grandfathering_applies`), and one
+        # split before it counts as acquired before it either way. A gain counts from the split
+        # date, anything else from the original date.
+        is_gain = (
+            split_lot_is_gain(
+                sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost
+            )
+            if m.split_date is not None
+            else None
+        )
         decision = classify_disposal(
             kind=inst.effective_kind,
             scheme_basis=basis,
@@ -631,27 +677,19 @@ def realized_gains(
             sell_date=m.sell_date,
             sell_event_type=m.sell_event_type,
             lot_event_type=m.lot_event_type,
+            split_date=m.split_date,
+            gain=is_gain,
         )
 
-        actual_cost = m.cost_amount + m.allocated_acq_fees
-        cost_of_acq = actual_cost
-        fmv_total: Decimal | None = None
-        grandfathered = False
-
-        # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018
+        # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018.
+        # Shares split after that date get no value, at a gain or a loss.
         # See docs/tax-rules.md#grandfathering-31-jan-2018
         if (
             decision.section == "112A"
-            and m.acq_date <= GRANDFATHERING_DATE
+            and grandfathering_applies(m.acq_date, m.split_date)
             and m.instrument_id in ledger.nav_2018
         ):
-            raw_fmv = ledger.nav_2018[m.instrument_id]
-            adj_fmv_per_unit = (
-                raw_fmv / m.post_2018_split_factor
-                if m.post_2018_split_factor > ZERO
-                else raw_fmv
-            )
-            fmv_total = adj_fmv_per_unit * m.units
+            fmv_total = ledger.nav_2018[m.instrument_id] * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
             if deemed > actual_cost:
                 grandfathered = True
@@ -676,6 +714,7 @@ def realized_gains(
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
+                holding_from=decision.holding_from,
                 units=m.units,
                 actual_cost=_q2(actual_cost),
                 fmv_2018_total=_q2(fmv_total) if fmv_total is not None else None,
@@ -794,6 +833,7 @@ def realized_gains(
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
+        estimate_note=_estimate_note(rows),
     )
 
 
@@ -846,8 +886,9 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
     for r in report.rows:
         if r.section != "112A":
             continue
+        # A gain on split shares counts as acquired on the split date (docs/tax-rules.md, #68).
         acquired_tag = (
-            "On or before 31st Jan 2018" if r.acq_date <= GRANDFATHERING_DATE else "After 31st Jan 2018"
+            "On or before 31st Jan 2018" if r.holding_from <= GRANDFATHERING_DATE else "After 31st Jan 2018"
         )
         sale_per_unit = (r.sale_consideration / r.units).quantize(Decimal("0.0001")) if r.units else ZERO
         total_deductions = r.cost_of_acquisition + r.transfer_expenses
@@ -865,7 +906,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.actual_cost:.2f}",
                 f"{r.fmv_2018_total:.2f}" if r.fmv_2018_total is not None else "",
                 "YES" if r.grandfathered else "NO",
-                r.acq_date.isoformat(),
+                r.holding_from.isoformat(),
                 r.sell_date.isoformat(),
                 f"{r.transfer_expenses:.2f}",
                 f"{total_deductions:.2f}",
@@ -873,7 +914,11 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
-                "Complete" + (_GUESSED_STATUS if r.basis_source == SOURCE_GUESS else ""),
+                (
+                    "Complete" + _GUESSED_STATUS
+                    if r.basis_source == SOURCE_GUESS
+                    else ("Complete, not verified" if r.rule_note is not None else "Complete")
+                ),
             ]
         )
 
@@ -961,23 +1006,25 @@ def tax_harvesting(
         acc = ledger.accounts[lot.account_id]
         mkt_val = lot.remaining_units * pt.price
         cost = lot.cost_with_fees
-        # See docs/tax-rules.md#grandfathering-31-jan-2018
-        if lot.acq_date <= GRANDFATHERING_DATE and lot.instrument_id in ledger.nav_2018:
-            fmv_u = (
-                ledger.nav_2018[lot.instrument_id] / lot.post_2018_split_factor
-                if lot.post_2018_split_factor > ZERO
-                else ledger.nav_2018[lot.instrument_id]
-            )
-            cost = max(cost, min(fmv_u * lot.remaining_units, mkt_val))
-
-        unrealized = _q2(mkt_val - cost)
-        days = (eval_date - lot.acq_date).days
-        term = open_lot_term(
+        # The term of a split lot depends on gain or loss, decided from the actual cost before any
+        # 31-Jan-2018 value (see realized_gains). Same function as Holdings, Lots and MCP.
+        decision = open_lot_term(
             kind=inst.effective_kind,
             scheme_basis=basis,
             acq_date=lot.acq_date,
             on_date=eval_date,
-        ).term
+            split_date=lot.split_date,
+            market_value=mkt_val,
+            cost=cost,
+        )
+        assert decision is not None  # the price and the cost are both known here
+        # Shares split after 31 Jan 2018 get no value, at a gain or a loss.
+        # See docs/tax-rules.md#grandfathering-31-jan-2018
+        if grandfathering_applies(lot.acq_date, lot.split_date) and lot.instrument_id in ledger.nav_2018:
+            cost = max(cost, min(ledger.nav_2018[lot.instrument_id] * lot.remaining_units, mkt_val))
+
+        unrealized = _q2(mkt_val - cost)
+        term = decision.term
 
         cand = HarvestCandidate(
             lot_id=lot.lot_id,
@@ -987,13 +1034,15 @@ def tax_harvesting(
             kind=inst.kind,
             account_label=f"{acc.institution} · {acc.external_id}",
             acq_date=lot.acq_date,
-            holding_days=days,
+            holding_days=decision.holding_days,
             units=lot.remaining_units,
             cost_basis=_q2(cost),
             market_value=_q2(mkt_val),
             unrealized_gain=unrealized,
             term=term,
             eligible_for="LTCG_EXEMPTION" if unrealized > ZERO else "LOSS_OFFSET",
+            holding_from=decision.holding_from,
+            rule_note=decision.not_verified_note,
         )
         if (
             unrealized > HUNDRED
@@ -1019,26 +1068,46 @@ def tax_harvesting(
         loss_harvest_candidates=loss_candidates,
         rows_filter=bucket or "all",
         excluded_sales_count=gains.excluded_sales_count,
+        estimate_note=gains.estimate_note,
     )
 
 
 def has_approaching_ltcg_lot(
     ledger: Ledger, *, pan: str | None = None, within_days: int = 30
-) -> list[tuple[str, int, date]]:
-    """Return lots crossing the 12-month equity LTCG boundary within `within_days`."""
+) -> list[tuple[str, int, date, str | None]]:
+    """Return `(name, days, date, note)` for lots crossing the 12-month equity LTCG boundary within
+    `within_days`. `note` is the "not verified" line when the date rests on a reading nothing settles
+    (a split lot), else None.
+
+    A lot's term comes from `open_lot_term`, as on Holdings, Lots and the Tax page. For a lot that
+    went through a split it depends on whether the lot is at a gain, so one with no price or an
+    unknown cost is left out: its term is unknown.
+    """
     rep = replay_lots(ledger)
-    hits: list[tuple[str, int, date]] = []
+    hits: list[tuple[str, int, date, str | None]] = []
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
             continue
         if lot.remaining_units <= ZERO or not lot.acquired_known:
             continue
         inst = ledger.instruments[lot.instrument_id]
-        if scheme_basis_on(ledger, lot.instrument_id, ledger.as_of) != "equity_oriented":
+        basis = scheme_basis_on(ledger, lot.instrument_id, ledger.as_of)
+        if basis != "equity_oriented":
             continue
-        # See docs/tax-rules.md#holding-periods
-        ltcg_date = add_months(lot.acq_date, 12) + timedelta(days=1)
-        delta = (ltcg_date - ledger.as_of).days
+        pt = latest_price(ledger, lot.instrument_id) if lot.split_date is not None else None
+        decision = open_lot_term(
+            kind=inst.effective_kind,
+            scheme_basis=basis,
+            acq_date=lot.acq_date,
+            on_date=ledger.as_of,
+            split_date=lot.split_date,
+            market_value=lot.remaining_units * pt.price if pt is not None else None,
+            cost=lot.cost_with_fees if lot.cost_known else None,
+        )
+        if decision is None:
+            continue
+        # See docs/tax-rules.md#holding-periods: long-term from the day after the 12-month mark.
+        delta = decision.ltcg_threshold_days + 1 - decision.holding_days
         if 0 <= delta <= within_days:
-            hits.append((inst.name, delta, ltcg_date))
+            hits.append((inst.name, delta, ledger.as_of + timedelta(days=delta), decision.not_verified_note))
     return hits

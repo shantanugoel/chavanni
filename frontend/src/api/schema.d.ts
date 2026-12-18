@@ -1570,6 +1570,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a left-out sale may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -1652,6 +1657,13 @@ export interface components {
             acq_date: string;
             /** Holding Days */
             holding_days: number;
+            /** Holding From */
+            holding_from: string;
+            /**
+             * Rule Note
+             * @description Set when the term rests on a reading marked not verified (a split lot).
+             */
+            rule_note?: string | null;
             /** Units */
             units: string;
             /** Cost Basis */
@@ -2221,13 +2233,26 @@ export interface components {
             remaining_cost: string | null;
             /** Remaining Fees */
             remaining_fees: string | null;
-            /** Holding Days */
+            /**
+             * Holding Days
+             * @description Days since holding_from; None when the term is unknown.
+             */
             holding_days: number | null;
             /**
+             * Holding From
+             * @description Date holding_days counts from: acq_date, or the split date for a split lot at a gain. None when the term is unknown.
+             */
+            holding_from?: string | null;
+            /**
              * Term Status
-             * @description LTCG / STCG / EXEMPT; None when the purchase date is unknown.
+             * @description LTCG / STCG / EXEMPT. None when the purchase date is unknown, and for a lot that went through a split when it has no price or its cost is unknown: its term depends on whether it is at a gain.
              */
             term_status: string | null;
+            /**
+             * Rule Note
+             * @description Set when the term rests on a reading marked not verified (a split lot, an SGB), or says why a split lot's term is unknown.
+             */
+            rule_note?: string | null;
             /** Market Value */
             market_value: string | null;
             /** Unrealized Gain */
@@ -2672,6 +2697,11 @@ export interface components {
             sell_date: string;
             /** Holding Days */
             holding_days: number;
+            /**
+             * Holding From
+             * @description Date holding_days counts from: acq_date, or the split date for a gain on split shares.
+             */
+            holding_from: string;
             /** Units */
             units: string;
             /** Actual Cost */
@@ -2700,7 +2730,7 @@ export interface components {
             rule_version: string;
             /**
              * Rule Note
-             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading) and/or a fund whose class is guessed (scheme_basis_source `guess`).
+             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, and/or a fund whose class is guessed (scheme_basis_source `guess`).
              */
             rule_note?: string | null;
         };
@@ -3097,6 +3127,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Stcg Realized */
             stcg_realized: string;
             /**

@@ -198,6 +198,7 @@ def _row(section: str, gain: Decimal) -> RealizedGainRow:
         acq_date=date(2023, 4, 3),
         sell_date=date(2025, 6, 2),
         holding_days=791,
+        holding_from=date(2023, 4, 3),
         units=Decimal("1"),
         actual_cost=Decimal("0"),
         fmv_2018_total=None,

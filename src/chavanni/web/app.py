@@ -50,6 +50,7 @@ from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
     IngestionError,
@@ -138,7 +139,12 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import fy_tax_labels, open_lot_term
+from chavanni.core.tax.rules import (
+    TaxRuleDecision,
+    fy_tax_labels,
+    open_lot_term,
+    split_term_unknown_note,
+)
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
     begin_authentication,
@@ -384,6 +390,16 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     )
 
 
+def _lot_rule_note(lot: OpenLot, decision: TaxRuleDecision | None) -> str | None:
+    """The "not verified" line of a lot: the decision's, or, for a split lot whose term is unknown,
+    the reason it is unknown."""
+    if decision is not None:
+        return decision.not_verified_note
+    if lot.split_date is not None and lot.acquired_known:
+        return split_term_unknown_note(lot.split_date)
+    return None
+
+
 def _lot_figures(
     ledger: Ledger, lot: OpenLot, scheme_basis: str, price: Decimal | None
 ) -> dict[str, object]:
@@ -392,24 +408,31 @@ def _lot_figures(
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     mv = (lot.remaining_units * price) if price is not None else None
-    term: str | None = None
-    days: int | None = None
-    if lot.acquired_known:
-        days = (ledger.as_of - lot.acq_date).days
-        term = open_lot_term(
+    # The term of a lot that went through a split depends on whether it is at a gain: with no price
+    # or an unknown cost it is unknown, never one of the two readings (#68).
+    decision = (
+        open_lot_term(
             kind=ledger.instruments[lot.instrument_id].effective_kind,
             scheme_basis=scheme_basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
-        ).term
+            split_date=lot.split_date,
+            market_value=mv,
+            cost=lot.cost_with_fees if lot.cost_known else None,
+        )
+        if lot.acquired_known
+        else None
+    )
     known = lot.cost_known
     return {
         "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
         "unit_cost": (_s(lot.unit_cost) or "0.00") if known else None,
         "remaining_cost": (_s(lot.remaining_cost) or "0.00") if known else None,
         "remaining_fees": (_s(lot.remaining_fees) or "0.00") if known else None,
-        "holding_days": days,
-        "term_status": term,
+        "holding_days": decision.holding_days if decision else None,
+        "holding_from": decision.holding_from.isoformat() if decision else None,
+        "term_status": decision.term if decision else None,
+        "rule_note": _lot_rule_note(lot, decision),
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -694,7 +717,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     cfg = config or Config.load()
     if tighten_permissions:
         _tighten_data_permissions(cfg)
-    mcp_server = create_mcp_server(cfg)
+    ledger_cache = LedgerCache(cfg.db_path)
+    mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
     mcp_asgi = create_http_mcp_asgi(cfg, mcp_server)
 
     @contextlib.asynccontextmanager
@@ -728,8 +752,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     app.state.config = cfg
     app.state.auth_limits = AuthRateLimits()
-    ledger_cache = LedgerCache(cfg.db_path)
     app.state.ledger_cache = ledger_cache
+
+    def _schedule_price_refresh_if_needed(conn: sqlite3.Connection) -> None:
+        if import_prices.instruments_needing_prices(conn):
+            import_prices.schedule_price_refresh(cfg)
 
     @app.middleware("http")
     async def _mcp_exact_path(request: Request, call_next):
@@ -1538,6 +1565,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _schedule_price_refresh_if_needed(conn)
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -1874,6 +1902,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     acq_date=r.acq_date.isoformat(),
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
+                    holding_from=r.holding_from.isoformat(),
                     units=f"{r.units:.4f}",
                     actual_cost=_s(r.actual_cost) or "0.00",
                     fmv_2018_total=_s(r.fmv_2018_total),
@@ -1968,6 +1997,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
+            estimate_note=rep.estimate_note,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -2023,6 +2053,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 account_label=c.account_label,
                 acq_date=c.acq_date.isoformat(),
                 holding_days=c.holding_days,
+                holding_from=c.holding_from.isoformat(),
+                rule_note=c.rule_note,
                 units=f"{c.units:.4f}",
                 cost_basis=_s(c.cost_basis) or "0.00",
                 market_value=_s(c.market_value) or "0.00",
@@ -2037,6 +2069,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_realized=_s(res.ltcg_112a_realized) or "0.00",
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
+            estimate_note=res.estimate_note,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
@@ -2303,6 +2336,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         # The raw statement was saved under the server's umask; make it private to this user.
         harden_permissions(cfg.imports_dir)
+        # Fetch prices/history for any holding that now matters without a stored price; never blocks
+        # or fails the commit when the network is slow or down.
+        _schedule_price_refresh_if_needed(conn)
         with _PREVIEW_LOCK:
             _PREVIEW_CACHE.pop(body.preview_token, None)
         return ImportCommitResponse(
@@ -2346,6 +2382,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def api_reverse_import(import_file_id: int, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
         res = reverse_import(conn, import_file_id)
+        _schedule_price_refresh_if_needed(conn)
         return {
             "import_file_id": import_file_id,
             "reversed_events": res.reversed_events,
@@ -2465,6 +2502,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
         except ShortfallRequiredError as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
+        _schedule_price_refresh_if_needed(conn)
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 
     @app.post("/api/corporate-actions", tags=["portfolio"])

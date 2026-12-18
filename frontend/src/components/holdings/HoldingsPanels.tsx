@@ -5,6 +5,7 @@ import type { components } from "../../api/schema";
 import { panOptionLabel } from "../../lib/pan";
 import { LedgerChart } from "../../charts/LedgerChart";
 import { InfoTip } from "../common/InfoTip";
+import { NotVerifiedChip } from "../common/NotVerifiedChip";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
@@ -627,9 +628,17 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                             {l.term_status}
                           </span>
                         ) : (
-                          <span className="text-[10.5px] text-[var(--cv-ink-muted)]" title="Needs the purchase date">
+                          <span
+                            className="text-[10.5px] text-[var(--cv-ink-muted)]"
+                            title={l.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+                          >
                             Unknown
                           </span>
+                        )}
+                        {l.rule_note && (
+                          <div className="mt-0.5">
+                            <NotVerifiedChip note={l.rule_note} />
+                          </div>
                         )}
                       </td>
                     </tr>

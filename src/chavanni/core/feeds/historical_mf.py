@@ -16,6 +16,7 @@ from casparser_isin import MFISINDb
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+from chavanni.core.ledger.scope import instruments_that_matter
 
 HISTORICAL_MF_RELEASE_API = (
     "https://api.github.com/repos/captn3m0/historical-mf-data/releases/latest"
@@ -25,11 +26,23 @@ MAX_DECOMPRESSED_BYTES = 800 * 1024 * 1024  # 800 MB cap
 MAX_LOOKBACK_YEARS = 15
 
 
-def seed_2018_fmvs_offline(conn: sqlite3.Connection) -> int:
+def seed_2018_fmvs_offline(
+    conn: sqlite3.Connection,
+    *,
+    instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
+) -> int:
     """Seed 31-Jan-2018 grandfathering NAVs for held MFs from offline casparser-isin DB."""
-    mf_rows = conn.execute(
-        "SELECT id, isin FROM instruments WHERE kind = 'mutual_fund' AND isin IS NOT NULL"
-    ).fetchall()
+    matter = instruments_that_matter(conn).priced
+    allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
+    mf_rows = [
+        r
+        for r in conn.execute(
+            "SELECT id, isin FROM instruments WHERE kind = 'mutual_fund' AND isin IS NOT NULL"
+        )
+        if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
+    ]
+    if not mf_rows:
+        return 0
     updated = 0
     with MFISINDb() as isin_db, write_tx(conn):
         for r in mf_rows:
@@ -75,9 +88,10 @@ def _sync_from_mfapi(
     amfi_to_id: dict[str, int],
     cutoff_by_id: dict[int, str],
     existing_amfi_dates: set[tuple[int, str]],
-) -> tuple[int, dict[str, int]]:
+) -> tuple[int, dict[str, int], list[int]]:
     upserted = 0
     remaining: dict[str, int] = {}
+    errored_ids: list[int] = []
 
     for code, inst_id in amfi_to_id.items():
         scheme_cutoff = cutoff_by_id.get(inst_id, "")
@@ -125,8 +139,9 @@ def _sync_from_mfapi(
             upserted += len(batch)
         except Exception:
             remaining[code] = inst_id
+            errored_ids.append(inst_id)
 
-    return upserted, remaining
+    return upserted, remaining, errored_ids
 
 
 def sync_historical_mf_navs(
@@ -135,6 +150,7 @@ def sync_historical_mf_navs(
     *,
     local_zst_path: Path | None = None,
     lookback_years: int = 5,
+    instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
 ) -> dict[str, int]:
     """Import historical NAVs for held MF schemes via mfapi.in + funds.db.zst + offline 2018 FMVs.
 
@@ -142,17 +158,23 @@ def sync_historical_mf_navs(
     `per_holding_lookups_enabled` setting off it is skipped and every scheme comes from the bulk
     captn3m0/historical-mf-data archive, which is the same download for everyone.
     """
-    fmv_seeded = seed_2018_fmvs_offline(conn)
+    fmv_seeded = seed_2018_fmvs_offline(conn, instrument_ids=instrument_ids)
 
-    held = conn.execute(
-        """
-        SELECT i.id, i.isin, i.amfi_code, MIN(le.trade_date) AS first_trade
-        FROM instruments i
-        JOIN ledger_events le ON le.instrument_id = i.id
-        WHERE i.kind IN ('mutual_fund', 'etf')
-        GROUP BY i.id, i.isin, i.amfi_code
-        """
-    ).fetchall()
+    matter = instruments_that_matter(conn).priced
+    allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
+    held = [
+        r
+        for r in conn.execute(
+            """
+            SELECT i.id, i.isin, i.amfi_code, MIN(le.trade_date) AS first_trade
+            FROM instruments i
+            JOIN ledger_events le ON le.instrument_id = i.id
+            WHERE i.kind IN ('mutual_fund', 'etf')
+            GROUP BY i.id, i.isin, i.amfi_code
+            """
+        )
+        if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
+    ]
     if not held:
         return {"fmv_2018_seeded": fmv_seeded, "held_schemes": 0, "prices_upserted": 0}
 
@@ -210,6 +232,7 @@ def sync_historical_mf_navs(
 
     prices_upserted = 0
     remaining_amfi = dict(amfi_to_id)
+    errored_instruments: set[int] = set()
 
     own_client = http is None and local_zst_path is None
     client = http or (httpx.Client(timeout=60.0, follow_redirects=True) if local_zst_path is None else None)
@@ -221,10 +244,11 @@ def sync_historical_mf_navs(
             and remaining_amfi
             and per_holding_lookups_enabled(conn)
         ):
-            mfapi_count, remaining_amfi = _sync_from_mfapi(
+            mfapi_count, remaining_amfi, mfapi_errored = _sync_from_mfapi(
                 conn, client, remaining_amfi, cutoff_by_id, existing_amfi_dates
             )
             prices_upserted += mfapi_count
+            errored_instruments.update(mfapi_errored)
 
         if local_zst_path is not None or (remaining_amfi and client is not None):
             if local_zst_path is not None:
@@ -327,4 +351,5 @@ def sync_historical_mf_navs(
         "fmv_2018_seeded": fmv_seeded,
         "held_schemes": len(isin_to_id) or len(amfi_to_id),
         "prices_upserted": prices_upserted,
+        "errored_instruments": sorted(errored_instruments),
     }

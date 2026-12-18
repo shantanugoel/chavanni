@@ -308,12 +308,12 @@ def _canonical_lot(ledger: Ledger, lot) -> tuple[object, ...]:
         dec_text(lot.unit_cost),
         dec_text(lot.remaining_cost),
         dec_text(lot.remaining_fees),
-        dec_text(lot.post_2018_split_factor),
         bool(lot.is_sgb_primary),
         bool(lot.cost_known),
         bool(lot.acquired_known),
         lot.quality_note or "",
         lot.recorded_on.isoformat() if lot.recorded_on else "",
+        lot.split_date.isoformat() if lot.split_date else "",
     )
 
 

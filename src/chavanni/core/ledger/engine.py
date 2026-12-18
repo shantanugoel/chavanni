@@ -48,6 +48,7 @@ from chavanni.core.ledger.quality import (
     acquisition_facts,
     is_opening_balance,
 )
+from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     POOLED_INSTRUMENT_KINDS,
@@ -66,8 +67,6 @@ from chavanni.core.tax.fund_class import (
     automatic_class,
 )
 
-# See docs/tax-rules.md#grandfathering-31-jan-2018
-DATE_2018_01_31 = date(2018, 1, 31)
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
 
@@ -135,16 +134,24 @@ def load_ledger(
     """
     effective_as_of = as_of or today_ist()
     as_of_iso = effective_as_of.isoformat()
-    allowed = sorted({int(i) for i in instrument_ids}) if instrument_ids is not None else None
-    inst_where = ""
-    inst_params: tuple[object, ...] = ()
-    if allowed is not None:
-        if allowed:
-            inst_where = f" AND instrument_id IN ({','.join('?' for _ in allowed)})"
-            inst_params = tuple(allowed)
-        else:
-            inst_where = " AND 0"
+    # Only instruments that matter are loaded: event instruments (held, sold out, bought again),
+    # benchmarks, and lookup/reconcile metadata. The full catalogue stays in `instruments` for search.
+    if instrument_ids is not None:
+        loaded_ids = sorted({int(i) for i in instrument_ids})
+        price_ids = loaded_ids
+    else:
+        matter = instruments_that_matter(conn)
+        loaded_ids = sorted(matter.loaded)
+        price_ids = sorted(matter.priced)
+
+    def _in(column: str, ids: list[int]) -> tuple[str, tuple[object, ...]]:
+        if not ids:
+            return " AND 0", ()
+        return f" AND {column} IN ({','.join('?' for _ in ids)})", tuple(ids)
+
+    inst_where, inst_params = _in("instrument_id", loaded_ids)
     inst_where_only = inst_where.replace(" AND ", " WHERE ", 1) if inst_where else ""
+    price_where, price_params = _in("instrument_id", price_ids)
 
     pans: dict[str, PanInfo] = {}
     for r in conn.execute("SELECT pan, label, is_primary FROM pans"):
@@ -170,11 +177,11 @@ def load_ledger(
 
     instruments: dict[int, Instrument] = {}
     inst_query = (
-        (f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT * FROM instruments WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM instruments"
+        f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT * FROM instruments WHERE 0"
     )
-    for r in conn.execute(inst_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(inst_query, tuple(loaded_ids)):
         instruments[r["id"]] = Instrument(
             id=r["id"],
             kind=r["kind"],
@@ -273,7 +280,7 @@ def load_ledger(
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for r in conn.execute(
         f"""
-        SELECT * FROM prices WHERE as_of <= ?{inst_where}
+        SELECT * FROM prices WHERE as_of <= ?{price_where}
         ORDER BY instrument_id ASC, as_of ASC,
                  CASE source
                      WHEN 'amfi_nav' THEN 3
@@ -283,7 +290,7 @@ def load_ledger(
                  END ASC,
                  source ASC
         """,
-        (as_of_iso, *inst_params),
+        (as_of_iso, *price_params),
     ):
         prices_by_inst[r["instrument_id"]].append(
             PricePoint(
@@ -299,10 +306,10 @@ def load_ledger(
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
         f"SELECT * FROM scheme_classification{inst_where_only} AND source = 'user' ORDER BY instrument_id ASC, effective_from ASC"
-        if allowed is not None
-        else "SELECT * FROM scheme_classification WHERE source = 'user' ORDER BY instrument_id ASC, effective_from ASC"
+        if loaded_ids
+        else "SELECT * FROM scheme_classification WHERE 0 ORDER BY instrument_id ASC, effective_from ASC"
     )
-    for r in conn.execute(sc_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(sc_query, tuple(inst_params)):
         scheme_classes[r["instrument_id"]].append(
             SchemeClassRow(
                 instrument_id=r["instrument_id"],
@@ -315,11 +322,11 @@ def load_ledger(
 
     nav_2018: dict[int, Decimal] = {}
     nav_query = (
-        (f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0")
-        if allowed is not None
-        else "SELECT instrument_id, fmv FROM nav_2018_01_31"
+        f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0"
     )
-    for r in conn.execute(nav_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(nav_query, tuple(loaded_ids)):
         nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
 
     snapshots: list[StatementSnapshot] = []
@@ -349,11 +356,11 @@ def load_ledger(
 
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
-        (f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in allowed)}) ORDER BY scheme_id, month DESC" if allowed else "SELECT * FROM mf_portfolio_holdings WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id, month DESC"
+        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC"
+        if loaded_ids
+        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC"
     )
-    for r in conn.execute(mf_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(mf_query, tuple(loaded_ids)):
         mf_holdings[r["scheme_id"]].append(
             MfHoldingRow(
                 scheme_id=r["scheme_id"],
@@ -468,8 +475,10 @@ def _apply_corporate_action(
     if not lots:
         return
     if ca.action_kind == "SPLIT":
-        # Split lots keep their original date; the doc marks that Unverified and uses the split date
-        # for gains (docs/tax-rules.md#corporate-actions-and-transfers, difference 20, #68).
+        # A split lot keeps its original `acq_date` and its cost; `split_date` records the latest
+        # split. Which of the two dates a sale counts from depends on gain or loss, and the
+        # grandfathering test, so it is decided where the sale is classified, not here
+        # (docs/tax-rules.md#corporate-actions-and-transfers, decision 1, #68).
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
         factor = ca.ratio_num / ca.ratio_den
@@ -482,8 +491,7 @@ def _apply_corporate_action(
                     if lot.remaining_units > ZERO
                     else ZERO
                 )
-                if ca.ex_date > DATE_2018_01_31:
-                    lot.post_2018_split_factor *= factor
+                lot.split_date = ca.ex_date
     elif ca.action_kind == "BONUS":
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
@@ -507,7 +515,6 @@ def _apply_corporate_action(
                     unit_cost=ZERO,
                     remaining_cost=ZERO,
                     remaining_fees=ZERO,
-                    post_2018_split_factor=ONE,
                     fifo_key=(ca.ex_date, -1, ca.id),
                 )
             )
@@ -1086,21 +1093,20 @@ def _replay(
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     acq_date = acquisition_date(ev)
                     facts = event_facts(ledger, ev)
-                    split_factor = ONE
+                    split_date: date | None = None
                     # See docs/tax-rules.md#corporate-actions-and-transfers
                     if ev.event_type in _ORIGINAL_DATE_EVENTS:
-                        if ev.detail.get("post_2018_split_factor") is not None:
-                            split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
-                        elif acq_date <= DATE_2018_01_31:
-                            for ca in actions:
-                                if (
-                                    ca.action_kind == "SPLIT"
-                                    and DATE_2018_01_31 < ca.ex_date <= ev.trade_date
-                                    and acq_date < ca.ex_date
-                                    and ca.ratio_den > ZERO
-                                    and ca.ratio_num > ZERO
-                                ):
-                                    split_factor *= ca.ratio_num / ca.ratio_den
+                        # Units carried in after a split (a move between own accounts, a merger, an
+                        # opening balance with its original date) are already post-split, so the
+                        # corporate action is not applied to them again: record it here instead.
+                        for ca in actions:
+                            if (
+                                ca.action_kind == "SPLIT"
+                                and acq_date < ca.ex_date <= ev.trade_date
+                                and ca.ratio_den > ZERO
+                                and ca.ratio_num > ZERO
+                            ):
+                                split_date = ca.ex_date
                     unit_cost = amount / qty if qty > ZERO else ZERO
                     new_lot = OpenLot(
                         lot_id=ev.id,
@@ -1114,13 +1120,13 @@ def _replay(
                         unit_cost=unit_cost,
                         remaining_cost=amount,
                         remaining_fees=fees,
-                        post_2018_split_factor=split_factor,
                         # See docs/tax-rules.md#sgb-redemption-exemption
                         is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
                         cost_known=facts.cost_known,
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
+                        split_date=split_date,
                     )
                     if lots and new_lot.acq_date < lots[-1].acq_date:
                         if pooled or has_depository:
@@ -1222,12 +1228,12 @@ def _replay(
                                     sale_amount=slice_sale,
                                     allocated_sell_fees=slice_sell_fee,
                                     stt=slice_stt,
-                                    post_2018_split_factor=lot.post_2018_split_factor,
                                     is_sgb_primary=lot.is_sgb_primary,
                                     cost_known=lot.cost_known,
                                     acquired_known=lot.acquired_known,
                                     quality_note=lot.quality_note,
                                     sale_price_known=sale_price_known,
+                                    split_date=lot.split_date,
                                 )
                             )
                             qty_to_close -= take
