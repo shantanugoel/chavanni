@@ -407,7 +407,6 @@ def test_no_damaged_heading_leaves_the_category_before_it_in_force(damaged: str)
         "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
         f"{damaged}\n\nIL&FS Mutual Fund (IDF)\n"
         "900202;INF000D00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
-        "900203;INF000D00004\n"  # a row cut short changes nothing
         "900204;INF000D00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
     )
     first, second, third = parse_nav_all(text)
@@ -415,6 +414,34 @@ def test_no_damaged_heading_leaves_the_category_before_it_in_force(damaged: str)
     for row in (second, third):
         assert (row.category, row.sub_category) == (None, None)
         assert row.amc == "IL&FS Mutual Fund (IDF)"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "900203;INF000D00004;-;Joined;Direct;Growth;10.0000;17-Dec-2026" + _LIQUID_HEADING,
+        "900203;INF000D00004;-;Joined;Direct;Growth;10.0000;" + _LIQUID_HEADING,
+        "900203;INF000D00004;-;Cut sho" + _LIQUID_HEADING[12:],  # a lost block, from row to heading
+        "900203;INF000D00004;-;Cut short",
+        "900203",
+        "Open EndOther Mutual Fund",
+        "OpTest Mutual Fund",
+    ],
+)
+def test_a_row_that_is_not_whole_may_hold_a_heading(line: str) -> None:
+    text = (
+        "Open Ended Schemes(Equity Scheme - Large Cap Fund)\n\nTest Mutual Fund\n"
+        "900201;INF000D00002;-;First Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        f"{line}\n\nTest Mutual Fund\n"
+        "900202;INF000D00003;-;Second Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+        "Open Ended Schemes(Debt Scheme - Gilt Fund)\n\nTest Mutual Fund\n"
+        "900204;INF000D00005;-;Third Fund;Direct;Growth;10.0000;17-Dec-2026\n"
+    )
+    assert [(r.amfi_code, r.category) for r in parse_nav_all(text)] == [
+        ("900201", "Equity Scheme"),
+        ("900202", None),
+        ("900204", "Debt Scheme"),
+    ]
 
 
 @pytest.mark.parametrize("symbol", ["GOLD1", "SILVER1", "LIQUIDSHRI", "SOMETHING"])

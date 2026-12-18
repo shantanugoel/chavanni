@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
@@ -46,10 +46,39 @@ _VALID_HEADING_RE = re.compile(
 )
 
 
-def _is_fund_house(line: str) -> bool:
-    """A fund house's name line. Every one in AMFI's file says "Mutual Fund", and no heading does."""
-    low = line.lower()
-    return "mutual fund" in low and "scheme" not in low and " ended" not in low
+def _fund_houses(lines: list[str]) -> set[str]:
+    """The lines that are a fund house's name. Every one says "Mutual Fund", and no heading does.
+
+    What is left of a damaged heading can be joined to the front of one ("OpenHDFC Mutual Fund"). Most
+    houses are listed under many headings, so a line seen once that ends with another house's name is
+    taken as damaged.
+    """
+    found = Counter(
+        line
+        for line in lines
+        if ";" not in line
+        and "mutual fund" in line.lower()
+        and "scheme" not in line.lower()
+        and not line.lower().startswith(("open", "close", "interval"))
+    )
+    return {
+        line
+        for line, times in found.items()
+        if times > 1 or not any(line != name and line.endswith(name) for name in found)
+    }
+
+
+def _nav_date(text: str) -> date | None:
+    try:
+        return datetime.strptime(text, "%d-%b-%Y").date()
+    except ValueError:
+        return None
+
+
+def _is_whole_row(parts: list[str]) -> bool:
+    """A scheme row with nothing missing and nothing joined to it: 8 columns (6 in the older format),
+    a numeric code first and a date last."""
+    return len(parts) in (6, 8) and parts[0].isdigit() and _nav_date(parts[-1]) is not None
 
 
 def _heading_category(line: str) -> tuple[str | None, str | None]:
@@ -62,29 +91,25 @@ def _heading_category(line: str) -> tuple[str | None, str | None]:
 def parse_nav_all(text: str) -> list[AmfiRow]:
     """Parse AMFI NAVAll.txt text into structured rows.
 
-    A category holds until the next line that is not a scheme row or a fund house's name. Any such
-    line is taken as a heading, and one that can't be read clears the category: the funds below a
-    damaged heading must never get the category of the heading before it.
+    A category holds until the next line that is not a whole scheme row or a fund house's name. Any
+    such line is taken as a heading, and one that can't be read clears the category: the funds below
+    a damaged heading (also one joined to the row before it) must never get the category of the
+    heading before it.
     """
     rows: list[AmfiRow] = []
     cur_category: str | None = None
     cur_sub_category: str | None = None
     cur_amc: str | None = None
+    lines = [line for raw_line in text.splitlines() if (line := raw_line.strip())]
+    houses = _fund_houses(lines)
 
-    for raw_line in text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
+    for line in lines:
         parts = [p.strip() for p in line.split(";")]
-        if parts[0].startswith("Scheme Code"):
-            continue
-        if not parts[0].isdigit():
-            if ";" not in line and _is_fund_house(line):
+        if not _is_whole_row(parts):
+            if line in houses:
                 cur_amc = line
             else:
                 cur_category, cur_sub_category = _heading_category(line)
-            continue
-        if len(parts) < 6:
             continue
 
         amfi_code = parts[0]
@@ -130,9 +155,8 @@ def parse_nav_all(text: str) -> list[AmfiRow]:
                 continue
         except InvalidOperation:
             continue
-        try:
-            nav_date = datetime.strptime(date_str, "%d-%b-%Y").date()
-        except ValueError:
+        nav_date = _nav_date(date_str)
+        if nav_date is None:
             continue
 
         rows.append(
