@@ -746,3 +746,27 @@ def test_the_bonus_held_in_another_account_of_the_same_pan_is_looked_at(world: W
     assert bonus.account_id == world.acc_a
     assert bonus.remaining_cost == D("10000")
     assert bonus.bonus_stripping_adjustment == D("10000")
+
+
+def test_an_invalid_record_date_is_refused_and_writes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 10, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    origin = {"Origin": "https://localhost"}
+    body = {
+        "instrument_id": inst,
+        "action_kind": "BONUS",
+        "ex_date": "2025-06-10",
+        "record_date": "nonsense",
+        "ratio_num": "1",
+        "ratio_den": "1",
+    }
+    before = [dict(r) for r in world.conn.execute("SELECT * FROM corporate_actions ORDER BY id")]
+    with world.client() as client:
+        assert client.post("/api/corporate-actions", json=body, headers=origin).status_code == 400
+        assert client.post("/api/corporate-actions/preview", json=body, headers=origin).status_code == 400
+    after = [dict(r) for r in world.conn.execute("SELECT * FROM corporate_actions ORDER BY id")]
+    assert after == before
