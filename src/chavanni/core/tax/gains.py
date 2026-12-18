@@ -79,6 +79,8 @@ class RealizedGainRow:
     bonus_stripping_note: str | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
+    # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
+    split_date: date | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -174,6 +176,7 @@ class IncompleteGainRow:
     note: str | None
     basis_source: str = SOURCE_AMFI
     bonus_stripping_note: str | None = None
+    split_date: date | None = None
 
     @property
     def status(self) -> str:
@@ -257,6 +260,9 @@ class HarvestCandidate:
     holding_from: date
     rule_note: str | None = None
     bonus_stripping_adjustment: Decimal = ZERO
+    bonus_stripping_note: str | None = None
+    price_date: date | None = None
+    split_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -665,6 +671,7 @@ def realized_gains(
                     kind=inst.kind,
                     scheme_basis=basis,
                     basis_source=cls.source,
+                    split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=None,
@@ -729,6 +736,7 @@ def realized_gains(
                     kind=inst.kind,
                     scheme_basis=basis,
                     basis_source=cls.source,
+                    split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=known_decision.holding_days if known_decision else None,
@@ -812,6 +820,7 @@ def realized_gains(
                 kind=inst.kind,
                 scheme_basis=basis,
                 basis_source=cls.source,
+                split_date=m.split_date,
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
@@ -1116,7 +1125,7 @@ def tax_harvesting(
         # A guessed class is not a basis for suggesting a sale to use up the 112A exemption.
         if basis != "equity_oriented" or cls.guessed:
             continue
-        pt = latest_price(ledger, lot.instrument_id, eval_date)
+        pt = latest_price(ledger, lot.instrument_id, eval_date, max_step_back_days=None)
         if pt is None:
             continue
 
@@ -1162,6 +1171,9 @@ def tax_harvesting(
             holding_from=decision.holding_from,
             rule_note=_join_notes(decision.not_verified_note, lot.bonus_stripping_note),
             bonus_stripping_adjustment=lot.bonus_stripping_adjustment,
+            bonus_stripping_note=lot.bonus_stripping_note,
+            price_date=pt.as_of,
+            split_date=lot.split_date,
         )
         if (
             unrealized > HUNDRED
@@ -1222,7 +1234,11 @@ def has_approaching_ltcg_lot(
         cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
         if cls.basis != "equity_oriented" or cls.guessed:
             continue
-        pt = latest_price(ledger, lot.instrument_id) if lot.split_date is not None else None
+        pt = (
+            latest_price(ledger, lot.instrument_id, max_step_back_days=None)
+            if lot.split_date is not None
+            else None
+        )
         decision = open_lot_term(
             kind=inst.effective_kind,
             scheme_basis=cls.basis,

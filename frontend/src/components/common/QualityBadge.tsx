@@ -1,67 +1,77 @@
 import React from "react";
+import type { components } from "../../api/schema";
+import {
+  hasQualityBadge,
+  qualityBadgeAriaLabel,
+  qualityExplanation,
+  type QualityLike,
+} from "../../lib/quality";
 import { InfoTip } from "./InfoTip";
 
+type QualityDto = components["schemas"]["QualityDto"];
+
 /**
- * Says that a cost or purchase date is unknown, so the figure next to it is left out rather than
- * guessed (issue #13). Reason codes come from the API (`quality_reasons`); #17 will generalise this
- * into the app-wide data-quality badge.
+ * The one shared data-quality badge (issue #17). State, labels, explanation, affected counts and
+ * the fix link all come from the API, which reads them from core/ledger/quality.py. Exact figures
+ * show no badge. Works by hover, keyboard focus and touch through InfoTip's accessible popover.
+ * Privacy mode hides every amount in the explanation, including for screen readers.
  */
+export interface QualityUiValue {
+  privacy?: boolean;
+  navigate?: (path: string) => void;
+  /** True when a link cannot be handled on this screen/panel (hide it rather than reload). */
+  hideLink?: (quality: QualityLike) => boolean;
+  /** Handle a fix link in place (for example open the cost form in a holding panel). */
+  fix?: (quality: QualityLike, path: string) => boolean;
+}
+
+export const QualityUiContext = React.createContext<QualityUiValue>({});
+
 export interface QualityBadgeProps {
-  reasons: readonly string[] | null | undefined;
-  note?: string | null;
-  /** Short label for tight cells, e.g. "Cost unknown" instead of "Cost and date unknown". */
+  quality: QualityDto | null | undefined;
   compact?: boolean;
+  /** Which figure this badge is for; used in the accessible name. */
+  subject?: string;
 }
 
-export function qualityLabel(reasons: readonly string[] | null | undefined): string | null {
-  const unmatched = !!reasons?.includes("unmatched_disposal");
-  const price = !!reasons?.includes("sale_price_unknown");
-  const cost = !!reasons?.includes("cost_unknown");
-  const when = !!reasons?.includes("purchase_date_unknown");
-  if (unmatched) return "No matching purchase";
-  if (price) return "Sale price unknown";
-  if (cost && when) return "Cost & date unknown";
-  if (cost) return "Cost unknown";
-  if (when) return "Purchase date unknown";
-  return null;
-}
-
-export function qualityExplanation(reasons: readonly string[] | null | undefined, note?: string | null): string {
-  const unmatched = !!reasons?.includes("unmatched_disposal");
-  const price = !!reasons?.includes("sale_price_unknown");
-  const cost = !!reasons?.includes("cost_unknown");
-  const when = !!reasons?.includes("purchase_date_unknown");
-  if (unmatched) {
-    return `${note ? `${note} ` : "No earlier purchase on record — an earlier statement may be missing. "}Gain and tax are left out instead of guessed. Add the earlier purchase or import the missing statement.`;
+function badgeTone(state: string): string {
+  if (state === "estimated") {
+    return "border-[var(--cv-gold)]/60 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
   }
-  if (price) {
-    const also =
-      cost && when
-        ? " The units' cost and purchase date are unknown too."
-        : cost
-        ? " The units' cost is unknown too."
-        : when
-        ? " The units' purchase date is unknown too."
-        : "";
-    return `${note ? `${note} ` : "The statement lists no sale price. "}Gain and tax are left empty instead of guessed.${also}`;
-  }
-  const missing = cost && when ? "what was paid and when" : cost ? "what was paid" : "when they were bought";
-  const effect = cost
-    ? "Gain, return and tax are left empty instead of guessed."
-    : "Term, XIRR and tax are left empty instead of guessed.";
-  const fix = "Open the holding and use “Enter cost & date” to fill it in.";
-  return `${note ? `${note} ` : `The statement does not say ${missing}. `}${effect} ${fix}`;
+  return "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
 }
 
-export const QualityBadge: React.FC<QualityBadgeProps> = ({ reasons, note, compact = false }) => {
-  const label = qualityLabel(reasons);
-  if (!label) return null;
-  const shown = compact && reasons?.includes("cost_unknown") ? "Cost unknown" : label;
+export const QualityBadge: React.FC<QualityBadgeProps> = ({
+  quality,
+  compact = false,
+  subject = "data quality",
+}) => {
+  const ui = React.useContext(QualityUiContext);
+  if (!quality || !hasQualityBadge(quality)) return null;
+  const hidden = ui.hideLink ? ui.hideLink(quality) : false;
+  const linkPath = hidden ? null : quality.link_path;
+  const handleNavigate = (path: string) => {
+    if (ui.fix && ui.fix(quality, path)) return;
+    ui.navigate?.(path);
+  };
   return (
-    <InfoTip label={label} explanation={qualityExplanation(reasons, note)}>
-      <span className="px-1.5 py-0.5 text-[10.5px] font-semibold rounded-[4px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
-        {shown}
-      </span>
-    </InfoTip>
+    <span className="inline-flex align-middle max-w-full">
+      <InfoTip
+        label={quality.label}
+        ariaLabel={qualityBadgeAriaLabel(subject, quality)}
+        explanation={qualityExplanation(quality, !!ui.privacy)}
+        linkPath={linkPath}
+        linkLabel={hidden ? null : quality.link_label}
+        onNavigate={linkPath && (ui.navigate || ui.fix) ? handleNavigate : undefined}
+      >
+        <span
+          className={`px-1.5 py-0.5 ${compact ? "text-[10px]" : "text-[10.5px]"} font-semibold rounded-[4px] border whitespace-nowrap ${badgeTone(
+            quality.state
+          )}`}
+        >
+          {quality.label}
+        </span>
+      </InfoTip>
+    </span>
   );
 };

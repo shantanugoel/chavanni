@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,6 +21,7 @@ from ca_world import PAN_A, World
 from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
+from chavanni.core.ledger.quality import gains_report_quality, lot_quality, realized_row_quality
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.gains import (
     export_schedule_112a_csv,
@@ -1595,3 +1597,118 @@ def test_estimate_note_counts_a_sale_in_both_guessed_fund_and_bonus_groups(
     assert note is not None
     assert "fund class is a guess" in note
     assert "bonus stripping" in note
+
+
+# ---------------------------------------------------------------------------------------
+# The shared quality label (#17) names bonus stripping on every figure it changes
+# ---------------------------------------------------------------------------------------
+
+
+def _reason(quality: dict[str, Any], code: str = "bonus_stripping") -> dict[str, Any]:
+    (found,) = [r for r in quality["reasons"] if r["code"] == code]
+    return found
+
+
+def _codes(quality: dict[str, Any]) -> list[str]:
+    return [r["code"] for r in quality["reasons"]]
+
+
+async def _mcp(world: World, tool: str, args: dict[str, Any]) -> Any:
+    res = await create_mcp_server(world.cfg).call_tool(tool, args)
+    return res.structured_content.get("result", res.structured_content)
+
+
+def test_quality_names_bonus_stripping_on_web_and_mcp(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2025, 7, 2, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    _price(world, inst, "120", "2025-07-02")
+
+    with world.client() as client:
+        pan_id = world.conn.execute(
+            "SELECT pan_id FROM pans WHERE pan = ?", (PAN_A,)
+        ).fetchone()[0]
+        gains = client.get(
+            "/api/gains", params={"fy": "2025-26", "pan_id": pan_id}
+        ).json()
+        (sale,) = gains["rows"]
+        assert _codes(sale["quality"]) == ["bonus_stripping"]
+        assert sale["quality"]["state"] == "estimated"
+        assert sale["quality"]["label"] == "Bonus stripping"
+        assert _reason(sale["quality"])["value"] == "10000.00"
+        assert sale["quality"]["note"].count(sale["bonus_stripping_note"]) == 1
+
+        (holding,) = client.get("/api/holdings").json()
+        assert _codes(holding["quality"]) == ["bonus_stripping"]
+        assert _reason(holding["quality"])["value"] == "12000.00"
+        overview = client.get("/api/overview").json()
+        assert _codes(overview["gain_quality"]) == ["bonus_stripping"]
+        # Paid cost and the money-based returns do not depend on the rule.
+        assert "bonus_stripping" not in _codes(overview["invested_quality"])
+        assert "bonus_stripping" not in _codes(overview["net_worth_quality"])
+        assert "bonus_stripping" not in _codes(overview["xirr_quality"])
+        (lot,) = client.get(f"/api/holdings/{inst}").json()["lots"]
+        assert _codes(lot["quality"]) == ["bonus_stripping"]
+        assert "Not verified" in lot["rule_note"]
+
+    (mh,) = asyncio.run(_mcp(world, "get_holdings", {"pan": PAN_A}))
+    assert _codes(mh["quality"]) == ["bonus_stripping"]
+    (ml,) = asyncio.run(_mcp(world, "get_lots", {"pan": PAN_A}))
+    assert _codes(ml["quality"]) == ["bonus_stripping"]
+    rep = asyncio.run(_mcp(world, "get_realized_gains", {"pan": PAN_A, "fy": "2025-26"}))
+    assert '"bonus_stripping"' in json.dumps(rep)
+
+
+def test_quality_keeps_split_and_bonus_stripping_as_two_reasons(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    _action(world, inst, ex="2025-06-15", kind="SPLIT", num="5", den="1")
+    world.sell(world.acc_a, inst, "2025-07-01", "500", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    (row,) = gains.rows
+    quality = realized_row_quality(ledger, row)
+    details = {r.code: r.detail for r in quality.reasons}
+    assert set(details) == {"holding_period_unverified", "bonus_stripping"}
+    assert details["bonus_stripping"] == row.bonus_stripping_note
+    assert row.bonus_stripping_note not in (details["holding_period_unverified"] or "")
+
+    totals = gains_report_quality(ledger, gains, tax=True)
+    assert {r.code for r in totals.reasons} == set(details)
+    assert totals.note is not None and gains.estimate_note is not None
+    assert totals.note.count(gains.estimate_note) == 1
+
+
+def test_quality_of_a_due_bonus_says_bonus_stripping_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 12, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2026-09-10", "100", "20000")
+    _action(world, inst, ex="2026-12-10", record="2026-12-10", allotment="2026-12-28")
+    world.sell(world.acc_a, inst, "2026-12-12", "60", "6000")
+    _price(world, inst, "100", "2026-12-12")
+    with world.client() as client:
+        (holding,) = client.get("/api/holdings").json()
+    assert _reason(holding["quality"])["value"] == "10000.00"
+
+
+def test_quality_of_a_bonus_lot_with_an_unknown_adjustment_explains_it_once(world: World) -> None:
+    inst = world.instrument()
+    world.event(world.acc_a, inst, "TRANSFER_IN", "2025-05-10", "100", "0")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    _price(world, inst, "120", "2025-07-02")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 2))
+    (lot,) = [x for x in replay_lots(ledger).open_lots if x.instrument_id == inst]
+    assert not lot.cost_known and lot.bonus_stripping_note
+    quality = lot_quality(ledger, lot)
+    assert quality.state == "unknown"
+    assert quality.note is not None and quality.note.count(lot.bonus_stripping_note) == 1
