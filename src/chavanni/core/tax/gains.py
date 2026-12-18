@@ -260,15 +260,15 @@ class TaxHarvestReport:
 
 
 def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
-    """Say so when the totals count a sale whose term is not verified (split shares)."""
-    n = len({r.sell_event_id for r in rows if r.rule_note})
+    """Say so when the totals count sales whose holding period is not verified: every row with a
+    `rule_note` (split shares, gold bonds) that isn't exempt. The row's own note gives the reason."""
+    n = len({r.sell_event_id for r in rows if r.rule_note and r.term != "EXEMPT"})
     if not n:
         return None
     return (
-        f"Not verified: the estimated tax and the tax-free room count {n} sale{'' if n == 1 else 's'} of "
-        "split shares, and no official source says which holding period applies. With the other reading "
-        "the tax could be higher and the room smaller. "
-        "(docs/tax-rules.md#corporate-actions-and-transfers)"
+        f"Not verified: the estimated tax counts {n} sale{'' if n == 1 else 's'} whose holding period no "
+        "official source settles (each sale has its own note). With another reading the tax could be "
+        "higher, and any tax-free room smaller."
     )
 
 

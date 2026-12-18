@@ -558,8 +558,8 @@ class GainsResponse(BaseModel):
     estimate_note: str | None = Field(
         default=None,
         description=(
-            "Set when the tax estimate and the 112A headroom count a sale whose term is not verified "
-            "(split shares). Covers the whole PAN, whatever rows_filter lists."
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
         ),
     )
     estimated_stcg_111a_tax: str
@@ -653,8 +653,8 @@ class TaxHarvestResponse(BaseModel):
     estimate_note: str | None = Field(
         default=None,
         description=(
-            "Set when the tax estimate and the 112A headroom count a sale whose term is not verified "
-            "(split shares). Covers the whole PAN, whatever rows_filter lists."
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
         ),
     )
     stcg_realized: str

@@ -205,8 +205,8 @@ def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str
     """One line for the household totals; each person's own note is in `by_pan`."""
     n = sum(1 for r in reps if r.estimate_note)
     return (
-        f"Not verified: the household totals include {n} {'person' if n == 1 else 'people'} with sales of "
-        "split shares, whose holding period no official source settles. See estimate_note in by_pan."
+        f"Not verified: the household totals include {n} {'person' if n == 1 else 'people'} with sales "
+        "whose holding period no official source settles. See estimate_note in by_pan."
         if n
         else None
     )

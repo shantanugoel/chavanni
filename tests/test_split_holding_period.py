@@ -723,6 +723,19 @@ def test_room_and_estimate_say_when_they_rest_on_a_split_sale(
         assert all(n.startswith("Not verified") for n in notes) and "Not verified" in alert.body
 
 
+def test_estimate_note_also_covers_gold_bonds_and_says_nothing_about_splits(tmp_path: Path) -> None:
+    """A gold bond sale has a "not verified" holding period too, and was never split."""
+    b = Book(tmp_path)
+    bond = b.instrument("sgb", "other", "Test Gold Bond")
+    b.buy("2024-06-03", "10", "70000", inst=bond)
+    b.sell("2025-09-01", "10", "100000", inst=bond)
+    rep = b.gains(FY25, "2025-09-01")
+    assert rep.rows[0].rule_note is not None and rep.rows[0].split_date is None
+    assert rep.estimate_note is not None and "counts 1 sale whose" in rep.estimate_note
+    assert "split" not in rep.estimate_note
+    b.conn.close()
+
+
 def test_harvesting_a_split_gain_after_the_split_turns_long_term(tmp_path: Path) -> None:
     b = Book(tmp_path)
     b.buy("2023-06-01", "100", "100000")
