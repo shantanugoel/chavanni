@@ -59,11 +59,51 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
     return {"backup_path": str(dest), "integrity": "ok", "daily_kept": min(len(daily_files), 14)}
 
 
-def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
-    nav = sync_amfi_nav(conn)
-    bhav = sync_nse_bhavcopy(conn)
+# Summary key in `sync-all` -> the feed's own job name, so a failed part is recorded per feed.
+PART_JOB_NAMES: dict[str, str] = {
+    "sync_nav": "sync-nav",
+    "sync_bhavcopy": "sync-bhavcopy",
+    "sync_benchmark": "sync-benchmark",
+    "sync_mf_portfolios": "sync-mf-portfolios",
+    "sync_equity_metadata": "sync-equity-metadata",
+    "sync_historical_nav": "sync-historical-nav",
+    "sync_historical_equity": "sync-historical-equity",
+}
+
+
+def _record_part_failure(
+    conn: sqlite3.Connection, job_name: str, started_at: datetime, exc: Exception
+) -> None:
+    """Record a sync-all part failure as a failed job_runs row for that feed."""
+    finished_at = datetime.now(UTC)
+    err_msg = f"{type(exc).__name__}: {exc}"
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO job_runs (job_name, status, started_at, finished_at, error)
+            VALUES (?, 'failed', ?, ?, ?)
+            """,
+            (job_name, started_at.isoformat(), finished_at.isoformat(), err_msg),
+        )
+
+
+def _call_part(conn: sqlite3.Connection, key: str, fn: Callable[[], dict]) -> dict:
+    """Run one sync-all part and record a per-feed failed row if it raises."""
+    started_at = datetime.now(UTC)
     try:
-        bench: dict[str, object] = sync_nifty_benchmark(conn)
+        return fn()
+    except Exception as exc:
+        job_name = PART_JOB_NAMES.get(key)
+        if job_name:
+            _record_part_failure(conn, job_name, started_at, exc)
+        raise
+
+
+def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
+    nav = _call_part(conn, "sync_nav", lambda: sync_amfi_nav(conn))
+    bhav = _call_part(conn, "sync_bhavcopy", lambda: sync_nse_bhavcopy(conn))
+    try:
+        bench: dict[str, object] = _call_part(conn, "sync_benchmark", lambda: sync_nifty_benchmark(conn))
     except Exception as exc:
         bench = {"error": str(exc)}
     out: dict[str, object] = {"sync_nav": nav, "sync_bhavcopy": bhav, "sync_benchmark": bench}
@@ -91,7 +131,9 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
                 need_mf_sync = True
         if need_mf_sync:
             try:
-                out["sync_mf_portfolios"] = sync_mf_portfolios(conn)
+                out["sync_mf_portfolios"] = _call_part(
+                    conn, "sync_mf_portfolios", lambda: sync_mf_portfolios(conn)
+                )
             except Exception as exc:
                 out["sync_mf_portfolios"] = {"error": str(exc)}
 
@@ -109,7 +151,9 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     )
     if needs_eq_meta:
         try:
-            out["sync_equity_metadata"] = sync_equity_metadata(conn)
+            out["sync_equity_metadata"] = _call_part(
+                conn, "sync_equity_metadata", lambda: sync_equity_metadata(conn)
+            )
         except Exception as exc:
             out["sync_equity_metadata"] = {"error": str(exc)}
 
@@ -127,7 +171,9 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     )
     if needs_hist_mf:
         try:
-            out["sync_historical_nav"] = sync_historical_mf_navs(conn)
+            out["sync_historical_nav"] = _call_part(
+                conn, "sync_historical_nav", lambda: sync_historical_mf_navs(conn)
+            )
         except Exception as exc:
             out["sync_historical_nav"] = {"error": str(exc)}
 
@@ -146,8 +192,10 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
     )
     if needs_hist_eq:
         try:
-            out["sync_historical_equity"] = sync_historical_equity_prices(
-                conn, min_existing_points=5
+            out["sync_historical_equity"] = _call_part(
+                conn,
+                "sync_historical_equity",
+                lambda: sync_historical_equity_prices(conn, min_existing_points=5),
             )
         except Exception as exc:
             out["sync_historical_equity"] = {"error": str(exc)}
@@ -195,30 +243,59 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
     """When a feed last succeeded (its own job or `sync-all`) and the date of the data it fetched.
 
     A run that succeeded but found only old data reports that old date. A run whose summary has
-    no `data_date` reports none.
+    no `data_date` reports none. A `sync-all` run whose part for this feed failed is skipped, so
+    its finish time is never shown as the feed's last check.
     """
     part_key = FEED_JOBS[job_name]
-    row = conn.execute(
+    runs = conn.execute(
         """
         SELECT job_name, finished_at, summary FROM job_runs
         WHERE job_name IN (?, 'sync-all') AND status = 'ok'
-        ORDER BY id DESC LIMIT 1
+        ORDER BY id DESC
         """,
         (job_name,),
-    ).fetchone()
-    if row is None:
-        return FeedCheck(last_checked_at=None, data_date=None)
-    summary: object = None
-    try:
-        summary = json.loads(row["summary"]) if row["summary"] else None
-    except ValueError:
-        summary = None
-    if isinstance(summary, dict) and row["job_name"] == "sync-all":
-        summary = summary.get(part_key)
-    data_d: date | None = None
-    if isinstance(summary, dict) and "data_date" in summary:
-        data_d = _parse_data_date(summary.get("data_date"))
-    return FeedCheck(last_checked_at=str(row["finished_at"]) if row["finished_at"] else None, data_date=data_d)
+    )
+    for row in runs:
+        summary: object = None
+        try:
+            summary = json.loads(row["summary"]) if row["summary"] else None
+        except ValueError:
+            summary = None
+        if row["job_name"] == "sync-all":
+            part = summary.get(part_key) if isinstance(summary, dict) else None
+            if not isinstance(part, dict) or part.get("error"):
+                continue
+            summary = part
+        data_d: date | None = None
+        if isinstance(summary, dict) and "data_date" in summary:
+            data_d = _parse_data_date(summary.get("data_date"))
+        return FeedCheck(
+            last_checked_at=str(row["finished_at"]) if row["finished_at"] else None,
+            data_date=data_d,
+        )
+    return FeedCheck(last_checked_at=None, data_date=None)
+
+
+def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | None:
+    """One data-date definition shared by Overview freshness chips and Settings schedules.
+
+    For the benchmark feed, a database with seeded prices but no benchmark job run falls back to
+    the newest stored benchmark price date.
+    """
+    check = latest_feed_check(conn, job_name)
+    if check.data_date is not None:
+        return check.data_date
+    if job_name == "sync-benchmark":
+        row = conn.execute(
+            """
+            SELECT MAX(p.as_of) AS d FROM prices p
+            JOIN instruments i ON i.id = p.instrument_id
+            WHERE i.kind = 'benchmark' AND i.ticker = 'NIFTY50'
+            """
+        ).fetchone()
+        if row is not None and row["d"]:
+            return _parse_data_date(str(row["d"]))
+    return None
 
 
 def run_job(config: Config, job_name: str) -> JobResult:

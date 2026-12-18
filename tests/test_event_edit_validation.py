@@ -1027,8 +1027,9 @@ def test_round3_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
             "trade_date": "2026-10-01",
             "acquired_on": "2026-10-01",
             "cost_known": True,
+            # The smallest price the API stores; a smaller one rounds to zero and is refused.
             "quantity": "999999999999999",
-            "amount": "0.00000001",
+            "amount": "9999999.99999999",
             "fees": "0",
         },
     )
@@ -1230,3 +1231,55 @@ def test_round3_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
     )
     assert ldetail.get("acquired_known") is True
     assert ldetail.get("original_acq_date") is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["SWITCH_IN", "DIVIDEND_REINVEST", "SGB_ISSUE", "RSU_VEST"],
+)
+@pytest.mark.parametrize("source", ["OPENING_LOT", "TRANSFER_IN"])
+def test_switching_unknown_date_acquisition_to_own_date_type_clears_unknown(
+    demo, source: str, target: str
+) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    _cfg, conn, client = demo
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    inst = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"])
+    detail = {
+        "cost_known": True,
+        "acquired_known": False,
+        "original_acq_date": "2020-01-01",
+    }
+    if source == "OPENING_LOT":
+        detail.update({"demat_opening_balance": True})
+    else:
+        detail.update({"cdsl_depository_txn": True})
+    with write_tx(conn):
+        eid = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (?, ?, ?, '2025-01-10', NULL, '10', '100', '1000', '0', 'INR',
+                          'manual', ?, 0, ?, '2025-01-10T00:00:00+00:00')
+                """,
+                (source, acc, inst, f"unknown-date-{source}-{target}", json.dumps(detail)),
+            ).lastrowid
+        )
+    r = _patch(client, eid, {"event_type": target})
+    assert r.status_code == 200, (source, target, r.text)
+    body = r.json()
+    assert body["event_type"] == target
+    assert body["acquired_known"] is True
+    assert body["acquired_on"] is None
+    assert "purchase_date_unknown" not in body["quality_reasons"]
+    new_detail = json.loads(
+        conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (body["id"],)).fetchone()[
+            "detail"
+        ]
+    )
+    assert new_detail.get("acquired_known") is True
+    assert "original_acq_date" not in new_detail

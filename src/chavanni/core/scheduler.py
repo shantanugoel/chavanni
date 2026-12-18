@@ -263,6 +263,7 @@ def _summary_data_date(raw: object) -> str | None:
 
 def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
     """Return configured schedule and latest run status for every managed job."""
+    from chavanni.core.jobs import FEED_JOBS, latest_feed_data_date
     from chavanni.core.settings import get_app_settings
 
     prefs = get_app_settings(conn)
@@ -281,16 +282,22 @@ def get_job_schedules(conn: sqlite3.Connection) -> list[dict[str, object]]:
         ).fetchone()
         if row is not None:
             latest_runs[spec.job_name] = row
-        ok_row = conn.execute(
-            """
-            SELECT summary FROM job_runs
-            WHERE job_name = ? AND status = 'ok'
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (spec.job_name,),
-        ).fetchone()
-        last_data_dates[spec.job_name] = _summary_data_date(ok_row["summary"] if ok_row else None)
+        if spec.job_name in FEED_JOBS:
+            data_d = latest_feed_data_date(conn, spec.job_name)
+            last_data_dates[spec.job_name] = data_d.isoformat() if data_d else None
+        else:
+            ok_row = conn.execute(
+                """
+                SELECT summary FROM job_runs
+                WHERE job_name = ? AND status = 'ok'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (spec.job_name,),
+            ).fetchone()
+            last_data_dates[spec.job_name] = _summary_data_date(
+                ok_row["summary"] if ok_row else None
+            )
 
     now_ist = clock.now_ist()
     items: list[dict[str, object]] = []
@@ -406,6 +413,9 @@ class SchedulerLoop:
         self._spawn = spawn or _spawn_thread
         self._last_tick: datetime | None = None
         self._triggered: dict[str, datetime] = {}
+        # Per-job time a startup catch-up run finished, and jobs currently queued/running.
+        self._job_done_at: dict[str, datetime] = {}
+        self._active_jobs: set[str] = set()
 
     def due_jobs(self, conn: sqlite3.Connection, now: datetime) -> list[tuple[str, datetime]]:
         from chavanni.core.settings import get_app_settings
@@ -433,7 +443,14 @@ class SchedulerLoop:
                 ok_at = last_ok.get(spec.job_name)
                 missed = ok_at is None or ok_at < prev
             else:
-                missed = prev > self._last_tick
+                # A catch-up that finished after the scheduled time covers it. One that finished
+                # before it does not: that run could not have seen the newer data.
+                basis = max(self._last_tick, self._job_done_at.get(spec.job_name, self._last_tick))
+                missed = prev > basis
+            if missed and spec.job_name in self._active_jobs:
+                # This job is already queued or running: the new scheduled time is covered.
+                self._triggered[spec.job_name] = prev
+                continue
             if missed:
                 due.append((spec.job_name, prev))
         return due
@@ -454,19 +471,30 @@ class SchedulerLoop:
         if not names:
             return names
         if first:
+            self._active_jobs.update(names)
             print(f"[scheduler] catching up missed runs: {', '.join(names)}", file=sys.stdout, flush=True)
 
             def _catch_up() -> None:
                 for job_name in names:
-                    _run_one(self.config, job_name, self._runner)
+                    try:
+                        _run_one(self.config, job_name, self._runner)
+                    finally:
+                        finished = clock.now_ist().astimezone(IST)
+                        self._job_done_at[job_name] = max(finished, now_ist)
+                        self._active_jobs.discard(job_name)
 
             self._spawn("sched-catch-up", _catch_up)
         else:
             for job_name in names:
-                self._spawn(
-                    f"sched-{job_name}",
-                    lambda jn=job_name: _run_one(self.config, jn, self._runner),
-                )
+                self._active_jobs.add(job_name)
+
+                def _run(jn: str = job_name) -> None:
+                    try:
+                        _run_one(self.config, jn, self._runner)
+                    finally:
+                        self._active_jobs.discard(jn)
+
+                self._spawn(f"sched-{job_name}", _run)
         return names
 
 

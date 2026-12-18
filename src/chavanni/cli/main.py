@@ -25,6 +25,7 @@ from chavanni.core.db.connect import (
 )
 from chavanni.core.db.migrate import (
     PRE_MIGRATION_DIRNAME,
+    DatabaseInspection,
     MigrationError,
     inspect_database,
     migrate,
@@ -205,9 +206,10 @@ def main(argv: list[str] | None = None) -> None:
     # Commands that are not a long-running service never upgrade an existing database. Check the
     # schema read-only before taking the lock, so a refusal creates no lock file, migration backup
     # or other change.
+    initial_state: DatabaseInspection | None = None
     if args.command not in _UPGRADE_COMMANDS:
         try:
-            _refuse_an_existing_older_schema(cfg)
+            initial_state = _refuse_an_existing_older_schema(cfg)
         except (MigrationError, SchemaVersionError, DatabaseNeedsRecoveryError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
@@ -221,7 +223,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
         try:
-            _run_command(args, cfg)
+            _run_command(args, cfg, initial_state)
         except (
             MigrationError,
             SchemaVersionError,
@@ -248,11 +250,12 @@ def _existing_schema_error(cfg: Config, version: int) -> SchemaVersionError:
     )
 
 
-def _refuse_an_existing_older_schema(cfg: Config) -> None:
+def _refuse_an_existing_older_schema(cfg: Config) -> DatabaseInspection:
     """Refuse a non-service command on an existing database that is not at this schema version."""
     state = inspect_database(cfg.db_path)
     if state.exists and not state.is_new and state.version != SCHEMA_VERSION:
         raise _existing_schema_error(cfg, state.version)
+    return state
 
 
 def _is_readonly_listing(args: argparse.Namespace) -> bool:
@@ -272,9 +275,12 @@ def _require_existing_database(cfg: Config) -> None:
         raise _existing_schema_error(cfg, state.version)
 
 
-def _prepare_nonservice_database(cfg: Config) -> None:
+def _prepare_nonservice_database(
+    cfg: Config, *, state: DatabaseInspection | None = None
+) -> None:
     """Initialize a brand-new database if needed; never upgrade an existing one."""
-    state = inspect_database(cfg.db_path)
+    if state is None:
+        state = inspect_database(cfg.db_path)
     if state.exists and not state.is_new and state.version != SCHEMA_VERSION:
         raise _existing_schema_error(cfg, state.version)
     cfg.ensure_dirs()
@@ -434,7 +440,9 @@ def _browser_url(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-def _run_command(args: argparse.Namespace, cfg: Config) -> None:
+def _run_command(
+    args: argparse.Namespace, cfg: Config, db_state: DatabaseInspection | None = None
+) -> None:
     if args.command == "migrate":
         _run_migrate(args, cfg)
         return
@@ -483,7 +491,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
                     f"created={r['created_at']} expires={expires} pans={pans}"
                 )
             return
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         conn = connect_rw(cfg.db_path)
         try:
             if args.tok_cmd == "create":
@@ -547,7 +555,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "run":
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         res = run_job(cfg, args.job)
         print(json.dumps({"job": res.job_name, "status": res.status, "summary": res.summary}, indent=2))
         return
@@ -559,7 +567,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "import":
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         try:
             raw = args.file.read_bytes()
         except OSError as exc:
@@ -659,7 +667,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
             for name in run_read_only(cfg.db_path, list_secret_names):
                 print(name)
             return
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         conn = connect_rw(cfg.db_path)
         try:
             val = getpass.getpass(f"Enter value for secret '{args.name}': ")
@@ -670,7 +678,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "auth":
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         conn = connect_rw(cfg.db_path)
         try:
             if args.auth_cmd == "bootstrap":
@@ -694,7 +702,7 @@ def _run_command(args: argparse.Namespace, cfg: Config) -> None:
         return
 
     if args.command == "seed-demo":
-        _prepare_nonservice_database(cfg)
+        _prepare_nonservice_database(cfg, state=db_state)
         conn = connect_rw(cfg.db_path)
         try:
             res = seed_demo_data(conn)

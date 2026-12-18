@@ -11,8 +11,8 @@ export interface ShortfallNoticeProps {
 }
 
 /**
- * Shown when the API refuses a manual add or edit with HTTP 409 because it would create new
- * unmatched sale units. Lists the shortfall and lets the user confirm recording it anyway.
+ * Shown when the API refuses a manual add, edit or delete with HTTP 409 because it would create new
+ * unmatched sale units. Lists the shortfall and lets the user confirm it anyway.
  */
 export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
   shortfalls,
@@ -38,10 +38,6 @@ export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
         </li>
       ))}
     </ul>
-    <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-      Add the earlier purchase or import the missing statement. To store the entry as typed
-      anyway, confirm the shortfall; the missing purchase can be imported later.
-    </p>
     <div className="flex items-center gap-2">
       <button
         type="button"

@@ -27,6 +27,14 @@ export function todayIst(now: Date = new Date()): string {
   return `${p.year}-${p.month}-${p.day}`;
 }
 
+/** Current Indian financial year (e.g. "YYYY-YY") in IST. */
+export function currentFyIst(now: Date = new Date()): string {
+  const p = istParts(now);
+  const year = Number(p.year);
+  const start = Number(p.month) >= 4 ? year : year - 1;
+  return `${start}-${String((start + 1) % 100).padStart(2, "0")}`;
+}
+
 // Backend timestamps without an offset are UTC.
 function parseStored(ts: string): Date | null {
   const hasZone = /(Z|[+-]\d{2}:?\d{2})$/i.test(ts);

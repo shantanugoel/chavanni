@@ -32,6 +32,10 @@ MAX_ZIP_UNCOMPRESSED = 150 * 1024 * 1024  # 150 MB cap
 DEFAULT_GAP_FILL_DAYS = 14
 # app_settings row holding market days with no Bhavcopy (holidays), so they are not fetched again.
 NO_DATA_DAYS_KEY = "feed_state_nse_bhavcopy_no_data_days"
+# app_settings row holding how many times a given day returned a valid but empty Bhavcopy.
+EMPTY_RETRIES_KEY = "feed_state_nse_bhavcopy_empty_retries"
+# A valid file with no rows is retried this many sync runs before the day is recorded as no-data.
+EMPTY_BHAVCOPY_MAX_ATTEMPTS = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,14 +178,63 @@ def _load_no_data_days(conn: sqlite3.Connection) -> set[str]:
     return {str(v) for v in vals} if isinstance(vals, list) else set()
 
 
-def _save_no_data_days(conn: sqlite3.Connection, days: set[str]) -> None:
+def _load_empty_retries(conn: sqlite3.Connection) -> dict[str, int]:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (EMPTY_RETRIES_KEY,)).fetchone()
+    if row is None:
+        return {}
+    try:
+        vals = json.loads(str(row["value"]))
+    except ValueError:
+        return {}
+    if not isinstance(vals, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in vals.items():
+        try:
+            n = int(v)
+        except (TypeError, ValueError):
+            continue
+        if n > 0:
+            out[str(k)] = n
+    return out
+
+
+def _save_feed_state(
+    conn: sqlite3.Connection,
+    *,
+    add_no_data: set[str] | None = None,
+    retry_updates: dict[str, int | None] | None = None,
+    window_start: str | None = None,
+) -> None:
+    """Merge holiday and retry updates under one write lock so concurrent syncs keep both."""
     with write_tx(conn):
+        now = datetime.now(UTC).isoformat()
+        no_data = _load_no_data_days(conn)
+        no_data |= add_no_data or set()
+        if window_start:
+            no_data = {k for k in no_data if k >= window_start}
         conn.execute(
             """
             INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
             """,
-            (NO_DATA_DAYS_KEY, json.dumps(sorted(days)), datetime.now(UTC).isoformat()),
+            (NO_DATA_DAYS_KEY, json.dumps(sorted(no_data)), now),
+        )
+        retries = _load_empty_retries(conn)
+        retries.update(
+            {k: v for k, v in (retry_updates or {}).items() if v is not None}
+        )
+        for k, v in (retry_updates or {}).items():
+            if v is None:
+                retries.pop(k, None)
+        if window_start:
+            retries = {k: v for k, v in retries.items() if k >= window_start}
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (EMPTY_RETRIES_KEY, json.dumps(retries, sort_keys=True), now),
         )
 
 
@@ -239,7 +292,9 @@ def fill_bhavcopy_gaps(
         )
     }
     no_data = _load_no_data_days(conn)
-    no_data_before = set(no_data)
+    retries = _load_empty_retries(conn)
+    added_no_data: set[str] = set()
+    retry_updates: dict[str, int | None] = {}
 
     d = start
     while d < latest:
@@ -256,6 +311,8 @@ def fill_bhavcopy_gaps(
         if resp.status_code == 404:
             # A later file exists, so this one would be published by now: no trading that day.
             no_data.add(key)
+            added_no_data.add(key)
+            retry_updates[key] = None
             out["no_data_days"].append(key)
             continue
         if resp.status_code != 200:
@@ -266,9 +323,30 @@ def fill_bhavcopy_gaps(
         except (zipfile.BadZipFile, ValueError) as exc:
             out["gap_errors"].append(f"{key}: {exc}")
             continue
+        if not rows:
+            # A valid file with no rows can be a transient NSE problem: retry a few runs before
+            # treating the day as a holiday, so a fixed file is fetched later.
+            attempts = retries.get(key, 0) + 1
+            if attempts >= EMPTY_BHAVCOPY_MAX_ATTEMPTS:
+                no_data.add(key)
+                added_no_data.add(key)
+                retry_updates[key] = None
+                out["no_data_days"].append(key)
+            else:
+                retries[key] = attempts
+                retry_updates[key] = attempts
+                out.setdefault("empty_file_retries", []).append(
+                    f"{key}: empty file (attempt {attempts}/{EMPTY_BHAVCOPY_MAX_ATTEMPTS})"
+                )
+            continue
+        if key in retries:
+            retries.pop(key)
+            retry_updates[key] = None
         ours = [r for r in rows if r.isin in held]
         if not ours:
             no_data.add(key)
+            added_no_data.add(key)
+            retry_updates[key] = None
             out["no_data_days"].append(key)
             continue
         with write_tx(conn):
@@ -279,11 +357,18 @@ def fill_bhavcopy_gaps(
                 _upsert_price(conn, int(inst_row["id"]), inst_row, r)
         out["gaps_filled"].append(key)
 
-    # Keep only days still inside the window so the list does not grow forever.
+    # Keep only days still inside the window so the state does not grow forever.
     window_start = (latest - timedelta(days=gap_fill_days)).isoformat()
-    pruned = {k for k in no_data if k >= window_start}
-    if pruned != no_data_before:
-        _save_no_data_days(conn, pruned)
+    needs_prune = any(k < window_start for k in no_data) or any(
+        k < window_start for k in retries
+    )
+    if added_no_data or retry_updates or needs_prune:
+        _save_feed_state(
+            conn,
+            add_no_data=added_no_data,
+            retry_updates=retry_updates,
+            window_start=window_start,
+        )
     return out
 
 

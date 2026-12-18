@@ -5,19 +5,25 @@ Node 24 strips TypeScript types, so the pure helpers in frontend/src/lib can be 
 
 from __future__ import annotations
 
+import json
+import random
 import re
 import shutil
 import subprocess
+from decimal import Decimal
 from pathlib import Path
+
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ledger.mutations import edit_event
 
 ROOT = Path(__file__).resolve().parents[1]
 
 SCRIPT = r"""
 import assert from "node:assert/strict";
 import {
-  buySellAmountsAgree,
   changedEventFields,
-  derivedAmountHint,
   derivedPriceHint,
   eventEditHint,
   eventEditSavedMessage,
@@ -80,7 +86,6 @@ assert.equal(
 );
 assert.equal(eventEditHint(lt, lt), null);
 assert.equal(derivedPriceHint("1,20,000", "10"), "Price will become ₹12,000.00");
-assert.equal(derivedAmountHint("10", "1,20,000"), "Amount will become ₹12,00,000.00");
 assert.equal(derivedPriceHint("1e5", "10"), null);
 assert.equal(derivedPriceHint("1000", "0"), null);
 
@@ -90,9 +95,12 @@ assert.deepEqual(changedEventFields(lt, { ...lt, quantity: "300.0000" }), {});
 assert.deepEqual(changedEventFields(lt, { ...lt, price: "2790.00001" }), {
   price: "2790.00001",
 });
-// Bounds are not normalized away: an invalid formatting is still sent and validated.
-assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000000" }), {
-  amount: "837000.000000000",
+// A numerically equal value is a no-op even with extra trailing zeros past 8 decimals (the
+// API compares to the stored value before its decimal-place bound).
+assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000000" }), {});
+// An actually different value with more than 8 decimals is still sent and validated.
+assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000001" }), {
+  amount: "837000.000000001",
 });
 
 // The Edit Transaction live hint uses the API's strict plain-decimal rules.
@@ -144,10 +152,6 @@ assert.equal(
   eventEditHint(lt102, { ...lt102, quantity: "3", price: "0.00", amount: "1" }),
   "The price must be greater than zero when the amount is not zero."
 );
-assert.equal(buySellAmountsAgree("593.1520", "185.45", "110000.00"), true);
-assert.equal(buySellAmountsAgree("10", "100", "1000.06"), true);
-assert.equal(buySellAmountsAgree("10", "100", "1000.07"), false);
-assert.equal(buySellAmountsAgree("1", "100000", "50000"), false);
 assert.equal(
   eventEditHint(lt102, { ...lt102, quantity: "593.1520", price: "185.45", amount: "110000.00" }),
   null
@@ -155,6 +159,88 @@ assert.equal(
 assert.equal(
   eventEditHint(lt102, { ...lt102, quantity: "10", price: "100", amount: "1000.07" }),
   mismatch
+);
+
+// A CAS price stored with more than 8 decimals re-sent in an equivalent form is a no-op.
+const cas = eventFormValues({
+  event_type: "OPENING_LOT",
+  trade_date: "2025-03-31",
+  quantity: "3.0000",
+  price: "3333.333333333333333333333333",
+  amount: "10000.00",
+  fees: "0.00",
+});
+assert.deepEqual(
+  changedEventFields(cas, { ...cas, price: "3333.33333333333333333333333300" }),
+  {}
+);
+assert.equal(
+  eventEditHint(cas, { ...cas, price: "3333.33333333333333333333333300" }),
+  null
+);
+assert.equal(
+  eventEditSavedMessage(cas, { ...cas, price: "3333.33333333333333333333333300" }, 3, "Fund"),
+  "No changes"
+);
+// A different long price is still sent and the hint shows the API's bound error.
+assert.equal(
+  eventEditHint(cas, { ...cas, price: "3333.333333333333333333333334" }),
+  "The price can have at most 8 decimal places."
+);
+
+// A worked-out value with more than 15 digits before the decimal point shows the API's error.
+const bigBuy = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "100000000000000",
+  price: "1",
+  amount: "100000000000000",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(bigBuy, { ...bigBuy, price: "100000000000000" }),
+  "The amount can have at most 15 digits before the decimal point."
+);
+const bigPrice = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "0.00000001",
+  price: "1000000",
+  amount: "0.01",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(bigPrice, { ...bigPrice, amount: "100000000000000" }),
+  "The price can have at most 15 digits before the decimal point."
+);
+
+// When several fields are wrong, the hint reports errors in the API's order: quantity, amount,
+// fees, price.
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "1e5", amount: "1,000" }),
+  "Write the amount without commas, e.g. 120000.50."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "1e5", fees: "1,000" }),
+  "Write the fees without commas, e.g. 120000.50."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, quantity: "1e5", amount: "1,000" }),
+  "Write the quantity in plain decimal notation, e.g. 120000.50, not an exponent."
+);
+
+// A price-only edit on a priced cash-value event derives amount = quantity x price.
+const redemption = eventFormValues({
+  event_type: "REDEMPTION",
+  trade_date: "2025-01-10",
+  quantity: "10",
+  price: "100",
+  amount: "1000",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(redemption, { ...redemption, price: "120" }),
+  "Amount will become ₹1,200.00"
 );
 
 // Derived price/amount rounding to zero is refused with the API's message.
@@ -217,3 +303,127 @@ def test_frontend_event_edit_helpers() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+_PARITY_SCRIPT = r"""
+import { readFileSync } from "node:fs";
+import { changedEventFields, eventEditHint } from "./frontend/src/lib/eventEdit.ts";
+const cases = JSON.parse(readFileSync(0, "utf8"));
+console.log(JSON.stringify(cases.map(([original, draft]) => ({
+  sent: changedEventFields(original, draft),
+  hint: eventEditHint(original, draft),
+}))));
+"""
+_EDIT_TYPES = (
+    "BUY", "SELL", "REDEMPTION", "SWITCH_IN", "SWITCH_OUT", "DIVIDEND_REINVEST", "SGB_ISSUE",
+    "RSU_VEST", "OPENING_LOT", "TRANSFER_IN", "TRANSFER_OUT", "DIVIDEND",
+)
+_LONG_PRICE = "3333.333333333333333333333333"
+
+
+def _random_edits(rng: random.Random, count: int) -> list[tuple[dict[str, str], dict[str, str]]]:
+    cases = []
+    for _ in range(count):
+        qty = rng.choice(["10.0000", "3", "0.00000001", "1000000000", "593.152"])
+        price = rng.choice(["50.00", "185.45", "12.3456789012", _LONG_PRICE, "0.00", "1"])
+        exact = Decimal(qty) * Decimal(price)
+        amount = rng.choice([f"{exact:.2f}", f"{exact:.8f}", "0.00", "500.00", "0.01"])
+        original = {
+            "event_type": rng.choice(_EDIT_TYPES),
+            "trade_date": "2024-06-03",
+            "quantity": qty,
+            "price": price,
+            "amount": amount,
+            "fees": "0.00",
+        }
+        draft = dict(original)
+        for key in rng.sample(["quantity", "price", "amount", "fees"], rng.choice([1, 1, 1, 2, 3])):
+            draft[key] = rng.choice(
+                ["0", "0.01", "0.00000001", "20", "51", "185.5", "1000000000", "999999999999999",
+                 "1e5", "1,000", "-1", "1.123456789", "", original[key], original[key] + "0",
+                 f"{Decimal(draft['quantity']) * Decimal('50.6'):.4f}"
+                 if re.fullmatch(r"[0-9.]+", draft["quantity"]) else "506"]
+            )
+        if rng.random() < 0.25:
+            draft["event_type"] = rng.choice(_EDIT_TYPES)
+        cases.append((original, draft))
+    return cases
+
+
+def test_edit_hint_matches_the_api_on_random_edits(tmp_path: Path) -> None:
+    """The live hint says exactly what the API does: the same error, or the price/amount stored."""
+    cases = _random_edits(random.Random(107), 600)
+    node = shutil.which("node")
+    assert node is not None, "node is required to test the frontend helpers"
+    out = subprocess.run(
+        [node, "--input-type=module", "-e", _PARITY_SCRIPT],
+        cwd=ROOT,
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert out.returncode == 0, out.stderr
+    results = json.loads(out.stdout)
+
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    ids = []
+    with write_tx(conn):
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, created_at) "
+            "VALUES ('demat', 'TestBroker', 'ACC-1', '2026-01-01')"
+        ).lastrowid
+        for i, (original, _draft) in enumerate(cases):
+            inst = conn.execute(
+                "INSERT INTO instruments (kind, name) VALUES ('equity', ?)", (f"Company {i}",)
+            ).lastrowid
+            ids.append(
+                conn.execute(
+                    """
+                    INSERT INTO ledger_events (
+                        event_type, account_id, instrument_id, trade_date, quantity, price, amount,
+                        fees, source_kind, dedup_key, occurrence_index, detail, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, 0, '{}', '2026-01-01')
+                    """,
+                    (
+                        original["event_type"], acc, inst, original["trade_date"],
+                        original["quantity"], original["price"], original["amount"],
+                        original["fees"], f"parity-{i}",
+                    ),
+                ).lastrowid
+            )
+
+    problems = []
+    seen = {"error": 0, "price": 0, "amount": 0, "none": 0}
+    for (original, draft), result, event_id in zip(cases, results, ids, strict=True):
+        hint = result["hint"]
+        try:
+            stored = edit_event(conn, event_id, **result["sent"], confirm_shortfall=True)
+        except ValueError as exc:
+            seen["error"] += 1
+            if hint != str(exc):
+                problems.append((original, draft, f"API: {exc}", f"hint: {hint}"))
+            continue
+        match = re.fullmatch(r"(Price|Amount) will become \u20b9([0-9,.]+)", hint or "")
+        if hint is None:
+            seen["none"] += 1
+            # No hint means nothing was worked out: what was typed is what is stored.
+            agrees = all(
+                Decimal(str(stored[k])) == Decimal(draft[k]) for k in ("price", "amount")
+            )
+        elif match:
+            field = match.group(1).lower()
+            seen[field] += 1
+            shown = Decimal(match.group(2).replace(",", ""))
+            actual = Decimal(str(stored[field]))
+            agrees = abs(shown - actual) <= max(Decimal("0.005"), actual * Decimal("1e-14"))
+        else:
+            agrees = False
+        if not agrees:
+            problems.append((original, draft, f"API stored: {stored}", f"hint: {hint}"))
+    conn.close()
+    assert problems == [], f"{len(problems)} mismatches, first: {problems[0]}"
+    assert min(seen.values()) >= 20, seen

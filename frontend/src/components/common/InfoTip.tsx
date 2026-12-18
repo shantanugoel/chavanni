@@ -15,17 +15,17 @@ export const GLOSSARY = {
   SEC_112A: {
     term: "Section 112A (Equity LTCG)",
     explanation:
-      "Long-term capital gains (> 12 months) on Indian equities and equity mutual funds. Up to ₹1.25 Lakh per PAN per financial year is exempt; gains above ₹1.25 L are taxed at 12.5%.",
+      "Long-term capital gains on Indian equities and equity mutual funds. The rate and yearly exemption depend on the selected financial year and follow the dated tax rule table.",
   },
   SEC_111A: {
     term: "Section 111A (Equity STCG)",
     explanation:
-      "Short-term capital gains (≤ 12 months) on listed Indian equities and equity-oriented mutual funds, taxed at 20% under FY 2026-27 rules.",
+      "Short-term capital gains on listed Indian equities and equity-oriented mutual funds. The rate depends on the transfer date and selected financial year and follows the dated tax rule table.",
   },
   SEC_50AA: {
     term: "Section 50AA (Debt & Specified MFs)",
     explanation:
-      "Gains on debt mutual funds and specified funds acquired on or after 1 Apr 2023 are treated as short-term capital gains and taxed at your slab rate regardless of holding period.",
+      "Gains on specified mutual funds and other debt assets follow the dated tax rule table for the selected financial year. Specified funds acquired on or after the cutoff are treated as short-term and taxed at your slab rate.",
   },
   GRANDFATHERING: {
     term: "31 Jan 2018 Grandfathering",
@@ -50,7 +50,7 @@ export const GLOSSARY = {
   IFOS: {
     term: "IFOS (Income from Other Sources)",
     explanation:
-      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS.",
+      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
   },
 } as const;
 

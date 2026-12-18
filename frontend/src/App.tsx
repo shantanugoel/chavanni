@@ -18,6 +18,7 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { TaxPage } from "./pages/TaxPage";
 import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
+import { currentFyIst } from "./lib/istDate";
 import { apiJson } from "./lib/api";
 
 type AuthStatusResponse = components["schemas"]["AuthStatusResponse"];
@@ -37,6 +38,7 @@ type ImportFileDto = components["schemas"]["ImportFileDto"];
 type JobRunDto = components["schemas"]["JobRunDto"];
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type IncomeResponse = components["schemas"]["IncomeResponse"];
+type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
 type SettingsSummaryResponse = components["schemas"]["SettingsSummaryResponse"];
 type McpTokenDto = components["schemas"]["McpTokenDto"];
 type McpTokenCreatedResponse = components["schemas"]["McpTokenCreatedResponse"];
@@ -141,6 +143,7 @@ export const App: React.FC = () => {
   const [gains, setGains] = useState<GainsResponse | null>(null);
   const [harvest, setHarvest] = useState<TaxHarvestResponse | null>(null);
   const [income, setIncome] = useState<IncomeResponse | null>(null);
+  const [taxLabels, setTaxLabels] = useState<TaxLabelsResponse | null>(null);
   const [reconcileRows, setReconcileRows] = useState<ReconcileRowDto[]>([]);
   const [doubleCounts, setDoubleCounts] = useState<PossibleDoubleCountDto[]>([]);
   const [lookThrough, setLookThrough] = useState<LookThroughResponse | null>(null);
@@ -326,7 +329,7 @@ export const App: React.FC = () => {
     async (targetTab: NavTab, epoch: number, signal?: AbortSignal) => {
       if (!auth?.authenticated || auth.scope !== "full") return;
       const qs = scopeQs();
-      const provisionalFy = selectedFy || metaRef.current?.current_fy || "";
+      const provisionalFy = selectedFy || metaRef.current?.current_fy || currentFyIst();
       const provisionalSig = `${targetTab}|${epoch}|${qs}|${selectedPeriod}|${provisionalFy}`;
       if (
         metaEpochRef.current === epoch &&
@@ -364,8 +367,8 @@ export const App: React.FC = () => {
             setMeta(m);
           }
 
-          const fyToUse = selectedFy || m.current_fy;
-          if (!selectedFy) setSelectedFy(m.current_fy);
+          const fyToUse = selectedFy || m.current_fy || currentFyIst();
+          if (!selectedFy) setSelectedFy(fyToUse);
 
           const tabSig =
             targetTab === "overview"
@@ -409,8 +412,12 @@ export const App: React.FC = () => {
                 }${bucketQs}`,
                 reqInit
               );
+              const labelsPromise = apiJson<TaxLabelsResponse>(
+                `/api/tax-labels?fy=${encodeURIComponent(fyToUse)}`,
+                reqInit
+              );
               if (selectedPan && fyToUse) {
-                const [incRes, gRes, hRes] = await Promise.all([
+                const [incRes, gRes, hRes, labelsRes] = await Promise.all([
                   incPromise,
                   apiJson<GainsResponse>(
                     `/api/gains?fy=${encodeURIComponent(fyToUse)}&pan_id=${encodeURIComponent(
@@ -424,26 +431,31 @@ export const App: React.FC = () => {
                     )}${bucketQs}`,
                     reqInit
                   ),
+                  labelsPromise,
                 ]);
                 if (signal?.aborted) return;
                 setIncome(incRes);
                 setGains(gRes);
                 setHarvest(hRes);
+                setTaxLabels(labelsRes);
               } else {
-                const incRes = await incPromise;
+                const [incRes, labelsRes] = await Promise.all([incPromise, labelsPromise]);
                 if (signal?.aborted) return;
                 setIncome(incRes);
                 setGains(null);
                 setHarvest(null);
+                setTaxLabels(labelsRes);
               }
             } else if (targetTab === "inbox") {
-              const [impList, jobList] = await Promise.all([
+              const [impList, jobList, setSum] = await Promise.all([
                 apiJson<ImportFileDto[]>("/api/imports", reqInit),
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
+                apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
               ]);
               if (signal?.aborted) return;
               setImports(impList);
               setJobs(jobList);
+              setSettingsSummary(setSum);
             } else if (targetTab === "reconcile") {
               const [rec, doubles] = await Promise.all([
                 apiJson<ReconcileRowDto[]>(`/api/reconcile${qs ? `?${qs}` : ""}`, reqInit),
@@ -569,19 +581,23 @@ export const App: React.FC = () => {
   );
 
   const handleDeleteEvent = useCallback(
-    async (eventId: number) => {
-      await apiJson(`/api/events/${eventId}`, { method: "DELETE" });
+    async (eventId: number, confirmShortfall = false) => {
+      await apiJson(`/api/events/${eventId}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_shortfall: confirmShortfall }),
+      });
       await refreshData();
     },
     [refreshData]
   );
 
   const handleBulkDeleteEvents = useCallback(
-    async (eventIds: number[]) => {
+    async (eventIds: number[], confirmShortfall = false) => {
       await apiJson("/api/events/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event_ids: eventIds }),
+        body: JSON.stringify({ event_ids: eventIds, confirm_shortfall: confirmShortfall }),
       });
       await refreshData();
     },
@@ -889,12 +905,17 @@ export const App: React.FC = () => {
               pans={pans}
               selectedPan={selectedPan}
               onSelectPan={setSelectedPan}
-              availableFys={meta?.available_fys || ["2026-27"]}
-              selectedFy={selectedFy || meta?.current_fy || "2026-27"}
+              availableFys={
+                meta?.available_fys && meta.available_fys.length > 0
+                  ? meta.available_fys
+                  : [currentFyIst()]
+              }
+              selectedFy={selectedFy || meta?.current_fy || currentFyIst()}
               onSelectFy={setSelectedFy}
               gains={gains}
               harvest={harvest}
               income={income}
+              taxLabels={taxLabels}
               privacy={privacy}
               themeKey={resolvedTheme}
               onEditEvent={handleEditEvent}
@@ -907,6 +928,7 @@ export const App: React.FC = () => {
               jobs={jobs}
               pans={pans}
               accounts={meta?.accounts || []}
+              scheduledJobs={settingsSummary?.scheduled_jobs || []}
               staleChips={overview?.freshness_chips.filter((c) => c.stale) || []}
               activeSubTab={inboxSubTab}
               onChangeSubTab={setInboxSubTab}

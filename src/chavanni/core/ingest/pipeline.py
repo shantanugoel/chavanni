@@ -2530,39 +2530,47 @@ class _Replay:
         }
         self.scratch_id: dict[int, int] = {}  # live row id -> the same row in the scratch ledger
         self.reversed_by_user: set[int] = set()  # live rows whose user reversal was replayed
+        self.same_row: dict[int, int] = {}  # a live row put back by an undo -> the first of it
+        self.copies: dict[int, list[int]] = defaultdict(list)  # the first of a row -> its put-back copies
+        self.edit_of: dict[int, int] = {}  # live row -> scratch row of the edit that replaced it
+        self.unasked: list[tuple[int, str]] = []  # (file, row) conflicts nobody ever answered
 
     def run(self, commits: list[sqlite3.Row]) -> None:
         """Replay the commits and user actions in the order they happened."""
         timeline: list[tuple[tuple[int, int, int], str, sqlite3.Row]] = [
             ((int(c["ledger_after"]), 1, int(c["seq"])), "commit", c) for c in commits
         ]
-        seeded: set[tuple] = set()
+        seeded: dict[tuple, int] = {}
         for r in self.rows:
             if r["event_type"] != "REVERSAL":
                 if r["source_kind"] == "manual_edit":
-                    if self._counts(r["related_event_id"]):
+                    if self._counts(r):
                         timeline.append(((int(r["id"]), 0, 0), "edit", r))
                 elif r["import_file_id"] is None:  # not from any file
-                    if r["source_kind"] != "manual":
-                        # A row an earlier undo put back again is the same row: keep the first.
-                        ident = (r["source_kind"], r["account_id"], r["instrument_id"], r["dedup_key"])
-                        if ident in seeded:
-                            continue
-                        seeded.add(ident)
+                    # A row an earlier undo put back again is the same row: replay the first.
+                    ident = (r["source_kind"], r["account_id"], r["instrument_id"], r["dedup_key"])
+                    if ident in seeded:
+                        self.same_row[int(r["id"])] = seeded[ident]
+                        self.copies[seeded[ident]].append(int(r["id"]))
+                        continue
+                    seeded[ident] = int(r["id"])
                     timeline.append(((int(r["id"]), 0, 0), "add", r))
-            elif _user_flags(r) is not None and self._counts(r["related_event_id"]):
+            elif _user_flags(r) is not None and self._counts(r):
                 timeline.append(((int(r["id"]), 0, 0), "reverse", r))
         for _, kind, item in sorted(timeline, key=lambda t: t[0]):
             getattr(self, f"_{kind}")(item)
 
-    def _counts(self, base_id: object) -> bool:
-        """A user change counts only while the import that owned the row is committed (#89)."""
-        base = self.by_id.get(int(base_id)) if base_id is not None else None
-        if base is None:
+    def _counts(self, action: sqlite3.Row) -> bool:
+        """A user change counts only while the import that owned the row is committed (#89).
+
+        The change carries the file of the row it was made on; it was made on the file's current
+        commit only if it came after that commit began.
+        """
+        if action["related_event_id"] is None or int(action["related_event_id"]) not in self.by_id:
             return False
-        file_id = base["import_file_id"]
+        file_id = action["import_file_id"]
         return file_id is None or (
-            file_id != self.target and int(base["id"]) > self.floors.get(file_id, 1 << 62)
+            file_id != self.target and int(action["id"]) > self.floors.get(file_id, 1 << 62)
         )
 
     def _commit(self, c: sqlite3.Row) -> None:
@@ -2618,6 +2626,7 @@ class _Replay:
                     original, []
                 )
                 action = "keep_both" if was_beside else "replace_existing"
+                self.unasked.append((int(c["import_file_id"]), original))
             resolutions[diff.row_index] = action
         # A group that was never asked, or no longer needs an answer, keeps its rows ("add").
         answers = {
@@ -2643,6 +2652,8 @@ class _Replay:
         self.scratch_id[int(row["id"])] = _insert_row_copy(
             self.db, row, related_event_id=None, detail=_detail_dict(row["detail"])
         )
+        for again in self.copies.get(int(row["id"]), ()):
+            self.scratch_id[again] = self.scratch_id[int(row["id"])]
 
     def _scratch_row(self, base: sqlite3.Row) -> int | None:
         """The active row of the scratch ledger that is the same row as `base`."""
@@ -2651,12 +2662,17 @@ class _Replay:
             return found
         taken = set(self.scratch_id.values())
         wanted = _signature(base, None)
+        # The same row, whichever file holds it by now: an earlier file may have it at this point.
         for s in self.db.execute(
-            "SELECT * FROM ledger_events WHERE import_file_id IS ? AND account_id = ? "
-            "AND dedup_key = ? AND event_type != 'REVERSAL' ORDER BY id",
-            (base["import_file_id"], base["account_id"], base["dedup_key"]),
+            "SELECT * FROM ledger_events WHERE account_id = ? AND dedup_key = ? "
+            "AND event_type != 'REVERSAL' ORDER BY id",
+            (base["account_id"], base["dedup_key"]),
         ):
-            if s["id"] not in taken and _signature(s, None) == wanted and _is_active(self.db, s["id"]):
+            if (
+                s["id"] not in taken
+                and _signature(s, None)[1:] == wanted[1:]
+                and _is_active(self.db, s["id"])
+            ):
                 self.scratch_id[int(base["id"])] = int(s["id"])
                 return int(s["id"])
         return None
@@ -2668,7 +2684,7 @@ class _Replay:
             return
         detail = {**_detail_dict(reversal["detail"]), "reversed_event_id": sid}
         _insert_row_copy(self.db, reversal, related_event_id=sid, detail=detail)
-        self.reversed_by_user.add(int(base["id"]))
+        self.reversed_by_user.add(self.same_row.get(int(base["id"]), int(base["id"])))
         removed = detail.get("removed_instrument")
         if isinstance(removed, dict) and removed.get("clear_snapshots"):
             self.db.execute(
@@ -2679,10 +2695,13 @@ class _Replay:
 
     def _edit(self, row: sqlite3.Row) -> None:
         base_id = int(row["related_event_id"])
-        if base_id in self.reversed_by_user:
+        base_id = self.same_row.get(base_id, base_id)
+        if base_id in self.edit_of:  # an edit an earlier undo put back again
+            self.scratch_id[int(row["id"])] = self.edit_of[base_id]
+        elif base_id in self.reversed_by_user:
             sid = self.scratch_id[base_id]
             detail = {**_detail_dict(row["detail"]), "edited_from_event_id": sid}
-            self.scratch_id[int(row["id"])] = _insert_row_copy(
+            self.scratch_id[int(row["id"])] = self.edit_of[base_id] = _insert_row_copy(
                 self.db, row, related_event_id=sid, detail=detail
             )
 

@@ -19,6 +19,7 @@ import type { components } from "../api/schema";
 import { PanText } from "../components/common/PanText";
 import { RecoveryKeyNotice } from "../components/common/RecoveryKeyNotice";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
+import { CRON_PRESETS } from "../lib/cron";
 import { formatDayMonth, formatIst, formatIstDate } from "../lib/istDate";
 import { maskPan, maskPanText } from "../lib/pan";
 
@@ -68,16 +69,6 @@ export interface SettingsPageProps {
   onResetNotes: () => Promise<void>;
   onRefresh: () => Promise<void>;
 }
-
-const CRON_PRESETS: Array<{ label: string; value: string }> = [
-  { label: "Daily 03:30 IST", value: "30 3 * * *" },
-  { label: "Daily 23:30 IST", value: "30 23 * * *" },
-  { label: "Weekdays 19:00 IST", value: "0 19 * * 1-5" },
-  { label: "Weekdays 23:45 IST", value: "45 23 * * 1-5" },
-  { label: "Every 6 hours", value: "0 */6 * * *" },
-  { label: "Weekly Sun 04:00 IST", value: "0 4 * * 0" },
-  { label: "Monthly 15th 06:00 IST", value: "0 6 15 * *" },
-];
 
 function bufferToBase64url(buf: ArrayBuffer): string {
   const bytes = new Uint8Array(buf);
@@ -139,6 +130,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [confirmRecoveryKey, setConfirmRecoveryKey] = useState(false);
   const [confirmSignOutOthers, setConfirmSignOutOthers] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [copyFailedKey, setCopyFailedKey] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -179,9 +171,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1500);
+      setCopyFailedKey(null);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
     } catch {
-      // ignore clipboard errors on non-HTTPS contexts
+      // Clipboard may be unavailable on plain HTTP; show a hint to copy by hand.
+      setCopiedKey(null);
+      setCopyFailedKey(key);
     }
   };
 
@@ -330,6 +325,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 setConfirmRevokeId(null);
                 setConfirmPasskeyId(null);
                 setConfirmSecretName(null);
+                setCopiedKey(null);
+                setCopyFailedKey(null);
               }}
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-[6px] text-[13px] transition-colors ${
                 subTab === id
@@ -977,6 +974,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               <RecoveryKeyNotice
                 recoveryKey={issuedPasskeyRecoveryKey}
                 title="Passkey registered. Save your recovery key."
+                titleLevel="h2"
                 description="This 128-bit key is shown once and stored only as a scrypt hash. Store it somewhere safe, away from this computer, to regain access if you lose your device. It will not be shown again."
                 onDismiss={() => setIssuedPasskeyRecoveryKey(null)}
               />
@@ -1560,13 +1558,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] border border-[var(--cv-gain)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)]"
                   >
                     {copiedKey === "tok" ? (
-                      <Check className="w-3 h-3 text-[var(--cv-gain)]" />
+                      <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
                     ) : (
-                      <Copy className="w-3 h-3" />
+                      <Copy className="w-3 h-3" aria-hidden="true" />
                     )}
                     <span>{copiedKey === "tok" ? "Copied" : "Copy"}</span>
                   </button>
                 </div>
+                {copyFailedKey === "tok" && (
+                  <p role="status" className="text-[11px] text-[var(--cv-warning)]">
+                    Couldn&apos;t copy automatically — select the token and copy it by hand.
+                  </p>
+                )}
                 <div className="font-mono-code text-[13px] p-2.5 rounded-[5px] bg-[var(--cv-surface-raised)] border border-[var(--cv-rule)] select-all break-all">
                   {createdToken.token}
                 </div>
@@ -1692,13 +1695,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)]"
                 >
                   {copiedKey === "http_cfg" ? (
-                    <Check className="w-3 h-3 text-[var(--cv-gain)]" />
+                    <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
                   ) : (
-                    <Copy className="w-3 h-3" />
+                    <Copy className="w-3 h-3" aria-hidden="true" />
                   )}
                   <span>{copiedKey === "http_cfg" ? "Copied" : "Copy"}</span>
                 </button>
               </div>
+              {copyFailedKey === "http_cfg" && (
+                <p role="status" className="px-4 pt-2 text-[11px] text-[var(--cv-warning)]">
+                  Couldn&apos;t copy automatically — select the text and copy it by hand.
+                </p>
+              )}
               <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto">
                 {httpConfigSnippet}
               </pre>
@@ -1713,13 +1721,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   className="inline-flex items-center gap-1 text-[12px] px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)]"
                 >
                   {copiedKey === "stdio_cfg" ? (
-                    <Check className="w-3 h-3 text-[var(--cv-gain)]" />
+                    <Check className="w-3 h-3 text-[var(--cv-gain)]" aria-hidden="true" />
                   ) : (
-                    <Copy className="w-3 h-3" />
+                    <Copy className="w-3 h-3" aria-hidden="true" />
                   )}
                   <span>{copiedKey === "stdio_cfg" ? "Copied" : "Copy"}</span>
                 </button>
               </div>
+              {copyFailedKey === "stdio_cfg" && (
+                <p role="status" className="px-4 pt-2 text-[11px] text-[var(--cv-warning)]">
+                  Couldn&apos;t copy automatically — select the text and copy it by hand.
+                </p>
+              )}
               <pre className="p-4 font-mono-code text-[11.5px] overflow-x-auto">
                 {stdioConfigSnippet}
               </pre>

@@ -30,6 +30,7 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     event_facts,
     fy_bounds,
+    held_instrument_ids,
     indian_fy,
     latest_price,
     load_ledger,
@@ -559,9 +560,12 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
+        held_ids = held_instrument_ids(rep, pan=eff_pan)
         out = []
         for lot in rep.open_lots:
             if eff_pan and lot.owner_pan != eff_pan:
+                continue
+            if lot.instrument_id not in held_ids:
                 continue
             if instrument_id is not None and lot.instrument_id != instrument_id:
                 continue
@@ -997,8 +1001,15 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "total_income": f"{rep.total_income:.2f}",
             "taxable_dividend": f"{rep.taxable_dividend:.2f}",
+            "exempt_dividend": f"{rep.exempt_dividend:.2f}",
             "taxable_interest": f"{rep.taxable_interest:.2f}",
             "exempt_interest": f"{rep.exempt_interest:.2f}",
+            "not_verified": rep.not_verified,
+            "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
+            "rule_notes": [
+                {"section": n.section, "status": n.status, "note": n.note}
+                for n in rep.rule_notes
+            ],
             "by_instrument": [
                 {
                     "instrument_name": r.instrument_name,

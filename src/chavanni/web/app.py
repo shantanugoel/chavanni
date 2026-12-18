@@ -6,6 +6,7 @@ import contextlib
 import csv
 import fcntl
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -56,7 +57,7 @@ from chavanni.core.ingest.pipeline import (
     preview_import_with_auto_unlock,
     reverse_import,
 )
-from chavanni.core.jobs import JOBS, latest_feed_check, run_job
+from chavanni.core.jobs import JOBS, latest_feed_check, latest_feed_data_date, run_job
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
@@ -66,6 +67,7 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     event_facts,
     fy_bounds,
+    held_instrument_ids,
     indian_fy,
     replay_lots,
     scheme_basis_on,
@@ -106,7 +108,7 @@ from chavanni.core.permissions import (
     open_private_lock_file,
 )
 from chavanni.core.scheduler import get_job_schedules, update_job_schedule
-from chavanni.core.secrets import SecretKeyError, list_secret_names, set_secret
+from chavanni.core.secrets import SecretKeyError, list_secret_names, mask_pan, set_secret
 from chavanni.core.settings import (
     create_mcp_token,
     get_app_settings,
@@ -123,7 +125,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import open_lot_term
+from chavanni.core.tax.rules import fy_tax_labels, open_lot_term
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
     begin_authentication,
@@ -156,6 +158,7 @@ from chavanni.web.schemas import (
     CommitImportRequest,
     CorporateActionDto,
     CorporateActionRequest,
+    DeleteEventRequest,
     DepositoryGroupDto,
     DiffEventDto,
     EventUpdateRequest,
@@ -171,6 +174,7 @@ from chavanni.web.schemas import (
     ImportPreviewResponse,
     IncomeEventDto,
     IncomeResponse,
+    IncomeRuleNoteDto,
     IncompleteGainRowDto,
     InstrumentIncomeDto,
     InstrumentSearchDto,
@@ -220,6 +224,7 @@ from chavanni.web.schemas import (
     SignOutOthersResponse,
     SpeculativeGainRowDto,
     TaxHarvestResponse,
+    TaxLabelsResponse,
     TwrPointDto,
     UnconfirmedAccountDto,
     UnderlyingStockDto,
@@ -639,6 +644,24 @@ def _json_safe_error_value(value: object, *, depth: int = 0) -> object:
     return str(value)
 
 
+_GROUP_KEY_SECRET = secrets.token_bytes(32)
+
+
+def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[str, str]]:
+    """Map internal (PAN, instrument) group keys to opaque keys safe for the browser.
+
+    Keyed with a per-process secret: a plain hash could be reversed by trying every possible PAN.
+    The same group keeps its key when a file is previewed again, so given answers stay with it.
+    """
+    public_by_internal: dict[str, str] = {}
+    internal_by_public: dict[str, str] = {}
+    for g in groups:
+        public = hmac.new(_GROUP_KEY_SECRET, g.group_key.encode(), hashlib.sha256).hexdigest()[:32]
+        public_by_internal[g.group_key] = public
+        internal_by_public[public] = g.group_key
+    return public_by_internal, internal_by_public
+
+
 def create_app(config: Config | None = None, *, tighten_permissions: bool = True) -> FastAPI:
     """Build the web app.
 
@@ -828,7 +851,22 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         today = today_ist()
         cur_fy = indian_fy(today)
         cur_yr = int(cur_fy.split("-")[0])
-        fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, cur_yr - 5, -1)]
+        # Every year back to the first recorded transaction, and at least the last five.
+        first = conn.execute(
+            """
+            SELECT MIN(le.trade_date) AS d FROM ledger_events le
+            JOIN accounts a ON a.id = le.account_id
+            WHERE le.event_type != 'REVERSAL' AND a.status != 'superseded'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events rev
+                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+              )
+            """
+        ).fetchone()["d"]
+        first_yr = cur_yr - 4
+        if first:
+            first_yr = min(first_yr, int(indian_fy(date.fromisoformat(first)).split("-")[0]))
+        fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, first_yr - 1, -1)]
         return MetaResponse(
             pans=pans,
             accounts=accounts,
@@ -960,7 +998,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ("sync-bhavcopy", "NSE Bhavcopy", bhav_thresh),
         ]:
             check = latest_feed_check(conn, jname)
-            ld = check.data_date
+            ld = latest_feed_data_date(conn, jname)
             age = (today - ld).days if ld else None
             chips.append(
                 FreshnessChipDto(
@@ -972,14 +1010,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     last_checked_at=check.last_checked_at,
                 )
             )
-        brow = conn.execute(
-            """
-            SELECT MAX(p.as_of) AS d FROM prices p
-            JOIN instruments i ON i.id = p.instrument_id
-            WHERE i.kind = 'benchmark' AND i.ticker = 'NIFTY50'
-            """
-        ).fetchone()
-        bld = date.fromisoformat(brow["d"]) if brow and brow["d"] else None
+        bld = latest_feed_data_date(conn, "sync-benchmark")
         bage = (today - bld).days if bld else None
         chips.append(
             FreshnessChipDto(
@@ -1044,6 +1075,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         # Recent events (top 12)
         recent: list[RecentEventDto] = []
         for ev in reversed(ledger.events):
+            ev = ledger.settlement_remainders.get(ev.id, ev)
             acc = ledger.accounts[ev.account_id]
             inst = ledger.instruments[ev.instrument_id]
             if pan and acc.owner_pan != pan:
@@ -1293,9 +1325,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 )
             h = _sold_out_holding(ledger, instrument_id, sales)
         cur_px = h.latest_price
+        held_ids = held_instrument_ids(rep, pan=pan or None)
         lots_out: list[LotDto] = []
         for lot in rep.open_lots:
-            if lot.instrument_id != instrument_id or lot.remaining_units <= ZERO:
+            if lot.instrument_id != instrument_id or instrument_id not in held_ids:
+                continue
+            if lot.remaining_units <= ZERO:
                 continue
             if pan and lot.owner_pan != pan:
                 continue
@@ -1484,9 +1519,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
-    def remove_single_event(event_id: int, request: Request, conn: DbDep) -> BulkDeleteEventsResponse:
+    def remove_single_event(
+        event_id: int,
+        request: Request,
+        conn: DbDep,
+        confirm_shortfall: bool = Query(default=False),
+        body: DeleteEventRequest | None = None,
+    ) -> BulkDeleteEventsResponse:
         require_full_session(request, conn, cfg)
-        cnt = delete_events(conn, [event_id])
+        confirm = bool(
+            (body.confirm_shortfall if body is not None else False) or confirm_shortfall
+        )
+        try:
+            cnt = delete_events(conn, [event_id], confirm_shortfall=confirm)
+        except ShortfallRequiredError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail()) from exc
         if cnt == 0:
             raise HTTPException(status_code=404, detail=f"Active event #{event_id} not found.")
         return BulkDeleteEventsResponse(reversed_events=cnt)
@@ -1498,7 +1545,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
     ) -> BulkDeleteEventsResponse:
         require_full_session(request, conn, cfg)
-        cnt = delete_events(conn, body.event_ids, reason=body.reason)
+        try:
+            cnt = delete_events(
+                conn,
+                body.event_ids,
+                reason=body.reason,
+                confirm_shortfall=body.confirm_shortfall,
+            )
+        except ShortfallRequiredError as exc:
+            raise HTTPException(status_code=409, detail=exc.detail()) from exc
         return BulkDeleteEventsResponse(reversed_events=cnt)
 
     @app.post(
@@ -1598,6 +1653,34 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             for f in found
             if not pan or f.pan == pan
         ]
+
+    @app.get("/api/tax-labels", response_model=TaxLabelsResponse, tags=["tax"])
+    def get_tax_labels(
+        request: Request,
+        conn: DbDep,
+        fy: str = Query(default_factory=current_fy_label),
+    ) -> TaxLabelsResponse:
+        require_full_session(request, conn, cfg)
+        clean_fy = _validate_fy_param(fy)
+        labels = fy_tax_labels(clean_fy)
+        return TaxLabelsResponse(
+            fy=labels.fy,
+            rule_version=labels.rule_version,
+            status=labels.status,
+            rule_ref=labels.rule_ref,
+            stcg_111a_label=labels.stcg_111a_label,
+            stcg_111a_rate_label=labels.stcg_111a_rate_label,
+            stcg_111a_note=labels.stcg_111a_note,
+            ltcg_112a_label=labels.ltcg_112a_label,
+            ltcg_112a_rate_label=labels.ltcg_112a_rate_label,
+            ltcg_112a_exemption_label=labels.ltcg_112a_exemption_label,
+            ltcg_112a_note=labels.ltcg_112a_note,
+            ltcg_112_label=labels.ltcg_112_label,
+            ltcg_112_rate_label=labels.ltcg_112_rate_label,
+            ltcg_112_note=labels.ltcg_112_note,
+            debt_50aa_label=labels.debt_50aa_label,
+            debt_50aa_note=labels.debt_50aa_note,
+        )
 
     @app.get("/api/gains", response_model=GainsResponse, tags=["tax"])
     def get_gains(
@@ -1922,6 +2005,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         except (IngestionError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
 
+        public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
         token = secrets.token_urlsafe(18)
         with _PREVIEW_LOCK:
             now = datetime.now(UTC)
@@ -1980,14 +2064,18 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     fees=_s(d.fees) or "0.00",
                     settled_quantity=f"{d.settled_quantity:.4f}",
                     question_kind=d.question_kind,
-                    group_key=d.group_key,
+                    group_key=(
+                        public_by_internal.get(d.group_key, redact_pans(d.group_key))
+                        if d.group_key
+                        else None
+                    ),
                 )
                 for d in prev.diff_events
             ],
             depository_groups=[
                 DepositoryGroupDto(
-                    group_key=g.group_key,
-                    pan=g.pan,
+                    group_key=public_by_internal[g.group_key],
+                    pan=mask_pan(g.pan) if g.pan else None,
                     instrument_key=g.instrument_key,
                     instrument_name=g.instrument_name,
                     isin=g.isin,
@@ -2027,6 +2115,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         if entry is None:
             raise HTTPException(status_code=400, detail="Import preview expired. Please upload the file again.")
         prev, raw, _ = entry
+        _public_by_internal, internal_by_public = _public_depository_group_keys(
+            prev.depository_groups
+        )
+        if not body.depository_answers.keys() <= internal_by_public.keys():
+            raise HTTPException(
+                status_code=400,
+                detail="An answer does not match this preview. Please preview the file again.",
+            )
+        depository_answers = {
+            internal_by_public[k]: v for k, v in body.depository_answers.items()
+        }
         try:
             res = commit_import(
                 conn,
@@ -2036,7 +2135,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 pan_confirmations=body.pan_confirmations,
                 include_conflicts=body.include_conflicts,
                 conflict_resolutions=body.conflict_resolutions,
-                depository_answers=body.depository_answers,
+                depository_answers=depository_answers,
                 account_overrides=body.account_overrides,
             )
         except IngestionError as exc:
@@ -2182,7 +2281,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     inst_id = int(inst["id"])
 
                 before_unmatched: dict[tuple[int, int, date], Decimal] | None = (
-                    None if body.confirm_shortfall else unmatched_units_by_key(conn, inst_id)
+                    None if body.confirm_shortfall else unmatched_units_by_key(conn, [inst_id])
                 )
                 dkey = hashlib.sha256(
                     f"MANUAL|{acc_id}|{inst_id}|{ev_type}|{trade_d.isoformat()}|{qty_d}|{amt_d}|{now}".encode()
@@ -2210,7 +2309,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     ).lastrowid
                 )
                 if before_unmatched is not None:
-                    check_new_shortfalls(conn, inst_id, before_unmatched)
+                    check_new_shortfalls(conn, [inst_id], before_unmatched)
         except ShortfallRequiredError as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
@@ -2341,13 +2440,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             pan=rep.pan,
             total_income=_s(rep.total_income) or "0.00",
             taxable_dividend=_s(rep.taxable_dividend) or "0.00",
+            exempt_dividend=_s(rep.exempt_dividend) or "0.00",
             taxable_interest=_s(rep.taxable_interest) or "0.00",
             exempt_interest=_s(rep.exempt_interest) or "0.00",
+            not_verified=rep.not_verified,
+            dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
+            rule_notes=[
+                IncomeRuleNoteDto(section=n.section, status=n.status, note=n.note)
+                for n in rep.rule_notes
+            ],
             monthly_series=[
                 MonthlyIncomePointDto(
                     month_key=m.month_key,
                     label=m.label,
                     taxable_dividend=_s(m.taxable_dividend) or "0.00",
+                    exempt_dividend=_s(m.exempt_dividend) or "0.00",
                     taxable_interest=_s(m.taxable_interest) or "0.00",
                     exempt_interest=_s(m.exempt_interest) or "0.00",
                     total=_s(m.total) or "0.00",
@@ -2382,6 +2489,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     taxable_amount=_s(e.taxable_amount) or "0.00",
                     exempt_amount=_s(e.exempt_amount) or "0.00",
                     tax_bucket=e.tax_bucket,
+                    rule_section=e.rule_section,
+                    rule_status=e.rule_status,
                 )
                 for e in rep.events
             ],

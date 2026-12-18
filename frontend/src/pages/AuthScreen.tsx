@@ -299,7 +299,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               <FileSpreadsheet className="w-4 h-4 text-[#dfa74b] shrink-0 mt-0.5" />
               <span>
                 <strong className="font-semibold text-white">Multi-PAN Indian Tax Engine:</strong>{" "}
-                FY 2026-27 Schedule 112A, grandfathering, harvesting &amp; dividend tracking.
+                Schedule 112A, grandfathering, harvesting &amp; dividend tracking across financial years.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
