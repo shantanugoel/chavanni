@@ -15,7 +15,7 @@ export function NotVerifiedChip({
   text?: string;
 }) {
   return (
-    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold whitespace-nowrap">
+    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold whitespace-nowrap normal-case tracking-normal">
       {text}
       <InfoTip label={label} explanation={note} />
     </span>

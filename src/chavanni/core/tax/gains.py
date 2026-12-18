@@ -281,31 +281,54 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
     One line covers every reason a counted sale is marked not verified: a guessed fund class, split
-    shares, or a gold bond treated as not listed.
+    shares, or a gold bond treated as not listed. A gold bond sale's note says nothing about splits.
     """
-    flagged = [r for r in rows if r.rule_note]
+    flagged = [r for r in rows if r.rule_note and r.term != "EXEMPT"]
     if not flagged:
         return None
     sales = {r.sell_event_id for r in flagged}
     guessed = {r.sell_event_id for r in flagged if r.basis_source == SOURCE_GUESS}
-    other = sales - guessed
+    split = {
+        r.sell_event_id
+        for r in flagged
+        if r.sell_event_id not in guessed and "split" in (r.rule_note or "").lower()
+    }
+    other = sales - guessed - split
+    n = len(sales)
+    sale_word = "sale" if n == 1 else "sales"
+    if guessed and not split and not other:
+        return (
+            f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
+            "A gain uses the class with more tax; a loss after 12 months is counted under section "
+            "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
+        )
+    if not guessed and not split:
+        return (
+            f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+            "official source settles (each sale has its own note). With another reading the tax "
+            "could be higher, and any tax-free room smaller."
+        )
+    if not guessed:
+        return (
+            f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+            "official source settles (split shares; each sale has its own note). With another "
+            "reading the tax could be higher, and any tax-free room smaller. "
+            "(docs/tax-rules.md#corporate-actions-and-transfers)"
+        )
     parts: list[str] = []
     if guessed:
         parts.append(f"{len(guessed)} whose fund class is a guess")
+    if split:
+        parts.append(f"{len(split)} of split shares")
     if other:
-        parts.append(
-            f"{len(other)} whose holding period rests on a reading no official source settles "
-            "(split shares or a gold bond treated as not listed)"
-        )
-    count = f"{len(sales)} sale{'' if len(sales) == 1 else 's'}"
-    what = " and ".join(parts)
+        parts.append(f"{len(other)} whose holding period no official source settles")
     return (
-        f"Not verified: the estimated tax and the tax-free room count {count} ({what}). "
-        "A guessed class uses the class with more tax at a gain, and a loss after 12 months is "
-        "counted under section 112; another reading could give more tax or less room. "
+        f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
+        f"official source settles: {'; '.join(parts)}. A guessed class uses the class with more "
+        "tax at a gain and counts a loss after 12 months under section 112; with another reading "
+        "the tax could be higher and any tax-free room smaller (each sale has its own note). "
         "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
     )
-
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))

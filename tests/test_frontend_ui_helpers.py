@@ -23,6 +23,7 @@ import {
   unmatchedSectionTitle,
   unmatchedUnitVerb,
 } from "./frontend/src/lib/unmatched.ts";
+import { holdingTotals } from "./frontend/src/lib/holdingsTotals.ts";
 
 assert.ok(CRON_PRESETS.some((p) => p.value === "45 23 * * 1-5"));
 assert.equal(cronScheduleLabel("45 23 * * 1-5"), "Weekdays 23:45 IST");
@@ -67,6 +68,60 @@ assert.deepEqual(
   { reasons: ["purchase_date_unknown"], note: "No date" }
 );
 assert.deepEqual(costQualityReasons(null, null), { reasons: [], note: null });
+
+// Holdings totals follow portfolio_totals(): priced + known cost only; unpriced counts once.
+assert.deepEqual(
+  holdingTotals([
+    { cost_basis: "1000.00", market_value: "1200.00" },
+    { cost_basis: "500.00", market_value: null },
+  ]),
+  {
+    netWorth: 1200,
+    invested: 1000,
+    gain: 200,
+    gainPct: 20,
+    costUnknownCount: 0,
+    costUnknownValue: null,
+    unpricedCount: 1,
+  }
+);
+assert.deepEqual(
+  holdingTotals([
+    { cost_basis: "1000.00", market_value: "1200.00" },
+    { cost_basis: null, market_value: "800.00" },
+    { cost_basis: null, market_value: null },
+  ]),
+  {
+    netWorth: 2000,
+    invested: 1000,
+    gain: 200,
+    gainPct: 20,
+    costUnknownCount: 1,
+    costUnknownValue: 800,
+    unpricedCount: 1,
+  }
+);
+assert.deepEqual(
+  holdingTotals([{ cost_basis: null, market_value: null }]),
+  {
+    netWorth: null,
+    invested: null,
+    gain: null,
+    gainPct: null,
+    costUnknownCount: 0,
+    costUnknownValue: null,
+    unpricedCount: 1,
+  }
+);
+assert.deepEqual(holdingTotals([]), {
+  netWorth: 0,
+  invested: 0,
+  gain: null,
+  gainPct: null,
+  costUnknownCount: 0,
+  costUnknownValue: null,
+  unpricedCount: 0,
+});
 """
 
 

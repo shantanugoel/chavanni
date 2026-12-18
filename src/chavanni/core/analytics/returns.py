@@ -19,7 +19,14 @@ from chavanni.core.ledger.engine import (
     replay_checkpoints,
     replay_lots,
 )
-from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, LedgerEvent, ReplayResult
+from chavanni.core.ledger.models import (
+    HUNDRED,
+    ZERO,
+    HoldingSummary,
+    Ledger,
+    LedgerEvent,
+    ReplayResult,
+)
 from chavanni.core.ledger.quality import (
     DISPOSAL_VALUE_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
@@ -749,11 +756,13 @@ def twr_and_series(
 class PortfolioTotals:
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
-    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
-    known (`cost_unknown_count` are left out). XIRR also leaves out every instrument that
-    `returns_left_out()` lists (`xirr_excluded_count`), and TWR the ones with a disposal reason
-    (`twr_excluded_count`); `left_out_counts` says how many for each reason code. See
-    core/ledger/quality.py. Web and MCP both use this.
+    `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also leaves out every instrument that `returns_left_out()` lists
+    (`xirr_excluded_count`), and TWR the ones with a disposal reason (`twr_excluded_count`);
+    `left_out_counts` says how many for each reason code.
+    See core/ledger/quality.py. Web and MCP both use this.
     """
 
     net_worth: Decimal | None
@@ -762,6 +771,7 @@ class PortfolioTotals:
     gain_pct: Decimal | None
     cost_unknown_count: int
     cost_unknown_value: Decimal
+    unpriced_count: int
     xirr: XirrResult
     xirr_excluded_count: int
     twr_excluded_count: int = 0
@@ -777,19 +787,27 @@ def _portfolio_totals_impl(
     replay: ReplayResult | None = None,
 ) -> PortfolioTotals:
     valued = [h for h in holdings_list if h.market_value is not None]
+    unpriced_h = [h for h in holdings_list if h.market_value is None]
     net_worth: Decimal | None = sum((h.market_value for h in valued), ZERO)
     if holdings_list and not valued:
         net_worth = None
 
-    cost_known_h = [h for h in holdings_list if h.cost_basis is not None]
-    cost_unknown_h = [h for h in holdings_list if h.cost_basis is None]
+    # A holding with no price counts only in unpriced_count, whatever its cost; unknown cost
+    # then counts only priced holdings, and its value is the value of those priced holdings.
+    cost_unknown_h = [
+        h for h in holdings_list if h.market_value is not None and h.cost_basis is None
+    ]
+    # Invested and gain cover exactly the priced holdings whose cost is known: an unpriced
+    # holding's cost is left out too, never subtracted from the gain as a made-up loss.
+    eligible = [h for h in valued if h.cost_basis is not None]
     invested: Decimal | None = (
-        sum((h.cost_basis for h in cost_known_h), ZERO) if cost_known_h or not holdings_list else None
+        sum((h.cost_basis for h in eligible if h.cost_basis is not None), ZERO)
+        if eligible or not holdings_list
+        else None
     )
-    known_valued = [h for h in cost_known_h if h.market_value is not None]
     gain: Decimal | None = None
-    if net_worth is not None and invested is not None and known_valued:
-        gain = sum((h.market_value for h in known_valued), ZERO) - invested
+    if net_worth is not None and invested is not None and eligible:
+        gain = sum((h.market_value for h in eligible if h.market_value is not None), ZERO) - invested
     gain_pct = (gain / invested * HUNDRED) if gain is not None and invested and invested > ZERO else None
 
     # XIRR needs the value and the flows of the same instruments: both leave out `left_out`.
@@ -815,6 +833,7 @@ def _portfolio_totals_impl(
         gain_pct=gain_pct,
         cost_unknown_count=len(cost_unknown_h),
         cost_unknown_value=sum((h.market_value or ZERO for h in cost_unknown_h), ZERO),
+        unpriced_count=len(unpriced_h),
         xirr=xirr(cfs),
         xirr_excluded_count=len(counted),
         twr_excluded_count=len(left_out.twr_ids),
@@ -832,9 +851,11 @@ def portfolio_totals(
 ) -> PortfolioTotals:
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
-    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
-    known (`cost_unknown_count` are left out). XIRR also leaves out the instruments of
-    `returns_left_out()` (`xirr_excluded_count`). Pass the `replay` the holdings came from, if any.
+    `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also leaves out the instruments of `returns_left_out()` (`xirr_excluded_count`).
+    Pass the `replay` the holdings came from, if any.
     See core/ledger/quality.py. Web and MCP both use this.
     """
     with localcontext() as ctx:
@@ -844,3 +865,43 @@ def portfolio_totals(
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
         return _portfolio_totals_impl(ledger, holdings_list, pan=pan, bucket=bucket, replay=replay)
+
+
+@dataclass(frozen=True, slots=True)
+class DayChangeSummary:
+    """Portfolio day change over exactly the holdings that have a day change.
+
+    `change_pct` divides by the previous value of those holdings only (`units * previous price`),
+    never by total net worth, so one-NAV funds, unpriced holdings and cash-ledger buckets do not
+    dilute it. `dates` are the distinct latest price dates of the contributing holdings.
+    """
+
+    change: Decimal | None
+    change_pct: Decimal | None
+    holdings_count: int
+    dates: tuple[date, ...]
+
+
+def day_change_summary(holdings_list: list[HoldingSummary]) -> DayChangeSummary:
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        contributors = [
+            h
+            for h in holdings_list
+            if h.day_change is not None and h.prev_close is not None and h.prev_close > ZERO
+        ]
+        if not contributors:
+            return DayChangeSummary(change=None, change_pct=None, holdings_count=0, dates=())
+        change = sum(
+            (h.day_change for h in contributors if h.day_change is not None), ZERO
+        )
+        previous_value = sum(
+            (h.units * h.prev_close for h in contributors if h.prev_close is not None), ZERO
+        )
+        pct = (change / previous_value * HUNDRED) if previous_value > ZERO else None
+        dates = tuple(sorted({h.price_date for h in contributors if h.price_date is not None}))
+        return DayChangeSummary(
+            change=change, change_pct=pct, holdings_count=len(contributors), dates=dates
+        )

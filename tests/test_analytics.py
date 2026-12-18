@@ -68,6 +68,6 @@ def test_effective_stocks_and_risk_notes(tmp_path: Path) -> None:
     ledger = load_ledger(conn)
     notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn))
     keys = {n.note_key for n in notes}
-    assert "reconcile:mismatches" in keys
-    assert "plan:regular_drag" in keys
+    assert any(k.startswith("reconcile:mismatches:") for k in keys)
+    assert any(k.startswith("plan:regular_drag:") for k in keys)
     conn.close()
