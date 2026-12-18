@@ -459,6 +459,10 @@ def apply_bonus_stripping_day(
     if not bonus_actions:
         return []
 
+    # Account order (from the replay's deterministic account order key) so spreading a loss over
+    # several accounts/lots cannot depend on database ids or import order.
+    account_order = {aid: i for i, aid in enumerate(account_ids)}
+
     # Bonus units still held at the end of the day, by action: credited open lots and pending
     # (due but not yet allotted) effects.
     bonus_lots_by_action: dict[int, list[OpenLot]] = defaultdict(list)
@@ -467,13 +471,29 @@ def apply_bonus_stripping_day(
             if lot.bonus_action_id is not None and lot.remaining_units > ZERO:
                 bonus_lots_by_action[lot.bonus_action_id].append(lot)
     for lst in bonus_lots_by_action.values():
-        lst.sort(key=lambda lot: (lot.account_id, lot.lot_id))
+        lst.sort(
+            key=lambda lot: (
+                account_order.get(lot.account_id, len(account_order)),
+                lot.acq_date,
+                lot.event_type,
+                lot.remaining_units,
+                lot.remaining_cost,
+                lot.lot_id,
+            )
+        )
     pending_by_action: dict[int, list[BonusEffect]] = defaultdict(list)
     for eff in pending_effects:
         if eff.credited_units > ZERO:
             pending_by_action[eff.action_id].append(eff)
     for lst in pending_by_action.values():
-        lst.sort(key=lambda e: e.account_id)
+        lst.sort(
+            key=lambda e: (
+                account_order.get(e.account_id, len(account_order)),
+                e.credited_on,
+                e.credited_units,
+                e.account_id,
+            )
+        )
 
     def tracked_units(action_id: int) -> Decimal:
         return sum(
@@ -720,7 +740,16 @@ def apply_bonus_stripping_day(
             targets.append(("lot", lot, lot.account_id, lot.remaining_units))
         for eff in pending_by_action.get(action_id, []):
             targets.append(("pending", eff, eff.account_id, eff.credited_units))
-        targets.sort(key=lambda t: (t[2], 0 if t[0] == "lot" else 1, getattr(t[1], "lot_id", 0)))
+        targets.sort(
+            key=lambda t: (
+                account_order.get(t[2], len(account_order)),
+                0 if t[0] == "lot" else 1,
+                getattr(t[1], "acq_date", getattr(t[1], "credited_on", None)),
+                getattr(t[1], "remaining_units", getattr(t[1], "credited_units", ZERO)),
+                getattr(t[1], "remaining_cost", ZERO),
+                getattr(t[1], "lot_id", 0),
+            )
+        )
         total_units = sum((u for *_, u in targets), ZERO)
         if total_units <= ZERO:
             continue

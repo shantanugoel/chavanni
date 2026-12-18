@@ -60,12 +60,14 @@ from chavanni.core.ledger.quality import (
     incomplete_row_quality,
     lot_quality,
     mismatch_reasons,
+    plain_units,
     provenance_dates,
     quality_payload,
     realized_row_quality,
     reasons_except,
     reconcile_row_quality,
     returns_quality,
+    statement_balance_note,
     total_quality,
 )
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
@@ -1048,6 +1050,19 @@ def create_mcp_server(
                         pan_id=_pan_id_for(ledger, acc.owner_pan),
                         instrument_id=ev.instrument_id,
                     ),
+                    "statement_units": (
+                        plain_units(ev.statement_units) if ev.statement_units is not None else None
+                    ),
+                    "statement_explained": (
+                        plain_units(ev.statement_explained)
+                        if ev.statement_explained is not None
+                        else None
+                    ),
+                    "statement_note": (
+                        statement_balance_note(ev.statement_units, ev.statement_explained)
+                        if ev.statement_units is not None and ev.statement_explained is not None
+                        else None
+                    ),
                 }
             )
             if len(out) >= safe_limit:
@@ -1086,9 +1101,11 @@ def create_mcp_server(
                         "account_label": pt.account_label,
                         "computed_units": f"{pt.computed_units:.4f}",
                         "reported_units": f"{pt.reported_units:.4f}" if pt.reported_units is not None else None,
+                        "as_of": pt.as_of.isoformat() if pt.as_of is not None else None,
                     }
                     for pt in r.breakdown
                 ],
+                "note": r.note,
             }
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]

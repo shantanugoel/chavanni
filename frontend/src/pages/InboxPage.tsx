@@ -1349,7 +1349,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     </>
                                   ) : (
                                     <div className="text-[var(--cv-ink-muted)]">
-                                      {g.has_broker_trades
+                                      {g.reason
+                                        ? g.reason
+                                        : g.has_broker_trades
                                         ? "No question: these rows settle broker trades."
                                         : "No question: no broker trades exist for this holding, so these rows are recorded as new."}
                                     </div>

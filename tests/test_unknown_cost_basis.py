@@ -728,7 +728,9 @@ def test_undo_restores_a_user_entered_cost(tmp_path: Path) -> None:
         conn, cfg, prev, zerodha, account_overrides={prev.unconfirmed_accounts[0].account_key: demat_acc}
     )
     undo = reverse_import(conn, res.import_file_id)
-    assert undo.restored_events == 1
+    # The broker trade is after the statement date, so the edited opening balance was never
+    # rewritten; removing the trade leaves the edit in place.
+    assert undo.restored_events == 0
     lot = next(
         lot for lot in replay_lots(load_ledger(conn)).open_lots if lot.instrument_id == _inst_id(conn, INFY)
     )

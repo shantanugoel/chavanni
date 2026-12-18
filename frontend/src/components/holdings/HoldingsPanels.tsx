@@ -978,9 +978,18 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                       <td className="font-mono-code text-[11px]">{ev.trade_date}</td>
                       <td className="text-[11px]">{ev.event_type}</td>
                       <td className="num">
-                        {Number.isFinite(Number(ev.quantity))
-                          ? Number(ev.quantity).toFixed(3)
-                          : ev.quantity}
+                        <span className="inline-flex flex-col items-end">
+                          <span>
+                            {Number.isFinite(Number(ev.quantity))
+                              ? Number(ev.quantity).toFixed(3)
+                              : ev.quantity}
+                          </span>
+                          {ev.statement_note && (
+                            <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+                              {ev.statement_note}
+                            </span>
+                          )}
+                        </span>
                       </td>
                       <td className="num">
                         <span className="inline-flex flex-col items-end gap-0.5">

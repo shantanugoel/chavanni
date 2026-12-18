@@ -283,6 +283,11 @@ class LedgerEvent:
     dedup_key: str
     occurrence_index: int
     detail: dict[str, Any]
+    # Set on a statement opening balance when part of its balance is already explained at its date.
+    # `quantity` is then the units actually added, `statement_units` the balance the statement says
+    # and `statement_explained` the units already in the records at that date.
+    statement_units: Decimal | None = None
+    statement_explained: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -720,6 +725,7 @@ class ReconcileAccountPart:
     account_label: str
     computed_units: Decimal
     reported_units: Decimal | None  # None when this account has no statement of its own
+    as_of: date | None = None  # this account's own statement date, when it has one
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,8 +742,9 @@ class ReconcileRow:
     computed_units: Decimal
     diff_units: Decimal
     reported_value: Decimal | None
-    status: str  # match | mismatch
+    status: str  # match | mismatch | can't compare
     # Demat and broker rows compare all of the PAN's demat accounts with the statements (issue #14), so
     # the same shares held as broker trades and as a depository credit cannot both look right.
     scope: str = "account"  # account | pan
     breakdown: tuple[ReconcileAccountPart, ...] = ()
+    note: str = ""

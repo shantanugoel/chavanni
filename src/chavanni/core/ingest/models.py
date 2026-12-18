@@ -170,6 +170,9 @@ class DiffEvent:
     settled_quantity: Decimal = Decimal("0")
     question_kind: str | None = None
     group_key: str | None = None
+    # A statement opening balance: what the statement says and what was already in the records.
+    statement_units: Decimal | None = None
+    statement_explained: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)

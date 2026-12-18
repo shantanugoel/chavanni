@@ -518,7 +518,16 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "quantity",
         accessorFn: (r) => Number(r.quantity),
         header: "Units",
-        cell: ({ row }) => Number(row.original.quantity).toFixed(4),
+        cell: ({ row }) => (
+          <span className="inline-flex flex-col items-end">
+            <span>{Number(row.original.quantity).toFixed(4)}</span>
+            {row.original.statement_note && (
+              <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+                {row.original.statement_note}
+              </span>
+            )}
+          </span>
+        ),
       },
       {
         id: "price",

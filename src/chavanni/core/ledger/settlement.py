@@ -53,6 +53,9 @@ USER_ADDED_KEY = "user_added"
 KIND_MARKET = "market"
 KIND_OFF_MARKET = "off_market"
 KIND_UNKNOWN = "unknown"
+# A DPC9 row whose own words could not be told apart from its name/other columns: never settle
+# silently, always ask the group.
+KIND_UNCLEAR = "unclear"
 
 _OFF_MARKET_RE = re.compile(
     r"off\s*market|inter\s*depository|\bgift|\bipo\b|\ballot|\bbonus\b|corporate\s+action"
@@ -72,7 +75,7 @@ _SEPARATOR_RE = re.compile(r"[\s_-]+")
 def _normalize_narration(text: str) -> str:
     return _SEPARATOR_RE.sub(" ", text).strip()
 # The parser's own placeholder when a row has no narration: not text from the statement.
-_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(?:DPC9\s+)?(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
 
 
 def narration_of(detail: Mapping[str, Any]) -> str:
@@ -82,7 +85,9 @@ def narration_of(detail: Mapping[str, Any]) -> str:
 
 
 def classify_narration(detail: Mapping[str, Any]) -> str:
-    """`off_market`, `market` or `unknown` from the statement's narration."""
+    """`off_market`, `market`, `unclear` or `unknown` from the statement's narration."""
+    if detail.get("narration_unclear"):
+        return KIND_UNCLEAR
     text = narration_of(detail)
     if not text:
         return KIND_UNKNOWN
@@ -196,7 +201,7 @@ def match_settlements(
     out: list[RowMatch] = []
     for row in ordered:
         allocations: list[Allocation] = []
-        if row.kind != KIND_OFF_MARKET and row.quantity > ZERO:
+        if row.kind not in (KIND_OFF_MARKET, KIND_UNCLEAR) and row.quantity > ZERO:
             side = _side_for(row)
             need = row.quantity
             # Nearest trade day on or before the row first.
