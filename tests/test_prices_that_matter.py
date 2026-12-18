@@ -508,7 +508,7 @@ def test_every_table_that_can_change_a_result_invalidates_the_cache(tmp_path: Pa
                 "nav_2018_01_31",
                 "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) "
                 "SELECT id, '99.00', 'test' FROM instruments WHERE kind = 'equity' LIMIT 1 "
-                "ON CONFLICT(instrument_id) DO UPDATE SET fmv = '99.00'",
+                "ON CONFLICT(instrument_id, source) DO UPDATE SET fmv = '99.00'",
                 (),
             ),
             (
