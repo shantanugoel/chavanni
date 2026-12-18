@@ -175,7 +175,7 @@ test("shows the tax worksheet for one PAN and switches to another", async ({
   await expect(firstRow).toBeVisible();
   await expect(firstRow).toContainText(inr(firstGain, 2));
   await expect(firstRow).toContainText(`+${inr(firstGain, 2)}`);
-  const taxCard = page.getByText("Est. CG Tax (112A+111A+112)", { exact: true }).locator("..");
+  const taxCard = page.getByText("Est. CG Tax (all capital gains)", { exact: true }).locator("..");
   await expect(taxCard).toContainText(inr(firstTax));
   await expect(page.getByText(second.name)).toHaveCount(0);
 
