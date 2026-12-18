@@ -90,9 +90,11 @@ from chavanni.core.tax.gains import (
     IncompleteGainRow,
     SpeculativeGainRow,
     TaxHarvestReport,
+    merge_estimate_leaves_out,
     realized_gains,
     tax_harvesting,
 )
+from chavanni.core.tax.rules import RULES_DISCLAIMER, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -333,6 +335,8 @@ def _format_gains_report(
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
         "estimate_note": rep.estimate_note,
+        "estimate_leaves_out": list(rep.estimate_leaves_out),
+        "rules_disclaimer": RULES_DISCLAIMER,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -349,12 +353,13 @@ def _format_gains_report(
         "excluded_sales_count": rep.excluded_sales_count,
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [
-            _format_incomplete_row(r, masked, pan_id=pan_id) for r in rep.incomplete_rows[:limit]
+            _format_incomplete_row(r, masked, pan_id=pan_id, fy=rep.fy)
+            for r in rep.incomplete_rows[:limit]
         ],
         "speculative_gain": f"{rep.speculative_gain:.2f}",
         "speculative_rows_count": rep.speculative_rows_count,
         "speculative_rows": [
-            _format_speculative_row(r, masked) for r in rep.speculative_rows[:limit]
+            _format_speculative_row(r, masked, fy=rep.fy) for r in rep.speculative_rows[:limit]
         ],
         "speculative_rule_status": SPECULATIVE_RULE_STATUS,
         "speculative_rule_ref": SPECULATIVE_RULE_REF,
@@ -400,6 +405,15 @@ def _format_gains_report(
                 "scheme_basis": r.scheme_basis,
                 "scheme_basis_source": r.basis_source,
                 "rule_note": r.rule_note,
+                "rule_ids": list(r.rule_ids),
+                "section_label": r.section_label or r.section,
+                "rules": rules_payload(r.rule_ids, rep.fy),
+                "cost_source": r.cost_source,
+                "assumptions": list(r.assumptions),
+                "rule_evidence": r.rule_evidence,
+                "unsupported": r.unsupported,
+                "upper_limit": r.upper_limit,
+                "unsupported_note": r.unsupported_note,
                 "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
                 "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
                 "bonus_stripping_unallocated_loss": (
@@ -424,7 +438,7 @@ def _format_gains_report(
 
 
 def _format_incomplete_row(
-    r: IncompleteGainRow, masked_pan: str, *, pan_id: str | None = None
+    r: IncompleteGainRow, masked_pan: str, *, pan_id: str | None = None, fy: str | None = None
 ) -> dict[str, Any]:
     return {
         "sell_event_id": r.sell_event_id,
@@ -447,6 +461,15 @@ def _format_incomplete_row(
         "gain": None,
         "term": r.term,
         "section": r.section,
+        "section_label": r.section_label or r.section,
+        "rule_ids": list(r.rule_ids),
+        "rules": rules_payload(r.rule_ids, fy),
+        "cost_source": r.cost_source,
+        "assumptions": list(r.assumptions),
+        "rule_evidence": r.rule_evidence,
+        "unsupported": r.unsupported,
+        "upper_limit": r.upper_limit,
+        "unsupported_note": r.unsupported_note,
         "quality": quality_payload(
             incomplete_row_quality(r, pan_id=pan_id),
             pan_id=pan_id,
@@ -455,7 +478,9 @@ def _format_incomplete_row(
     }
 
 
-def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str, Any]:
+def _format_speculative_row(
+    r: SpeculativeGainRow, masked_pan: str, *, fy: str | None = None
+) -> dict[str, Any]:
     return {
         "buy_event_id": r.buy_event_id,
         "sell_event_id": r.sell_event_id,
@@ -477,6 +502,12 @@ def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str,
         "sale_fees": f"{r.sale_fees:.2f}",
         "sale_stt": f"{r.sale_stt:.2f}",
         "gain": f"{r.gain:.2f}",
+        "rule_ids": list(r.rule_ids),
+        "section_label": r.section_label,
+        "rules": rules_payload(r.rule_ids, fy),
+        "cost_source": r.cost_source,
+        "assumptions": list(r.assumptions),
+        "rule_evidence": r.rule_evidence,
     }
 
 
@@ -487,6 +518,7 @@ def _format_harvest_candidate(
     ledger: Ledger | None = None,
     pan_id: str | None = None,
     staleness_days=None,
+    fy: str | None = None,
 ) -> dict[str, Any]:
     out = {
         "lot_id": c.lot_id,
@@ -502,6 +534,10 @@ def _format_harvest_candidate(
         "unrealized_gain": f"{c.unrealized_gain:.2f}",
         "term": c.term,
         "rule_note": c.rule_note,
+        "rule_ids": list(c.rule_ids),
+        "rules": rules_payload(c.rule_ids, fy),
+        "rule_evidence": c.rule_evidence,
+        "assumptions": list(c.assumptions),
         "bonus_stripping_adjustment": f"{c.bonus_stripping_adjustment:.2f}",
     }
     if ledger is not None:
@@ -1203,6 +1239,8 @@ def create_mcp_server(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
             "estimate_note": _family_estimate_note(reps),
+            "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
+            "rules_disclaimer": RULES_DISCLAIMER,
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -1219,7 +1257,7 @@ def create_mcp_server(
             "incomplete_rows": sorted(
                 (
                     _format_incomplete_row(
-                        ir, mask_pan(r.pan), pan_id=rep_pan_ids.get(r.pan)
+                        ir, mask_pan(r.pan), pan_id=rep_pan_ids.get(r.pan), fy=r.fy
                     )
                     for r in reps
                     for ir in r.incomplete_rows
@@ -1235,7 +1273,7 @@ def create_mcp_server(
             "speculative_rows_count": sum(r.speculative_rows_count for r in reps),
             "speculative_rows": sorted(
                 (
-                    _format_speculative_row(sr, mask_pan(r.pan))
+                    _format_speculative_row(sr, mask_pan(r.pan), fy=r.fy)
                     for r in reps
                     for sr in r.speculative_rows
                 ),
@@ -1322,18 +1360,20 @@ def create_mcp_server(
                 "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                 "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
                 "estimate_note": res.estimate_note,
+                "estimate_leaves_out": list(res.estimate_leaves_out),
+                "rules_disclaimer": RULES_DISCLAIMER,
                 "stcg_realized": f"{res.stcg_realized:.2f}",
                 "excluded_sales_count": res.excluded_sales_count,
                 "totals_complete": res.totals_complete,
                 "gain_candidates": [
                     _format_harvest_candidate(
-                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness, fy=res.fy
                     )
                     for c in res.gain_harvest_candidates[:safe_limit]
                 ],
                 "loss_candidates": [
                     _format_harvest_candidate(
-                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness, fy=res.fy
                     )
                     for c in res.loss_harvest_candidates[:safe_limit]
                 ],
@@ -1390,6 +1430,8 @@ def create_mcp_server(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
             "estimate_note": _family_estimate_note(res for _, res in results),
+            "estimate_leaves_out": list(merge_estimate_leaves_out(res for _, res in results)),
+            "rules_disclaimer": RULES_DISCLAIMER,
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
@@ -1411,6 +1453,7 @@ def create_mcp_server(
                     ledger=ledger,
                     pan_id=_pan_id_for(ledger, p),
                     staleness_days=staleness,
+                    fy=target_fy,
                 )
                 for p, c in gain_pairs[:safe_limit]
             ],
@@ -1421,6 +1464,7 @@ def create_mcp_server(
                     ledger=ledger,
                     pan_id=_pan_id_for(ledger, p),
                     staleness_days=staleness,
+                    fy=target_fy,
                 )
                 for p, c in loss_pairs[:safe_limit]
             ],
@@ -1503,7 +1547,13 @@ def create_mcp_server(
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
             "rule_notes": [
-                {"section": n.section, "status": n.status, "note": n.note}
+                {
+                    "section": n.section,
+                    "status": n.status,
+                    "note": n.note,
+                    "rule_ids": list(n.rule_ids),
+                    "rules": rules_payload(n.rule_ids, rep.fy),
+                }
                 for n in rep.rule_notes
             ],
             "quality": quality_payload(rep.quality, pan_id=rep_pan_id),
@@ -1539,10 +1589,15 @@ def create_mcp_server(
                     "tax_bucket": e.tax_bucket,
                     "rule_section": e.rule_section,
                     "rule_status": e.rule_status,
+                    "rule_ids": list(e.rule_ids),
+                    "rule_evidence": e.rule_evidence,
+                    "rules": rules_payload(e.rule_ids, rep.fy),
+                    "assumptions": list(e.assumptions),
                     "quality": quality_payload(e.quality, pan_id=rep_pan_id),
                 }
                 for e in rep.events[:50]
             ],
+            "rules_disclaimer": RULES_DISCLAIMER,
         }
 
     return mcp

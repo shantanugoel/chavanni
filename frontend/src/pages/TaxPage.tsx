@@ -1,5 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowRight, Download, Sparkles, Users } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, Download, Sparkles, Users } from "lucide-react";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
@@ -10,7 +10,7 @@ import { QualityBadge } from "../components/common/QualityBadge";
 import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { formatIndianNumber, Money } from "../components/money/Money";
 import { maskPan, maskPanText, panById } from "../lib/pan";
-import { qualitySummaryText } from "../lib/quality";
+import { qualityExplanation, qualitySummaryText } from "../lib/quality";
 
 type PanDto = components["schemas"]["PanDto"];
 type GainsResponse = components["schemas"]["GainsResponse"];
@@ -19,6 +19,174 @@ type IncomeResponse = components["schemas"]["IncomeResponse"];
 type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
 type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
+type TaxRuleDto = components["schemas"]["TaxRuleDto"];
+type QualityDto = components["schemas"]["QualityDto"];
+
+const EVIDENCE_TEXT: Record<string, string> = {
+  verified: "Verified",
+  supported: "Based on secondary sources",
+  unverified: "Not verified",
+};
+
+function formatSectionRef(section: string): string {
+  const text = section.trim();
+  if (!text) return "";
+  if (/^s\./i.test(text)) return text;
+  // Only real section numbers get an "s." prefix (not IFOS or a Schedule/Rule reference).
+  if (/^\d/.test(text)) return `s.${text}`;
+  return text;
+}
+
+function evidencePillClass(evidence: string | null | undefined, unsupported?: boolean): string {
+  if (unsupported) {
+    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+  }
+  if (evidence === "unverified") {
+    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+  }
+  if (evidence === "supported") {
+    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
+  }
+  return "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]";
+}
+
+function evidenceLabel(evidence: string | null | undefined, unsupported?: boolean): string {
+  if (unsupported) return "Unsupported";
+  if (!evidence) return "Unknown evidence";
+  return EVIDENCE_TEXT[evidence] ?? evidence;
+}
+
+function costSourceLabel(source: string | null | undefined): string {
+  switch (source) {
+    case "actual":
+      return "Actual cost paid";
+    case "31-Jan-2018 value":
+      return "31-Jan-2018 value (grandfathered)";
+    case "user-entered":
+      return "Cost entered by you";
+    case "unknown":
+      return "Unknown";
+    case "nil":
+      return "Nil (bonus shares or units)";
+    default:
+      return source || "Not recorded";
+  }
+}
+
+const RuleDetails: React.FC<{
+  rules?: TaxRuleDto[];
+  assumptions?: string[];
+  ruleVersion?: string | null;
+  costSource?: string | null;
+  unsupported?: boolean;
+  upperLimit?: boolean;
+  unsupportedNote?: string | null;
+  ruleNote?: string | null;
+  quality?: QualityDto | null;
+  privacy: boolean;
+}> = ({
+  rules,
+  assumptions,
+  ruleVersion,
+  costSource,
+  unsupported,
+  upperLimit,
+  unsupportedNote,
+  ruleNote,
+  quality,
+  privacy,
+}) => {
+  const list = rules ?? [];
+  const items = assumptions ?? [];
+  return (
+    <div className="space-y-3 text-[12px] leading-relaxed">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {ruleVersion && (
+          <span className="text-[var(--cv-ink-muted)]">
+            Rule version: <span className="font-mono-code">{ruleVersion}</span>
+          </span>
+        )}
+        {costSource && (
+          <span className="text-[var(--cv-ink-muted)]">
+            Cost source: <strong className="text-[var(--cv-ink)]">{costSourceLabel(costSource)}</strong>
+          </span>
+        )}
+      </div>
+      {unsupported && (
+        <div className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-ink)]">
+          <strong>Unsupported{lowerOrUpper(upperLimit)}:</strong>{" "}
+          {unsupportedNote || "The app does not compute this rule."}
+        </div>
+      )}
+      {ruleNote && (
+        <p className="text-[var(--cv-ink)]">
+          <strong>Reading:</strong> {ruleNote}
+        </p>
+      )}
+      {quality && quality.state !== "exact" && (
+        <div className="whitespace-pre-line text-[var(--cv-ink-muted)]">
+          <strong className="text-[var(--cv-ink)]">Data quality:</strong> {qualityExplanation(quality, privacy)}
+        </div>
+      )}
+      {list.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            Rules behind this figure
+          </div>
+          <ul className="space-y-2">
+            {list.map((rule) => (
+              <li key={rule.id} className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {rule.section_label && (
+                    <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                      {rule.section_label}
+                    </span>
+                  )}
+                  <span
+                    className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
+                      rule.evidence,
+                      rule.unsupported
+                    )}`}
+                  >
+                    {rule.evidence_label || evidenceLabel(rule.evidence, rule.unsupported)}
+                  </span>
+                  {rule.rate && (
+                    <span className="text-[11px] text-[var(--cv-ink-muted)]">{rule.rate}</span>
+                  )}
+                </div>
+                <p className="text-[var(--cv-ink)]">{rule.sentence}</p>
+                <a
+                  href={`https://github.com/shantanugoel/chavanni/blob/main/${rule.anchor}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[10.5px] text-[var(--cv-accent)] underline break-all"
+                >
+                  {rule.anchor}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {items.length > 0 && (
+        <div>
+          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            Assumptions
+          </div>
+          <ul className="list-disc pl-4 space-y-0.5 text-[var(--cv-ink)]">
+            {items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+};
+
+function lowerOrUpper(upperLimit?: boolean): string {
+  return upperLimit ? " · upper limit" : "";
+}
 
 export interface TaxPageProps {
   pans: PanDto[];
@@ -70,6 +238,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
   const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
   const [costEntryBusy, setCostEntryBusy] = useState(false);
+  const [expandedSaleKey, setExpandedSaleKey] = useState<string | null>(null);
+  const [expandedIncomeKey, setExpandedIncomeKey] = useState<number | null>(null);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
 
@@ -151,11 +321,26 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {
         accessorKey: "sell_date",
         header: "Sell date",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[12px] whitespace-nowrap">
-            {row.original.sell_date}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const r = row.original;
+          const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+          const open = expandedSaleKey === rowKey;
+          return (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <button
+                type="button"
+                aria-expanded={open}
+                aria-controls={`sale-details-${rowKey}`}
+                aria-label={`${open ? "Hide" : "Show"} rules, cost source and assumptions for ${r.instrument_name} sold ${r.sell_date}`}
+                onClick={() => setExpandedSaleKey(open ? null : rowKey)}
+                className="p-0.5 rounded-[4px] border border-transparent hover:border-[var(--cv-accent)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+              >
+                {open ? <ChevronDown className="w-3.5 h-3.5" aria-hidden /> : <ChevronRight className="w-3.5 h-3.5" aria-hidden />}
+              </button>
+              <span className="font-mono-code text-[12px]">{r.sell_date}</span>
+            </span>
+          );
+        },
       },
       {
         accessorKey: "acq_date",
@@ -232,11 +417,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {
         accessorKey: "section",
         header: "Section",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
-            {row.original.section}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const r = row.original;
+          return (
+            <div className="flex flex-col items-start gap-1">
+              <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] whitespace-nowrap">
+                {r.section_label ?? r.section}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
+                  r.rule_evidence,
+                  r.unsupported
+                )}`}
+              >
+                {evidenceLabel(r.rule_evidence, r.unsupported)}
+              </span>
+            </div>
+          );
+        },
       },
       {
         id: "units",
@@ -265,13 +463,20 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         accessorFn: (r) => Number(r.gain),
         header: "Gain (₹)",
         cell: ({ row }) => (
-          <span className="font-semibold">
-            <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
-          </span>
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="font-semibold">
+              <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
+            </span>
+            {row.original.unsupported && (
+              <span className="text-[10px] font-semibold text-[var(--cv-warning)] whitespace-nowrap">
+                Unsupported{row.original.upper_limit ? " · upper limit" : ""}
+              </span>
+            )}
+          </div>
         ),
       },
     ],
-    [privacy, onOpenTaxClass]
+    [privacy, onOpenTaxClass, expandedSaleKey]
   );
 
   const renderPanPicker = () => (
@@ -435,10 +640,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         : "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                     }`}
                   >
-                    {r.status === "not_verified" ? "Not verified" : `s.${r.section}`}
+                    {r.status === "not_verified" ? "Not verified" : formatSectionRef(r.section)}
                   </span>
                   <span className="min-w-0 text-[var(--cv-ink)]">
-                    {r.status === "not_verified" && <strong>s.{r.section}: </strong>}
+                    {r.status === "not_verified" && (
+                      <strong>{formatSectionRef(r.section)}: </strong>
+                    )}
                     {r.note}
                   </span>
                 </li>
@@ -569,39 +776,75 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    income.events.map((e) => (
-                      <tr key={e.event_id}>
-                        <td className="font-mono-code text-[12px] whitespace-nowrap">
-                          {e.trade_date}
-                        </td>
-                        <td className="font-semibold">{e.instrument_name}</td>
-                        <td className="text-[12px]">{e.event_type}</td>
-                        <td className="num">
-                          <Money value={e.amount} privacy={privacy} decimals={2} />
-                        </td>
-                        <td className="num">
-                          <Money value={e.taxable_amount} privacy={privacy} decimals={2} />
-                        </td>
-                        <td className="num">
-                          <Money value={e.exempt_amount} privacy={privacy} decimals={2} neutralZero />
-                        </td>
-                        <td className="text-[11.5px] whitespace-nowrap">
-                          <span className="inline-flex flex-wrap items-center gap-1">
-                            <span>{e.rule_section ?? e.tax_bucket}</span>
-                            {e.rule_status === "not_verified" && (
-                              <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                                Not verified
+                    income.events.map((e) => {
+                      const open = expandedIncomeKey === e.event_id;
+                      const ruleText = e.rule_section
+                        ? formatSectionRef(e.rule_section)
+                        : e.tax_bucket;
+                      return (
+                        <React.Fragment key={e.event_id}>
+                          <tr>
+                            <td className="font-mono-code text-[12px] whitespace-nowrap">
+                              {e.trade_date}
+                            </td>
+                            <td className="font-semibold">{e.instrument_name}</td>
+                            <td className="text-[12px]">{e.event_type}</td>
+                            <td className="num">
+                              <Money value={e.amount} privacy={privacy} decimals={2} />
+                            </td>
+                            <td className="num">
+                              <Money value={e.taxable_amount} privacy={privacy} decimals={2} />
+                            </td>
+                            <td className="num">
+                              <Money value={e.exempt_amount} privacy={privacy} decimals={2} neutralZero />
+                            </td>
+                            <td className="text-[11.5px] whitespace-nowrap">
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-expanded={open}
+                                  aria-controls={`income-details-${e.event_id}`}
+                                  aria-label={`${open ? "Hide" : "Show"} tax rules and assumptions for ${e.instrument_name} on ${e.trade_date}`}
+                                  onClick={() => setExpandedIncomeKey(open ? null : e.event_id)}
+                                  className="p-0.5 rounded-[4px] border border-transparent hover:border-[var(--cv-accent)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+                                >
+                                  {open ? <ChevronDown className="w-3.5 h-3.5" aria-hidden /> : <ChevronRight className="w-3.5 h-3.5" aria-hidden />}
+                                </button>
+                                <span>{ruleText}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-[4px] border text-[10px] font-semibold whitespace-nowrap ${evidencePillClass(
+                                    e.rule_evidence ?? (e.rule_status === "not_verified" ? "unverified" : "verified"),
+                                    false
+                                  )}`}
+                                >
+                                  {evidenceLabel(e.rule_evidence ?? (e.rule_status === "not_verified" ? "unverified" : "verified"), false)}
+                                </span>
+                                <QualityBadge
+                                  quality={e.quality}
+                                  subject={`Income on ${e.trade_date}`}
+                                  compact
+                                />
                               </span>
-                            )}
-                            <QualityBadge
-                              quality={e.quality}
-                              subject={`Income on ${e.trade_date}`}
-                              compact
-                            />
-                          </span>
-                        </td>
-                      </tr>
-                    ))
+                            </td>
+                          </tr>
+                          {open && (
+                            <tr className="cv-expanded-row">
+                              <td colSpan={7}>
+                                <div id={`income-details-${e.event_id}`}>
+                                  <RuleDetails
+                                    rules={e.rules}
+                                    assumptions={e.assumptions}
+                                    ruleNote={null}
+                                    quality={e.quality}
+                                    privacy={privacy}
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -906,6 +1149,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               </span>
               <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} />
             </div>
+            {(gains.estimate_leaves_out ?? []).length > 0 && (
+              <div className="mt-2 pt-2 border-t border-[var(--cv-rule)] text-[11px] text-[var(--cv-ink-muted)]">
+                <div className="font-semibold text-[var(--cv-ink)] mb-1">
+                  What this estimate leaves out
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {(gains.estimate_leaves_out ?? []).map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -928,6 +1183,27 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           searchPlaceholder="Filter realized disposals…"
           emptyMessage={`No realized disposals for ${scopeName} in FY ${selectedFy}.`}
           numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
+          getRowId={(r) => `${r.sell_event_id}-${r.lot_id}`}
+          isRowExpanded={(r) => expandedSaleKey === `${r.sell_event_id}-${r.lot_id}`}
+          renderExpandedRow={(r) => {
+            const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+            return (
+              <div id={`sale-details-${rowKey}`}>
+                <RuleDetails
+                  rules={r.rules}
+                  assumptions={r.assumptions}
+                  ruleVersion={r.rule_version}
+                  costSource={r.cost_source}
+                  unsupported={r.unsupported}
+                  upperLimit={r.upper_limit}
+                  unsupportedNote={r.unsupported_note}
+                  ruleNote={r.rule_note}
+                  quality={r.quality}
+                  privacy={privacy}
+                />
+              </div>
+            );
+          }}
           footerRow={
             gains.rows.length > 0 ? (
               <tr>
@@ -1195,6 +1471,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       }}
                     />
                   )}
+                  <details className="text-[12px]">
+                    <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold">
+                      Rules, cost source &amp; assumptions
+                    </summary>
+                    <div className="mt-2 p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+                      <RuleDetails
+                        rules={r.rules}
+                        assumptions={r.assumptions}
+                        costSource={r.cost_source}
+                        unsupported={r.unsupported}
+                        upperLimit={r.upper_limit}
+                        unsupportedNote={r.unsupported_note}
+                        ruleNote={r.quality_note}
+                        quality={r.quality}
+                        privacy={privacy}
+                      />
+                    </div>
+                  </details>
                 </li>
               );
             })}
@@ -1368,7 +1662,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       )}
 
       <footer className="text-[12px] text-[var(--cv-ink-muted)] pt-3 border-t border-[var(--cv-rule)]">
-        Estimate only. Known gaps may affect these figures.
+        Estimate only. Known gaps may affect these figures.{" "}
+        {taxLabels?.rules_disclaimer ||
+          gains?.rules_disclaimer ||
+          income?.rules_disclaimer ||
+          "No chartered accountant (CA) or other tax professional has reviewed these rules; the figures are estimates."}
       </footer>
     </div>
   );

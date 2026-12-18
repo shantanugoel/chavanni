@@ -21,6 +21,12 @@ from chavanni.core.ledger.quality import (
     make_reason,
 )
 from chavanni.core.tax.gains import _csv_safe
+from chavanni.core.tax.rules import (
+    rule_evidence_for,
+    rule_sentence,
+    rules_for,
+    rules_payload,
+)
 
 INCOME_EVENT_TYPES = frozenset({"DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"})
 
@@ -53,6 +59,7 @@ class IncomeRuleNote:
     section: str
     status: str  # verified | not_verified
     note: str
+    rule_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +80,9 @@ class IncomeEventRow:
     rule_section: str | None = None
     rule_status: str | None = None
     quality: Quality = field(default_factory=exact_quality)
+    rule_ids: tuple[str, ...] = ()
+    rule_evidence: str | None = None
+    assumptions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,6 +152,9 @@ def _dividend_payer(inst: Instrument, ev: LedgerEvent) -> str:
     currencies = {(inst.currency or "INR").upper(), (ev.currency or "INR").upper()}
     if currencies != {"INR"} or (isin and not isin.startswith("IN")):
         return "foreign"
+    # An INR INF ISIN is an Indian mutual fund or ETF, whatever kind the instrument was stored as (#23).
+    if isin.startswith("INF"):
+        return "indian_fund"
     if inst.effective_kind == "equity" and isin.startswith(("INE", "IN9")):
         return "indian_company"
     if inst.effective_kind in ("mutual_fund", "etf") and (
@@ -157,6 +170,35 @@ def _q2(v: Decimal) -> Decimal:
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
         return v.quantize(Decimal("0.01"))
+
+
+def _income_assumptions(rule_ids: tuple[str, ...], extra: tuple[str, ...] = ()) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for rule in rules_for(rule_ids):
+        for item in rule.assumptions:
+            if item not in seen:
+                seen.add(item)
+                out.append(item)
+    for item in extra:
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+    return tuple(out)
+
+
+def _income_rule_section(section: str, fy: str, fy_start: date) -> str:
+    """Show the 2025 Act's schedule/section with the 1961 one in brackets from tax year 2026-27."""
+    use_2025 = fy_start.year >= 2026 or fy >= "2026-27"
+    if section == "10(11)":
+        return "Schedule II Sl. 3 (s.10(11))" if use_2025 else "10(11)"
+    if section == "10(12)":
+        return (
+            "Schedule II Sl. 4 (s.10(12)) / Rule 277 (Rule 9D)"
+            if use_2025
+            else "10(12) / Rule 9D"
+        )
+    return section
 
 
 def compute_income(
@@ -278,6 +320,7 @@ def _compute_income(
             continue
         rule_section: str | None = None
         rule_status: str | None = None
+        rule_ids: tuple[str, ...] = ()
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest
@@ -287,6 +330,7 @@ def _compute_income(
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
                 rule_status = "verified"
+                rule_ids = ("dividend_taxable_from_2020",)
             elif (payer := _dividend_payer(inst, ev)) == "indian_company":
                 taxable_part, exempt_part = allocation_115bbda.get(ev.id, (ZERO, amt))
                 if taxable_part > ZERO:
@@ -295,6 +339,12 @@ def _compute_income(
                     tax_bucket = "not_verified_115bbda"
                     rule_section = "10(34) / 115BBDA" if ex_amt > ZERO else "115BBDA"
                     rule_status = "not_verified"
+                    rule_ids = (
+                        ("dividend_exempt_10_34" if ex_amt > ZERO else "dividend_115bbda"),
+                        "dividend_115bbda",
+                        "dividend_115bbda_applicability",
+                    )
+                    rule_ids = tuple(dict.fromkeys(rule_ids))
                     saw_pre_2020_company = True
                     saw_115bbda = True
                     tot_115bbda += tax_amt
@@ -304,6 +354,7 @@ def _compute_income(
                     tax_bucket = "exempt_s10_34"
                     rule_section = "10(34)"
                     rule_status = "verified"
+                    rule_ids = ("dividend_exempt_10_34",)
                     saw_pre_2020_company = True
             elif payer == "indian_fund":
                 tax_amt = ZERO
@@ -311,6 +362,7 @@ def _compute_income(
                 tax_bucket = "exempt_s10_35"
                 rule_section = "10(35)"
                 rule_status = "verified"
+                rule_ids = ("dividend_exempt_10_35",)
                 saw_pre_2020_mf = True
             else:
                 # Foreign dividends were never exempt: s.10(34) covers only dividends referred to
@@ -320,6 +372,11 @@ def _compute_income(
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
                 rule_status = "not_verified" if payer == "unknown" else "verified"
+                rule_ids = (
+                    ("dividend_payer_unknown",)
+                    if payer == "unknown"
+                    else ("dividend_foreign_taxable",)
+                )
                 saw_unknown_payer = saw_unknown_payer or payer == "unknown"
             tot_div += tax_amt
             tot_ex_div += ex_amt
@@ -330,6 +387,9 @@ def _compute_income(
             tax_amt = ZERO
             ex_amt = amt
             tax_bucket = "exempt"
+            rule_section = _income_rule_section("10(11)", fy, fy_start)
+            rule_status = "verified"
+            rule_ids = ("ppf_interest_exempt",)
             tot_ex_int += ex_amt
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_int"] += ex_amt
@@ -341,6 +401,12 @@ def _compute_income(
                 epf_state.epf_interest_splits.get(ev.id) if epf_state is not None else None
             )
             event_reasons: list[QualityReason] = []
+            rule_ids = (
+                "epf_interest_taxable",
+                "epf_withdrawal_order",
+                "epf_pan_limit",
+                "epf_interest_year_split",
+            )
             saw_epf_interest = True
             interest_fy = indian_fy(ev.trade_date)
             # Estimated only where it matters: a missing contribution split affects its own year
@@ -373,7 +439,7 @@ def _compute_income(
                 tax_amt = None
                 ex_amt = None
                 tax_bucket = "unknown"
-                rule_section = "10(12) / Rule 9D"
+                rule_section = _income_rule_section("10(12)", fy, fy_start)
                 rule_status = "not_verified"
                 saw_epf_unknown_split = True
                 tot_unknown_int += amt
@@ -391,7 +457,7 @@ def _compute_income(
                 tax_amt = _q2(event_split.taxable)
                 ex_amt = amt - tax_amt
                 tax_bucket = "epf_split" if tax_amt > ZERO else "exempt"
-                rule_section = "10(12) / Rule 9D"
+                rule_section = _income_rule_section("10(12)", fy, fy_start)
                 # The docs mark the withdrawal order and the whole-year ₹5 L reading not verified.
                 rule_status = "not_verified"
                 tot_tax_int += tax_amt
@@ -406,6 +472,9 @@ def _compute_income(
             tax_amt = amt
             ex_amt = ZERO
             tax_bucket = "taxable_ifos"
+            if inst.kind == "sgb":
+                rule_ids = ("sgb_interest_taxable",)
+                rule_status = "verified"
             tot_tax_int += tax_amt
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
@@ -436,6 +505,9 @@ def _compute_income(
                 rule_section=rule_section,
                 rule_status=rule_status,
                 quality=event_quality,
+                rule_ids=rule_ids,
+                rule_evidence=rule_evidence_for(rule_ids),
+                assumptions=_income_assumptions(rule_ids),
             )
         )
 
@@ -518,26 +590,27 @@ def _compute_income(
 
     rule_notes: list[IncomeRuleNote] = []
     if saw_pre_2020_company:
-        company_note = (
-            "Company dividends received before 1 April 2020 are exempt under s.10(34) of the "
-            "Income-tax Act, 1961."
-        )
+        company_note = rule_sentence("dividend_exempt_10_34")
         if threshold_applies:
-            company_note += (
-                " The excess above ₹10,00,000 for one PAN in a financial year is taxable under "
-                "s.115BBDA."
-            )
+            company_note += " " + rule_sentence("dividend_115bbda")
         company_note += " See docs/tax-rules.md#dividends-and-interest."
-        rule_notes.append(IncomeRuleNote(section="10(34)", status="verified", note=company_note))
+        rule_notes.append(
+            IncomeRuleNote(
+                section="10(34)",
+                status="verified",
+                note=company_note,
+                rule_ids=("dividend_exempt_10_34",)
+                + (("dividend_115bbda",) if threshold_applies else ()),
+            )
+        )
     if saw_pre_2020_mf:
         rule_notes.append(
             IncomeRuleNote(
                 section="10(35)",
                 status="verified",
-                note=(
-                    "Mutual fund IDCW received before 1 April 2020 is exempt under s.10(35) of "
-                    "the Income-tax Act, 1961. See docs/tax-rules.md#dividends-and-interest."
-                ),
+                note=rule_sentence("dividend_exempt_10_35")
+                + " See docs/tax-rules.md#dividends-and-interest.",
+                rule_ids=("dividend_exempt_10_35",),
             )
         )
     if saw_unknown_payer:
@@ -546,10 +619,12 @@ def _compute_income(
                 section="IFOS",
                 status="not_verified",
                 note=(
-                    "Some dividends received before 1 April 2020 are treated as taxable because "
-                    "the instrument has no Indian ISIN, so the app can't tell whether an Indian "
-                    "company or fund paid them. If one did, they may be exempt."
+                    rule_sentence("dividend_payer_unknown")
+                    + " Some dividends received before 1 April 2020 are treated as taxable because "
+                    "the app cannot tell whether an Indian company or fund paid them. If one did, "
+                    "they may be exempt. See docs/tax-rules.md#dividends-and-interest."
                 ),
+                rule_ids=("dividend_payer_unknown",),
             )
         )
     if saw_115bbda:
@@ -558,23 +633,30 @@ def _compute_income(
                 section="115BBDA",
                 status="not_verified",
                 note=(
-                    "Company dividends above ₹10,00,000 for one PAN in a financial year: the "
-                    "excess is treated as taxable at 10% under s.115BBDA. Accounts with no PAN "
-                    "share the allowance of the person who used most of it. Not verified: later "
-                    "amendments to whom s.115BBDA applies were not checked. See "
-                    "docs/tax-rules.md#dividends-and-interest."
+                    rule_sentence("dividend_115bbda")
+                    + " "
+                    + rule_sentence("dividend_115bbda_applicability")
+                    + " Accounts with no PAN share the allowance of the person who used most of it. "
+                    "See docs/tax-rules.md#dividends-and-interest."
                 ),
+                rule_ids=("dividend_115bbda", "dividend_115bbda_applicability"),
             )
         )
     if saw_epf_interest:
+        withdrawal_rule = rule_sentence("epf_withdrawal_order")
+        withdrawal_rule = withdrawal_rule[:1].lower() + withdrawal_rule[1:]
+        pan_rule = rule_sentence("epf_pan_limit")
+        pan_rule = pan_rule[:1].lower() + pan_rule[1:]
         epf_note = (
-            "EPF interest is split into taxable and exempt from the fund's taxable contribution "
-            "account under s.10(11)-(12) and Rule 9D. Not verified: the law does not say which "
-            "account a withdrawal reduces, so withdrawals reduce the non-taxable account first "
-            "(which does not understate tax). The ₹5,00,000 limit without employer contributions "
-            "applies to a whole fund year only when every contribution of that year has both "
-            "amounts recorded and the employer part is 0; otherwise the ₹2,50,000 limit applies, "
-            "including to interest credited earlier in that year."
+            rule_sentence("epf_interest_taxable")
+            + " The law does not say which account a withdrawal reduces, so "
+            + withdrawal_rule
+            + " "
+            + pan_rule
+            + " The ₹5,00,000 limit without employer contributions applies to a whole fund year "
+            "only when every contribution of that year has both amounts recorded and the employer "
+            "part is 0; otherwise the ₹2,50,000 limit applies, including to interest credited "
+            "earlier in that year."
         )
         if saw_epf_missing:
             epf_note += (
@@ -590,7 +672,17 @@ def _compute_income(
             )
         epf_note += " See docs/tax-rules.md#epf-taxable-interest."
         rule_notes.append(
-            IncomeRuleNote(section="10(12) / Rule 9D", status="not_verified", note=epf_note)
+            IncomeRuleNote(
+                section=_income_rule_section("10(12)", fy, fy_start),
+                status="not_verified",
+                note=epf_note,
+                rule_ids=(
+                    "epf_interest_taxable",
+                    "epf_withdrawal_order",
+                    "epf_pan_limit",
+                    "epf_interest_year_split",
+                ),
+            )
         )
 
     report_quality = (
@@ -645,6 +737,12 @@ def export_income_csv(report: IncomeReport) -> str:
             "Taxable Amount (INR)",
             "Exempt Amount (INR)",
             "Tax Classification",
+            "Rule Section",
+            "Rule Status",
+            "Rule IDs",
+            "Rule Evidence",
+            "Rule Explanation",
+            "Assumptions",
             "Status",
         ]
     )
@@ -673,6 +771,12 @@ def export_income_csv(report: IncomeReport) -> str:
                 "unknown" if e.taxable_amount is None else f"{e.taxable_amount:.2f}",
                 "unknown" if e.exempt_amount is None else f"{e.exempt_amount:.2f}",
                 _csv_safe(e.tax_bucket),
+                _csv_safe(e.rule_section or ""),
+                _csv_safe(e.rule_status or ""),
+                _csv_safe("; ".join(e.rule_ids)),
+                _csv_safe(e.rule_evidence or ""),
+                _csv_safe(" ".join(item["sentence"] for item in rules_payload(e.rule_ids, report.fy))),
+                _csv_safe(" | ".join(e.assumptions)),
                 _status(e),
             ]
         )

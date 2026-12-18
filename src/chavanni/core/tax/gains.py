@@ -24,19 +24,28 @@ from chavanni.core.ledger.quality import (
     SGB_MATURITY_UNKNOWN,
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
+    USER_ENTERED_COST_KEY,
 )
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
+    ESTIMATE_OMISSION_ORDER,
+    ESTIMATE_OMISSION_TEXTS,
     GRANDFATHERING_DATE,
+    RULES_DISCLAIMER,
     add_months,
     classify_disposal,
     equity_ltcg_exemption,
+    estimate_leaves_out,
     grandfathering_applies,
     lot_is_gain,
     ltcg_112a_rate,
     open_lot_term,
+    rule_evidence_for,
+    rules_for,
+    section_label,
+    rules_payload,
 )
 
 
@@ -69,6 +78,16 @@ class RealizedGainRow:
     section: str  # 112A | 111A | 112 | 50AA | EXEMPT | SLAB
     tax_rate_pct: Decimal | None
     rule_version: str
+    # Issue #23: the rules behind the row, its cost provenance, its assumptions and any unsupported
+    # or upper-limit figure. `rule_ids` point into the one table in rules.py.
+    rule_ids: tuple[str, ...] = ()
+    section_label: str | None = None
+    cost_source: str = "actual"  # actual | 31-Jan-2018 value | user-entered | unknown | nil
+    assumptions: tuple[str, ...] = ()
+    rule_evidence: str | None = None
+    unsupported: bool = False
+    upper_limit: bool = False
+    unsupported_note: str | None = None
     # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as
     # listed or not listed, shares that went through a split, or a fund whose tax class is a guess;
     # also when bonus stripping applies (#62).
@@ -141,6 +160,11 @@ class SpeculativeGainRow:
     sale_stt: Decimal
     gain: Decimal
     basis_source: str = SOURCE_AMFI
+    rule_ids: tuple[str, ...] = ("speculative_same_day",)
+    section_label: str | None = "Slab rate"
+    cost_source: str = "actual"
+    assumptions: tuple[str, ...] = ()
+    rule_evidence: str | None = "unverified"
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +203,14 @@ class IncompleteGainRow:
     basis_source: str = SOURCE_AMFI
     bonus_stripping_note: str | None = None
     split_date: date | None = None
+    rule_ids: tuple[str, ...] = ()
+    section_label: str | None = None
+    cost_source: str = "unknown"
+    assumptions: tuple[str, ...] = ()
+    rule_evidence: str | None = None
+    unsupported: bool = False
+    upper_limit: bool = False
+    unsupported_note: str | None = None
 
     @property
     def status(self) -> str:
@@ -237,6 +269,8 @@ class GainsReport:
     # Set when a sale counted in the totals has a `rule_note`: the tax estimate and the 112A headroom
     # then rest on that reading too. Covers the whole PAN, whatever `rows_filter` lists.
     estimate_note: str | None = None
+    # What the tax estimate leaves out, in order; only entries that can matter for this page (#23).
+    estimate_leaves_out: tuple[str, ...] = ()
 
     @property
     def totals_complete(self) -> bool:
@@ -267,6 +301,9 @@ class HarvestCandidate:
     bonus_stripping_note: str | None = None
     price_date: date | None = None
     split_date: date | None = None
+    rule_ids: tuple[str, ...] = ()
+    rule_evidence: str | None = None
+    assumptions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -291,6 +328,7 @@ class TaxHarvestReport:
     excluded_sales_count: int = 0
     # See GainsReport.estimate_note
     estimate_note: str | None = None
+    estimate_leaves_out: tuple[str, ...] = ()
 
     @property
     def totals_complete(self) -> bool:
@@ -383,6 +421,14 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
             f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
             "bonus stripping, whose spreading or transfer treatment no official source settles "
             "(docs/tax-rules.md#bonus-stripping)."
+        )
+    unsupported_sales = {r.sell_event_id for r in rows if getattr(r, "unsupported", False)}
+    if unsupported_sales:
+        m = len(unsupported_sales)
+        parts.append(
+            f"Unsupported: the estimated tax counts {m} sale{'' if m == 1 else 's'} that needs "
+            "indexation before 23 July 2024, which the app does not apply; the figure is an "
+            "unindexed upper limit where that is valid (docs/tax-rules.md#section-112-ltcg)."
         )
     return " ".join(parts) if parts else None
 
@@ -587,6 +633,95 @@ def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal, rate_pct: De
     return Decimal(low) / 100
 
 
+_COST_SOURCE_ASSUMPTIONS = {
+    "actual": "Cost is the actual amount paid including purchase fees.",
+    "31-Jan-2018 value": "Cost uses the higher 31-Jan-2018 fair-market value instead of the actual cost.",
+    "user-entered": "The cost was entered by you.",
+    "unknown": "The cost is unknown.",
+    "nil": "Bonus shares or units have nil cost.",
+}
+
+
+def _assumptions_for(
+    rule_ids: tuple[str, ...] | list[str],
+    cost_source: str | None,
+    extra: tuple[str, ...] = (),
+) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(text: str) -> None:
+        if text and text not in seen:
+            seen.add(text)
+            out.append(text)
+
+    for rule in rules_for(tuple(rule_ids)):
+        for item in rule.assumptions:
+            add(item)
+    if cost_source and cost_source in _COST_SOURCE_ASSUMPTIONS:
+        add(_COST_SOURCE_ASSUMPTIONS[cost_source])
+    for item in extra:
+        add(item)
+    return tuple(out)
+
+
+def _cost_source_for_match(m, *, grandfathered: bool = False, event=None) -> str:
+    """Where a row's acquisition cost came from (#23)."""
+    if grandfathered:
+        return "31-Jan-2018 value"
+    if m.lot_event_type == "BONUS" or getattr(m, "bonus_action_id", None) is not None:
+        return "nil"
+    if not getattr(m, "cost_known", True):
+        return "unknown"
+    if event is not None:
+        detail = event.detail if isinstance(event.detail, dict) else {}
+        if detail.get(USER_ENTERED_COST_KEY) is True:
+            return "user-entered"
+        if event.source_kind == "manual" and event.event_type in ("OPENING_LOT", "TRANSFER_IN"):
+            return "user-entered"
+    return "actual"
+
+
+def _omission_ids_for(
+    rows: list[RealizedGainRow],
+    speculative_all: list[SpeculativeGainRow],
+    fy: str,
+    *,
+    estimated_tax_total: Decimal,
+    speculative_gain: Decimal,
+    taxable_112a: Decimal,
+) -> tuple[str, ...]:
+    """The leaves-out entries that can matter for what this page shows (#23)."""
+    ids: list[str] = []
+    slab_rows = any(r.section in ("50AA", "SLAB") for r in rows)
+    slab_positive = any(r.section in ("50AA", "SLAB") and r.gain > ZERO for r in rows) or speculative_gain > ZERO
+    tax_possible = estimated_tax_total > ZERO or slab_positive
+    if tax_possible:
+        ids.extend(["surcharge", "cess", "tds_advance_tax"])
+    if slab_rows or speculative_all:
+        ids.append("slab_gains")
+    if any(r.term != "EXEMPT" and r.gain > ZERO for r in rows):
+        ids.append("brought_forward_capital_losses")
+    if speculative_gain > ZERO:
+        ids.append("brought_forward_speculation_losses")
+    if any(r.section in ("111A", "112A") and r.gain > ZERO for r in rows) or taxable_112a > ZERO:
+        ids.append("basic_exemption")
+    if any(r.section in ("111A", "112A") for r in rows):
+        ids.append("stt_conditions")
+    if any(r.unsupported for r in rows):
+        ids.append("indexation_before_2024")
+    if fy == "2017-18" and any(r.section == "10(38)" for r in rows):
+        ids.append("s10_38_loss_bar")
+    return ids
+
+
+def merge_estimate_leaves_out(reports) -> tuple[str, ...]:
+    """Merge per-PAN leaves-out lists into one list in the canonical order."""
+    texts = {text for rep in reports for text in getattr(rep, "estimate_leaves_out", ())}
+    order = {ESTIMATE_OMISSION_TEXTS[oid]: i for i, oid in enumerate(ESTIMATE_OMISSION_ORDER)}
+    return tuple(sorted(texts, key=lambda text: order.get(text, 999)))
+
+
 def _sgb_details_for(inst):
     """Tranche details for an SGB instrument, else None (issue #22/#63, used by #23)."""
     if inst.effective_kind != "sgb":
@@ -609,6 +744,7 @@ def realized_gains(
     """
     fy_start, fy_end = fy_bounds(fy)
     rep = replay or replay_lots(ledger)
+    events_by_id = {ev.id: ev for ev in ledger.events}
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
     # reported in their own section and never enter any capital-gains row or total below.
@@ -643,6 +779,7 @@ def realized_gains(
                 sale_fees=_q2(sm.sale_fees),
                 sale_stt=_q2(sm.sale_stt),
                 gain=_q2(sm.sale_amount - sm.sale_fees - sm.buy_amount - sm.buy_fees),
+                assumptions=_assumptions_for(("speculative_same_day",), "actual"),
             )
         )
     speculative_all.sort(
@@ -705,6 +842,12 @@ def realized_gains(
                     ),
                     note=_join_notes(SALE_PRICE_NOTE, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    assumptions=_assumptions_for(
+                        (),
+                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        ("Sale price is unknown, so the gain is left out of every total.",),
+                    ),
                 )
             )
             continue
@@ -767,6 +910,21 @@ def realized_gains(
                     reasons=reasons,
                     note=_join_notes(m.quality_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    rule_ids=known_decision.rule_ids if known_decision else (),
+                    section_label=(
+                        section_label(known_decision.section, fy) if known_decision else None
+                    ),
+                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    assumptions=_assumptions_for(
+                        known_decision.rule_ids if known_decision else (),
+                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        (
+                            "This sale is left out of every total until its cost, purchase date or sale price is known.",
+                        ),
+                    ),
+                    rule_evidence=(
+                        rule_evidence_for(known_decision.rule_ids) if known_decision else None
+                    ),
                 )
             )
             continue
@@ -828,6 +986,16 @@ def realized_gains(
                     reasons=(decision.incomplete_reason,),
                     note=_join_notes(decision.incomplete_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    rule_ids=decision.rule_ids,
+                    cost_source=_cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                    assumptions=_assumptions_for(
+                        decision.rule_ids,
+                        _cost_source_for_match(m, event=events_by_id.get(m.lot_id)),
+                        (
+                            "The sale is left out of every total until the missing SGB details are entered.",
+                        ),
+                    ),
+                    rule_evidence=rule_evidence_for(decision.rule_ids),
                 )
             )
             continue
@@ -852,6 +1020,22 @@ def realized_gains(
         gain_q = sale_q - sell_fee_q - cost_q
         if m.bonus_stripping_loss_ignored > ZERO:
             gain_q = ZERO
+        row_rule_ids = list(decision.rule_ids)
+        if grandfathered and "grandfathering_112a" not in row_rule_ids:
+            row_rule_ids.append("grandfathering_112a")
+        if cls.guessed and "holding_guessed_class" not in row_rule_ids:
+            row_rule_ids.append("holding_guessed_class")
+        if (
+            m.bonus_stripping_loss_ignored > ZERO
+            or m.bonus_stripping_adjustment > ZERO
+            or m.bonus_stripping_unallocated_loss > ZERO
+            or m.bonus_stripping_note
+        ) and "bonus_stripping" not in row_rule_ids:
+            row_rule_ids.append("bonus_stripping")
+        row_rule_ids_tuple = tuple(dict.fromkeys(row_rule_ids))
+        row_cost_source = _cost_source_for_match(
+            m, grandfathered=grandfathered, event=events_by_id.get(m.lot_id)
+        )
         rows.append(
             RealizedGainRow(
                 sell_event_id=m.sell_event_id,
@@ -882,6 +1066,14 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
+                rule_ids=row_rule_ids_tuple,
+                section_label=section_label(decision.section, fy),
+                cost_source=row_cost_source,
+                assumptions=_assumptions_for(row_rule_ids_tuple, row_cost_source),
+                rule_evidence=rule_evidence_for(row_rule_ids_tuple),
+                unsupported=decision.unsupported,
+                upper_limit=decision.upper_limit,
+                unsupported_note=decision.unsupported_note,
                 rule_note=_join_notes(
                     _note_with_guess(decision.not_verified_note, cls.source),
                     m.bonus_stripping_note,
@@ -943,6 +1135,8 @@ def realized_gains(
                 possibly_112a=basis == "equity_oriented",
                 reasons=tuple(reasons),
                 note=UNMATCHED_SALE_NOTE,
+                cost_source="unknown",
+                assumptions=("No earlier purchase is on record, so no gain is worked out.",),
             )
         )
 
@@ -959,6 +1153,14 @@ def realized_gains(
     taxable_112a = so.ltcg_112a_after_losses - exemption_used
     headroom = ltcg_112a_headroom(rows, limit, ltcg_112a_rate(fy))
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = (_q2(so.tax_111a), _q2(so.tax_112a), _q2(so.tax_112))
+    omission_ids = _omission_ids_for(
+        rows,
+        speculative_all,
+        fy,
+        estimated_tax_total=est_stcg_111a + est_ltcg_112a + est_ltcg_112,
+        speculative_gain=speculative_gain,
+        taxable_112a=taxable_112a,
+    )
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
     listed_speculative = [
@@ -995,6 +1197,7 @@ def realized_gains(
         speculative_rows_count=len(speculative_all),
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
         estimate_note=_estimate_note(rows),
+        estimate_leaves_out=estimate_leaves_out(omission_ids),
     )
 
 
@@ -1043,10 +1246,19 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             "Bonus Stripping Unallocated Loss",
             "Lot ID",
             "Sell Event ID",
+            "Rule IDs",
+            "Section",
+            "Rule Evidence",
+            "Cost Source",
+            "Assumptions",
+            "Rule Explanation",
             "Rule Version",
             "Status",
         ]
     )
+
+    def _rule_explanation(rule_ids: tuple[str, ...]) -> str:
+        return " ".join(item["sentence"] for item in rules_payload(rule_ids, report.fy))
 
     for r in report.rows:
         if r.section != "112A":
@@ -1081,11 +1293,21 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.bonus_stripping_unallocated_loss:.2f}",
                 r.lot_id,
                 r.sell_event_id,
+                _csv_safe("; ".join(r.rule_ids)),
+                _csv_safe(r.section_label or section_label(r.section, report.fy) or ""),
+                _csv_safe(r.rule_evidence or ""),
+                _csv_safe(r.cost_source),
+                _csv_safe(" | ".join(r.assumptions)),
+                _csv_safe(_rule_explanation(r.rule_ids)),
                 _csv_safe(r.rule_version),
                 (
                     "Complete" + _GUESSED_STATUS
                     if r.basis_source == SOURCE_GUESS
-                    else ("Complete, not verified" if r.rule_note is not None else "Complete")
+                    else (
+                        "Complete, not verified"
+                        if r.rule_note is not None
+                        else ("Complete, unsupported" if r.unsupported else "Complete")
+                    )
                 ),
             ]
         )
@@ -1128,11 +1350,22 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 "",
                 ir.lot_id if ir.lot_id is not None else "",
                 ir.sell_event_id,
+                _csv_safe("; ".join(ir.rule_ids)),
+                _csv_safe(ir.section_label or ""),
+                _csv_safe(ir.rule_evidence or ""),
+                _csv_safe(ir.cost_source),
+                _csv_safe(" | ".join(ir.assumptions)),
+                _csv_safe(_rule_explanation(ir.rule_ids)),
                 "",
                 _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )
 
+    if report.estimate_leaves_out:
+        writer.writerow(["# Estimate leaves out:"])
+        for item in report.estimate_leaves_out:
+            writer.writerow([f"# - {item}"])
+    writer.writerow([f"# {RULES_DISCLAIMER}"])
     return buf.getvalue()
 
 
@@ -1219,6 +1452,23 @@ def tax_harvesting(
             bonus_stripping_note=lot.bonus_stripping_note,
             price_date=pt.as_of,
             split_date=lot.split_date,
+            rule_ids=tuple(dict.fromkeys([
+                *decision.rule_ids,
+                *(["bonus_stripping"] if lot.bonus_stripping_note else []),
+            ])),
+            rule_evidence=rule_evidence_for(
+                tuple(dict.fromkeys([
+                    *decision.rule_ids,
+                    *(["bonus_stripping"] if lot.bonus_stripping_note else []),
+                ]))
+            ),
+            assumptions=_assumptions_for(
+                tuple(dict.fromkeys([
+                    *decision.rule_ids,
+                    *(["bonus_stripping"] if lot.bonus_stripping_note else []),
+                ])),
+                "actual",
+            ),
         )
         if (
             unrealized > HUNDRED
@@ -1254,6 +1504,7 @@ def tax_harvesting(
         rows_filter=bucket or "all",
         excluded_sales_count=gains.excluded_sales_count,
         estimate_note=gains.estimate_note,
+        estimate_leaves_out=gains.estimate_leaves_out,
     )
 
 

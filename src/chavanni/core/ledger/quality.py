@@ -42,6 +42,8 @@ PRICE_MISSING = "price_missing"
 COST_KNOWN_KEY = "cost_known"
 ACQUIRED_KNOWN_KEY = "acquired_known"
 ACQUIRED_ON_KEY = "original_acq_date"
+# Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
+USER_ENTERED_COST_KEY = "cost_entered_by_user"
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
@@ -184,6 +186,8 @@ UNITS_MISMATCH = "units_mismatch"
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
 # An SGB redemption whose maturity/issue date is not recorded, so exemption cannot be decided.
 SGB_MATURITY_UNKNOWN = "sgb_maturity_unknown"
+# A tax rule the app does not compute (for example indexation before 23 July 2024) (#23).
+TAX_RULE_UNSUPPORTED = "tax_rule_unsupported"
 # Look-through coverage gaps (issue #19). A covered fund counts at full market value, split into
 # its disclosed company shares and its "not in shares" (cash/debt) part; everything else is listed
 # as uncovered with one of these reasons. `price_missing` above is used for an unpriced holding.
@@ -331,6 +335,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/holdings",
         "Enter SGB details",
     ),
+    TAX_RULE_UNSUPPORTED: ReasonSpec(
+        TAX_RULE_UNSUPPORTED,
+        "Tax rule not supported",
+        "The app does not compute this tax rule (for example indexation before 23 July 2024); "
+        "the figure is shown as an unindexed upper limit where that is valid. Treat the tax as "
+        "an estimate and check it with a professional.",
+        ESTIMATED,
+        None,
+        None,
+    ),
     NO_DISCLOSURE: ReasonSpec(
         NO_DISCLOSURE,
         "No portfolio disclosure",
@@ -444,6 +458,7 @@ REASON_ORDER: tuple[str, ...] = (
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
     SGB_MATURITY_UNKNOWN,
+    TAX_RULE_UNSUPPORTED,
     EPF_EMPLOYEE_AMOUNT_MISSING,
     EPF_SPLIT_UNKNOWN,
     BONUS_STRIPPING,
@@ -476,10 +491,11 @@ _REALIZED_CODES = frozenset(
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
         SGB_MATURITY_UNKNOWN,
+        TAX_RULE_UNSUPPORTED,
     }
 )
 _TAX_CODES = _REALIZED_CODES | frozenset(
-    {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING}
+    {HOLDING_PERIOD_UNVERIFIED, CLASSIFICATION_GUESSED, FMV_2018_MISSING, TAX_RULE_UNSUPPORTED}
 )
 _XIRR_CODES = frozenset(RETURN_LEFT_OUT_LABELS) | frozenset(
     {PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED}
@@ -1534,6 +1550,14 @@ def realized_row_quality(
         )
     if bonus_note:
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
+    if getattr(row, "unsupported", False):
+        reasons.append(
+            make_reason(
+                TAX_RULE_UNSUPPORTED,
+                value=value,
+                detail=getattr(row, "unsupported_note", None),
+            )
+        )
     if getattr(row, "section", None) == "112A" and fmv_2018_missing(
         ledger,
         row.instrument_id,
@@ -1558,6 +1582,14 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
+    if getattr(row, "unsupported", False):
+        reasons.append(
+            make_reason(
+                TAX_RULE_UNSUPPORTED,
+                value=row.sale_consideration,
+                detail=getattr(row, "unsupported_note", None),
+            )
+        )
     return build_quality(
         reasons,
         figure_known=False,

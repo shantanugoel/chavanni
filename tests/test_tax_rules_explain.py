@@ -2,16 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
+import csv
+import io
 import re
+import sqlite3
+from datetime import date
+from decimal import Decimal
+from itertools import count
 from pathlib import Path
 
+from fastapi.testclient import TestClient
+
+from chavanni.core.analytics.income import compute_income, export_income_csv
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ledger.engine import load_ledger
+from chavanni.core.ledger.mutations import edit_event
+from chavanni.core.ledger.quality import SGB_MATURITY_UNKNOWN, TAX_RULE_UNSUPPORTED
+from chavanni.core.sgb import effective_sgb_details
+from chavanni.core.tax.gains import export_schedule_112a_csv, realized_gains
 from chavanni.core.tax.rules import (
     EVIDENCE_LABELS,
     TAX_RULES,
+    classify_disposal,
     estimate_leaves_out,
+    fy_tax_labels,
     rule_evidence_for,
     rules_payload,
 )
+from chavanni.mcp.server import create_mcp_server
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "tax-rules.md"
@@ -83,19 +106,6 @@ def test_leaves_out_keeps_only_the_requested_entries_in_order() -> None:
 # ----------------------------------------------------------------------------------------------
 # SGB redemption (issue #23; docs/tax-rules.md#sgb-redemption-exemption, using #22/#63 details)
 # ---------------------------------------------------------------------------------------------=
-
-import sqlite3
-from datetime import date
-from decimal import Decimal
-from itertools import count
-
-from chavanni.core.db.connect import connect_rw, write_tx
-from chavanni.core.db.migrate import migrate
-from chavanni.core.ledger.engine import load_ledger
-from chavanni.core.ledger.quality import SGB_MATURITY_UNKNOWN
-from chavanni.core.sgb import effective_sgb_details
-from chavanni.core.tax.gains import realized_gains
-from chavanni.core.tax.rules import classify_disposal
 
 _SGB_PAN = "AAAPZ6060Q"
 _sgb_seq = count(1)
@@ -312,3 +322,340 @@ def test_fy_2017_18_long_term_equity_is_exempt_under_s10_38_through_tax_calc(tmp
     assert rep.exempt_gain == Decimal("150000.00")
     assert rep.estimated_ltcg_112a_tax == Decimal("0.00")
     assert rep.estimated_ltcg_112_tax == Decimal("0.00")
+
+
+# ----------------------------------------------------------------------------------------------
+# Row explanation: rule ids, cost source, assumptions and evidence (#23)
+# ----------------------------------------------------------------------------------------------
+
+_trade_seq = count(1)
+
+
+def _trade(
+    conn: sqlite3.Connection,
+    acc: int,
+    inst: int,
+    etype: str,
+    d: date,
+    qty: str,
+    amount: str,
+    *,
+    detail: str = "{}",
+    source_kind: str = "manual",
+) -> int:
+    return int(
+        conn.execute(
+            """
+            INSERT INTO ledger_events (
+                event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                source_kind, dedup_key, detail, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, '2016-01-01')
+            """,
+            (
+                etype,
+                acc,
+                inst,
+                d.isoformat(),
+                qty,
+                str(Decimal(amount) / Decimal(qty)),
+                amount,
+                source_kind,
+                f"trade-{next(_trade_seq)}",
+                detail,
+            ),
+        ).lastrowid
+    )
+
+
+def _plain_db(tmp_path: Path, name: str = "plain.db") -> tuple[sqlite3.Connection, int]:
+    db = tmp_path / name
+    migrate(db)
+    conn = connect_rw(db)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2016-01-01')",
+            (_SGB_PAN,),
+        )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('demat', 'TestBroker', ?, ?, '2016-01-01')",
+                (name, _SGB_PAN),
+            ).lastrowid
+        )
+    return conn, acc
+
+
+def _equity(conn: sqlite3.Connection, name: str = "Test Ltd", isin: str = "INE111A01011") -> int:
+    inst = int(
+        conn.execute(
+            "INSERT INTO instruments (kind, isin, name) VALUES ('equity', ?, ?)", (isin, name)
+        ).lastrowid
+    )
+    conn.execute(
+        "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+        " VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
+        (inst,),
+    )
+    return inst
+
+
+def test_realized_row_cost_source_actual_grandfathering_and_nil_bonus(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path)
+    with write_tx(conn):
+        inst = _equity(conn)
+        conn.execute(
+            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '200', 'nse')",
+            (inst,),
+        )
+        _trade(conn, acc, inst, "BUY", date(2016, 5, 1), "100", "10000")
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "100", "30000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    (row,) = rep.rows
+    assert row.grandfathered is True
+    assert row.cost_source == "31-Jan-2018 value"
+    assert "grandfathering_112a" in row.rule_ids
+    assert row.section_label == "s.198 (s.112A)"
+    assert row.rule_evidence == "verified"
+    assert row.assumptions
+    assert any("31-Jan-2018" in a for a in row.assumptions)
+    # The API prints the same rule sentence from the one rule table.
+    payload = rules_payload(row.rule_ids, rep.fy)
+    assert {p["id"] for p in payload} == set(row.rule_ids)
+    assert all(p["sentence"] for p in payload)
+
+    # A bonus lot's cost source is nil.
+    conn2, acc2 = _plain_db(tmp_path, "bonus.db")
+    with write_tx(conn2):
+        inst2 = _equity(conn2)
+        _trade(conn2, acc2, inst2, "BUY", date(2020, 1, 1), "100", "10000")
+        conn2.execute(
+            """
+            INSERT INTO corporate_actions (
+                instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at
+            ) VALUES (?, 'BONUS', '2021-01-01', '1', '1', 'test', '2026-01-01')
+            """,
+            (inst2,),
+        )
+        _trade(conn2, acc2, inst2, "SELL", date(2026, 7, 1), "200", "30000")
+    rep2 = realized_gains(load_ledger(conn2, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    conn2.close()
+    assert len(rep2.rows) == 2
+    by_source = {r.cost_source: r for r in rep2.rows}
+    assert "actual" in by_source and "nil" in by_source
+    assert by_source["nil"].cost_of_acquisition == Decimal("0.00")
+    assert any("nil cost" in a for a in by_source["nil"].assumptions)
+
+
+def test_realized_row_cost_source_user_entered_and_unknown(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "opening.db")
+    with write_tx(conn):
+        inst = _equity(conn)
+        opening = _trade(
+            conn,
+            acc,
+            inst,
+            "OPENING_LOT",
+            date(2020, 5, 1),
+            "10",
+            "0",
+            detail='{"demat_opening_balance": true, "cost_known": false, "acquired_known": false}',
+        )
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "10", "15000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    assert rep.rows == [] and len(rep.incomplete_rows) == 1
+    assert rep.incomplete_rows[0].cost_source == "unknown"
+    assert rep.incomplete_rows[0].assumptions
+
+    # Entering the cost and date marks the row's cost source user-entered.
+    edit_event(
+        conn,
+        opening,
+        amount="6000",
+        cost_known=True,
+        acquired_on="2020-04-01",
+    )
+    rep2 = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (row,) = rep2.rows
+    assert row.cost_source == "user-entered"
+    assert any("entered by you" in a.lower() for a in row.assumptions)
+
+
+def test_unsupported_pre_2024_indexation_marks_row_quality_and_leaves_out(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "indexation.db")
+    with write_tx(conn):
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF111A01012', 'Gold Fund')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'other', 'user')",
+            (fund,),
+        )
+        _trade(conn, acc, fund, "BUY", date(2018, 1, 1), "10", "100000")
+        _trade(conn, acc, fund, "SELL", date(2022, 6, 1), "10", "200000")
+    ledger = load_ledger(conn, as_of=date(2023, 3, 31))
+    rep = realized_gains(ledger, "2022-23", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.unsupported is True and row.upper_limit is True
+    assert row.unsupported_note and "Unsupported" in row.unsupported_note
+    assert row.rule_ids and "ltcg_112_pre_2024_indexed" in row.rule_ids
+    assert row.rule_evidence == "verified"
+    assert any("Indexation" in t for t in rep.estimate_leaves_out)
+    # The shared quality model carries the unsupported reason, not a second warning list.
+    from chavanni.core.ledger.quality import realized_row_quality
+
+    q = realized_row_quality(ledger, row)
+    assert TAX_RULE_UNSUPPORTED in q.codes
+    assert q.state == "estimated"
+
+
+def test_gains_api_mcp_csv_and_income_share_rules_and_leaves_out(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2016-01-01')",
+            (_SGB_PAN,),
+        )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('demat', 'TestBroker', 'API1', ?, '2016-01-01')",
+                (_SGB_PAN,),
+            ).lastrowid
+        )
+        eq = _equity(conn)
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF111A01099', 'Debt Fund')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'specified_mf', 'user')",
+            (fund,),
+        )
+        # 112A gain above the exemption and a slab-rate 50AA gain.
+        _trade(conn, acc, eq, "BUY", date(2024, 1, 1), "100", "100000")
+        _trade(conn, acc, eq, "SELL", date(2026, 7, 1), "100", "300000")
+        _trade(conn, acc, fund, "BUY", date(2024, 1, 1), "100", "100000")
+        _trade(conn, acc, fund, "SELL", date(2026, 7, 2), "100", "120000")
+        # An equity row stored with an INF ISIN is an Indian fund for dividend exemption.
+        weird = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INF999Z01AB9', 'Mystery Fund')"
+            ).lastrowid
+        )
+        _trade(conn, acc, weird, "DIVIDEND", date(2019, 8, 10), "1", "1000")
+    sess = create_session(conn, scope="full")
+    conn.close()
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    pan_id = next(p["pan_id"] for p in client.get("/api/meta").json()["pans"] if p["pan"] == _SGB_PAN)
+
+    gains = client.get(f"/api/gains?fy=2026-27&pan_id={pan_id}").json()
+    assert gains["rules_disclaimer"] and "professional" in gains["rules_disclaimer"].lower()
+    assert gains["estimate_leaves_out"]
+    texts = gains["estimate_leaves_out"]
+    assert any("Surcharge" in t for t in texts) and any("cess" in t.lower() for t in texts)
+    assert any("Slab-rate" in t for t in texts)
+    assert any("brought-forward" in t.lower() for t in texts)
+    assert any("basic exemption" in t.lower() for t in texts)
+    assert any("STT" in t for t in texts)
+    rows = {r["instrument_id"]: r for r in gains["rows"]}
+    equity_row = next(r for r in gains["rows"] if r["section"] == "112A")
+    assert equity_row["section_label"] == "s.198 (s.112A)"
+    assert equity_row["rule_ids"] and equity_row["rules"]
+    assert equity_row["cost_source"] == "actual"
+    assert equity_row["assumptions"]
+    assert equity_row["rule_evidence"] == "verified"
+    slab_row = next(r for r in gains["rows"] if r["section"] == "50AA")
+    assert slab_row["section_label"] == "s.76 (s.50AA)"
+    assert "stcg_50aa" in slab_row["rule_ids"]
+
+    csv_text = client.get(f"/api/gains/schedule-112a.csv?fy=2026-27&pan_id={pan_id}").text
+    csv_rows = list(csv.DictReader(io.StringIO(csv_text)))
+    header_line = csv_text.splitlines()[0]
+    assert "Rule IDs" in header_line and header_line.endswith(",Status")
+    data_rows = [r for r in csv_rows if r.get("PAN") == _SGB_PAN]
+    assert len(data_rows) == 1
+    assert data_rows[0]["Rule Explanation"] == " ".join(
+        p["sentence"] for p in equity_row["rules"]
+    )
+    assert data_rows[0]["Cost Source"] == "actual"
+    assert data_rows[0]["Section"] == "s.198 (s.112A)"
+    for text in texts:
+        assert f"# - {text}" in csv_text
+
+    # MCP returns the same rules, leaves-out list and disclaimer.
+    mcp = create_mcp_server(cfg)
+    res = asyncio.run(
+        mcp.call_tool(
+            "get_realized_gains",
+            {"pan": _SGB_PAN, "fy": "2026-27", "include_rows": True},
+        )
+    )
+    sc = getattr(res, "structured_content", None)
+    mcp_g = sc.get("result", sc) if isinstance(sc, dict) else res
+    assert mcp_g["estimate_leaves_out"] == texts
+    assert mcp_g["rules_disclaimer"] == gains["rules_disclaimer"]
+    mrow = next(r for r in mcp_g["rows"] if r["section"] == "112A")
+    assert mrow["rule_ids"] == equity_row["rule_ids"]
+    assert mrow["rules"] == equity_row["rules"]
+    assert mrow["section_label"] == "s.198 (s.112A)"
+    assert mrow["cost_source"] == "actual"
+
+    # Income: INF ISIN stored as equity is an Indian fund (s.10(35) exempt), and the CSV has the
+    # rule section/status columns.
+    inc = client.get(f"/api/income?fy=2019-20&pan_id={pan_id}").json()
+    (event,) = inc["events"]
+    assert event["rule_section"] == "10(35)" and event["rule_status"] == "verified"
+    assert event["rule_ids"] == ["dividend_exempt_10_35"]
+    assert event["rules"] and event["rules"][0]["sentence"] == TAX_RULES["dividend_exempt_10_35"].sentence
+    assert event["assumptions"]
+    assert inc["rules_disclaimer"] and "professional" in inc["rules_disclaimer"].lower()
+    inc_csv = client.get(f"/api/income.csv?fy=2019-20&pan_id={pan_id}").text
+    (inc_row,) = list(csv.DictReader(io.StringIO(inc_csv)))
+    assert inc_row["Rule Section"] == "10(35)"
+    assert inc_row["Rule Status"] == "verified"
+    assert inc_row["Rule IDs"] == "dividend_exempt_10_35"
+
+
+def test_income_fy_2026_27_uses_2025_act_section_numbers_and_tax_labels_do_too() -> None:
+    labels = fy_tax_labels("2026-27")
+    assert "196" in labels.stcg_111a_label and "111A" in labels.stcg_111a_label
+    assert "198" in labels.ltcg_112a_label and "112A" in labels.ltcg_112a_label
+    assert "197" in labels.ltcg_112_label and "112" in labels.ltcg_112_label
+    assert "76" in labels.debt_50aa_label and "50AA" in labels.debt_50aa_label
+    # Pre-2026-27 labels stay on the 1961 Act.
+    old = fy_tax_labels("2025-26")
+    assert "111A" in old.stcg_111a_label and "196" not in old.stcg_111a_label
+
+
+def test_maturity_unknown_incomplete_row_exposes_rule_and_assumptions(tmp_path: Path) -> None:
+    conn, acc = _sgb_db(tmp_path)
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020999999', 'Unknown SGB')"
+            ).lastrowid
+        )
+        _sgb_event(conn, acc, inst, "SGB_ISSUE", date(2018, 5, 4), "40000.00")
+        _sgb_event(conn, acc, inst, "REDEMPTION", date(2026, 6, 1), "60000.00")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (row,) = rep.incomplete_rows
+    assert row.rule_ids == ("sgb_exempt_issue_to_maturity",)
+    assert row.rule_evidence == "verified"
+    assert row.cost_source == "actual"
+    assert row.assumptions
+    assert row.section_label is None

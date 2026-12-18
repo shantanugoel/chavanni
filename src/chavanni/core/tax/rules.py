@@ -313,16 +313,22 @@ _RULES: tuple[TaxRule, ...] = (
         ("The payer is identified from the instrument's Indian ISIN or AMFI code.",),
     ),
     TaxRule(
+        "dividend_foreign_taxable", None, None, date(2017, 4, 1), None, "slab rate",
+        "verified", "dividends-and-interest",
+        "Dividends from foreign companies are taxable at slab rates in every year because s.10(34) covers only dividends referred to in s.115-O.",
+        (),
+    ),
+    TaxRule(
         "dividend_exempt_10_34", "10(34)", None, date(2017, 4, 1), date(2020, 3, 31), "exempt",
         "verified", "dividends-and-interest",
         "Domestic-company dividends received before 1 April 2020 are exempt under s.10(34).",
-        (),
+        ("The payer is identified from the instrument's Indian ISIN or AMFI code.",),
     ),
     TaxRule(
         "dividend_exempt_10_35", "10(35)", None, date(2017, 4, 1), date(2020, 3, 31), "exempt",
         "verified", "dividends-and-interest",
         "Mutual fund income received before 1 April 2020 is exempt under s.10(35).",
-        (),
+        ("The payer is identified from the instrument's Indian ISIN or AMFI code.",),
     ),
     TaxRule(
         "dividend_115bbda", "115BBDA", None, date(2016, 4, 1), date(2020, 3, 31), "10% above ₹10,00,000 per PAN per year",
@@ -363,7 +369,7 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "epf_withdrawal_order", "10(12), Rule 9D", "Rule 277", date(2021, 4, 1), None, "non-taxable account first",
         "unverified", "epf-taxable-interest",
-        "Withdrawals are applied to the non-taxable account first, a reading the law does not settle that does not understate tax.",
+        "Withdrawals reduce the non-taxable account first, a reading the law does not settle that does not understate tax.",
         (),
     ),
     TaxRule(
@@ -820,6 +826,7 @@ def classify_disposal(
                             holding_days=days,
                             ltcg_threshold_days=0,
                             holding_from=acq_date,
+                            rule_ids=("sgb_exempt_issue_to_maturity",),
                             incomplete_reason="sgb_maturity_unknown",
                             incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                         )
@@ -835,6 +842,7 @@ def classify_disposal(
                                 holding_days=days,
                                 ltcg_threshold_days=0,
                                 holding_from=acq_date,
+                                rule_ids=("sgb_exempt_issue_to_maturity",),
                                 incomplete_reason="sgb_maturity_unknown",
                                 incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                             )
@@ -1370,11 +1378,48 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             ),
         )
 
-    # FY 2025-26 and FY 2026-27 (the 2025 Act from tax year 2026-27).
+    # FY 2025-26 (1961 Act) and tax year 2026-27 onward (2025 Act section numbers shown with
+    # the 1961 Act's in brackets, issue #23).
     stcg_rate = _pct(STCG_111A_RATE_FROM_BUDGET_2024)
     ltcg_rate = _pct(LTCG_112A_RATE_FROM_BUDGET_2024)
     l112_rate = _pct(LTCG_112_RATE_FROM_BUDGET_2024)
     exemption = _inr(EQUITY_LTCG_EXEMPTION_NEW)
+    if start >= 2026:
+        return TaxRateLabels(
+            fy=clean,
+            rule_version=RULE_VERSION,
+            status="verified",
+            rule_ref="docs/tax-rules.md",
+            stcg_111a_label=f"Equity STCG (s.196 (s.111A) @ {stcg_rate})",
+            stcg_111a_rate_label=stcg_rate,
+            stcg_111a_note=(
+                "Under the 2025 Act, s.196 (1961 Act s.111A) taxes short-term gains on listed "
+                f"equity and equity-oriented funds at {stcg_rate}. See "
+                "docs/tax-rules.md#section-111a-stcg."
+            ),
+            ltcg_112a_label=f"Equity LTCG (s.198 (s.112A) @ {ltcg_rate})",
+            ltcg_112a_rate_label=ltcg_rate,
+            ltcg_112a_exemption_label=exemption,
+            ltcg_112a_note=(
+                "Under the 2025 Act, s.198 (1961 Act s.112A) taxes long-term gains on listed "
+                f"equity and equity-oriented funds at {ltcg_rate} above {exemption} per PAN per "
+                "year. See docs/tax-rules.md#section-112a-exemption."
+            ),
+            ltcg_112_label=f"Other LTCG (s.197 (s.112) @ {l112_rate})",
+            ltcg_112_rate_label=l112_rate,
+            ltcg_112_note=(
+                "Under the 2025 Act, s.197 (1961 Act s.112) taxes long-term gains outside "
+                f"s.112A at {l112_rate} without indexation. See "
+                "docs/tax-rules.md#section-112-ltcg."
+            ),
+            debt_50aa_label="Debt / s.76 (s.50AA) (Slab)",
+            debt_50aa_note=(
+                "Under the 2025 Act, s.76 (1961 Act s.50AA) makes specified mutual funds "
+                "acquired on or after 1 April 2023, market-linked debentures and unlisted bonds "
+                "from 23 July 2024 always short-term at slab rates. See "
+                "docs/tax-rules.md#section-50aa-specified-mutual-fund."
+            ),
+        )
     return TaxRateLabels(
         fy=clean,
         rule_version=RULE_VERSION,
@@ -1384,23 +1429,22 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
         stcg_111a_rate_label=stcg_rate,
         stcg_111a_note=(
             "Short-term capital gains on listed equity and equity-oriented funds are taxed "
-            f"at {stcg_rate} for transfers on or after 23 July 2024, and under the 2025 Act "
-            "from tax year 2026-27. See docs/tax-rules.md#section-111a-stcg."
+            f"at {stcg_rate} for transfers on or after 23 July 2024. See "
+            "docs/tax-rules.md#section-111a-stcg."
         ),
         ltcg_112a_label=f"Equity LTCG (112A @ {ltcg_rate})",
         ltcg_112a_rate_label=ltcg_rate,
         ltcg_112a_exemption_label=exemption,
         ltcg_112a_note=(
             "Long-term capital gains on listed equity and equity-oriented funds are taxed "
-            f"at {ltcg_rate} above {exemption} per PAN per year, with the same rate under the "
-            "2025 Act from tax year 2026-27. See docs/tax-rules.md#section-112a-exemption."
+            f"at {ltcg_rate} above {exemption} per PAN per year. See "
+            "docs/tax-rules.md#section-112a-exemption."
         ),
         ltcg_112_label=f"Other LTCG (112 @ {l112_rate})",
         ltcg_112_rate_label=l112_rate,
         ltcg_112_note=(
             f"Long-term gains outside s.112A are taxed at {l112_rate} without indexation for "
-            "transfers on or after 23 July 2024, and under the 2025 Act from tax year 2026-27. "
-            "See docs/tax-rules.md#section-112-ltcg."
+            "transfers on or after 23 July 2024. See docs/tax-rules.md#section-112-ltcg."
         ),
         debt_50aa_label="Debt / 50AA (Slab)",
         debt_50aa_note=(

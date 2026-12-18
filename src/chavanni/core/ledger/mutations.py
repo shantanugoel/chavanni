@@ -29,6 +29,7 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     COST_KNOWN_KEY,
     KNOWN,
+    USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
 )
@@ -1168,6 +1169,8 @@ def edit_event(
         else:
             new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
         new_detail[COST_KNOWN_KEY] = cost_known if cost_known is not None else old_facts.cost_known
+        if cost_known is True and (not old_facts.cost_known or amount is not None):
+            new_detail[USER_ENTERED_COST_KEY] = True
 
     kept_acq = new_detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
     if kept_acq and not acq_on:
