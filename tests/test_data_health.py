@@ -1418,6 +1418,33 @@ def test_affected_value_adds_every_sale_once_and_the_part_still_held(tmp_path: P
     conn.close()
 
 
+def test_affected_value_leaves_out_known_units_and_never_drops_older_sales(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    unknown = {"cost_known": False, "acquired_known": False}
+    for n, (name, opened, sold) in enumerate(
+        (("Sold This Year", "2026-01-10", "2026-06-10"), ("Sold Long Ago", "2022-01-10", "2022-06-10"))
+    ):
+        inst = _inst(conn, isin=f"INE000A0102{n}", ticker=f"KN{n}", name=name)
+        _event(conn, acc, inst, "OPENING_LOT", opened, "10", "0", "0", detail=unknown)
+        _event(conn, acc, inst, "SELL", sold, "10", "130", "1300.00")
+        _event(conn, acc, inst, "BUY", "2026-08-10", "100", "100", "10000.00")
+        _price(conn, inst, "2026-12-17", "120")
+    naked = _inst(conn, isin="INE000A01023", ticker="OLD2", name="Sold Without Purchase")
+    _event(conn, acc, naked, "SELL", "2022-06-12", "10", "500", "5000.00")
+    _event(conn, acc, naked, "SELL", "2026-06-12", "20", "100", "2000.00")
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        got = {(i["code"], i["subject"]): (i["count"], i["value"]) for i in d["items"]}
+        for code in ("cost_unknown", "purchase_date_unknown"):
+            assert got[(code, "Sold This Year")] == (1, "1300.00")
+            assert got[(code, "Sold Long Ago")] == (1, None)
+        assert got[("unmatched_disposal", "Sold Without Purchase")] == (2, None)
+    conn.close()
+
+
 def test_a_backup_check_that_could_not_run_is_tried_again(tmp_path: Path, monkeypatch) -> None:
     from chavanni.core.analytics import data_health as dh
 

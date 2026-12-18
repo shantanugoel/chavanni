@@ -31,6 +31,7 @@ from chavanni.core.jobs import latest_feed_check, latest_feed_data_date, latest_
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
+    due_bonuses,
     fy_bounds,
     has_scope_events,
     indian_fy,
@@ -38,11 +39,13 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
     DISCLOSURE_INVALID,
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
     NO_DISCLOSURE,
     PARTIAL_DISCLOSURE,
+    PURCHASE_DATE_UNKNOWN,
     REASON_ORDER,
     SALE_PRICE_UNKNOWN,
     UNKNOWN_CLASS,
@@ -734,7 +737,8 @@ def _count_and_value(code: str, data: Mapping[str, Any]) -> tuple[int, Decimal |
     parts = [v for values in sales.values() for v in values] + [v for _n, v in income]
     if code in _DISPOSAL_REASONS:
         count = max(sum(n for n, _v in held), len(sales), len(data["events"]), data["facts"])
-        parts = parts or [v for _n, v in held]
+        if count > len(sales):
+            parts.append(None)  # some of these sales are in older years, with no amount here
     else:
         parts += [v for _n, v in held]
         count = sum(n for n, _v in held) + len(sales)
@@ -849,6 +853,24 @@ def build_data_health(
     complete_holdings_count = 0
     holding_ids: set[int] = set()
 
+    open_lots = [
+        lot
+        for lot in rep.open_lots
+        if lot.remaining_units > ZERO and (not pan or lot.owner_pan == pan)
+    ]
+    with_lots = {lot.instrument_id for lot in open_lots}
+    held_with_unknown = {
+        COST_UNKNOWN: {lot.instrument_id for lot in open_lots if not lot.cost_known}
+        | {b.instrument_id for b in due_bonuses(ledger, rep, pan) if b.bonus_stripping_cost_unknown}
+        | {h.instrument_id for h in holdings if h.instrument_id not in with_lots and not h.cost_known},
+        PURCHASE_DATE_UNKNOWN: {lot.instrument_id for lot in open_lots if not lot.acquired_known}
+        | {
+            h.instrument_id
+            for h in holdings
+            if h.instrument_id not in with_lots and not h.acquired_known
+        },
+    }
+
     for h in holdings:
         holding_ids.add(h.instrument_id)
         holding_person = _people_key(ledger, h.owner_pans) or pan_id or "family"
@@ -871,12 +893,15 @@ def build_data_health(
         if empty:
             continue
         for reason in q.reasons:
+            # Units sold earlier can have had an unknown cost while the ones still held are known.
+            about_held = h.instrument_id in held_with_unknown.get(reason.code, {h.instrument_id})
             add_reason(
                 reason,
                 subject=h.name,
                 instrument_id=h.instrument_id,
                 person_key=holding_person,
                 category="holding",
+                source="held" if about_held else "fact",
             )
 
     if not empty:
