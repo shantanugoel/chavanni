@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
@@ -157,23 +157,95 @@ def is_statement_bonus_credit_event(ev) -> bool:
     )
 
 
-def statement_bonus_credit_matches_action(
+def link_statement_bonus_credit(
+    *,
     credit_date: date,
     credit_units: Decimal,
-    action: CorporateAction,
-    effect: BonusEffect,
-) -> bool:
-    """Whether `action`'s bonus for `effect.account_id` describes this statement credit (#125)."""
-    if action.action_kind != "BONUS" or action.ex_date > credit_date:
-        return False
-    dates = [action.ex_date, effect.credited_on]
-    if action.record_date is not None:
-        dates.append(action.record_date)
-    if action.allotment_date is not None:
-        dates.append(action.allotment_date)
-    if min(abs((credit_date - d).days) for d in dates) > STATEMENT_BONUS_CREDIT_NEAR_DAYS:
-        return False
-    return abs(credit_units - effect.credited_units) <= STATEMENT_BONUS_CREDIT_UNIT_TOLERANCE
+    account_id: int,
+    instrument_id: int,
+    actions_by_id: Mapping[int, CorporateAction],
+    effects: Sequence[BonusEffect],
+    used_effects: set[tuple[int, int]] | None = None,
+) -> tuple[CorporateAction, BonusEffect] | None:
+    """The ONE link from a statement bonus credit to its saved bonus action effect (#125).
+
+    Account by account: the action's credit date must be within 31 days of the statement credit
+    date (and its ex-date not after the credit), and its credited units must agree within one
+    whole unit (fractions round differently). The replay uses this link to suppress the statement
+    credit (so its units are counted once); the warning, import preview, form prefill and tax
+    harvesting all use the replay's link map produced by this function.
+    """
+    candidates: list[tuple[tuple[date, date, int, int], CorporateAction, BonusEffect]] = []
+    for effect in effects:
+        if effect.instrument_id != instrument_id or effect.account_id != account_id:
+            continue
+        key = (effect.action_id, effect.account_id)
+        if used_effects is not None and key in used_effects:
+            continue
+        action = actions_by_id.get(effect.action_id)
+        if action is None or action.action_kind != "BONUS":
+            continue
+        if action.ex_date > credit_date:
+            continue
+        dates = [action.ex_date, effect.credited_on]
+        if action.record_date is not None:
+            dates.append(action.record_date)
+        if action.allotment_date is not None:
+            dates.append(action.allotment_date)
+        if min(abs((credit_date - d).days) for d in dates) > STATEMENT_BONUS_CREDIT_NEAR_DAYS:
+            continue
+        if abs(credit_units - effect.credited_units) > STATEMENT_BONUS_CREDIT_UNIT_TOLERANCE:
+            continue
+        order = (
+            action.ex_date,
+            action.record_date or action.ex_date,
+            action.id,
+            effect.account_id,
+        )
+        candidates.append((order, action, effect))
+    if not candidates:
+        return None
+    _order, action, effect = min(candidates, key=lambda item: item[0])
+    return action, effect
+
+
+def unlinked_statement_bonus_credits(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    instrument_id: int | None = None,
+    pan: str | None = None,
+) -> list[StatementBonusCredit]:
+    """Statement bonus credits with no saved bonus action linked to them, in date order."""
+    if replay is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        replay = replay_lots(ledger)
+    linked = getattr(replay, "matched_statement_bonus_credits", {}) or {}
+    out: list[StatementBonusCredit] = []
+    for ev in ledger.events:
+        if instrument_id is not None and ev.instrument_id != instrument_id:
+            continue
+        if not is_statement_bonus_credit_event(ev):
+            continue
+        if ev.id in linked:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan is not None and acc.owner_pan != pan:
+            continue
+        out.append(
+            StatementBonusCredit(
+                event_id=ev.id,
+                account_id=ev.account_id,
+                instrument_id=ev.instrument_id,
+                credit_date=ev.trade_date,
+                units=abs(ev.quantity),
+            )
+        )
+    out.sort(key=lambda c: (c.credit_date, c.event_id))
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,32 +530,11 @@ def statement_bonus_credit_prefills(
     credit (account by account, so another account without a statement credit does not dilute it).
     The credit date fills the allotment date (and ex-date); the record date is left for the user.
     """
-    if replay is None:
-        from chavanni.core.ledger.engine import replay_lots
-
-        replay = replay_lots(ledger)
     grouped: dict[tuple[int, date], list[StatementBonusCredit]] = defaultdict(list)
-    for ev in ledger.events:
-        if instrument_id is not None and ev.instrument_id != instrument_id:
-            continue
-        if not is_statement_bonus_credit_event(ev):
-            continue
-        if ev.id in getattr(replay, "matched_statement_bonus_credits", {}):
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if pan is not None and acc.owner_pan != pan:
-            continue
-        grouped[(ev.instrument_id, ev.trade_date)].append(
-            StatementBonusCredit(
-                event_id=ev.id,
-                account_id=ev.account_id,
-                instrument_id=ev.instrument_id,
-                credit_date=ev.trade_date,
-                units=abs(ev.quantity),
-            )
-        )
+    for credit in unlinked_statement_bonus_credits(
+        ledger, replay, instrument_id=instrument_id, pan=pan
+    ):
+        grouped[(credit.instrument_id, credit.credit_date)].append(credit)
     if not grouped:
         return []
     from chavanni.core.ledger.engine import replay_checkpoints
@@ -642,6 +693,7 @@ def apply_bonus_stripping_day(
     transfer_in_events: list[tuple[date, int, Decimal]],
     scheme_class_fn,
     statement_credits: list[StatementBonusCredit] = (),
+    linked_bonus_credits: Mapping[int, int] | None = None,
 ) -> list[PendingBonusUpdate]:
     """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62), and warn on
     statement bonus credits with no saved bonus action (#125)."""
@@ -964,9 +1016,13 @@ def apply_bonus_stripping_day(
 
     # Statement bonus credits with no saved bonus action (#125): the loss figure stays as it is,
     # but the sale is marked "not settled" with the fix to save the bonus with its record date.
-    if statement_credits:
+    linked_credits = linked_bonus_credits or {}
+    unlinked_credits = [
+        c for c in statement_credits if c.event_id not in linked_credits
+    ]
+    if unlinked_credits:
         ordered_credits = sorted(
-            statement_credits, key=lambda c: (c.credit_date, c.event_id)
+            unlinked_credits, key=lambda c: (c.credit_date, c.event_id)
         )
         for idx in day_match_indices:
             m = closed_matches[idx]

@@ -660,6 +660,29 @@ def test_undo_import_and_delete_bonus_return_to_right_units_in_any_order(
         conn.close()
 
 
+def test_unrelated_earlier_bonus_action_does_not_link_or_hide_the_statement_credit(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-01-10", "100", "20000")
+    _action(
+        world,
+        inst,
+        ex="2025-02-01",
+        record="2025-02-01",
+        allotment="2025-02-01",
+    )
+    credit_id = _bonus_credit(world, world.acc_a, inst, "2025-11-24", "100")
+    world.sell(world.acc_a, inst, "2025-12-01", "100", "10000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 12, 2))
+    rep = replay_lots(ledger)
+    assert rep.matched_statement_bonus_credits == {}
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    row = next(r for r in gains.rows if r.sell_date == date(2025, 12, 1))
+    assert row.bonus_stripping_pending is True
+    assert row.bonus_stripping_loss_ignored == D("0.00")
+    assert row.bonus_stripping_note and "may apply" in row.bonus_stripping_note
+    assert credit_id not in rep.matched_statement_bonus_credits
+
+
 # ---------------------------------------------------------------------------------------
 # Seeded random comparison: saved bonus with statement credit == hand-entered bonus
 # ---------------------------------------------------------------------------------------

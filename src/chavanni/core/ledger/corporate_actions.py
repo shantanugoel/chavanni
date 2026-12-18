@@ -19,7 +19,7 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any
@@ -28,10 +28,9 @@ from chavanni.core import clock
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import (
     BONUS_WHOLE_UNIT_KINDS,
-    corporate_action_order,
     load_ledger,
     pending_bonus_units,
-    replay_lots,
+    replay_with_actions,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -478,14 +477,8 @@ def _replay_actions(
     *,
     as_of: date | None = None,
 ) -> ReplayResult:
-    """The engine's own replay of one instrument with `actions`. Writes nothing."""
-    scoped = replace(
-        ledger,
-        events=[ev for ev in ledger.events if ev.instrument_id == instrument_id],
-        corporate_actions={instrument_id: sorted(actions, key=corporate_action_order)},
-        memo={k: v for k, v in ledger.memo.items() if k in ("_source_events", "_settlement_matches")},
-    )
-    return replay_lots(scoped, as_of=as_of)
+    """The engine's own replay of one instrument with `actions`, including statement balances again."""
+    return replay_with_actions(ledger, instrument_id, actions, as_of=as_of)
 
 
 def _lots_by_account(rep: ReplayResult, instrument_id: int) -> dict[int, list[OpenLot]]:

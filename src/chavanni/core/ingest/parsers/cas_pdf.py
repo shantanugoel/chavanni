@@ -26,6 +26,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "cas-v3"
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -55,6 +56,111 @@ def _real_total_cost(raw: object) -> Decimal | None:
         return None
     cost = abs(_dec(raw))
     return cost if cost > Decimal("0") else None
+
+
+def _merge_isin_rows(rows: list[dict], *, qty_key: str, value_key: str, price_key: str | None = None, cost_key: str | None = None) -> list[dict]:
+    merged: list[dict] = []
+    pos: dict[str, int] = {}
+    for raw in rows or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        isin = str(row.get("isin") or "").strip().upper()
+        if not isin:
+            merged.append(row)
+            continue
+        if isin not in pos:
+            pos[isin] = len(merged)
+            merged.append(row)
+            continue
+        prev = merged[pos[isin]]
+        q_prev = _dec(prev.get(qty_key)) or Decimal("0")
+        q_new = _dec(row.get(qty_key)) or Decimal("0")
+        q = q_prev + q_new
+        v_prev = _dec(prev.get(value_key))
+        v_new = _dec(row.get(value_key))
+        v = (abs(v_prev) if v_prev is not None else Decimal("0")) + (
+            abs(v_new) if v_new is not None else Decimal("0")
+        )
+        prev[qty_key] = str(q)
+        if v_prev is not None or v_new is not None:
+            prev[value_key] = str(v)
+        if price_key is not None and q > Decimal("0") and v > Decimal("0"):
+            prev[price_key] = str(v / q)
+        if cost_key is not None:
+            c_prev = _real_total_cost(prev.get(cost_key))
+            c_new = _real_total_cost(row.get(cost_key))
+            if c_prev is not None and c_new is not None:
+                prev[cost_key] = str(c_prev + c_new)
+            else:
+                prev.pop(cost_key, None)
+    return merged
+
+
+def _holding_rows_complete(rows: object, qty_key: str) -> bool:
+    """Whether every holding row casparser gave us can be read (so a missing share is a real 0)."""
+    if not rows:
+        return True
+    if not isinstance(rows, list):
+        return False
+    for raw in rows:
+        if not isinstance(raw, dict):
+            return False
+        if not str(raw.get("isin") or "").strip():
+            return False
+        qty_raw = raw.get(qty_key)
+        if qty_raw is None or qty_raw == "":
+            return False
+        try:
+            qty = Decimal(str(qty_raw))
+        except InvalidOperation:
+            return False
+        if not qty.is_finite():
+            return False
+    return True
+
+
+def _merge_scheme_rows(schemes: list[dict]) -> list[dict]:
+    merged: list[dict] = []
+    pos: dict[str, int] = {}
+    for raw in schemes or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        val_obj = row.get("valuation")
+        row["valuation"] = dict(val_obj) if isinstance(val_obj, dict) else val_obj
+        isin = str(row.get("isin") or "").strip().upper()
+        if not isin:
+            merged.append(row)
+            continue
+        if isin not in pos:
+            pos[isin] = len(merged)
+            merged.append(row)
+            continue
+        prev = merged[pos[isin]]
+        for field in ("open", "close", "close_calculated"):
+            a = _dec(prev.get(field))
+            b = _dec(row.get(field))
+            if a is not None or b is not None:
+                prev[field] = str((abs(a) if a is not None else Decimal("0")) + (abs(b) if b is not None else Decimal("0")))
+        pv = prev.get("valuation") if isinstance(prev.get("valuation"), dict) else {}
+        nv = row.get("valuation") if isinstance(row.get("valuation"), dict) else {}
+        for field in ("cost", "value"):
+            a = pv.get(field)
+            b = nv.get(field)
+            da = _real_total_cost(a) if field == "cost" else _dec(a)
+            db = _real_total_cost(b) if field == "cost" else _dec(b)
+            if da is not None and db is not None:
+                pv[field] = str(da + db)
+            elif field == "cost":
+                pv.pop(field, None)
+            elif da is not None or db is not None:
+                pv[field] = str((da or Decimal("0")) + (db or Decimal("0")))
+        if isinstance(prev.get("valuation"), dict):
+            prev["valuation"] = pv
+        if row.get("transactions"):
+            prev["transactions"] = list(prev.get("transactions") or []) + list(row.get("transactions") or [])
+    return merged
 
 
 def _opening_quality(*, cost_known: bool) -> dict[str, bool]:
@@ -183,9 +289,34 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
             client_id = str(acc.get("client_id") or "").strip()
             acc_name = str(acc.get("name") or "").strip()
             acc_type = str(acc.get("type") or file_type or "NSDL").upper()
-            equities = acc.get("equities") or []
-            mutual_funds = acc.get("mutual_funds") or []
-            bonds = acc.get("bonds") or []
+            raw_equities = acc.get("equities") or []
+            raw_mutual_funds = acc.get("mutual_funds") or []
+            raw_bonds = acc.get("bonds") or []
+            equities = _merge_isin_rows(
+                raw_equities,
+                qty_key="num_shares",
+                value_key="value",
+                price_key="price",
+            )
+            mutual_funds = _merge_isin_rows(
+                raw_mutual_funds,
+                qty_key="balance",
+                value_key="value",
+                price_key="nav",
+                cost_key="total_cost",
+            )
+            bonds = _merge_isin_rows(
+                raw_bonds,
+                qty_key="num_bonds",
+                value_key="value",
+                price_key="market_price",
+            )
+            listing_complete = (
+                not cas_data.get("parse_warnings")
+                and _holding_rows_complete(raw_equities, "num_shares")
+                and _holding_rows_complete(raw_mutual_funds, "balance")
+                and _holding_rows_complete(raw_bonds, "num_bonds")
+            )
 
             owners = acc.get("owners") or []
             holder_names = tuple(str(o.get("name") or "").strip() for o in owners if o.get("name"))
@@ -304,7 +435,11 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 continue
 
             inst_label = "CDSL" if "CDSL" in acc_type or "CDSL" in file_type else "NSDL"
-            ext_id = f"{dp_id}-{client_id}".strip("-") or acc_name or "DEMAT"
+            ext_id = (
+                normalize_demat_id(f"{dp_id}{client_id}")
+                if (dp_id or client_id)
+                else (acc_name or "DEMAT")
+            )
             acc_key = f"demat:{inst_label}:{ext_id}"
             if acc_key not in accounts_by_key:
                 accounts_by_key[acc_key] = ParsedAccount(
@@ -317,6 +452,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                     holder_names=holder_names,
                     coverage_start=cov_start,
                     coverage_end=cov_end,
+                    listing_complete=listing_complete,
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 
@@ -546,7 +682,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     if any(e.detail.get("demat_opening_balance") for e in events):
         warnings.append(
             "Demat CAS statements contain closing holdings (no trade dates). "
-            "Accounts/PANs with existing broker or RTA MF ledger history will update Reconcile snapshots only."
+            "A closing balance adds only the units not already explained by your other records and updates Reconcile."
         )
 
     return ParsedStatement(
@@ -596,7 +732,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
     if is_summary:
         warnings.append(
             "This is a SUMMARY CAS (closing balances only, no transaction history). "
-            "Upload a DETAILED CAS for accurate FIFO lots and capital gains; existing folios will update Reconcile snapshots only."
+            "A closing balance adds only the units not already explained by your other records and updates Reconcile; upload a DETAILED CAS for accurate FIFO lots and capital gains."
         )
 
     folios = cas_data.get("folios") or []
@@ -648,7 +784,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 
-            for scheme in folio.get("schemes") or []:
+            for scheme in _merge_scheme_rows(folio.get("schemes") or []):
                 scheme_name = " ".join(str(scheme.get("scheme") or "").split()).strip()
                 isin = (str(scheme.get("isin") or "").strip().upper() or None)
                 amfi = str(scheme.get("amfi")).strip() if scheme.get("amfi") else None

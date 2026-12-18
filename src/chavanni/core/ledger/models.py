@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import (
@@ -106,6 +107,7 @@ def is_fund_isin(isin: str | None) -> bool:
     return bool(isin) and str(isin).strip().upper().startswith("INF")
 
 
+@lru_cache(maxsize=8192)
 def is_etf_instrument(
     *,
     kind: str | None,
@@ -340,6 +342,9 @@ class PricePoint:
     price: Decimal
     prev_close: Decimal | None
     currency: str
+    # An exchange SGB price whose accrued coupon could not be removed (details/coupon missing):
+    # price is as published and its clean value is an estimate.
+    sgb_price_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +365,18 @@ class StatementSnapshot:
     as_of: date
     reported_units: Decimal
     reported_value: Decimal | None
+    source_kind: str
+
+
+@dataclass(frozen=True, slots=True)
+class StatementAccountList:
+    """One demat account a complete depository CAS listed for a statement date."""
+
+    id: int
+    import_file_id: int
+    account_id: int
+    as_of: date
+    complete: bool
     source_kind: str
 
 
@@ -557,10 +574,23 @@ class CashBalanceState:
     total_withdrawals: Decimal = ZERO
     exempt_interest: Decimal = ZERO
     taxable_interest: Decimal = ZERO
+    # EPF interest whose taxable/exempt split cannot be known from the balance/composition on
+    # record (no balance, unknown opening composition, or credited after a full withdrawal).
+    # Its taxable part is never treated as 0 (issue #22 fix round).
+    unknown_interest: Decimal = ZERO
     manual_valuation: Decimal | None = None
     manual_valuation_date: date | None = None
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
     fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
+    # Per EPF INTEREST event: the exact taxable/exempt split computed when that credit accrued
+    # (issue #22 note 1). The income report uses this rather than the year's average ratio.
+    # Events absent here with a non-zero amount are unknown (not 0 taxable).
+    epf_interest_splits: dict[int, FyInterestSplit] = field(default_factory=dict)
+    epf_unknown_interest_events: set[int] = field(default_factory=set)
+    # EPF contribution events for this person on/after 1 April 2021 with no employee_amount
+    # recorded: the whole contribution is treated as the person's own (issue #22), and interest
+    # in that year or later is marked estimated because the split is based on an estimate.
+    epf_missing_employee_events: set[int] = field(default_factory=set)
 
     @property
     def balance(self) -> Decimal:
@@ -571,6 +601,7 @@ class CashBalanceState:
             - self.total_withdrawals
             + self.exempt_interest
             + self.taxable_interest
+            + self.unknown_interest
         )
 
 
@@ -589,6 +620,7 @@ class Ledger:
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
     import_coverage: list[ImportCoverage] = field(default_factory=list)
+    statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.

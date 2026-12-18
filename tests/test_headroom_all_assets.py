@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -31,6 +32,12 @@ AS_OF = date(2026, 3, 31)
 FILTERS = ["all", "stocks", "etfs", "mutual_funds", "equity", "fixed_gold"]
 
 _dedup = count(1)
+
+
+@pytest.fixture(autouse=True)
+def _pin_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = datetime(2026, 3, 31, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
 
 
 def _db(path: Path) -> tuple[sqlite3.Connection, int]:
@@ -50,7 +57,13 @@ def _db(path: Path) -> tuple[sqlite3.Connection, int]:
 
 
 def _instrument(conn: sqlite3.Connection, *, name: str, kind: str) -> int:
-    inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, name)).lastrowid
+    if kind == "mutual_fund":
+        inst = conn.execute(
+            "INSERT INTO instruments (kind, name, category, sub_category) VALUES (?, ?, 'Equity Scheme', 'Flexi Cap Fund')",
+            (kind, name),
+        ).lastrowid
+    else:
+        inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, name)).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
         " VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
@@ -175,7 +188,7 @@ def test_harvest_candidates_under_a_filter_use_the_pan_wide_headroom(tmp_path: P
         res = tax_harvesting(ledger, FY, PAN, bucket=bucket)
         assert res.ltcg_112a_headroom == Decimal("0.00"), bucket
         # No tax-free room is left, so selling the stock lot would add tax: it is not a candidate.
-        assert res.gain_harvest_candidates == [], bucket
+        assert res.gain_suggestions == [], bucket
 
 
 def test_harvest_candidates_are_listed_only_for_the_selected_filter(tmp_path: Path) -> None:
@@ -190,13 +203,20 @@ def test_harvest_candidates_are_listed_only_for_the_selected_filter(tmp_path: Pa
         res = tax_harvesting(ledger, FY, PAN, bucket=bucket)
         assert res.ltcg_112a_headroom == Decimal("125000.00")
         return (
-            [c.instrument_name for c in res.gain_harvest_candidates],
-            [c.instrument_name for c in res.loss_harvest_candidates],
+            [c.instrument_name for c in res.gain_suggestions],
+            [c.instrument_name for c in res.loss_suggestions],
         )
 
-    assert names("all") == (["Test Cement Ltd", "Test Midcap Fund"], ["Test Paper Ltd"])
-    assert names("stocks") == (["Test Cement Ltd"], ["Test Paper Ltd"])
+    # The loss has nothing realised to offset, so no loss suggestion is made; the reason says so.
+    assert names("all") == (["Test Cement Ltd", "Test Midcap Fund"], [])
+    assert names("stocks") == (["Test Cement Ltd"], [])
     assert names("mutual_funds") == (["Test Midcap Fund"], [])
+    all_res = tax_harvesting(ledger, FY, PAN)
+    assert any(
+        any(r.code == "no_offsettable_gains" for r in e.reasons)
+        for e in all_res.left_out
+    )
+    assert all_res.loss_offset_note is not None
 
 
 # --- Web API ------------------------------------------------------------------------------------

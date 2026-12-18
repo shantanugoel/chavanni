@@ -7,6 +7,7 @@ import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
 import {
+  beforeEpfTaxableStart,
   changedEventFields,
   eventEditHint,
   eventEditSavedMessage,
@@ -99,6 +100,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     price: "",
     amount: "",
     fees: "0",
+    employee_amount: "",
+    employer_amount: "",
+    taxable_corpus: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -498,15 +502,29 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       {
         accessorKey: "event_type",
         header: "Event",
-        cell: ({ row }) => (
-          <span
-            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
-              row.original.event_type
-            )}`}
-          >
-            {row.original.event_type}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const ev = row.original;
+          const alreadyCounted =
+            ev.event_type === "OPENING_LOT" &&
+            ev.statement_units != null &&
+            Number(ev.quantity) === 0;
+          if (alreadyCounted) {
+            return (
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]">
+                Already counted
+              </span>
+            );
+          }
+          return (
+            <span
+              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
+                ev.event_type
+              )}`}
+            >
+              {ev.event_type}
+            </span>
+          );
+        },
       },
       {
         accessorKey: "instrument_name",
@@ -539,20 +557,32 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "amount",
         accessorFn: (r) => Number(r.amount),
         header: "Amount",
-        cell: ({ row }) => (
+        cell: ({ row }) => {
+          const ev = row.original;
+          const statementOpening =
+            ev.event_type === "OPENING_LOT" && ev.statement_units != null;
+          const addedUnits = Number(ev.quantity);
+          const statementUnits = Number(ev.statement_units ?? "0");
+          const alreadyCounted = statementOpening && addedUnits === 0;
+          const partlyAdded =
+            statementOpening && addedUnits > 0 && addedUnits < statementUnits;
+          return (
           <span className="inline-flex flex-col items-end gap-0.5">
-            {row.original.cost_known ? (
-              <Money value={row.original.amount} privacy={privacy} decimals={2} />
+            {alreadyCounted ? (
+              <span className="text-[var(--cv-ink-muted)]">—</span>
+            ) : ev.cost_known || partlyAdded ? (
+              <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (
               <span className="text-[var(--cv-ink-muted)]">—</span>
             )}
             <QualityBadge
               quality={row.original.quality}
-              subject={`${row.original.event_type} ${row.original.instrument_name} on ${row.original.trade_date}`}
+              subject={`${ev.event_type} ${ev.instrument_name} on ${ev.trade_date}`}
               compact
             />
           </span>
-        ),
+          );
+        },
       },
       { accessorKey: "source_kind", header: "Source" },
       {
@@ -1117,6 +1147,68 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                   />
                 </label>
+                {editingEv.instrument_kind === "epf" && editDraft.event_type === "CONTRIBUTION" && (
+                  <>
+                    <label className="block space-y-0.5">
+                      <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        Employee amount (₹)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Optional"
+                        value={editDraft.employee_amount}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, employee_amount: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        Employer amount (₹)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Optional"
+                        value={editDraft.employer_amount}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, employer_amount: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                      />
+                    </label>
+                    <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                      Employee + employer must add up to the total amount. Leave both empty if
+                      unknown; the interest split will be marked estimated.
+                    </p>
+                  </>
+                )}
+                {editingEv.instrument_kind === "epf" && editDraft.event_type === "OPENING_LOT" && (
+                  <>
+                    <label className="block space-y-0.5 col-span-2 md:col-span-3">
+                      <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        Part of this balance in the taxable account (₹)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Optional; leave blank if unknown"
+                        value={editDraft.taxable_corpus}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, taxable_corpus: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                      />
+                    </label>
+                    <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                      {beforeEpfTaxableStart(editDraft.trade_date)
+                        ? "An opening balance before 1 April 2021 is all non-taxable."
+                        : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
+                    </p>
+                  </>
+                )}
               </div>
               {editHint && (
                 <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">

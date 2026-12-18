@@ -43,6 +43,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     SchemeClassRow,
     SpeculativeMatch,
+    StatementAccountList,
     StatementSnapshot,
     UnmatchedDisposal,
     UnmatchedSale,
@@ -50,11 +51,15 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
+    ENTERED_FOR_UNITS_KEY,
     KNOWN,
     OPENING_PARTIAL_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
+    entered_units_mismatch_note,
+    folio_covers,
+    folio_exactness,
     is_opening_balance,
     is_unnumbered_folio,
 )
@@ -71,6 +76,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
@@ -78,7 +84,7 @@ from chavanni.core.tax.bonus_stripping import (
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
     is_statement_bonus_credit_event,
-    statement_bonus_credit_matches_action,
+    link_statement_bonus_credit,
     updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
@@ -91,6 +97,188 @@ from chavanni.core.tax.fund_class import (
 
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
+# The second proviso to s.10(12) / Rule 277(3)(d): ₹5,00,000 where the employer makes no
+# contribution to the fund in that year. Used only when every contribution of the fund year has
+# both amounts recorded and the employer part is zero in all of them (issue #63).
+EPF_TAXABLE_THRESHOLD_NO_EMPLOYER = Decimal("500000")
+# Only the person's own contributions made on or after 1 April 2021 enter the threshold and the
+# taxable account; earlier contributions are wholly in the non-taxable account.
+EPF_TAXABLE_START = date(2021, 4, 1)
+EPF_EMPLOYEE_KEY = "employee_amount"
+EPF_EMPLOYER_KEY = "employer_amount"
+EPF_TAXABLE_CORPUS_KEY = "taxable_corpus"
+
+
+def _epf_nonneg_decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not parsed.is_finite() or parsed < ZERO:
+        return None
+    return parsed
+
+
+def _epf_contribution_parts(ev: LedgerEvent) -> tuple[Decimal, Decimal, bool]:
+    """(employee, employer, employee_recorded) for one EPF contribution.
+
+    Where the split is incomplete, the whole amount is treated as the person's own contribution
+    (the reading that does not understate tax); the data-quality model marks such a split as
+    estimated. No arbitrary employee/employer split is invented.
+    """
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    emp = _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) if EPF_EMPLOYEE_KEY in detail else None
+    emplr = (
+        _epf_nonneg_decimal(detail.get(EPF_EMPLOYER_KEY))
+        if EPF_EMPLOYER_KEY in detail
+        else None
+    )
+    total = ev.amount
+    if emp is not None and emplr is not None:
+        return emp, emplr, True
+    if emp is not None:
+        return emp, max(ZERO, total - emp), True
+    if emplr is not None:
+        return max(ZERO, total - emplr), emplr, False
+    return total, ZERO, False
+
+
+def _epf_fund_year_has_no_employer(evs: Sequence[LedgerEvent]) -> dict[str, bool]:
+    """Whether every contribution of each fund year says both amounts and employer part is 0.
+
+    Only fund years from FY 2021-22 on are considered. A contribution without both amounts
+    recorded, or with any employer part, makes the whole year use the ₹2,50,000 threshold. The
+    scan sees the whole year before replay so a later contribution changes the year's earlier
+    entries too (docs/tax-rules.md#epf-taxable-interest, issue #63).
+    """
+    out: dict[str, bool] = {}
+    for ev in evs:
+        if ev.event_type not in ("CONTRIBUTION", "BUY") or ev.trade_date < EPF_TAXABLE_START:
+            continue
+        fy = indian_fy(ev.trade_date)
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        emp = _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) if EPF_EMPLOYEE_KEY in detail else None
+        emplr = (
+            _epf_nonneg_decimal(detail.get(EPF_EMPLOYER_KEY))
+            if EPF_EMPLOYER_KEY in detail
+            else None
+        )
+        both = emp is not None and emplr is not None
+        zero = both and emplr == ZERO
+        out[fy] = out.get(fy, True) and zero
+    return out
+
+def _epf_phase(ev: LedgerEvent) -> int:
+    """Same-day EPF order: opening, contribution, interest credit, withdrawal, valuation."""
+    if ev.event_type == "OPENING_LOT":
+        return 0
+    if ev.event_type in ("CONTRIBUTION", "BUY"):
+        return 1
+    if ev.event_type == "INTEREST":
+        return 2
+    if ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
+        return 3
+    if ev.event_type == "VALUATION":
+        return 4
+    return 5
+
+
+def _epf_local_order_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
+    """Content-based same-day order for one EPF account (never entry order or ev.id)."""
+    acc = ledger.accounts.get(ev.account_id)
+    return (ev.trade_date, _epf_phase(ev), event_content_hash(ev, acc))
+
+
+def _epf_account_content(ledger: Ledger, key: tuple[int, int]) -> tuple[object, ...]:
+    account_id, instrument_id = key
+    acc = ledger.accounts.get(account_id)
+    inst = ledger.instruments.get(instrument_id)
+    return (
+        acc.kind if acc is not None else "",
+        acc.institution if acc is not None else "",
+        acc.external_id if acc is not None else "",
+        acc.owner_pan if acc is not None else "",
+        inst.kind if inst is not None else "",
+        inst.name if inst is not None else "",
+        inst.isin if inst is not None else "",
+        inst.ticker if inst is not None else "",
+    )
+
+
+def _epf_person_key(ledger: Ledger, key: tuple[int, int]) -> tuple[str, object]:
+    """EPF limit is per person (PAN), across every EPF account on record."""
+    account_id, _instrument_id = key
+    acc = ledger.accounts.get(account_id)
+    pan = acc.owner_pan if acc is not None else None
+    if pan:
+        return ("pan", pan)
+    return ("account", account_id)
+
+
+def _epf_precompute(
+    ledger: Ledger, keys: Sequence[tuple[int, int]], grouped: Mapping[tuple[int, int], list[LedgerEvent]]
+) -> tuple[
+    dict[int, tuple[Decimal, Decimal, Decimal]],
+    dict[tuple[int, int], set[int]],
+]:
+    """Allocate the per-person annual employee threshold and find missing employee amounts.
+
+    Runs once over every EPF account of a person in a date/phase/content order that does not depend
+    on entry order, so a later contribution changes the same year's earlier threshold headroom and
+    two accounts share one limit (docs/tax-rules.md#epf-taxable-interest).
+    """
+    by_person: dict[tuple[str, object], list[tuple[LedgerEvent, tuple[int, int]]]] = defaultdict(list)
+    for key in keys:
+        person = _epf_person_key(ledger, key)
+        for ev in grouped[key]:
+            by_person[person].append((ev, key))
+    parts: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+    missing_by_person: dict[tuple[str, object], set[int]] = {}
+    for person, items in by_person.items():
+        items.sort(
+            key=lambda item: (
+                item[0].trade_date,
+                _epf_phase(item[0]),
+                _epf_account_content(ledger, item[1]),
+                event_content_hash(item[0], ledger.accounts.get(item[0].account_id)),
+            )
+        )
+        employer_none_by_fy = _epf_fund_year_has_no_employer([ev for ev, _key in items])
+        used: dict[str, Decimal] = {}
+        missing: set[int] = set()
+        for ev, _key in items:
+            if ev.event_type not in ("CONTRIBUTION", "BUY"):
+                continue
+            if ev.trade_date < EPF_TAXABLE_START:
+                parts[ev.id] = (ev.amount, ZERO, ZERO)
+                continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
+                missing.add(ev.id)
+            emp, emplr, _recorded = _epf_contribution_parts(ev)
+            fy = indian_fy(ev.trade_date)
+            threshold = (
+                EPF_TAXABLE_THRESHOLD_NO_EMPLOYER
+                if employer_none_by_fy.get(fy, False)
+                else EPF_TAXABLE_THRESHOLD
+            )
+            prev = used.get(fy, ZERO)
+            headroom = max(ZERO, threshold - prev)
+            emp_exempt = min(emp, headroom)
+            emp_taxable = emp - emp_exempt
+            used[fy] = prev + emp
+            parts[ev.id] = (emp_exempt, emp_taxable, emplr)
+        missing_by_person[person] = missing
+    missing_by_key: dict[tuple[int, int], set[int]] = {}
+    for key in keys:
+        missing_by_key[key] = set(missing_by_person.get(_epf_person_key(ledger, key), set()))
+    return parts, missing_by_key
+
 
 ACQUISITION_EVENTS = frozenset(
     {
@@ -337,6 +525,25 @@ def load_ledger(
             )
         )
 
+    # SGB exchange prices are published dirty (accrued coupon included). Clean them in one place
+    # when loaded for use, using the ISIN tranche table or later-entered user details, so stored
+    # prices stay exactly as published and details saved later apply without another sync.
+    for inst_id, series in list(prices_by_inst.items()):
+        inst = instruments.get(inst_id)
+        if inst is None or inst.kind != "sgb" or not series:
+            continue
+        raw_points = [(p.as_of, p.source, p.price, p.prev_close) for p in series]
+        cleaned, estimated = clean_sgb_exchange_prices(inst.isin, inst.metadata, raw_points)
+        prices_by_inst[inst_id] = [
+            replace(
+                p,
+                price=clean_price,
+                prev_close=clean_prev,
+                sgb_price_estimated=(estimated and p.source in EXCHANGE_PRICE_SOURCES),
+            )
+            for p, (clean_price, clean_prev) in zip(series, cleaned, strict=True)
+        ]
+
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
         f"SELECT * FROM scheme_classification{inst_where_only} AND source = 'user' ORDER BY instrument_id ASC, effective_from ASC"
@@ -388,11 +595,31 @@ def load_ledger(
             )
         )
 
+    account_lists: list[StatementAccountList] = []
+    for r in conn.execute(
+        """
+        SELECT * FROM statement_account_lists
+        WHERE as_of <= ?
+        ORDER BY as_of ASC, id ASC
+        """,
+        (as_of_iso,),
+    ):
+        account_lists.append(
+            StatementAccountList(
+                id=int(r["id"]),
+                import_file_id=int(r["import_file_id"]),
+                account_id=int(r["account_id"]),
+                as_of=date.fromisoformat(r["as_of"]),
+                complete=bool(r["complete"]),
+                source_kind=str(r["source_kind"]),
+            )
+        )
+
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
-        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC"
+        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC, id"
         if loaded_ids
-        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC"
+        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC, id"
     )
     for r in conn.execute(mf_query, tuple(loaded_ids)):
         mf_holdings[r["scheme_id"]].append(
@@ -457,6 +684,7 @@ def load_ledger(
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
         import_coverage=import_coverage,
+        statement_account_lists=account_lists,
         memo={
             "_source_events": {ev.id: ev for ev in live_events},
             "_settlement_matches": settled.matches,
@@ -470,12 +698,13 @@ def load_ledger(
         new_events: list[LedgerEvent] = []
         for ev in ledger.events:
             if ev.id in adjustments:
-                added, explained = adjustments[ev.id]
+                added, _explained = adjustments[ev.id]
+                original_q = abs(ev.quantity)
                 new_ev = replace(
                     ev,
                     quantity=added,
-                    statement_units=abs(ev.quantity),
-                    statement_explained=explained,
+                    statement_units=original_q,
+                    statement_explained=max(ZERO, original_q - added),
                 )
                 adjusted_by_id[ev.id] = new_ev
                 new_events.append(new_ev)
@@ -490,20 +719,41 @@ def load_ledger(
     return ledger
 
 
+def statement_balance_adds_nothing(ev: LedgerEvent) -> bool:
+    """A statement balance whose added units are zero is a fact for the date, not an acquisition."""
+    return (
+        ev.event_type == "OPENING_LOT"
+        and ev.statement_units is not None
+        and abs(ev.quantity) <= ZERO
+    )
+
+
 def event_facts(_ledger: Ledger, ev: LedgerEvent) -> AcquisitionFacts:
     """Whether an acquisition event's cost and purchase date are known."""
     if ev.event_type not in ACQUISITION_EVENTS:
         return KNOWN
-    if (
-        ev.event_type == "OPENING_LOT"
-        and ev.statement_units is not None
-        and abs(ev.quantity) < ev.statement_units
-        and not ev.detail.get("edited_from_event_id")
-    ):
-        # Only part of the statement balance was new. The statement's own cost and date are for
-        # the whole balance, so they can never be attached to that part; a cost or date entered
-        # by the user (an edit) applies to what was added and is kept.
-        return AcquisitionFacts(cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE)
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        added = abs(ev.quantity)
+        if added <= ZERO:
+            # A balance that adds nothing is not a purchase: no cost, no date, no cashflow.
+            return KNOWN
+        raw_entered = ev.detail.get(ENTERED_FOR_UNITS_KEY)
+        if raw_entered is not None:
+            try:
+                entered = Decimal(str(raw_entered))
+            except InvalidOperation:
+                entered = None
+            if entered is not None and entered != added:
+                return AcquisitionFacts(
+                    cost_known=False,
+                    acquired_known=False,
+                    note=entered_units_mismatch_note(ev.amount, entered, added),
+                )
+        elif added < ev.statement_units:
+            # Only part of the statement balance was new, and no cost was entered for those units.
+            return AcquisitionFacts(
+                cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE
+            )
     return acquisition_facts(ev.event_type, ev.detail, ev.amount, ev.fees)
 
 
@@ -1104,6 +1354,42 @@ The first four fields are credited units/lots only; the last is the value of sha
 earlier ex-date and credited later, valued alongside units from that ex-date on."""
 
 
+def replay_with_actions(
+    ledger: Ledger,
+    instrument_id: int,
+    actions: list[CorporateAction],
+    *,
+    as_of: date | None = None,
+) -> ReplayResult:
+    """Replay one instrument with `actions`, working out statement balances again from their Q."""
+    raw_events: list[LedgerEvent] = []
+    for ev in ledger.events:
+        if ev.instrument_id != instrument_id:
+            continue
+        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+            ev = replace(
+                ev,
+                quantity=ev.statement_units,
+                statement_units=None,
+                statement_explained=None,
+            )
+        raw_events.append(ev)
+    scoped = replace(
+        ledger,
+        events=raw_events,
+        corporate_actions={
+            instrument_id: sorted(actions, key=corporate_action_order),
+        },
+        memo={
+            k: v
+            for k, v in ledger.memo.items()
+            if k in ("_source_events", "_settlement_matches")
+        },
+    )
+    rep, _ = _replay(scoped, as_of or ledger.as_of, None)
+    return rep
+
+
 def replay_lots(ledger: Ledger, as_of: date | None = None) -> ReplayResult:
     """Replay FIFO lots per (account_id, instrument_id) up to `as_of`."""
     return _replay(ledger, as_of or ledger.as_of, None)[0]
@@ -1317,12 +1603,602 @@ def _opening_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
     )
 
 
-def _replay(
+def _opening_q(ev: LedgerEvent) -> Decimal:
+    if ev.statement_units is not None:
+        return abs(ev.statement_units)
+    return abs(ev.quantity)
+
+
+def _event_day_category(ledger: Ledger, ev: LedgerEvent) -> int:
+    """Order inside a day: depository rows, statement balances, broker trades, folio balances."""
+    if _is_statement_opening(ev):
+        role = _account_role(ledger.accounts[ev.account_id])
+        return 1 if role in ("demat", "broker") else 3
+    if is_depository_row(ev) or ev.event_type in ("BONUS", "SPLIT"):
+        return 0
+    return 2
+
+
+def _ordered_replay_events(ledger: Ledger, events_all: list[LedgerEvent]) -> list[LedgerEvent]:
+    by_day: dict[date, list[LedgerEvent]] = defaultdict(list)
+    for ev in events_all:
+        by_day[ev.trade_date].append(ev)
+    out: list[LedgerEvent] = []
+    for day in sorted(by_day):
+        cats: dict[int, list[LedgerEvent]] = {0: [], 1: [], 2: [], 3: []}
+        for ev in by_day[day]:
+            cats[_event_day_category(ledger, ev)].append(ev)
+        cats[1].sort(key=lambda e: _opening_sort_key(ledger, e))
+        cats[3].sort(
+            key=lambda e: (
+                folio_exactness(ledger.accounts[e.account_id].external_id),
+                ledger.accounts[e.account_id].external_id or "",
+                ledger.accounts[e.account_id].institution or "",
+                ledger.accounts[e.account_id].kind or "",
+                _opening_q(e),
+                e.amount,
+                e.dedup_key,
+                e.source_kind,
+                e.occurrence_index,
+            )
+        )
+        for cat in (0, 1, 2, 3):
+            out.extend(cats[cat])
+    return out
+
+
+def _move_oldest_lots(
+    ledger: Ledger,
+    lots_by_acc: dict[int, deque[OpenLot]],
+    donor_limits: dict[int, Decimal],
+    recipient_aid: int,
+    amount: Decimal,
+    account_rank: dict[int, int],
+    next_lot_id: list[int],
+) -> Decimal:
+    """Move up to amount units from donor accounts (oldest lots first) to recipient. Returns moved."""
+    remaining = amount
+    moved_lots: list[OpenLot] = []
+    moved_total = ZERO
+    while remaining > ZERO:
+        best: tuple[tuple[object, ...], int, OpenLot, int] | None = None
+        for donor_aid, limit in donor_limits.items():
+            if limit <= ZERO or donor_aid == recipient_aid:
+                continue
+            for idx, lot in enumerate(lots_by_acc[donor_aid]):
+                if lot.remaining_units <= ZERO:
+                    continue
+                key = (
+                    lot.acq_date,
+                    account_rank.get(donor_aid, 999999),
+                    idx,
+                    lot.recorded_on or lot.acq_date,
+                    lot.event_type,
+                    lot.original_units,
+                    lot.remaining_units,
+                    lot.unit_cost,
+                    lot.fifo_key,
+                )
+                if best is None or key < best[0]:
+                    best = (key, donor_aid, lot, idx)
+        if best is None:
+            break
+        _, donor_aid, lot, _idx = best
+        take = min(remaining, lot.remaining_units, donor_limits[donor_aid])
+        if take <= ZERO:
+            break
+        if take == lot.remaining_units:
+            lots_by_acc[donor_aid].remove(lot)
+            moved = replace(lot, account_id=recipient_aid)
+        else:
+            frac = take / lot.remaining_units
+            cost_amt = lot.remaining_cost * frac
+            fee_amt = lot.remaining_fees * frac
+            adj_amt = lot.bonus_stripping_adjustment * frac
+            old_note = lot.bonus_stripping_note
+            lot.remaining_units -= take
+            lot.remaining_cost -= cost_amt
+            lot.remaining_fees -= fee_amt
+            lot.bonus_stripping_adjustment -= adj_amt
+            if adj_amt > ZERO and old_note:
+                lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                    old_note, lot.bonus_stripping_adjustment
+                )
+                moved_note = updated_bonus_cost_adjustment_note(old_note, adj_amt)
+            else:
+                moved_note = old_note
+            new_id = next_lot_id[0]
+            next_lot_id[0] -= 1
+            moved = replace(
+                lot,
+                lot_id=new_id,
+                account_id=recipient_aid,
+                original_units=take,
+                remaining_units=take,
+                remaining_cost=cost_amt,
+                remaining_fees=fee_amt,
+                bonus_stripping_adjustment=adj_amt,
+                bonus_stripping_note=moved_note,
+            )
+        moved_lots.append(moved)
+        donor_limits[donor_aid] -= take
+        remaining -= take
+        moved_total += take
+    if moved_lots:
+        rebuilt = list(lots_by_acc[recipient_aid]) + moved_lots
+        rebuilt.sort(key=lambda lot: lot.acq_date)
+        lots_by_acc[recipient_aid] = deque(rebuilt)
+    return moved_total
+
+
+def _solve_demat_balances(
+    ledger: Ledger,
+    day_events: list[LedgerEvent],
+    lots_by_acc: dict[int, deque[OpenLot]],
+    all_account_ids: list[int],
+    broker_assigned: dict[int, Decimal],
+    account_rank: dict[int, int],
+    next_lot_id: list[int],
+) -> dict[int, tuple[Decimal, Decimal, Decimal]]:
+    """Work out every demat statement balance on one day together (fix122c rule 2)."""
+    decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+    by_account: dict[int, list[LedgerEvent]] = defaultdict(list)
+    for ev in day_events:
+        if not _is_statement_opening(ev):
+            continue
+        if _account_role(ledger.accounts[ev.account_id]) != "demat":
+            continue
+        by_account[ev.account_id].append(ev)
+    if not by_account:
+        return decisions
+    primary: dict[int, tuple[LedgerEvent, Decimal, list[LedgerEvent]]] = {}
+    for aid, evs in by_account.items():
+        ordered = sorted(evs, key=lambda e: _opening_sort_key(ledger, e))
+        best = ordered[0]
+        best_q = _opening_q(best)
+        for ev in ordered[1:]:
+            if _opening_q(ev) > best_q:
+                best, best_q = ev, _opening_q(ev)
+        primary[aid] = (best, best_q, ordered)
+        for ev in ordered:
+            if ev is not best:
+                q_other = _opening_q(ev)
+                decisions[ev.id] = (ZERO, q_other, q_other)
+    s_aids = sorted(primary, key=lambda aid: _account_order_key(ledger, aid))
+    qmap = {aid: primary[aid][1] for aid in s_aids}
+    own = {aid: _units_in_lots(lots_by_acc[aid]) for aid in s_aids}
+    needs = {aid: max(ZERO, qmap[aid] - own[aid]) for aid in s_aids}
+    surplus = {aid: max(ZERO, own[aid] - qmap[aid]) for aid in s_aids}
+    demat_ids = {
+        aid for aid in all_account_ids if _account_role(ledger.accounts[aid]) == "demat"
+    }
+    total_broker = sum(
+        (
+            _units_in_lots(lots_by_acc[bid])
+            for bid in all_account_ids
+            if _account_role(ledger.accounts[bid]) == "broker"
+        ),
+        ZERO,
+    )
+    assigned_outside = sum(
+        (broker_assigned.get(aid, ZERO) for aid in demat_ids if aid not in primary), ZERO
+    )
+    available_broker = max(ZERO, total_broker - assigned_outside)
+    broker_used: dict[int, Decimal] = {}
+    for aid in s_aids:
+        take = min(available_broker, needs[aid])
+        broker_used[aid] = take
+        needs[aid] -= take
+        available_broker -= take
+    donor_limits = {aid: surplus[aid] for aid in s_aids if surplus[aid] > ZERO}
+    for aid in s_aids:
+        if needs[aid] > ZERO and donor_limits:
+            moved = _move_oldest_lots(
+                ledger, lots_by_acc, donor_limits, aid, needs[aid], account_rank, next_lot_id
+            )
+            needs[aid] -= moved
+        best_ev, q, _ordered = primary[aid]
+        added = needs[aid]
+        decisions[best_ev.id] = (added, q - added, q)
+        broker_assigned[aid] = broker_used.get(aid, ZERO)
+    return decisions
+
+
+def _folio_balance_decision(
+    ledger: Ledger,
+    ev: LedgerEvent,
+    lots_by_acc: dict[int, deque[OpenLot]],
+    all_account_ids: list[int],
+    account_rank: dict[int, int],
+    next_lot_id: list[int],
+) -> tuple[Decimal, Decimal, Decimal]:
+    aid = ev.account_id
+    acc = ledger.accounts[aid]
+    q = _opening_q(ev)
+    own = _units_in_lots(lots_by_acc[aid])
+    exact = folio_exactness(acc.external_id)
+    covered_ids: list[int] = []
+    if exact == 0:
+        for oid in all_account_ids:
+            if oid == aid:
+                continue
+            other = ledger.accounts[oid]
+            role = _account_role(other)
+            if role in ("numbered_folio", "unnumbered_folio"):
+                if folio_covers(acc.external_id, other.external_id):
+                    covered_ids.append(oid)
+            elif role in ("demat", "broker"):
+                covered_ids.append(oid)
+    elif exact == 1:
+        for oid in all_account_ids:
+            if oid == aid:
+                continue
+            other = ledger.accounts[oid]
+            if _account_role(other) == "numbered_folio" and folio_covers(
+                acc.external_id, other.external_id
+            ):
+                covered_ids.append(oid)
+    covered = sum((_units_in_lots(lots_by_acc[oid]) for oid in covered_ids), ZERO)
+    need = max(ZERO, q - own - covered)
+    moved = ZERO
+    if need > ZERO and exact > 0:
+        donors = [
+            oid
+            for oid in all_account_ids
+            if oid != aid
+            and _account_role(ledger.accounts[oid]) in ("numbered_folio", "unnumbered_folio")
+            and folio_exactness(ledger.accounts[oid].external_id) < exact
+            and folio_covers(ledger.accounts[oid].external_id, acc.external_id)
+        ]
+        if donors:
+            donor_limits = {oid: _units_in_lots(lots_by_acc[oid]) for oid in donors}
+            moved = _move_oldest_lots(
+                ledger, lots_by_acc, donor_limits, aid, need, account_rank, next_lot_id
+            )
+            need -= moved
+    added = need
+    return added, q - added, q
+
+
+def _lower_broker_assignments(
+    ledger: Ledger,
+    broker_assigned: dict[int, Decimal],
+    lots_by_acc: dict[int, deque[OpenLot]],
+    all_account_ids: list[int],
+) -> None:
+    total_broker = sum(
+        (
+            _units_in_lots(lots_by_acc[bid])
+            for bid in all_account_ids
+            if _account_role(ledger.accounts[bid]) == "broker"
+        ),
+        ZERO,
+    )
+    assigned_total = sum(broker_assigned.values(), ZERO)
+    excess = assigned_total - total_broker
+    if excess <= ZERO:
+        return
+    for aid in sorted(
+        (aid for aid, val in broker_assigned.items() if val > ZERO),
+        key=lambda a: _account_order_key(ledger, a),
+    ):
+        if excess <= ZERO:
+            break
+        cut = min(broker_assigned[aid], excess)
+        broker_assigned[aid] -= cut
+        excess -= cut
+
+
+@dataclass(slots=True)
+class _CutDayMeta:
+    accounts: set[int]
+    q_by_account: dict[int, Decimal]
+
+
+@dataclass(slots=True)
+class _CutGroupMeta:
+    accounts: set[int]
+    demat_accounts: set[int]
+    broker_accounts: set[int]
+    broker_trades: list[LedgerEvent]
+    depository_rows: dict[int, list[tuple[date, Decimal]]]
+    split_bonus_ex: list[date]
+    days: dict[date, _CutDayMeta]
+    needed_dates: set[date]
+
+
+@dataclass(slots=True)
+class _CutPlan:
+    schedule: dict[tuple[object, date], date]
+    groups: dict[object, _CutGroupMeta]
+    links: dict[int, date]
+
+
+def _weekday_settlement_date(trade_date: date) -> date:
+    """Earliest possible equity settlement date with Monday-Friday only."""
+    lag = 1 if trade_date >= date(2023, 1, 27) else 2
+    d = trade_date
+    remaining = lag
+    while remaining > 0:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            remaining -= 1
+    return d
+
+
+def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
+    """Work out the initial weekday settlement cut point for every demat statement day.
+
+    The holiday fallback (an earlier cut point whose units equal the statement) is resolved by
+    replaying once and refining the schedule in `_replay`.
+    """
+    links: dict[int, date] = {}
+    matches = ledger.memo.get("_settlement_matches")
+    source_map = ledger.memo.get("_source_events")
+    if isinstance(matches, Mapping) and isinstance(source_map, Mapping):
+        for row_id, match in matches.items():
+            dep_ev = source_map.get(row_id)
+            if dep_ev is None:
+                continue
+            for alloc in getattr(match, "allocations", ()):  # RowMatch.allocations
+                if getattr(alloc, "quantity", ZERO) <= ZERO:
+                    continue
+                for ref in getattr(alloc, "refs", ()):
+                    prev = links.get(ref)
+                    if prev is None or dep_ev.trade_date < prev:
+                        links[ref] = dep_ev.trade_date
+
+    grouped: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date > cutoff:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        grouped[(ev.account_id, ev.instrument_id)].append(ev)
+    for snap in ledger.snapshots:
+        if snap.as_of > cutoff:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        keyword = (snap.account_id, snap.instrument_id)
+        if keyword not in grouped:
+            grouped[keyword] = []
+
+    group_accounts: dict[tuple[object], set[int]] = defaultdict(set)
+    group_instrument: dict[tuple[object], int] = {}
+    for (aid, iid) in grouped:
+        acc = ledger.accounts.get(aid)
+        inst = ledger.instruments.get(iid)
+        if acc is None or inst is None or inst.kind in CASH_LEDGER_KINDS:
+            continue
+        owner = acc.owner_pan if acc.owner_pan else f"account:{aid}"
+        gkey = (iid, owner)
+        group_accounts[gkey].add(aid)
+        group_instrument[gkey] = iid
+
+    groups: dict[object, _CutGroupMeta] = {}
+    schedule: dict[tuple[object, date], date] = {}
+    for gkey, accounts in group_accounts.items():
+        iid = group_instrument[gkey]
+        demat_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "demat"}
+        broker_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "broker"}
+        broker_trades = [
+            ev
+            for ev in ledger.events
+            if ev.instrument_id == iid
+            and ev.account_id in broker_accounts
+            and ev.trade_date <= cutoff
+            and ev.event_type in ("BUY", "SELL")
+            and not is_depository_row(ev)
+        ]
+        depository_rows: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
+        for ev in ledger.events:
+            if (
+                ev.instrument_id != iid
+                or ev.account_id not in accounts
+                or ev.trade_date > cutoff
+                or not is_depository_row(ev)
+            ):
+                continue
+            signed = abs(ev.quantity) if depository_side(ev) == "in" else -abs(ev.quantity)
+            depository_rows[ev.account_id].append((ev.trade_date, signed))
+        split_bonus_ex = sorted(
+            {
+                ca.ex_date
+                for ca in ledger.corporate_actions.get(iid, ())
+                if ca.action_kind in ("SPLIT", "BONUS") and ca.ex_date <= cutoff
+            }
+        )
+        days: dict[date, _CutDayMeta] = {}
+        real_keys: set[tuple[int, int, date]] = set()
+        for ev in ledger.events:
+            if (
+                ev.instrument_id != iid
+                or ev.account_id not in demat_accounts
+                or ev.trade_date > cutoff
+                or not _is_statement_opening(ev)
+            ):
+                continue
+            real_keys.add((ev.account_id, iid, ev.trade_date))
+            day_meta = days.setdefault(ev.trade_date, _CutDayMeta(set(), {}))
+            day_meta.accounts.add(ev.account_id)
+            q = _opening_q(ev)
+            prev_q = day_meta.q_by_account.get(ev.account_id)
+            if prev_q is None or q > prev_q:
+                day_meta.q_by_account[ev.account_id] = q
+        for listed in ledger.statement_account_lists:
+            if (
+                not listed.complete
+                or listed.as_of > cutoff
+                or listed.source_kind not in ("cas_cdsl", "cas_nsdl")
+                or listed.account_id not in demat_accounts
+            ):
+                continue
+            if (listed.account_id, iid, listed.as_of) in real_keys:
+                continue
+            day_meta = days.setdefault(listed.as_of, _CutDayMeta(set(), {}))
+            day_meta.accounts.add(listed.account_id)
+            day_meta.q_by_account.setdefault(listed.account_id, ZERO)
+        if not days:
+            groups[gkey] = _CutGroupMeta(
+                accounts=accounts,
+                demat_accounts=demat_accounts,
+                broker_accounts=broker_accounts,
+                broker_trades=broker_trades,
+                depository_rows=depository_rows,
+                split_bonus_ex=split_bonus_ex,
+                days=days,
+                needed_dates=set(),
+            )
+            continue
+        needed: set[date] = set()
+        prev_eff: date | None = None
+        for D in sorted(days):
+            window = [
+                ev for ev in broker_trades if D - timedelta(days=6) <= ev.trade_date <= D
+            ]
+            unsettled = []
+            for ev in window:
+                settle = links.get(ev.id) or _weekday_settlement_date(ev.trade_date)
+                if settle > D:
+                    unsettled.append(ev.trade_date)
+            cut = min(unsettled) if unsettled else D
+            ex_le = [ex for ex in split_bonus_ex if ex <= D]
+            if ex_le and cut < max(ex_le):
+                cut = max(ex_le)
+            if prev_eff is not None and cut < prev_eff:
+                cut = prev_eff
+            schedule[(gkey, D)] = cut
+            prev_eff = cut
+            needed.add(D)
+            needed.add(cut)
+            needed.update(ev.trade_date for ev in window)
+            needed.update(ex_le)
+        groups[gkey] = _CutGroupMeta(
+            accounts=accounts,
+            demat_accounts=demat_accounts,
+            broker_accounts=broker_accounts,
+            broker_trades=broker_trades,
+            depository_rows=depository_rows,
+            split_bonus_ex=split_bonus_ex,
+            days=days,
+            needed_dates=needed,
+        )
+    return _CutPlan(schedule=schedule, groups=groups, links=links)
+
+
+def _refine_statement_cut_schedule(
+    plan: _CutPlan,
+    _schedule: dict[tuple[object, date], date],
+    pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
+) -> dict[tuple[object, date], date]:
+    """Apply the holiday rule: an earlier broker-trade cut point that exactly explains the statement."""
+    new_schedule: dict[tuple[object, date], date] = {}
+    for gkey, meta in plan.groups.items():
+        if not meta.days:
+            continue
+        prev: date | None = None
+        for D in sorted(meta.days):
+            day_meta = meta.days[D]
+            S = day_meta.accounts
+            window = [
+                ev for ev in meta.broker_trades if D - timedelta(days=6) <= ev.trade_date <= D
+            ]
+            unsettled = []
+            for ev in window:
+                settle = plan.links.get(ev.id) or _weekday_settlement_date(ev.trade_date)
+                if settle > D:
+                    unsettled.append(ev.trade_date)
+            baseline = min(unsettled) if unsettled else D
+            ex_le = [ex for ex in meta.split_bonus_ex if ex <= D]
+            if ex_le and baseline < max(ex_le):
+                baseline = max(ex_le)
+            if prev is not None and baseline < prev:
+                baseline = prev
+
+            def _states(
+                t: date, _gkey=gkey, _sink=pre_sink
+            ) -> tuple[dict[int, Decimal], dict[int, Decimal]] | None:
+                return _sink.get((_gkey, t))
+
+            def _units(
+                t: date,
+                _states_fn=_states,
+                _S=frozenset(S),
+                _meta=meta,
+            ) -> Decimal | None:
+                state = _states_fn(t)
+                if state is None:
+                    return None
+                units_map, assigned = state
+                own = sum(
+                    (units_map.get(aid, ZERO) for aid in _S if aid in _meta.demat_accounts), ZERO
+                )
+                total_broker = sum(
+                    (units_map.get(aid, ZERO) for aid in _meta.broker_accounts), ZERO
+                )
+                outside = sum(
+                    (assigned.get(aid, ZERO) for aid in _meta.demat_accounts if aid not in _S),
+                    ZERO,
+                )
+                return own + max(ZERO, total_broker - outside)
+
+            def _statement_total(
+                t: date,
+                _S=frozenset(S),
+                _meta=meta,
+                _day_meta=day_meta,
+                _D=D,
+            ) -> Decimal:
+                total = ZERO
+                for aid in _S:
+                    q = _day_meta.q_by_account.get(aid, ZERO)
+                    net = sum(
+                        (
+                            signed
+                            for dep_date, signed in _meta.depository_rows.get(aid, ())
+                            if t < dep_date <= _D
+                        ),
+                        ZERO,
+                    )
+                    total += max(ZERO, q - net)
+                return total
+
+            baseline_units = _units(baseline)
+            target = baseline
+            if baseline_units is None or baseline_units != _statement_total(baseline):
+                candidates = sorted(
+                    {
+                        ev.trade_date
+                        for ev in window
+                        if ev.trade_date < baseline
+                        and (not ex_le or ev.trade_date >= max(ex_le))
+                        and (prev is None or ev.trade_date >= prev)
+                    },
+                    reverse=True,
+                )
+                for t in candidates:
+                    units_t = _units(t)
+                    if units_t is not None and units_t == _statement_total(t):
+                        target = t
+                        break
+            new_schedule[(gkey, D)] = target
+            prev = target
+    return new_schedule
+
+
+def _replay_core(
     ledger: Ledger,
     cutoff: date,
     checkpoints: list[date] | None,
     *,
     opening_adjustments: dict[int, tuple[Decimal, Decimal]] | None = None,
+    cut_plan: _CutPlan | None = None,
+    schedule: Mapping[tuple[object, date], date] | None = None,
+    pre_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
+    post_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
 ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
     cps = checkpoints or []
     n_cps = len(cps)
@@ -1336,6 +2212,17 @@ def _replay(
         if acc is not None and (acc.status == "superseded" or acc.superseded_by is not None):
             continue
         grouped_events[(ev.account_id, ev.instrument_id)].append(ev)
+    # Accounts with a statement snapshot but no event yet (a detailed CAS balance) still take part
+    # in the group: replaying their balance lets covering folios move lots (fix122d point 3).
+    for snap in ledger.snapshots:
+        if snap.as_of > cutoff:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        key = (snap.account_id, snap.instrument_id)
+        if key not in grouped_events:
+            grouped_events[key] = []
 
     open_lots: list[OpenLot] = []
     closed_matches: list[ClosedLotMatch] = []
@@ -1377,13 +2264,19 @@ def _replay(
             account_id = keys[0][0]
             pools[("account", account_id, instrument_id)] = keys
 
+    epf_cash_keys = [key for key in cash_keys if ledger.instruments[key[1]].kind == "epf"]
+    epf_parts, epf_missing_by_key = _epf_precompute(ledger, epf_cash_keys, grouped_events)
+
     for key in cash_keys:
         account_id, instrument_id = key
         evs = grouped_events[key]
-        evs.sort(key=_event_sort_key)
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         owner_pan = acc.owner_pan
+        if inst.kind == "epf":
+            evs.sort(key=lambda ev: _epf_local_order_key(ledger, ev))
+        else:
+            evs.sort(key=_event_sort_key)
 
         state = CashBalanceState(
             account_id=account_id,
@@ -1392,6 +2285,12 @@ def _replay(
         )
         exempt_corpus = ZERO
         taxable_corpus = ZERO
+        unknown_corpus = ZERO
+        # True while a contribution or opening balance still backs the fund. Interest alone, however
+        # old, says nothing about what later interest is earned on.
+        has_base = False
+        if inst.kind == "epf":
+            state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
@@ -1401,55 +2300,94 @@ def _replay(
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.manual_valuation = None
                 state.total_contributions += ev.amount
+                if ev.amount > ZERO:
+                    has_base = True
                 if inst.kind == "epf":
                     # See docs/tax-rules.md#epf-taxable-interest
-                    if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
-                        exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
-                        taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
+                    detail = ev.detail if isinstance(ev.detail, dict) else {}
+                    if ev.event_type == "OPENING_LOT":
+                        if ev.trade_date < EPF_TAXABLE_START:
+                            # A balance before 1 April 2021 is all in the non-taxable account.
+                            exempt_corpus += ev.amount
+                        elif EPF_TAXABLE_CORPUS_KEY in detail and _epf_nonneg_decimal(
+                            detail.get(EPF_TAXABLE_CORPUS_KEY)
+                        ) is not None:
+                            tax_c = min(
+                                ev.amount,
+                                _epf_nonneg_decimal(detail.get(EPF_TAXABLE_CORPUS_KEY)) or ZERO,
+                            )
+                            taxable_corpus += tax_c
+                            exempt_corpus += ev.amount - tax_c
+                        else:
+                            # Post-2021 opening balance whose taxable part was not given: the
+                            # composition is unknown, so interest on it cannot be split.
+                            unknown_corpus += ev.amount
+                    elif ev.trade_date < EPF_TAXABLE_START:
+                        # Contributions before 1 April 2021 belong to the non-taxable account.
+                        exempt_corpus += ev.amount
                     else:
-                        emp_amt = Decimal(str(ev.detail.get("employee_amount", ev.amount)))
-                        emplr_amt = max(ZERO, ev.amount - emp_amt)
-                        fy = indian_fy(ev.trade_date)
-                        prev_emp = state.fy_employee_contrib.get(fy, ZERO)
-                        state.fy_employee_contrib[fy] = prev_emp + emp_amt
-                        rem_headroom = max(ZERO, EPF_TAXABLE_THRESHOLD - prev_emp)
-                        emp_ex = min(emp_amt, rem_headroom)
-                        emp_tax = emp_amt - emp_ex
+                        emp_ex, emp_tax, emplr_amt = epf_parts.get(
+                            ev.id, (ev.amount, ZERO, ZERO)
+                        )
                         exempt_corpus += emp_ex + emplr_amt
                         taxable_corpus += emp_tax
+                        fy = indian_fy(ev.trade_date)
+                        state.fy_employee_contrib[fy] = (
+                            state.fy_employee_contrib.get(fy, ZERO) + emp_ex + emp_tax
+                        )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
                 state.manual_valuation = None
                 state.total_withdrawals += ev.amount
                 if inst.kind == "epf":
-                    tot_c = exempt_corpus + taxable_corpus
-                    if tot_c > ZERO and ev.amount > ZERO:
-                        w = min(ev.amount, tot_c)
-                        tax_w = (w * taxable_corpus / tot_c).quantize(Decimal("0.01"))
-                        taxable_corpus = max(ZERO, taxable_corpus - tax_w)
-                        exempt_corpus = max(ZERO, exempt_corpus - (w - tax_w))
+                    # Unverified reading chosen so tax is not understated: withdrawals reduce the
+                    # non-taxable account first, then unknown composition, then taxable
+                    # (docs/tax-rules.md#epf-taxable-interest).
+                    w = min(ev.amount, exempt_corpus + unknown_corpus + taxable_corpus)
+                    if w > ZERO:
+                        from_exempt = min(exempt_corpus, w)
+                        exempt_corpus -= from_exempt
+                        w -= from_exempt
+                        if w > ZERO:
+                            from_unknown = min(unknown_corpus, w)
+                            unknown_corpus -= from_unknown
+                            w -= from_unknown
+                        if w > ZERO:
+                            taxable_corpus = max(ZERO, taxable_corpus - min(taxable_corpus, w))
+                    if exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
+                        has_base = False
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
-                    tot_c = exempt_corpus + taxable_corpus
-                    if tot_c > ZERO and taxable_corpus > ZERO:
-                        tax_int = (ev.amount * taxable_corpus / tot_c).quantize(Decimal("0.01"))
+                    tot_c = exempt_corpus + taxable_corpus + unknown_corpus
+                    if ev.trade_date >= EPF_TAXABLE_START and (
+                        not has_base or tot_c <= ZERO or unknown_corpus > ZERO
+                    ):
+                        # No balance/composition to split by, or a full withdrawal before this
+                        # credit: the split is unknown, never 0 taxable (issue #22 fix round).
+                        state.epf_unknown_interest_events.add(ev.id)
+                        state.unknown_interest += ev.amount
+                        unknown_corpus += ev.amount
                     else:
-                        emp_total = state.fy_employee_contrib.get(fy, ZERO)
-                        if emp_total > EPF_TAXABLE_THRESHOLD and emp_total > ZERO:
-                            taxable_share = (emp_total - EPF_TAXABLE_THRESHOLD) / emp_total
-                            tax_int = (ev.amount * taxable_share).quantize(Decimal("0.01"))
+                        if taxable_corpus > ZERO:
+                            tax_int = (ev.amount * taxable_corpus / tot_c).quantize(
+                                Decimal("0.01")
+                            )
+                            tax_int = max(ZERO, min(ev.amount, tax_int))
                         else:
                             tax_int = ZERO
-                    ex_int = ev.amount - tax_int
-                    state.taxable_interest += tax_int
-                    state.exempt_interest += ex_int
-                    taxable_corpus += tax_int
-                    exempt_corpus += ex_int
-                    prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
-                    state.fy_interest[fy] = FyInterestSplit(
-                        taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
-                    )
+                        ex_int = ev.amount - tax_int
+                        state.epf_interest_splits[ev.id] = FyInterestSplit(
+                            taxable=tax_int, exempt=ex_int
+                        )
+                        state.taxable_interest += tax_int
+                        state.exempt_interest += ex_int
+                        taxable_corpus += tax_int
+                        exempt_corpus += ex_int
+                        prev = state.fy_interest.get(fy, FyInterestSplit(ZERO, ZERO))
+                        state.fy_interest[fy] = FyInterestSplit(
+                            taxable=prev.taxable + tax_int, exempt=prev.exempt + ex_int
+                        )
                 else:
                     state.exempt_interest += ev.amount
                     fy = indian_fy(ev.trade_date)
@@ -1489,7 +2427,6 @@ def _replay(
             {aid for _pkey, keys in pool_entries for aid, _iid in keys},
             key=lambda aid: _account_order_key(ledger, aid),
         )
-        account_ids = all_account_ids
         group_owner_pan = (
             ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
         )
@@ -1544,23 +2481,135 @@ def _replay(
                 for day in sorted(by_day)
                 for ev in by_day[day]
             ]
-        # A statement balance is a fact for the end of its day: apply it after all other events
-        # of that day across the person's accounts, in a fixed order independent of ids/imports.
-        if any(_is_statement_opening(ev) for ev in events_all):
-            by_day_open: dict[date, list[LedgerEvent]] = defaultdict(list)
-            for ev in events_all:
-                by_day_open[ev.trade_date].append(ev)
-            reordered: list[LedgerEvent] = []
-            for day in sorted(by_day_open):
-                day_events = by_day_open[day]
-                non_openings = [e for e in day_events if not _is_statement_opening(e)]
-                openings = sorted(
-                    (e for e in day_events if _is_statement_opening(e)),
-                    key=lambda e: _opening_sort_key(ledger, e),
+        # Detailed CAS statements have closing balance snapshots but no opening-balance events.
+        # Replay those balances too (only in memory) so covering folios move lots to the more
+        # exact folio and a duplicate transaction does not depend on which file came first
+        # (fix122d point 3). Summary balances already have their opening event and are skipped.
+        existing_statement_keys = {
+            (ev.account_id, ev.instrument_id, ev.trade_date)
+            for ev in events_all
+            if _is_statement_opening(ev)
+        }
+        seen_replay_balances: set[tuple[int, date]] = set()
+        for snap in ledger.snapshots:
+            if (
+                snap.instrument_id != instrument_id
+                or snap.account_id not in all_account_ids
+                or snap.as_of > cutoff
+            ):
+                continue
+            snap_acc = ledger.accounts[snap.account_id]
+            if _account_role(snap_acc) not in ("numbered_folio", "unnumbered_folio"):
+                continue
+            key = (snap.account_id, snap.as_of)
+            if (snap.account_id, instrument_id, snap.as_of) in existing_statement_keys:
+                continue
+            if key in seen_replay_balances:
+                continue
+            seen_replay_balances.add(key)
+            q = abs(snap.reported_units)
+            amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
+            events_all.append(
+                LedgerEvent(
+                    id=-(1_000_000_000 + snap.id),
+                    event_type="OPENING_LOT",
+                    account_id=snap.account_id,
+                    instrument_id=instrument_id,
+                    trade_date=snap.as_of,
+                    settle_date=None,
+                    quantity=q,
+                    price=(amt / q if q > ZERO else ZERO),
+                    amount=amt,
+                    fees=ZERO,
+                    currency="INR",
+                    related_event_id=None,
+                    source_kind=snap.source_kind,
+                    import_file_id=snap.import_file_id,
+                    dedup_key=f"replay_snapshot:{snap.id}",
+                    occurrence_index=0,
+                    detail={
+                        "opening_balance_only": True,
+                        "replay_snapshot_balance": True,
+                    },
+                    statement_units=q,
                 )
-                reordered.extend(non_openings)
-                reordered.extend(openings)
-            events_all = reordered
+            )
+        # A complete depository CAS lists every share of every demat account in it; an account in
+        # the list without this share has a balance of 0 on that date (fix122d point 1). The zero
+        # participates in the same-day solve and never removes units by itself.
+        for listed in ledger.statement_account_lists:
+            if (
+                not listed.complete
+                or listed.as_of > cutoff
+                or listed.source_kind not in ("cas_cdsl", "cas_nsdl")
+                or listed.account_id not in all_account_ids
+            ):
+                continue
+            declared = ledger.accounts.get(listed.account_id)
+            if declared is None or _account_role(declared) != "demat":
+                continue
+            if (listed.account_id, instrument_id, listed.as_of) in existing_statement_keys:
+                continue
+            events_all.append(
+                LedgerEvent(
+                    id=-(2_000_000_000 + listed.id),
+                    event_type="OPENING_LOT",
+                    account_id=listed.account_id,
+                    instrument_id=instrument_id,
+                    trade_date=listed.as_of,
+                    settle_date=None,
+                    quantity=ZERO,
+                    price=ZERO,
+                    amount=ZERO,
+                    fees=ZERO,
+                    currency="INR",
+                    related_event_id=None,
+                    source_kind=listed.source_kind,
+                    import_file_id=listed.import_file_id,
+                    dedup_key=f"listed_zero:{listed.id}",
+                    occurrence_index=0,
+                    detail={
+                        "opening_balance_only": True,
+                        "demat_opening_balance": True,
+                        "listed_zero": True,
+                    },
+                    statement_units=ZERO,
+                )
+            )
+        cut_meta = cut_plan.groups.get(gkey) if cut_plan is not None else None
+        if cut_meta is not None and schedule:
+            transformed: list[LedgerEvent] = []
+            for ev in events_all:
+                if (
+                    _is_statement_opening(ev)
+                    and _account_role(ledger.accounts[ev.account_id]) == "demat"
+                    and (cut_date := schedule.get((gkey, ev.trade_date))) is not None
+                ):
+                    original_day = ev.trade_date
+                    if cut_date != original_day:
+                        net_dep = sum(
+                            (
+                                signed
+                                for dep_date, signed in cut_meta.depository_rows.get(
+                                    ev.account_id, ()
+                                )
+                                if cut_date < dep_date <= original_day
+                            ),
+                            ZERO,
+                        )
+                        adjusted_q = max(ZERO, _opening_q(ev) - net_dep)
+                        detail = dict(ev.detail)
+                        detail["_statement_date"] = original_day.isoformat()
+                        ev = replace(
+                            ev,
+                            trade_date=cut_date,
+                            quantity=adjusted_q,
+                            statement_units=adjusted_q,
+                            detail=detail,
+                        )
+                transformed.append(ev)
+            events_all = transformed
+        events_all = _ordered_replay_events(ledger, events_all)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
@@ -1591,11 +2640,38 @@ def _replay(
         lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
         lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
         timeline_dates = sorted(
-            {ev.trade_date for ev in events_all} | (cps_set if n_cps else set())
+            {ev.trade_date for ev in events_all}
+            | (cps_set if n_cps else set())
+            | (cut_meta.needed_dates if cut_meta is not None else set())
         )
+        broker_assigned: dict[int, Decimal] = {}
+        account_rank = {
+            aid: i
+            for i, aid in enumerate(
+                sorted(all_account_ids, key=lambda a: _account_order_key(ledger, a))
+            )
+        }
+        next_lot_id = [-1]
+        capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
+
+        def _capture_boundary(
+            _lots=lots_by_acc,
+            _aids=all_account_ids,
+            _assigned=broker_assigned,
+        ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+            return (
+                {aid: _units_in_lots(_lots[aid]) for aid in _aids},
+                dict(_assigned),
+            )
+
         ev_idx = 0
         for day in timeline_dates:
-            day_broker_available: Decimal | None = None
+            day_end = ev_idx
+            while day_end < len(events_all) and events_all[day_end].trade_date == day:
+                day_end += 1
+            day_events = events_all[ev_idx:day_end]
+            day_opening_decisions: dict[int, tuple[Decimal, Decimal, Decimal]] = {}
+            demat_solved = False
             while ca_idx < len(action_steps) and action_steps[ca_idx].on <= day:
                 _run_action_step(
                     action_steps[ca_idx],
@@ -1608,57 +2684,57 @@ def _replay(
                 )
                 ca_idx += 1
             match_start = len(closed_matches)
-            while ev_idx < len(events_all) and events_all[ev_idx].trade_date == day:
+            pre_taken = False
+            post_taken = False
+            while ev_idx < day_end:
                 ev = events_all[ev_idx]
                 ev_idx += 1
                 aid = ev.account_id
+                ev_cat = _event_day_category(ledger, ev)
+                if not pre_taken and ev_cat >= 1:
+                    if day in capture_dates and pre_boundary_sink is not None:
+                        pre_boundary_sink[(gkey, day)] = _capture_boundary()
+                    pre_taken = True
+                if not post_taken and ev_cat >= 2:
+                    if day in capture_dates and post_boundary_sink is not None:
+                        post_boundary_sink[(gkey, day)] = _capture_boundary()
+                    post_taken = True
+                if not demat_solved and ev_cat >= 1:
+                    day_opening_decisions.update(
+                        _solve_demat_balances(
+                            ledger,
+                            day_events,
+                            lots_by_acc,
+                            all_account_ids,
+                            broker_assigned,
+                            account_rank,
+                            next_lot_id,
+                        )
+                    )
+                    demat_solved = True
                 opening_added: Decimal | None = None
-                opening_partial = False
+                opening_q: Decimal | None = None
+                opening_explained: Decimal | None = None
                 if _is_statement_opening(ev):
-                    if ev.statement_units is not None:
-                        opening_q = abs(ev.statement_units)
-                        opening_added = abs(ev.quantity)
-                        opening_explained = ev.statement_explained or ZERO
-                    else:
-                        opening_q = abs(ev.quantity)
-                        acc = ledger.accounts[aid]
-                        role = _account_role(acc)
-                        own_units = _units_in_lots(lots_by_acc[aid])
-                        if role == "demat":
-                            if day_broker_available is None:
-                                day_broker_available = sum(
-                                    (
-                                        _units_in_lots(lots_by_acc[bid])
-                                        for bid in account_ids
-                                        if _account_role(ledger.accounts[bid]) == "broker"
-                                    ),
-                                    ZERO,
-                                )
-                            need = max(ZERO, opening_q - own_units)
-                            taken = min(day_broker_available, need)
-                            day_broker_available -= taken
-                            opening_explained = own_units + taken
-                            opening_added = max(ZERO, opening_q - opening_explained)
-                        elif role == "unnumbered_folio":
-                            other_units = sum(
-                                (
-                                    _units_in_lots(lots_by_acc[oid])
-                                    for oid in account_ids
-                                    if oid != aid
-                                    and ledger.accounts[oid].owner_pan == owner_pan
-                                    and _account_role(ledger.accounts[oid])
-                                    in ("numbered_folio", "demat", "broker")
-                                ),
-                                ZERO,
+                    if ev.id not in day_opening_decisions:
+                        role = _account_role(ledger.accounts[aid])
+                        if role in ("numbered_folio", "unnumbered_folio"):
+                            day_opening_decisions[ev.id] = _folio_balance_decision(
+                                ledger,
+                                ev,
+                                lots_by_acc,
+                                all_account_ids,
+                                account_rank,
+                                next_lot_id,
                             )
-                            opening_explained = own_units + other_units
-                            opening_added = max(ZERO, opening_q - opening_explained)
                         else:
-                            opening_explained = own_units
-                            opening_added = max(ZERO, opening_q - opening_explained)
-                        if opening_adjustments is not None:
-                            opening_adjustments[ev.id] = (opening_added, opening_explained)
-                    opening_partial = opening_added < opening_q
+                            q_bal = _opening_q(ev)
+                            own_units = _units_in_lots(lots_by_acc[aid])
+                            added_bal = max(ZERO, q_bal - own_units)
+                            day_opening_decisions[ev.id] = (added_bal, q_bal - added_bal, q_bal)
+                    opening_added, opening_explained, opening_q = day_opening_decisions[ev.id]
+                    if opening_adjustments is not None and ev.id > 0:
+                        opening_adjustments[ev.id] = (opening_added, opening_explained)
                 if ev.event_type in ACQUISITION_EVENTS:
                     lots = lots_by_acc[aid]
                     remainder = remainders.get(ev.id) if ev.event_type == "BUY" else None
@@ -1678,35 +2754,47 @@ def _replay(
                         continue
                     is_statement_bonus = is_statement_bonus_credit_event(ev)
                     if is_statement_bonus:
-                        matched_effect: BonusEffect | None = None
-                        for eff in corporate_action_effects:
-                            if eff.instrument_id != instrument_id or eff.account_id != aid:
-                                continue
-                            effect_key = (eff.action_id, eff.account_id)
-                            if effect_key in matched_bonus_effects:
-                                continue
-                            ca_match = action_by_id.get(eff.action_id)
-                            if ca_match is None or ca_match.action_kind != "BONUS":
-                                continue
-                            if statement_bonus_credit_matches_action(
-                                ev.trade_date, abs(ev.quantity), ca_match, eff
-                            ):
-                                matched_effect = eff
-                                matched_bonus_effects.add(effect_key)
-                                matched_statement_bonus_credits[ev.id] = eff.action_id
-                                break
-                        if matched_effect is not None:
+                        link = link_statement_bonus_credit(
+                            credit_date=ev.trade_date,
+                            credit_units=abs(ev.quantity),
+                            account_id=aid,
+                            instrument_id=instrument_id,
+                            actions_by_id=action_by_id,
+                            effects=corporate_action_effects,
+                            used_effects=matched_bonus_effects,
+                        )
+                        if link is not None:
+                            _action, linked_effect = link
+                            matched_bonus_effects.add(
+                                (linked_effect.action_id, linked_effect.account_id)
+                            )
+                            matched_statement_bonus_credits[ev.id] = linked_effect.action_id
                             # The saved bonus action already credits these units (account by account).
                             continue
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
-                    acq_date = acquisition_date(ev)
-                    facts = event_facts(ledger, ev)
-                    if opening_partial and not ev.detail.get("edited_from_event_id"):
-                        acq_date = ev.trade_date
-                        facts = AcquisitionFacts(
-                            cost_known=False, acquired_known=False, note=OPENING_PARTIAL_NOTE
+                    facts_event = ev
+                    if opening_added is not None:
+                        facts_event = replace(
+                            ev,
+                            quantity=qty,
+                            statement_units=opening_q if opening_q is not None else qty,
+                            statement_explained=opening_explained or ZERO,
                         )
+                    acq_date = acquisition_date(facts_event)
+                    facts = event_facts(ledger, facts_event)
+                    statement_original_date: date | None = None
+                    if opening_added is not None:
+                        raw_statement_date = ev.detail.get("_statement_date")
+                        if raw_statement_date:
+                            try:
+                                statement_original_date = date.fromisoformat(
+                                    str(raw_statement_date)
+                                )
+                            except ValueError:
+                                statement_original_date = None
+                    if opening_added is not None and not facts.acquired_known:
+                        acq_date = statement_original_date or ev.trade_date
                     split_date: date | None = None
                     # See docs/tax-rules.md#corporate-actions-and-transfers
                     if ev.event_type in _ORIGINAL_DATE_EVENTS:
@@ -1739,7 +2827,7 @@ def _replay(
                         cost_known=facts.cost_known,
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
-                        recorded_on=ev.trade_date,
+                        recorded_on=statement_original_date or ev.trade_date,
                         split_date=split_date,
                         statement_bonus_credit_id=(ev.id if is_statement_bonus else None),
                     )
@@ -1789,6 +2877,33 @@ def _replay(
                         source_aids.extend(
                             other for other in pool_account_ids if other != aid
                         )
+                    elif _account_role(ledger.accounts[aid]) in (
+                        "numbered_folio",
+                        "unnumbered_folio",
+                    ) and ev.event_type in (
+                        "SELL",
+                        "REDEMPTION",
+                        "SWITCH_OUT",
+                        "SWITCH_OUT_MERGER",
+                    ):
+                        # A redemption or switch-out in a more exact folio can use the lots of the
+                        # less exact folios that cover it (fix122d point 3 / note B-2).
+                        target_acc = ledger.accounts[aid]
+                        target_exact = folio_exactness(target_acc.external_id)
+                        donors = [
+                            oid
+                            for oid in all_account_ids
+                            if oid != aid
+                            and _account_role(ledger.accounts[oid])
+                            in ("numbered_folio", "unnumbered_folio")
+                            and folio_exactness(ledger.accounts[oid].external_id)
+                            < target_exact
+                            and folio_covers(
+                                ledger.accounts[oid].external_id, target_acc.external_id
+                            )
+                        ]
+                        donors.sort(key=lambda oid: account_rank.get(oid, 999999))
+                        source_aids.extend(donors)
                     for source_aid in source_aids:
                         if qty_to_close <= ZERO:
                             break
@@ -1893,6 +3008,14 @@ def _replay(
                             )
                         )
 
+            if day in capture_dates:
+                boundary = _capture_boundary()
+                if not pre_taken and pre_boundary_sink is not None:
+                    pre_boundary_sink[(gkey, day)] = boundary
+                if not post_taken and post_boundary_sink is not None:
+                    post_boundary_sink[(gkey, day)] = boundary
+
+            _lower_broker_assignments(ledger, broker_assigned, lots_by_acc, all_account_ids)
             # End of the day: every event of the day is applied, so bonus stripping sees the
             # bonus units still held at the end of the day (whatever order sales were entered).
             day_match_indices = list(range(match_start, len(closed_matches)))
@@ -1912,6 +3035,7 @@ def _replay(
                 transfer_in_events=transfer_in_events,
                 scheme_class_fn=scheme_class_on,
                 statement_credits=statement_credits,
+                linked_bonus_credits=matched_statement_bonus_credits,
             )
             if updates:
                 _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
@@ -1962,6 +3086,56 @@ def _replay(
         ),
         cp_out,
     )
+
+def _replay(
+    ledger: Ledger,
+    cutoff: date,
+    checkpoints: list[date] | None,
+    *,
+    opening_adjustments: dict[int, tuple[Decimal, Decimal]] | None = None,
+) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]]]:
+    """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
+    plan = _build_statement_cut_plan(ledger, cutoff)
+    schedule = dict(plan.schedule)
+    final_rep: ReplayResult | None = None
+    final_cp: dict[tuple[int, int], list[Checkpoint]] | None = None
+    for _attempt in range(10):
+        temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
+        pre_sink: dict[
+            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+        ] = {}
+        post_sink: dict[
+            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+        ] = {}
+        final_rep, final_cp = _replay_core(
+            ledger,
+            cutoff,
+            checkpoints,
+            opening_adjustments=temp_adj,
+            cut_plan=plan,
+            schedule=schedule,
+            pre_boundary_sink=pre_sink,
+            post_boundary_sink=post_sink,
+        )
+        if not plan.groups:
+            if opening_adjustments is not None:
+                opening_adjustments.clear()
+                opening_adjustments.update(temp_adj)
+            ledger.memo[("statement_schedule", cutoff)] = schedule
+            ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
+            return final_rep, final_cp
+        refined = _refine_statement_cut_schedule(plan, schedule, pre_sink)
+        if refined == schedule:
+            if opening_adjustments is not None:
+                opening_adjustments.clear()
+                opening_adjustments.update(temp_adj)
+            ledger.memo[("statement_schedule", cutoff)] = schedule
+            ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
+            return final_rep, final_cp
+        schedule = refined
+    assert final_rep is not None and final_cp is not None
+    return final_rep, final_cp
+
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
 # than this is not a day change: a month-old NAV must not show a month's move as one day.
@@ -2680,6 +3854,106 @@ def compute_reconcile(
     def _live(acc: Account | None) -> bool:
         return acc is not None and acc.status != "superseded" and acc.superseded_by is None
 
+    # A complete depository CAS listing a demat account without a share gives that account a
+    # balance of 0 on the statement date (fix122d point 1). Use it as the account's latest
+    # balance when it is not older than the snapshot already known.
+    touched_pairs: set[tuple[int, int]] = {
+        (sn.account_id, sn.instrument_id) for sn in ledger.snapshots
+    }
+    touched_pairs.update((ev.account_id, ev.instrument_id) for ev in ledger.events)
+    same_file_snaps = {
+        (sn.import_file_id, sn.account_id, sn.instrument_id, sn.as_of)
+        for sn in ledger.snapshots
+    }
+    for listed in ledger.statement_account_lists:
+        if not listed.complete or listed.source_kind not in ("cas_cdsl", "cas_nsdl"):
+            continue
+        acc = ledger.accounts.get(listed.account_id)
+        if not _live(acc) or acc is None or acc.kind != "demat":
+            continue
+        for aid, inst_id in touched_pairs:
+            if aid != listed.account_id:
+                continue
+            if (listed.import_file_id, aid, inst_id, listed.as_of) in same_file_snaps:
+                continue
+            key = (aid, inst_id)
+            cur = latest_by_key.get(key)
+            if cur is not None and cur.as_of > listed.as_of:
+                continue
+            latest_by_key[key] = StatementSnapshot(
+                id=-listed.id,
+                import_file_id=listed.import_file_id,
+                account_id=aid,
+                instrument_id=inst_id,
+                as_of=listed.as_of,
+                reported_units=ZERO,
+                reported_value=ZERO,
+                source_kind=listed.source_kind,
+            )
+
+    # Complete CAS files of a person/depository, to tell when an older balance's demat is not in
+    # the later statement at all (fix122d point 1): such a row cannot say "match".
+    cas_files: dict[int, tuple[date, set[int]]] = {}
+    for listed in ledger.statement_account_lists:
+        if not listed.complete or listed.source_kind not in ("cas_cdsl", "cas_nsdl"):
+            continue
+        prev = cas_files.get(listed.import_file_id)
+        if prev is None:
+            cas_files[listed.import_file_id] = (listed.as_of, {listed.account_id})
+        else:
+            cas_files[listed.import_file_id] = (
+                max(prev[0], listed.as_of),
+                prev[1] | {listed.account_id},
+            )
+
+    def _missing_later_cas(snap: StatementSnapshot) -> tuple[date, str] | None:
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.kind != "demat" or not acc.owner_pan:
+            return None
+        inst = (acc.institution or "").strip().upper()
+        latest: tuple[date, str] | None = None
+        for fid, (file_as_of, file_accounts) in cas_files.items():
+            if fid == snap.import_file_id or file_as_of <= snap.as_of:
+                continue
+            if snap.account_id in file_accounts:
+                continue
+            same_person = any(
+                (other := ledger.accounts.get(aid)) is not None
+                and other.owner_pan == acc.owner_pan
+                and (other.institution or "").strip().upper() == inst
+                for aid in file_accounts
+            )
+            if not same_person:
+                continue
+            label = f"{acc.institution} · {acc.external_id}"
+            if latest is None or file_as_of > latest[0]:
+                latest = (
+                    file_as_of,
+                    f"{label} isn't in the later statement ({file_as_of.isoformat()}); "
+                    f"its {snap.as_of.isoformat()} balance cannot be compared.",
+                )
+        return latest
+
+    def _with_missing_later(row: ReconcileRow, sns_list: list[StatementSnapshot]) -> ReconcileRow:
+        notes: list[str] = []
+        seen: set[tuple[int, date]] = set()
+        for sn in sns_list:
+            ak = (sn.account_id, sn.as_of)
+            if ak in seen:
+                continue
+            seen.add(ak)
+            miss = _missing_later_cas(sn)
+            if miss is not None and miss[1] not in notes:
+                notes.append(miss[1])
+        if not notes:
+            return row
+        extra = " ".join(notes)
+        return replace(
+            row,
+            status="can't compare",
+            note=(f"{row.note} {extra}" if row.note else extra),
+        )
+
     # Snapshots of one group: ("pan", pan, instrument) for demat/broker accounts with a known owner,
     # otherwise ("account", account, instrument).
     groups: dict[tuple[str, object, int], list[StatementSnapshot]] = defaultdict(list)
@@ -2693,7 +3967,9 @@ def compute_reconcile(
             continue
         if not inst.matches_bucket(bucket):
             continue
-        if acc.owner_pan and acc.kind in DEPOSITORY_ACCOUNT_KINDS:
+        if acc.kind == "mf_folio" and acc.owner_pan:
+            groups[("folio", acc.owner_pan, inst_id)].append(snap)
+        elif acc.owner_pan and acc.kind in DEPOSITORY_ACCOUNT_KINDS:
             groups[("pan", acc.owner_pan, inst_id)].append(snap)
         else:
             groups[("account", acc_id, inst_id)].append(snap)
@@ -2703,8 +3979,34 @@ def compute_reconcile(
     snap_dates = sorted({sn.as_of for sns in groups.values() for sn in sns})
     date_idx = {d: i for i, d in enumerate(snap_dates)}
     cps = replay_checkpoints(ledger, snap_dates)
+    reconcile_cutoff = snap_dates[-1] if snap_dates else ledger.as_of
+    boundary_schedule = ledger.memo.get(("statement_schedule", reconcile_cutoff), {})
+    boundary_states = ledger.memo.get(("statement_boundary_checkpoints", reconcile_cutoff), {})
 
     def _computed(acc_id: int, inst_id: int, as_of: date) -> Decimal:
+        acc = ledger.accounts.get(acc_id)
+        owner = acc.owner_pan if acc is not None and acc.owner_pan else f"account:{acc_id}"
+        gkey = (inst_id, owner)
+        cut = boundary_schedule.get((gkey, as_of)) if isinstance(boundary_schedule, Mapping) else None
+        if cut is not None and isinstance(boundary_states, Mapping):
+            state = boundary_states.get((gkey, cut))
+            if state is not None:
+                units_map, _assigned = state
+                units = units_map.get(acc_id, ZERO)
+                # The statement quantity was taken back by its own depository rows between the
+                # cut point and D before solving; add those settled rows back when comparing at D.
+                for ev in ledger.events:
+                    if (
+                        ev.account_id == acc_id
+                        and ev.instrument_id == inst_id
+                        and is_depository_row(ev)
+                        and cut < ev.trade_date <= as_of
+                    ):
+                        signed = (
+                            abs(ev.quantity) if depository_side(ev) == "in" else -abs(ev.quantity)
+                        )
+                        units += signed
+                return units
         key_cps = cps.get((acc_id, inst_id))
         return key_cps[date_idx[as_of]][0] if key_cps else ZERO
 
@@ -2720,6 +4022,64 @@ def compute_reconcile(
         top = sns[0]
         snap_by_account = {sn.account_id: sn for sn in sns}
         dates = sorted({sn.as_of for sn in sns})
+        if kind == "folio":
+            live_accounts = sorted(
+                (a for a in ledger.accounts.values() if a.owner_pan == owner and _live(a)),
+                key=account_order_key,
+            )
+            for sn in sorted(sns, key=lambda x: account_order_key(ledger.accounts[x.account_id])):
+                acc = ledger.accounts[sn.account_id]
+                exact = folio_exactness(acc.external_id)
+                computed_units = _computed(acc.id, inst_id, sn.as_of)
+                covered_labels: list[str] = []
+                for other in live_accounts:
+                    if other.id == acc.id:
+                        continue
+                    role = _account_role(other)
+                    if exact == 0:
+                        if role in ("numbered_folio", "unnumbered_folio"):
+                            if folio_covers(acc.external_id, other.external_id):
+                                computed_units += _computed(other.id, inst_id, sn.as_of)
+                                covered_labels.append(f"{other.institution} · {other.external_id}")
+                        elif role in ("demat", "broker"):
+                            computed_units += _computed(other.id, inst_id, sn.as_of)
+                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                    elif exact == 1:
+                        if (
+                            role == "numbered_folio"
+                            and folio_exactness(other.external_id) > exact
+                            and folio_covers(acc.external_id, other.external_id)
+                        ):
+                            computed_units += _computed(other.id, inst_id, sn.as_of)
+                            covered_labels.append(f"{other.institution} · {other.external_id}")
+                diff_units = computed_units - sn.reported_units
+                status = "match" if abs(diff_units) <= Decimal("0.005") else "mismatch"
+                note = (
+                    "Compared with its own units and the folios it covers: " + ", ".join(covered_labels)
+                    if covered_labels
+                    else ""
+                )
+                rows.append(
+                    ReconcileRow(
+                        account_id=acc.id,
+                        account_label=f"{acc.institution} · {acc.external_id}",
+                        owner_pan=owner,
+                        instrument_id=inst_id,
+                        instrument_name=inst.name,
+                        isin=inst.isin,
+                        as_of=sn.as_of,
+                        source_kind=sn.source_kind,
+                        reported_units=sn.reported_units,
+                        computed_units=computed_units,
+                        diff_units=diff_units,
+                        reported_value=sn.reported_value,
+                        status=status,
+                        scope="account",
+                        breakdown=(),
+                        note=note,
+                    )
+                )
+            continue
         if kind == "pan" and len(dates) > 1:
             pan_accounts = sorted(
                 (
@@ -2777,7 +4137,7 @@ def compute_reconcile(
                     + ", ".join(d.isoformat() for d in dates)
                     + "); each is compared at its own date and the other accounts' units are the same at every date."
                 )
-                rows.append(
+                rows.append(_with_missing_later(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(
@@ -2797,8 +4157,9 @@ def compute_reconcile(
                         scope="pan",
                         breakdown=parts,
                         note=note,
-                    )
-                )
+                    ),
+                    sns,
+                ))
             else:
                 parts = tuple(
                     ReconcileAccountPart(
@@ -2826,7 +4187,7 @@ def compute_reconcile(
                     + detail_text
                     + ") and the other accounts' units changed between them; statements of the same date would settle it."
                 )
-                rows.append(
+                rows.append(_with_missing_later(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(pt.account_label for pt in parts),
@@ -2844,8 +4205,9 @@ def compute_reconcile(
                         scope="pan",
                         breakdown=parts,
                         note=note,
-                    )
-                )
+                    ),
+                    sns,
+                ))
             continue
         if kind == "pan":
             parts_accounts = sorted(
@@ -2876,29 +4238,28 @@ def compute_reconcile(
         diff = computed - reported
         status = "match" if abs(diff) <= Decimal("0.005") else "mismatch"
         acc_top = ledger.accounts[top.account_id]
-        rows.append(
-            ReconcileRow(
-                account_id=top.account_id,
-                account_label=(
-                    " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
-                    if kind == "pan"
-                    else f"{acc_top.institution} · {acc_top.external_id}"
-                ),
-                owner_pan=acc_top.owner_pan,
-                instrument_id=inst_id,
-                instrument_name=inst.name,
-                isin=inst.isin,
-                as_of=as_of,
-                source_kind=top.source_kind,
-                reported_units=reported,
-                computed_units=computed,
-                diff_units=diff,
-                reported_value=reported_value,
-                status=status,
-                scope=kind,
-                breakdown=parts,
-            )
+        row = ReconcileRow(
+            account_id=top.account_id,
+            account_label=(
+                " + ".join(pt.account_label for pt in parts if pt.reported_units is not None)
+                if kind == "pan"
+                else f"{acc_top.institution} · {acc_top.external_id}"
+            ),
+            owner_pan=acc_top.owner_pan,
+            instrument_id=inst_id,
+            instrument_name=inst.name,
+            isin=inst.isin,
+            as_of=as_of,
+            source_kind=top.source_kind,
+            reported_units=reported,
+            computed_units=computed,
+            diff_units=diff,
+            reported_value=reported_value,
+            status=status,
+            scope=kind,
+            breakdown=parts,
         )
+        rows.append(_with_missing_later(row, sns) if kind == "pan" else row)
 
     rows.sort(
         key=lambda r: (

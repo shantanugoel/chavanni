@@ -174,6 +174,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Data Health */
+        get: operations["get_data_health_api_data_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/holdings": {
         parameters: {
             query?: never;
@@ -243,6 +260,23 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/instruments/{instrument_id}/sgb-details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Sgb Details */
+        patch: operations["patch_sgb_details_api_instruments__instrument_id__sgb_details_patch"];
         trace?: never;
     };
     "/api/lots": {
@@ -1667,6 +1701,290 @@ export interface components {
             /** Retained Cost Pct */
             retained_cost_pct?: string | number | boolean | null;
         };
+        /** DataHealthBackupDto */
+        DataHealthBackupDto: {
+            /** Last Good Date */
+            last_good_date: string | null;
+            /** File */
+            file: string | null;
+            /** Kind */
+            kind: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Modified At */
+            modified_at: string | null;
+            /**
+             * Limit Days
+             * @description Backup age limit in days (7 days).
+             */
+            limit_days: number | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Status
+             * @description ok | missing | old.
+             */
+            status: string;
+            /**
+             * Damaged Files
+             * @description Newer backup files that failed the same check restore uses.
+             */
+            damaged_files?: components["schemas"]["DataHealthDamagedBackupDto"][];
+            /**
+             * Last Run At
+             * @description Latest backup job run time, UTC ISO.
+             */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+        };
+        /**
+         * DataHealthCheckedDto
+         * @description What the page checked, so an all-clear state can say what was checked.
+         */
+        DataHealthCheckedDto: {
+            /** Holdings */
+            holdings: number;
+            /** Reconcile Rows */
+            reconcile_rows: number;
+            /** Sources */
+            sources: number;
+            /** Feeds */
+            feeds: number;
+            /** Backup */
+            backup: boolean;
+        };
+        /**
+         * DataHealthDamagedBackupDto
+         * @description A backup file newer than the last good one that restore's check refused.
+         */
+        DataHealthDamagedBackupDto: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Date */
+            date: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
+        };
+        /** DataHealthFeedDto */
+        DataHealthFeedDto: {
+            /** Job Name */
+            job_name: string;
+            /** Label */
+            label: string;
+            /**
+             * Data Date
+             * @description Date of the data fetched (trading/NAV date), not the run time.
+             */
+            data_date: string | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Limit Days */
+            limit_days: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Last Run At
+             * @description Latest run (including a failed one), UTC ISO timestamp.
+             */
+            last_run_at: string | null;
+            /** Last Run Status */
+            last_run_status: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Last Success At
+             * @description Latest successful check, UTC ISO timestamp.
+             */
+            last_success_at: string | null;
+        };
+        /** DataHealthGapDto */
+        DataHealthGapDto: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Days */
+            days: number;
+        };
+        /**
+         * DataHealthItemDto
+         * @description One item in the Data Health to-do list: one per reason and instrument (or account).
+         */
+        DataHealthItemDto: {
+            /** Key */
+            key: string;
+            /**
+             * Category
+             * @description holding | tax | income | reconcile | source | feed | backup.
+             */
+            category: string;
+            /**
+             * Code
+             * @description Reason code (from core/ledger/quality.py) or source/feed/backup code.
+             */
+            code: string;
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @description exact | estimated | incomplete | unknown.
+             */
+            state: string;
+            /**
+             * Subject
+             * @description Instrument, account/source, feed or backup name.
+             */
+            subject: string;
+            /**
+             * Subject Kind
+             * @description instrument | account | feed | backup.
+             */
+            subject_kind: string;
+            /** Instrument Id */
+            instrument_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Label */
+            account_label?: string | null;
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+            /**
+             * Value
+             * @description Affected rupee value (2 decimals), or null when not known.
+             */
+            value: string | null;
+            /**
+             * Value Unknown
+             * @description True when value is null; shown as 'value not known'.
+             */
+            value_unknown: boolean;
+            /**
+             * Explanation
+             * @description Plain words on what the problem means and what helps.
+             */
+            explanation: string;
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Link Path
+             * @description Screen path that fixes this item, keeping the person filter; null when the app has no fix.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+        };
+        /** DataHealthPeriodDto */
+        DataHealthPeriodDto: {
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+        };
+        /** DataHealthResponse */
+        DataHealthResponse: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Scope
+             * @description Masked PAN or Family/Selected PANs; never a raw PAN.
+             */
+            scope: string;
+            /**
+             * Pan Id
+             * @description Opaque PAN id of the person filter, or null for the household.
+             */
+            pan_id: string | null;
+            /** Bucket */
+            bucket: string;
+            /**
+             * Empty
+             * @description True when there is no portfolio data to check yet.
+             */
+            empty: boolean;
+            summary: components["schemas"]["DataHealthSummaryDto"];
+            /** Items */
+            items?: components["schemas"]["DataHealthItemDto"][];
+            /** Sources */
+            sources?: components["schemas"]["DataHealthSourceDto"][];
+            /** Feeds */
+            feeds?: components["schemas"]["DataHealthFeedDto"][];
+            backup: components["schemas"]["DataHealthBackupDto"];
+        };
+        /** DataHealthSourceDto */
+        DataHealthSourceDto: {
+            /** Source Kind */
+            source_kind: string;
+            /** Source Label */
+            source_label: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Last Import Date */
+            last_import_date: string | null;
+            /** Days Since Import */
+            days_since_import: number | null;
+            /**
+             * Limit Days
+             * @description Live Settings limit for this statement kind, or null when none applies.
+             */
+            limit_days: number | null;
+            /** Due */
+            due: boolean;
+            /** Coverage Periods */
+            coverage_periods?: components["schemas"]["DataHealthPeriodDto"][];
+            /** Gaps */
+            gaps?: components["schemas"]["DataHealthGapDto"][];
+        };
+        /** DataHealthSummaryDto */
+        DataHealthSummaryDto: {
+            /** Holdings Count */
+            holdings_count: number;
+            /** Priced Holdings Count */
+            priced_holdings_count: number;
+            /** Complete Holdings Count */
+            complete_holdings_count: number;
+            /**
+             * Unpriced Count
+             * @description Holdings with no price; not counted in the percentage.
+             */
+            unpriced_count: number;
+            /**
+             * Priced Value
+             * @description Market value of all priced holdings, or null when none have a price.
+             */
+            priced_value: string | null;
+            /**
+             * Complete Value
+             * @description Market value of priced holdings without any quality reason.
+             */
+            complete_value: string | null;
+            /**
+             * Complete Pct
+             * @description Percentage of priced value whose holdings have no reason (1 decimal); null when no holding has a price.
+             */
+            complete_pct: string | null;
+            /**
+             * Attention Count
+             * @description Number of items in the to-do list.
+             */
+            attention_count: number;
+            /** All Clear */
+            all_clear: boolean;
+            checked: components["schemas"]["DataHealthCheckedDto"];
+        };
         /** DeleteEventRequest */
         DeleteEventRequest: {
             /**
@@ -1865,6 +2183,21 @@ export interface components {
              */
             fees?: string | null;
             /**
+             * Employee Amount
+             * @description Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employer_amount it must add up to the event's total amount.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Employer share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employee_amount it must add up to the event's total amount.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Part of an EPF OPENING_LOT balance in the taxable account. Left out: unchanged; empty string clears it (composition unknown). Refused on other events.
+             */
+            taxable_corpus?: string | null;
+            /**
              * Cost Known
              * @description true: the amount and fees are what was paid (send the amount too when the cost was unknown). Left out: unchanged. Only JSON true/false.
              */
@@ -1895,6 +2228,74 @@ export interface components {
             stale: boolean;
             /** Last Checked At */
             last_checked_at?: string | null;
+        };
+        /** FundLookThroughDto */
+        FundLookThroughDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Asset Class
+             * @description equity, gold, debt, hybrid, fund of funds, overseas, other or unknown, from the fund classifier and its AMFI category.
+             */
+            asset_class: string;
+            /** Asset Class Source */
+            asset_class_source: string;
+            /** Market Value */
+            market_value: string | null;
+            /**
+             * Status
+             * @description covered | partial | uncovered
+             */
+            status: string;
+            /** Reason Code */
+            reason_code: string | null;
+            /** Reason Label */
+            reason_label: string | null;
+            /** Reason Detail */
+            reason_detail: string | null;
+            /** Disclosure Month */
+            disclosure_month: string | null;
+            /** Disclosure Source */
+            disclosure_source: string | null;
+            /**
+             * Listed Weight Pct
+             * @description Weight of the fund the disclosure actually lists (100.0 when within 0.5 rounding).
+             */
+            listed_weight_pct: string | null;
+            /**
+             * Covered Value
+             * @description Listed weight of the fund value that is covered.
+             */
+            covered_value: string | null;
+            /**
+             * Uncovered Value
+             * @description Unlisted part of the fund; uncovered partial disclosure.
+             */
+            uncovered_value: string | null;
+            /**
+             * Share Weight Pct
+             * @description Listed weight that is company shares, not trust units or other non-shares.
+             */
+            share_weight_pct: string | null;
+            /** Not In Shares Weight Pct */
+            not_in_shares_weight_pct: string | null;
+            /** Not In Shares Value */
+            not_in_shares_value: string | null;
+            /**
+             * Trust Units Weight Pct
+             * @description Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.
+             */
+            trust_units_weight_pct: string | null;
+            /** Trust Units Value */
+            trust_units_value: string | null;
+            /** Stocks Count */
+            stocks_count: number;
         };
         /** GainsResponse */
         GainsResponse: {
@@ -2019,10 +2420,12 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** HarvestCandidateDto */
-        HarvestCandidateDto: {
-            /** Lot Id */
-            lot_id: number;
+        /** HarvestLeftOutDto */
+        HarvestLeftOutDto: {
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
             /** Instrument Id */
             instrument_id: number;
             /** Instrument Name */
@@ -2031,37 +2434,121 @@ export interface components {
             isin: string | null;
             /** Kind */
             kind: string;
+            /**
+             * Units
+             * @description Units of the holding left out of the suggestions.
+             */
+            units: string;
+            /**
+             * Reasons
+             * @description Every reason this holding is left out, together in one row.
+             */
+            reasons: components["schemas"]["HarvestReasonDto"][];
+            /**
+             * Locked Units
+             * @description ELSS units locked by the three-year lock-in.
+             * @default 0.0000
+             */
+            locked_units: string;
+            /**
+             * Unlocks On
+             * @description First ELSS unlock date (three years from that unit's purchase).
+             */
+            unlocks_on?: string | null;
+            /**
+             * Unlocks Last On
+             * @description Last ELSS unlock date for this holding.
+             */
+            unlocks_last_on?: string | null;
+        };
+        /** HarvestReasonDto */
+        HarvestReasonDto: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** HarvestSuggestionDto */
+        HarvestSuggestionDto: {
+            /** Account Id */
+            account_id: number;
             /** Account Label */
             account_label: string;
-            /** Acq Date */
-            acq_date: string;
-            /** Holding Days */
-            holding_days: number;
-            /** Holding From */
-            holding_from: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
             /**
-             * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot, a guessed fund class, or bonus stripping).
+             * Scheme Basis Source
+             * @description Who decided the tax class: user | amfi | guess | kind.
              */
-            rule_note?: string | null;
+            scheme_basis_source: string;
+            /**
+             * Sale Date
+             * @description Date the trial sale would be made (today, for the current financial year).
+             */
+            sale_date: string;
+            /** Price */
+            price: string;
+            /** Price Date */
+            price_date: string;
+            /** Sale Amount */
+            sale_amount: string;
+            /**
+             * Units
+             * @description Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds.
+             */
+            units: string;
+            /**
+             * Short Term Gain
+             * @description Signed sum of the sale's short-term rows.
+             */
+            short_term_gain: string;
+            /**
+             * Long Term Gain
+             * @description Signed sum of the sale's long-term rows.
+             */
+            long_term_gain: string;
+            /**
+             * Total Gain
+             * @description short_term_gain + long_term_gain.
+             */
+            total_gain: string;
             /**
              * Bonus Stripping Adjustment
+             * @description Cost added by the bonus-stripping rule to the bonus units sold, already included in the gains above.
              * @default 0.00
              */
             bonus_stripping_adjustment: string;
-            /** Units */
-            units: string;
-            /** Cost Basis */
-            cost_basis: string;
-            /** Market Value */
-            market_value: string;
-            /** Unrealized Gain */
-            unrealized_gain: string;
-            /** Term */
-            term: string;
-            /** Eligible For */
-            eligible_for: string;
+            /**
+             * Bonus Stripping Note
+             * @description Why the bonus-stripping rule changed these figures (ignored loss or cost added), shown once in the shared quality badge.
+             */
+            bonus_stripping_note?: string | null;
+            /** Warnings */
+            warnings: components["schemas"]["HarvestWarningDto"][];
+            /**
+             * Rule Notes
+             * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).
+             */
+            rule_notes?: string[];
             quality: components["schemas"]["QualityDto"];
+        };
+        /** HarvestWarningDto */
+        HarvestWarningDto: {
+            /**
+             * Code
+             * @description Warning code: exit_load_unknown, short_term_part or uses_tax_free_room.
+             */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -2191,7 +2678,7 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2218,6 +2705,8 @@ export interface components {
              * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
              */
             pending_bonus_note?: string | null;
+            /** @description For an SGB: issue date, maturity, nominal issue price and coupon from the built-in table by ISIN. */
+            sgb_details?: components["schemas"]["SgbDetailsDto"] | null;
             /**
              * Bonus Stripping Adjustment
              * @description Bonus-stripping loss added to open lots' tax cost; paid cost stays in cost_basis.
@@ -2392,16 +2881,23 @@ export interface components {
             owner_pan: string | null;
             /** Amount */
             amount: string;
-            /** Taxable Amount */
-            taxable_amount: string;
-            /** Exempt Amount */
-            exempt_amount: string;
+            /**
+             * Taxable Amount
+             * @description None when the EPF tax-year split is not recorded.
+             */
+            taxable_amount: string | null;
+            /**
+             * Exempt Amount
+             * @description None when the EPF tax-year split is not recorded.
+             */
+            exempt_amount: string | null;
             /** Tax Bucket */
             tax_bucket: string;
             /** Rule Section */
             rule_section: string | null;
             /** Rule Status */
             rule_status: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** IncomeResponse */
         IncomeResponse: {
@@ -2416,12 +2912,12 @@ export interface components {
             /** Exempt Dividend */
             exempt_dividend: string;
             /** Taxable Interest */
-            taxable_interest: string;
+            taxable_interest: string | null;
             /** Exempt Interest */
-            exempt_interest: string;
+            exempt_interest: string | null;
             /**
              * Not Verified
-             * @description True when any figure rests on a rule_notes entry with status not_verified: the s.115BBDA excess, or a pre-April-2020 dividend whose payer is unknown.
+             * @description True when any figure rests on a rule_notes entry with status not_verified: the s.115BBDA excess, a pre-April-2020 dividend whose payer is unknown, or the EPF interest split.
              */
             not_verified: boolean;
             /**
@@ -2437,6 +2933,13 @@ export interface components {
             by_instrument: components["schemas"]["InstrumentIncomeDto"][];
             /** Events */
             events: components["schemas"]["IncomeEventDto"][];
+            quality: components["schemas"]["QualityDto"];
+            /**
+             * Unknown Interest
+             * @description EPF interest left out of taxable_interest/exempt_interest because its split is unknown.
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** IncomeRuleNoteDto */
         IncomeRuleNoteDto: {
@@ -2515,7 +3018,7 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2568,9 +3071,16 @@ export interface components {
             /** Total Amount */
             total_amount: string;
             /** Taxable Amount */
-            taxable_amount: string;
+            taxable_amount: string | null;
             /** Exempt Amount */
-            exempt_amount: string;
+            exempt_amount: string | null;
+            quality: components["schemas"]["QualityDto"];
+            /**
+             * Unknown Interest
+             * @description Interest left out of the taxable/exempt totals because the split is unknown.
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** InstrumentSearchDto */
         InstrumentSearchDto: {
@@ -2621,20 +3131,45 @@ export interface components {
         };
         /** LookThroughResponse */
         LookThroughResponse: {
-            /** Total Equity Value */
-            total_equity_value: string;
-            /** Total Portfolio Value */
-            total_portfolio_value: string;
+            /**
+             * Base Description
+             * @description What is in the look-through base, in plain words: shares, ETFs and mutual funds at market value; excludes SGB, EPF, PPF, bonds and other assets.
+             */
+            base_description: string;
+            /**
+             * Coverage Description
+             * @description What covered and uncovered mean, in plain words.
+             */
+            coverage_description: string;
+            /**
+             * Stock Pct Base
+             * @description The base every company percentage uses.
+             */
+            stock_pct_base: string;
+            /**
+             * Total Value
+             * @description Market value of priced shares, ETFs and mutual funds in scope; null when none is priced. Unpriced holdings are listed as uncovered with value null and quality says incomplete/unknown.
+             */
+            total_value: string | null;
+            /** Covered Value */
+            covered_value: string;
+            /** Uncovered Value */
+            uncovered_value: string;
+            /** Coverage Pct */
+            coverage_pct: string | null;
+            /** Not In Shares Value */
+            not_in_shares_value: string;
+            coverage_quality: components["schemas"]["QualityDto"];
             /** Effective Stocks */
             effective_stocks: string | null;
             /** Top 10 Concentration Pct */
             top_10_concentration_pct: string | null;
             /** Underlying Stocks */
             underlying_stocks: components["schemas"]["UnderlyingStockDto"][];
-            /** Mf Schemes */
-            mf_schemes: {
-                [key: string]: unknown;
-            }[];
+            /** Funds */
+            funds: components["schemas"]["FundLookThroughDto"][];
+            /** Uncovered Holdings */
+            uncovered_holdings: components["schemas"]["UncoveredHoldingDto"][];
             /** Overlap Matrix */
             overlap_matrix: components["schemas"]["OverlapCellDto"][];
             /** Asset Allocation */
@@ -2649,13 +3184,6 @@ export interface components {
             regular_plan_value: string;
             /** Estimated Annual Commission Drag */
             estimated_annual_commission_drag: string;
-            /**
-             * Look Through Dates
-             * @description Fund portfolio disclosure months read for holdings in scope.
-             */
-            look_through_dates?: {
-                [key: string]: unknown;
-            }[];
         };
         /** LotDto */
         LotDto: {
@@ -2744,7 +3272,7 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -2808,6 +3336,21 @@ export interface components {
              * @default 0
              */
             fees: string;
+            /**
+             * Employee Amount
+             * @description Optional employee share of an EPF CONTRIBUTION; with employer_amount it must add up to amount.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Optional employer share of an EPF CONTRIBUTION; with employee_amount it must add up to amount.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Optional part of an EPF OPENING_LOT balance in the taxable account; blank leaves it unknown.
+             */
+            taxable_corpus?: string | null;
             /**
              * Confirm Shortfall
              * @description True records the entry even when it creates unmatched sale units (a shortfall). Without it the API refuses with HTTP 409 and a structured shortfall body. Only JSON true/false.
@@ -2915,11 +3458,16 @@ export interface components {
             /** Exempt Dividend */
             exempt_dividend: string;
             /** Taxable Interest */
-            taxable_interest: string;
+            taxable_interest: string | null;
             /** Exempt Interest */
-            exempt_interest: string;
+            exempt_interest: string | null;
             /** Total */
             total: string;
+            /**
+             * Unknown Interest
+             * @default 0.00
+             */
+            unknown_interest: string;
         };
         /** NoteActionRequest */
         NoteActionRequest: {
@@ -3265,6 +3813,12 @@ export interface components {
             price: string;
             /** Source */
             source: string;
+            /**
+             * Sgb Price Estimated
+             * @description True when an exchange SGB price could not be cleaned because details/coupon are missing.
+             * @default false
+             */
+            sgb_price_estimated: boolean;
         };
         /**
          * QualityDto
@@ -3450,6 +4004,11 @@ export interface components {
             instrument_id: number;
             /** Instrument Name */
             instrument_name: string;
+            /**
+             * Instrument Kind
+             * @description Instrument kind, so edit forms know when to show EPF amounts.
+             */
+            instrument_kind?: string | null;
             /** Account Label */
             account_label: string;
             /** Owner Pan */
@@ -3462,6 +4021,21 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Employee Amount
+             * @description Employee share of an EPF contribution, when recorded.
+             */
+            employee_amount?: string | null;
+            /**
+             * Employer Amount
+             * @description Employer share of an EPF contribution, when recorded.
+             */
+            employer_amount?: string | null;
+            /**
+             * Taxable Corpus
+             * @description Part of an EPF OPENING_LOT balance in the taxable account, if entered.
+             */
+            taxable_corpus?: string | null;
             /** Source Kind */
             source_kind: string;
             /**
@@ -3481,7 +4055,7 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, `holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
@@ -3803,6 +4377,76 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /**
+         * SgbDetailsDto
+         * @description Issue details of a Sovereign Gold Bond, taken from the built-in table by ISIN or, for an
+         *     unknown ISIN, from what the user entered. The nominal issue price is never a purchase cost.
+         */
+        SgbDetailsDto: {
+            /** Isin */
+            isin: string | null;
+            /** Nse Symbol */
+            nse_symbol?: string | null;
+            /** Series Name */
+            series_name?: string | null;
+            /** Issue Date */
+            issue_date?: string | null;
+            /** Maturity Date */
+            maturity_date?: string | null;
+            /**
+             * Face Value
+             * @description Nominal issue price per gram (face value), before online discount.
+             */
+            face_value?: string | null;
+            /** Coupon Pct */
+            coupon_pct?: string | null;
+            /** Source Issue */
+            source_issue?: string | null;
+            /** Source Isin */
+            source_isin?: string | null;
+            /**
+             * From Builtin Table
+             * @description True when the details come from the shipped RBI/NSE/BSE tranche table.
+             */
+            from_builtin_table: boolean;
+            /**
+             * Can Edit
+             * @description True only when the built-in table has no row for this ISIN and the user may enter details.
+             */
+            can_edit: boolean;
+            /**
+             * Has User Details
+             * @description True only when the user has saved at least one detail for this SGB.
+             * @default false
+             */
+            has_user_details: boolean;
+        };
+        /**
+         * SgbDetailsUpdateRequest
+         * @description User-entered issue details for an SGB whose ISIN is not in the built-in table.
+         */
+        SgbDetailsUpdateRequest: {
+            /**
+             * Issue Date
+             * @description YYYY-MM-DD, or empty string to clear.
+             */
+            issue_date?: string | null;
+            /**
+             * Maturity Date
+             * @description YYYY-MM-DD, or empty string to clear.
+             */
+            maturity_date?: string | null;
+            /**
+             * Face Value
+             * @description Nominal issue price per gram, plain decimal; empty string clears.
+             */
+            face_value?: string | null;
+            /**
+             * Coupon Pct
+             * @description Coupon percent per year from 0 to 20, plain decimal; empty string clears.
+             */
+            coupon_pct?: string | null;
+        };
         /** SignOutOthersResponse */
         SignOutOthersResponse: {
             /** Signed Out */
@@ -3903,7 +4547,7 @@ export interface components {
             stcg_realized: string;
             /**
              * Excluded Sales Count
-             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain suggestions are listed.
              * @default 0
              */
             excluded_sales_count: number;
@@ -3912,10 +4556,47 @@ export interface components {
              * @default true
              */
             totals_complete: boolean;
-            /** Gain Harvest Candidates */
-            gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
-            /** Loss Harvest Candidates */
-            loss_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
+            /**
+             * Headroom Note
+             * @description Why ltcg_112a_headroom is null while excluded_sales_count > 0.
+             */
+            headroom_note?: string | null;
+            /**
+             * Gain Suggestions
+             * @description One option per account and instrument: sell the oldest units FIFO. Total gain never exceeds the remaining 112A headroom, including after set-off with realised gains/losses.
+             */
+            gain_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Loss Suggestions
+             * @description One option per account and instrument: a sale whose total result is a loss that lowers the estimated tax or the slab-rate gain left, worked out separately from the gain list. An old price is used and shown as price_stale in quality, not left out.
+             */
+            loss_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Left Out
+             * @description Every holding with units that has no suggestion, or whose units are blocked, with all its reasons together: unknown cost or purchase date, unknown price, guessed tax class, ELSS lock-in, intraday match, tax-free limit already used, one-unit gain over the room, no tax-free limit for this holding, short-term gain, bonus-stripping rule, or a loss that saves no tax.
+             */
+            left_out: components["schemas"]["HarvestLeftOutDto"][];
+            /**
+             * Loss Offset Note
+             * @description Set when a loss sale was left out because it would save no tax this year or there was nothing of the right term to offset it against.
+             */
+            loss_offset_note?: string | null;
+            /**
+             * Option Note
+             * @description These are options to discuss, not advice; no CA or tax professional has reviewed them.
+             */
+            option_note: string;
+            /**
+             * Separate Lists Note
+             * @description Each gain option is worked out on top of the gain options before it, and each loss option on top of the loss options before it; the two lists are not worked out together.
+             * @default Gain suggestions and loss suggestions are worked out separately, not together.
+             */
+            separate_lists_note: string;
+            /**
+             * Year Note
+             * @description Set when the selected financial year has ended (closed), or has not started; no options are suggested in those years.
+             */
+            year_note?: string | null;
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
@@ -4002,10 +4683,36 @@ export interface components {
             /** Is Secondary Joint Copy */
             is_secondary_joint_copy: boolean;
         };
+        /** UncoveredHoldingDto */
+        UncoveredHoldingDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Asset Class */
+            asset_class: string;
+            /**
+             * Value
+             * @description Market value (2 decimals), or null when the holding has no price; never a made-up zero.
+             */
+            value: string | null;
+            /** Reason Code */
+            reason_code: string;
+            /** Reason Label */
+            reason_label: string;
+            /** Reason Detail */
+            reason_detail: string | null;
+            /** Disclosure Month */
+            disclosure_month: string | null;
+        };
         /** UnderlyingStockDto */
         UnderlyingStockDto: {
             /** Isin */
-            isin: string;
+            isin: string | null;
             /** Name */
             name: string;
             /** Sector */
@@ -4014,18 +4721,32 @@ export interface components {
             market_cap: string;
             /** Direct Value */
             direct_value: string;
-            /** Mf Value */
-            mf_value: string;
+            /** Fund Value */
+            fund_value: string;
             /** Total Value */
             total_value: string;
             /** Direct Pct */
             direct_pct: string;
-            /** Mf Pct */
-            mf_pct: string;
-            /** Total Pct */
+            /** Fund Pct */
+            fund_pct: string;
+            /**
+             * Total Pct
+             * @description Share of look-through company exposure (real companies held directly or through funds/ETFs; not-in-shares cash/debt excluded).
+             */
             total_pct: string;
-            /** Fund Names */
-            fund_names: string[];
+            /** Via Names */
+            via_names: string[];
+            /**
+             * No Isin
+             * @description True when a holding or disclosure row had no ISIN; it is never merged by name.
+             * @default false
+             */
+            no_isin: boolean;
+            /**
+             * Note
+             * @description Plain note, for example a missing ISIN.
+             */
+            note?: string | null;
         };
         /**
          * UndoDecisionDto
@@ -4381,6 +5102,38 @@ export interface operations {
             };
         };
     };
+    get_data_health_api_data_health_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataHealthResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_holdings_api_holdings_get: {
         parameters: {
             query?: {
@@ -4497,6 +5250,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HoldingDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_sgb_details_api_instruments__instrument_id__sgb_details_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SgbDetailsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SgbDetailsDto"];
                 };
             };
             /** @description Validation Error */
@@ -5046,6 +5834,7 @@ export interface operations {
             query?: {
                 pan_id?: string | null;
                 bucket?: string;
+                as_of?: string | null;
             };
             header?: never;
             path?: never;

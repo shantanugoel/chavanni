@@ -16,6 +16,7 @@ import { ShortfallNotice } from "../common/ShortfallNotice";
 import { TaxClassPanel } from "./TaxClassPanel";
 import { CorporateActions } from "./CorporateActions";
 import {
+  beforeEpfTaxableStart,
   changedEventFields,
   derivedPriceHint,
   eventEditHint,
@@ -155,6 +156,179 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
   );
 };
 
+const SgbDetailsPanel: React.FC<{
+  details: HoldingDetailResponse["holding"]["sgb_details"];
+  privacy: boolean;
+  onSubmit: (payload: Record<string, string>) => Promise<void>;
+}> = ({ details, privacy, onSubmit }) => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [issueDate, setIssueDate] = useState(details?.issue_date || "");
+  const [maturityDate, setMaturityDate] = useState(details?.maturity_date || "");
+  const [faceValue, setFaceValue] = useState(
+    details?.face_value ? String(Number(details.face_value)) : ""
+  );
+  const [couponPct, setCouponPct] = useState(
+    details?.coupon_pct ? String(Number(details.coupon_pct)) : ""
+  );
+
+  useEffect(() => {
+    setIssueDate(details?.issue_date || "");
+    setMaturityDate(details?.maturity_date || "");
+    setFaceValue(details?.face_value ? String(Number(details.face_value)) : "");
+    setCouponPct(details?.coupon_pct ? String(Number(details.coupon_pct)) : "");
+    setErr(null);
+  }, [details?.issue_date, details?.maturity_date, details?.face_value, details?.coupon_pct]);
+
+  if (!details) return null;
+  const canEdit = details.can_edit;
+  const row = (label: string, value: React.ReactNode) => (
+    <div className="flex items-baseline justify-between gap-3 py-1 border-b border-[var(--cv-rule)] last:border-b-0">
+      <span className="text-[11.5px] text-[var(--cv-ink-muted)]">{label}</span>
+      <span className="font-mono-code text-[12px] text-right">{value}</span>
+    </div>
+  );
+  return (
+    <div className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2 text-[12px]">
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="font-semibold text-[13px]">SGB details</h4>
+        <span
+          className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border ${
+            details.from_builtin_table
+              ? "border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink-muted)]"
+              : "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-ink-muted)]"
+          }`}
+        >
+          {details.from_builtin_table
+            ? "From built-in table"
+            : details.has_user_details
+              ? "Entered by you"
+              : "Details needed"}
+        </span>
+      </div>
+      {details.series_name && (
+        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          {details.series_name}
+          {details.nse_symbol ? ` · ${details.nse_symbol}` : ""}
+        </div>
+      )}
+      {!canEdit ? (
+        <div>
+          {row("Issue date", details.issue_date || "—")}
+          {row("Maturity date", details.maturity_date || "—")}
+          {row(
+            "Nominal issue price / g",
+            details.face_value
+              ? privacy
+                ? "₹••••"
+                : `₹${Number(details.face_value).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`
+              : "—"
+          )}
+          {row("Coupon", details.coupon_pct ? `${details.coupon_pct}% p.a.` : "—")}
+          <p className="mt-1.5 text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+            The issue price is the nominal price before the online discount, and is only the coupon
+            base — it is never your purchase cost.
+          </p>
+          {details.source_issue && (
+            <a
+              href={details.source_issue}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 inline-block text-[11px] text-[var(--cv-accent)] underline break-all"
+            >
+              Source: {details.source_issue}
+            </a>
+          )}
+        </div>
+      ) : (
+        <form
+          noValidate
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusy(true);
+            setErr(null);
+            try {
+              await onSubmit({
+                issue_date: issueDate.trim(),
+                maturity_date: maturityDate.trim(),
+                face_value: faceValue.trim(),
+                coupon_pct: couponPct.trim(),
+              });
+            } catch (ex) {
+              setErr(ex instanceof Error ? ex.message : "Failed to save SGB details");
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-2"
+        >
+          <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+            This ISIN is not in the built-in tranche table. Enter its details; they are used for
+            clean pricing, and the nominal issue price is never your purchase cost.
+          </p>
+          <div className="grid grid-cols-2 gap-1.5">
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">Issue date</span>
+              <input
+                type="date"
+                value={issueDate}
+                onChange={(e) => setIssueDate(e.target.value)}
+                className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">Maturity date</span>
+              <input
+                type="date"
+                value={maturityDate}
+                onChange={(e) => setMaturityDate(e.target.value)}
+                className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                Nominal issue price / g (₹)
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={faceValue}
+                onChange={(e) => setFaceValue(e.target.value)}
+                className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">Coupon (% p.a., 0–20)</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={couponPct}
+                onChange={(e) => setCouponPct(e.target.value)}
+                className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+              />
+            </label>
+          </div>
+          {err && (
+            <div
+              role="alert"
+              className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)]"
+            >
+              {err}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={busy}
+            className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Save SGB details"}
+          </button>
+        </form>
+      )}
+    </div>
+  );
+};
+
 export interface ManualPrefill {
   kind: string;
   name: string;
@@ -199,6 +373,11 @@ export interface HoldingDetailPanelProps {
   /** Open the bonus form prefilled from a statement bonus credit with this date (#125). */
   openBonusCreditDate?: string | null;
   onOpenedBonusCredit?: () => void;
+  /** Save user-entered issue details for an SGB whose ISIN is not in the built-in table. */
+  onSgbDetailsChanged: (instrumentId: number, payload: Record<string, string>) => Promise<void>;
+  /** Open this transaction's edit form (a quality fix link from another screen). */
+  editEventId?: number | null;
+  onEditEventHandled?: () => void;
   pans?: PanDto[];
 }
 
@@ -217,6 +396,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onTaxClassChanged,
   openBonusCreditDate = null,
   onOpenedBonusCredit,
+  onSgbDetailsChanged,
+  editEventId = null,
+  onEditEventHandled,
   pans,
 }) => {
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
@@ -227,6 +409,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     price: "",
     amount: "",
     fees: "0",
+    employee_amount: "",
+    employer_amount: "",
+    taxable_corpus: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [costEntryEvId, setCostEntryEvId] = useState<number | null>(null);
@@ -261,6 +446,18 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setDeleteShortfall(null);
   }, [detail?.holding.instrument_id]);
 
+  useEffect(() => {
+    if (!detail || editEventId === null) return;
+    const ev = detail.events.find((e) => e.id === editEventId);
+    if (!ev) return;
+    setMutErr(null);
+    setCostEntryEvId(null);
+    setEditShortfall(null);
+    setEditingEvId(ev.id);
+    setEvDraft(eventFormValues(ev));
+    onEditEventHandled?.();
+  }, [detail, editEventId, onEditEventHandled]);
+
   // Any change to the edit form while a shortfall notice is open clears the notice, so
   // confirming can never submit an older payload.
   useEffect(() => {
@@ -294,6 +491,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     }
     if (codes.has("bonus_stripping")) {
       return (detail.bonus_credit_prefills ?? []).length > 0;
+    }
+    if (codes.has("epf_employee_amount_missing")) {
+      const reason = (q.reasons ?? []).find((r) => r.code === "epf_employee_amount_missing");
+      const match = reason?.link_path?.match(/[?&]edit_event=(\d+)/);
+      return match ? detail.events.some((e) => e.id === Number(match[1])) : true;
     }
     return false;
   };
@@ -339,11 +541,22 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       setPanelBonusCreditDate(match ? decodeURIComponent(match[1]) : null);
       return true;
     }
+    if (codes.has("epf_employee_amount_missing")) {
+      const reason = (q.reasons ?? []).find((r) => r.code === "epf_employee_amount_missing");
+      const match = reason?.link_path?.match(/[?&]edit_event=(\d+)/);
+      const ev = match ? detail.events.find((e) => e.id === Number(match[1])) : undefined;
+      if (!ev) return false;
+      setMutErr(null);
+      setCostEntryEvId(null);
+      setEditingEvId(ev.id);
+      setEvDraft(eventFormValues(ev));
+      return true;
+    }
     return false;
   };
   const panelQualityUi = {
     privacy,
-    fix: (q: QualityLike) => handlePanelFix(q),
+    fix: (q: QualityLike, _path: string) => handlePanelFix(q),
     hideLink: (q: QualityLike) => !canHandlePanelFix(q),
   };
   const detailPriceOption = useMemo(() => {
@@ -484,6 +697,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           </div>
 
 
+
+          {detail.holding.kind === "sgb" && (
+            <SgbDetailsPanel
+              details={detail.holding.sgb_details}
+              privacy={privacy}
+              onSubmit={(payload) =>
+                onSgbDetailsChanged(detail.holding.instrument_id, payload)
+              }
+            />
+          )}
 
           {Number(detail.holding.bonus_stripping_adjustment ?? "0") > 0 && (
             <div
@@ -899,6 +1122,68 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
                         />
                       </label>
+                      {detail.holding.kind === "epf" && evDraft.event_type === "CONTRIBUTION" && (
+                        <>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Employee amount (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional"
+                              value={evDraft.employee_amount}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, employee_amount: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Employer amount (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional"
+                              value={evDraft.employer_amount}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, employer_amount: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                            Employee + employer must add up to the total amount. Leave both empty
+                            if unknown; the interest split will be marked estimated.
+                          </p>
+                        </>
+                      )}
+                      {detail.holding.kind === "epf" && evDraft.event_type === "OPENING_LOT" && (
+                        <>
+                          <label className="block space-y-0.5">
+                            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                              Part of this balance in the taxable account (₹)
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="Optional; leave blank if unknown"
+                              value={evDraft.taxable_corpus}
+                              onChange={(e) =>
+                                setEvDraft({ ...evDraft, taxable_corpus: e.target.value })
+                              }
+                              className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
+                            />
+                          </label>
+                          <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                            {beforeEpfTaxableStart(evDraft.trade_date)
+                              ? "An opening balance before 1 April 2021 is all non-taxable."
+                              : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
+                          </p>
+                        </>
+                      )}
                     </div>
                     {hint && (
                       <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">
@@ -1228,6 +1513,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     price: "",
     amount: "",
     fees: "0",
+    employee_amount: "",
+    employer_amount: "",
+    taxable_corpus: "",
     account_institution: "Manual",
   });
 
@@ -1305,7 +1593,15 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     const amt =
       mForm.amount ||
       (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
-    return { ...mForm, amount: amt };
+    const payload: Record<string, string> = { ...mForm, amount: amt };
+    if (!(mForm.kind === "epf" && mForm.event_type === "CONTRIBUTION")) {
+      delete payload.employee_amount;
+      delete payload.employer_amount;
+    }
+    if (!(mForm.kind === "epf" && mForm.event_type === "OPENING_LOT")) {
+      delete payload.taxable_corpus;
+    }
+    return payload;
   };
 
   const sendManual = async (payload: Record<string, string | boolean>) => {
@@ -1321,6 +1617,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         isin: "",
         price: "",
         amount: "",
+        employee_amount: "",
+        employer_amount: "",
+        taxable_corpus: "",
       }));
       onClose();
     } catch (err) {
@@ -1603,6 +1902,66 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             <span className="font-semibold font-mono-code text-[var(--cv-ink)]">
               ₹{computedAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
+          </div>
+        )}
+
+        {mForm.kind === "epf" && mForm.event_type === "CONTRIBUTION" && (
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block">
+                <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+                  Employee amount (₹)
+                </span>
+                <input
+                  value={mForm.employee_amount}
+                  onChange={(e) =>
+                    setMForm({ ...mForm, employee_amount: e.target.value })
+                  }
+                  placeholder="Optional"
+                  className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+                />
+              </label>
+              <label className="block">
+                <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+                  Employer amount (₹)
+                </span>
+                <input
+                  value={mForm.employer_amount}
+                  onChange={(e) =>
+                    setMForm({ ...mForm, employer_amount: e.target.value })
+                  }
+                  placeholder="Optional"
+                  className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+                />
+              </label>
+            </div>
+            <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+              Employee + employer must add up to the total amount. If missing, the whole
+              contribution counts as the employee&apos;s and the interest split is estimated.
+            </p>
+          </div>
+        )}
+
+        {mForm.kind === "epf" && mForm.event_type === "OPENING_LOT" && (
+          <div className="space-y-1.5">
+            <label className="block">
+              <span className="text-[12px] font-semibold text-[var(--cv-ink-muted)]">
+                Part of this balance in the taxable account (₹)
+              </span>
+              <input
+                value={mForm.taxable_corpus}
+                onChange={(e) =>
+                  setMForm({ ...mForm, taxable_corpus: e.target.value })
+                }
+                placeholder="Optional; leave blank if unknown"
+                className="mt-1 w-full px-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+              />
+            </label>
+            <p className="text-[11px] text-[var(--cv-ink-muted)] leading-snug">
+              {beforeEpfTaxableStart(mForm.trade_date)
+                ? "An opening balance before 1 April 2021 is all non-taxable."
+                : "Optional. The part of this opening balance already in the taxable account; leave blank if you don't know, and interest on it will be shown as unknown."}
+            </p>
           </div>
         )}
 

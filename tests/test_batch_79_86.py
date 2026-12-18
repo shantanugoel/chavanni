@@ -1039,7 +1039,7 @@ def test_statement_balance_units_are_the_same_in_every_import_order(tmp_path: Pa
                 spec(b"%PDF-1.4 cas-mar2", "cas-mar2.pdf", cas_mar),
                 spec(_zerodha_file([("HDFCBANK", HDFC, "2025-03-31", "buy", "5", "100.00", "Z1")]), "z.csv"),
             ],
-            Decimal("100"),
+            Decimal("105"),
             None,
         ),
         (
@@ -1100,7 +1100,7 @@ def test_statement_balance_units_are_the_same_in_every_import_order(tmp_path: Pa
             None,
         ),
         (
-            "folio 12345678/90 with 100 and demat CAS 100 with folio 1234567890",
+            "folio 12345678/90 with 100 and a different number without a suffix 1234567890",
             [
                 spec(b"%PDF-1.4 folio-num2", "folio-num2.pdf", _summary_cas_model_args("12345678/90")),
                 spec(
@@ -1109,7 +1109,7 @@ def test_statement_balance_units_are_the_same_in_every_import_order(tmp_path: Pa
                     _demat_cas_mf_no_folio("2026-03-31", 100, folio="1234567890"),
                 ),
             ],
-            Decimal("100"),
+            Decimal("200"),
             None,
         ),
         (
@@ -1156,7 +1156,7 @@ def test_linked_broker_trades_explain_only_their_own_demat_balance(tmp_path: Pat
     )
     _import(conn, cfg, b"%PDF-1.4 linked-cas", "cas.pdf", cas_model=cas)
     acc_a = conn.execute(
-        "SELECT id FROM accounts WHERE external_id = '12081600-AAAA1111'"
+        "SELECT id FROM accounts WHERE external_id = '12081600AAAA1111'"
     ).fetchone()[0]
     broker = _zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "Z1")])
     prev = preview_import(conn, broker, "z.csv")
@@ -1255,7 +1255,7 @@ def test_later_broker_trade_before_statement_shows_opening_balance_removal(
     assert any(
         "Opening balance" in w and "removes 5 units" in w for w in prev.warnings
     ), prev.warnings
-    assert any("Total holdings change: changes holdings by 0 units." in w for w in prev.warnings)
+    assert not any("changes holdings" in w.lower() for w in prev.warnings)
     commit_import(
         conn,
         cfg,
@@ -1352,10 +1352,10 @@ def test_preview_stated_change_equals_actual_holdings_change_random(tmp_path: Pa
 
     def delta_words(change: Decimal) -> str:
         if change > 0:
-            return f"adds {qty_text(change)} units (change +{qty_text(change)} units)"
+            return f"adds {qty_text(change)} units"
         if change < 0:
-            return f"removes {qty_text(abs(change))} units (change {qty_text(change)} units)"
-        return "changes holdings by 0 units"
+            return f"removes {qty_text(abs(change))} units"
+        return "leaves holdings unchanged"
 
     rng = random.Random(79086)
     for case in range(18):
@@ -1474,12 +1474,14 @@ def test_preview_stated_change_equals_actual_holdings_change_random(tmp_path: Pa
             assert changes[ans] == expected, (
                 case, ans, pattern, extra_kind, opening_day, a_units, b_units, broker_rows, txn_rows
             )
-            phrase = delta_words(expected)
-            assert phrase in group.reason, (case, ans, phrase, group.reason)
+            phrases = [delta_words(expected)]
+            if expected == 0:
+                phrases.append("Holdings unchanged")
+            assert any(p in group.reason for p in phrases), (case, ans, phrases, group.reason)
             hdfc_rows = [d for d in prev.diff_events if d.isin == HDFC and d.status != "duplicate"]
             if hdfc_rows:
-                assert any(phrase in d.reason for d in hdfc_rows), (
-                    case, ans, phrase, [d.reason for d in hdfc_rows]
+                assert any(any(p in d.reason for p in phrases) for d in hdfc_rows), (
+                    case, ans, phrases, [d.reason for d in hdfc_rows]
                 )
             conn.close()
 
@@ -1620,8 +1622,8 @@ def _lot_snapshot(conn) -> tuple[list[tuple[object, ...]], list[tuple[object, ..
 @pytest.mark.parametrize(
     ("opening_day", "expected_units", "expected_adj_by_ext"),
     [
-        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600-AAAA1111": Decimal("3333.34")}),
-        ("2025-07-01", Decimal("150"), {"ZERODHA-PRIMARY": Decimal("10000")}),
+        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600AAAA1111": Decimal("3333.34")}),
+        ("2025-07-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
         ("2025-06-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
     ],
 )

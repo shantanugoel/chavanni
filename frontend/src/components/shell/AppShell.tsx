@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeftRight,
   Eye,
   EyeOff,
@@ -24,6 +25,7 @@ import { BrandMark } from "../common/BrandMark";
 export type NavTab =
   | "overview"
   | "holdings"
+  | "health"
   | "tax"
   | "inbox"
   | "reconcile"
@@ -79,6 +81,7 @@ const NAV_GROUPS: Array<{
     items: [
       { id: "overview", label: "Overview", shortLabel: "Overview", icon: LayoutDashboard },
       { id: "holdings", label: "Holdings", shortLabel: "Holdings", icon: Layers },
+      { id: "health", label: "Data Health", shortLabel: "Health", icon: Activity },
       { id: "overlap", label: "Overlap & Risk", shortLabel: "Overlap", icon: PieChart },
     ],
   },
@@ -108,7 +111,7 @@ const BUCKETS = [
   { id: "fixed_gold", label: "Fixed/Gold" },
 ];
 
-const SCOPE_TABS = new Set<NavTab>(["overview", "holdings", "tax", "reconcile", "overlap"]);
+const SCOPE_TABS = new Set<NavTab>(["overview", "holdings", "health", "tax", "reconcile", "overlap"]);
 
 export const AppShell: React.FC<AppShellProps> = ({
   activeTab,
@@ -137,7 +140,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const showScopeBar = SCOPE_TABS.has(activeTab);
 
-  const mobilePrimaryTabs: NavTab[] = ["overview", "holdings", "tax", "inbox"];
+  const mobilePrimaryTabs: NavTab[] = ["overview", "holdings", "health", "tax", "inbox"];
   const mobileMoreTabs: NavTab[] = ["reconcile", "overlap", "settings"];
 
   return (
@@ -170,7 +173,16 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <button
                     key={item.id}
                     type="button"
-                    title={item.label}
+                    title={
+                      badge && badge.count > 0
+                        ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
+                        : item.label
+                    }
+                    aria-label={
+                      badge && badge.count > 0 && !active
+                        ? `${item.label}, ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
+                        : item.label
+                    }
                     onClick={() => onSelectTab(item.id)}
                     className={`relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-[6px] text-[13px] transition-colors ${
                       active
@@ -190,13 +202,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                     </span>
                     {badge && badge.count > 0 && (
                       <span
-                        className={`hidden xl:inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-semibold ${
+                        aria-hidden="true"
+                        className={`absolute top-0.5 right-0.5 xl:static inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-semibold ${
                           badge.tone === "warning"
                             ? "bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] border border-[var(--cv-warning)]/40"
                             : "bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
                         }`}
                       >
-                        {badge.count}
+                        {badge.count > 99 ? "99+" : badge.count}
                       </span>
                     )}
                   </button>
@@ -405,26 +418,51 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Mobile Bottom Tab Bar (<768px) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-[var(--cv-surface-raised)] border-t border-[var(--cv-rule-strong)] flex items-center justify-around h-14 px-1"
+        className="md:hidden fixed bottom-0 inset-x-0 z-20 bg-[var(--cv-surface-raised)] border-t border-[var(--cv-rule-strong)] flex items-center justify-around h-14 px-0.5"
       >
         {mobilePrimaryTabs.map((tabId) => {
           const item = FLAT_NAV.find((n) => n.id === tabId)!;
           const Icon = item.icon;
           const active = activeTab === item.id;
+          const badge = badges[item.id];
           return (
             <button
               key={item.id}
               type="button"
+              title={
+                badge && badge.count > 0
+                  ? `${item.label} — ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
+                  : item.label
+              }
+              aria-label={
+                badge && badge.count > 0
+                  ? `${item.label}, ${badge.count} item${badge.count === 1 ? "" : "s"} need attention`
+                  : item.label
+              }
               onClick={() => {
                 onSelectTab(item.id);
                 setMoreOpen(false);
               }}
-              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 text-[11px] ${
+              className={`relative flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[11px] ${
                 active ? "text-[var(--cv-accent)] font-semibold" : "text-[var(--cv-ink-muted)]"
               }`}
             >
-              <Icon className="w-4 h-4" />
-              <span>{item.shortLabel}</span>
+              <span className="inline-flex items-center justify-center gap-0.5">
+                <Icon className="w-4 h-4 shrink-0" />
+                {badge && badge.count > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex items-center justify-center min-w-[15px] h-[15px] px-1 rounded-full text-[9px] leading-none font-semibold ${
+                      badge.tone === "warning"
+                        ? "bg-[var(--cv-warning)] text-[var(--cv-warning-ink)]"
+                        : "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)]"
+                    }`}
+                  >
+                    {badge.count > 99 ? "99+" : badge.count}
+                  </span>
+                )}
+              </span>
+              <span className="truncate max-w-full">{item.shortLabel}</span>
             </button>
           );
         })}

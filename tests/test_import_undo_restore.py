@@ -418,7 +418,7 @@ def _import_demat_a(conn: sqlite3.Connection, cfg: Config) -> tuple[ImportResult
     with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=DEMAT_A):
         _, res = _import(conn, cfg, DEMAT_A_RAW, "demat_a.pdf")
     acc_id = int(
-        conn.execute("SELECT id FROM accounts WHERE external_id = '12081600-99998888'").fetchone()["id"]
+        conn.execute("SELECT id FROM accounts WHERE external_id = '1208160099998888'").fetchone()["id"]
     )
     return res, acc_id
 

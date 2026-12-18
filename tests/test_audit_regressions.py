@@ -417,9 +417,9 @@ def test_analytics_twr_crash_xirr_bounds_and_lookthrough(tmp_path: Path) -> None
 
     # Lookthrough single-source selection in same month & additive ISIN weights
     rows = [
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("5"), "equity", None, None, False, "src_a"),
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("3"), "equity", None, None, False, "src_a"),
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("8"), "equity", None, None, False, "src_b"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("5"), "equity", None, None, False, "src_a"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("3"), "equity", None, None, False, "src_a"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("8"), "equity", None, None, False, "src_b"),
     ]
     chosen = _latest_month_rows(rows)
     assert len({r.source for r in chosen}) == 1
@@ -445,7 +445,7 @@ def test_feeds_amfi_parentheses_and_bhavcopy_sgb_coupon(tmp_path: Path) -> None:
         sgb_id = int(
             conn.execute(
                 "INSERT INTO instruments (kind, isin, ticker, name, metadata) VALUES ('sgb', 'IN0020200153', 'SGBSEP28VI', 'SGB', ?)",
-                (json.dumps({"issue_date": "2020-09-09", "face_value": "1000"}),),
+                (json.dumps({"issue_date": "2020-09-09", "maturity_date": "2028-09-09", "face_value": "1000", "coupon_pct": "2.5"}),),
             ).lastrowid
         )
         acc = int(
@@ -480,8 +480,13 @@ def test_feeds_amfi_parentheses_and_bhavcopy_sgb_coupon(tmp_path: Path) -> None:
         "SELECT price FROM prices WHERE instrument_id = ? AND as_of = '2026-04-09'",
         (sgb_id,),
     ).fetchone()["price"]
+    # Stored as published; cleaning happens once when the ledger loads prices for use.
     assert Decimal(p_clean_coupon_day) == Decimal("7500.00")
-    assert Decimal(p_accrued) < Decimal("7550.00")
+    assert Decimal(p_accrued) == Decimal("7550.00")
+    ledger = load_ledger(conn, as_of=date(2026, 6, 30))
+    by_date = {p.as_of: p for p in ledger.prices_by_inst[sgb_id]}
+    assert by_date[date(2026, 3, 9)].price == Decimal("7500.00")
+    assert by_date[date(2026, 4, 9)].price < Decimal("7550.00")
     conn.close()
 
 

@@ -27,10 +27,11 @@ PAN_B = "FGHIJ5678K"  # Meera (Spouse)
 HDRS = {"Origin": "https://localhost"}
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 
-# The 12 tools and the arguments that exercise them (without a PAN).
+# The 13 tools and the arguments that exercise them (without a PAN).
 TOOL_ARGS: dict[str, dict] = {
     "list_pans": {},
     "get_overview": {},
+    "get_data_health": {},
     "get_holdings": {},
     "get_unmatched_sales": {},
     "get_lots": {},
@@ -187,10 +188,10 @@ def test_settings_api_creates_limited_expiring_tokens(env) -> None:
     assert client.post("/api/settings/mcp-tokens", json={"label": "x", "expires_in_days": 0}, headers=HDRS).status_code == 422
 
 
-# --- A limited token cannot read another PAN through any of the 12 tools ------------------------
+# --- A limited token cannot read another PAN through any of the 13 tools ------------------------
 
 
-def test_there_are_exactly_the_twelve_tools(env) -> None:
+def test_there_are_exactly_the_thirteen_tools(env) -> None:
     r = _rpc(env["client"], env["a"], "tools/list")
     names = {t["name"] for t in r.json()["result"]["tools"]}
     assert names == set(TOOL_ARGS)

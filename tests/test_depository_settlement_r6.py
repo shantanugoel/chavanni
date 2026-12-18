@@ -559,12 +559,12 @@ def test_a2_same_day_debits_and_broker_sell_order_independent(env, row_order: st
     commit(env, prev, raw, {g.group_key: "add"})
     assert units(conn, REL) == Decimal("0")
     rep = realized(conn, fy="2025-26")
-    assert rep.stcg_111a_gain == Decimal("1500.00")
-    assert rep.estimated_stcg_111a_tax == Decimal("300.00")
+    assert rep.stcg_111a_gain == Decimal("500.00")
+    assert rep.estimated_stcg_111a_tax == Decimal("100.00")
     assert rep.ltcg_112a_gain == Decimal("0")
     assert len(rep.incomplete_rows) == 1
     assert rep.incomplete_rows[0].units == Decimal("5")
-    assert rep.incomplete_rows[0].actual_cost == Decimal("7000.00")
+    assert rep.incomplete_rows[0].actual_cost == Decimal("6000.00")
 
 
 @pytest.mark.parametrize(

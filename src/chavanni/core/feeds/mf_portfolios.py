@@ -13,7 +13,10 @@ from typing import BinaryIO
 import httpx
 import zstandard as zstd
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.disclosure_rows import classify_listed_row
+from chavanni.core.ledger.models import is_etf_instrument
 
 PORTFOLIO_DB_RELEASE_API = (
     "https://api.github.com/repos/captn3m0/india-mutual-funds-info/releases/latest"
@@ -103,8 +106,12 @@ def _normalize_month(raw_val: object) -> str | None:
     s = str(raw_val or "").strip()
     if not s:
         return None
-    if re.match(r"^\d{4}-\d{2}", s):
-        return s[:7]
+    m_dash = re.match(r"^(\d{4})-(\d{2})(?:-\d{2})?$", s)
+    if m_dash:
+        yr, mo = int(m_dash.group(1)), int(m_dash.group(2))
+        if 1990 <= yr <= 2100 and 1 <= mo <= 12:
+            return f"{yr:04d}-{mo:02d}"
+        return None
     m6 = re.match(r"^(\d{4})(\d{2})(?:\d{2})?$", s)
     if m6:
         yr, mo = int(m6.group(1)), int(m6.group(2))
@@ -217,26 +224,27 @@ def _match_held_to_scheme_id(
     return matched
 
 
-def _classify_holding_row(
-    section: str | None,
-    subsection: str | None,
-    name: str,
-    isin: str,
-) -> tuple[str, int]:
-    sec_txt = f"{section or ''} {subsection or ''}".lower().strip()
-    full_txt = f"{sec_txt} {name.lower()}"
-    is_hedged = (
-        1
-        if any(k in full_txt for k in ("deriv", "hedg", "future", "option"))
-        else 0
-    )
-    if any(k in sec_txt for k in _NON_EQUITY_HINTS):
-        return (sec_txt[:32] or "debt"), is_hedged
-    if "equity" in sec_txt or "listed" in sec_txt or "stock" in sec_txt:
-        return "equity", is_hedged
-    if isin.startswith("INE") and not any(k in full_txt for k in _NON_EQUITY_HINTS):
-        return "equity", is_hedged
-    return (sec_txt[:32] or "other"), is_hedged
+def _row_section(section: str | None, subsection: str | None) -> str:
+    return " ".join(part.strip() for part in (section, subsection) if part and part.strip())
+
+
+_HEDGED_SECTION_RE = re.compile(r"deriv|hedg|future|option", re.IGNORECASE)
+# A name says it is a future or option with the plural, at its end, or before an expiry date.
+# "Quadrant Future Tek Ltd" is a company.
+_HEDGED_NAME_RE = re.compile(
+    r"deriv|hedg|\b(?:futures|options)\b|\b(?:stock|index)\s+future\b|\b(?:future|option)\b(?=\W*$|.*\d)", re.IGNORECASE
+)
+
+
+def _is_hedged_row(section: str | None, subsection: str | None, name: str) -> int:
+    in_section = _HEDGED_SECTION_RE.search(f"{section or ''} {subsection or ''}")
+    return 1 if in_section or _HEDGED_NAME_RE.search(name) else 0
+
+
+def _clean_isin(val: object) -> str:
+    """The ISIN as published, or "" when the text holds no code at all ("N/A", "-", "Nil")."""
+    s = str(val or "").strip().upper()
+    return s if any(ch.isdigit() for ch in s) else ""
 
 
 def _clean_industry(val: object) -> str | None:
@@ -284,8 +292,12 @@ def _backfill_direct_equity_sectors(
         ind = _clean_industry(r["ind"])
         if ind is None:
             continue
-        asset_t, is_hedged = _classify_holding_row(r["sec"], r["sub"], str(r["name"] or ""), str(r["isin"]))
-        if asset_t == "equity" and not is_hedged:
+        row_name = str(r["name"] or "")
+        row_section = _row_section(r["sec"], r["sub"])
+        is_hedged = _is_hedged_row(r["sec"], r["sub"], row_name)
+        if not is_hedged and classify_listed_row(
+            str(r["isin"] or ""), row_name, row_section, industry=ind
+        ) == "share":
             counts_by_isin[str(r["isin"])][ind] += 1
 
     updated = 0
@@ -320,6 +332,23 @@ class _CappedWriter:
         self._out.flush()
 
 
+def _is_lookthrough_fund(row: sqlite3.Row) -> bool:
+    """Held mutual funds and equity ETFs whose monthly portfolio can be opened up."""
+    kind = str(row["kind"] or "").strip().lower()
+    if kind in ("mutual_fund", "etf"):
+        return True
+    if kind == "equity":
+        return is_etf_instrument(
+            kind="equity",
+            name=row["name"],
+            ticker=row["ticker"],
+            category=row["category"],
+            sub_category=row["sub_category"],
+            isin=row["isin"],
+        )
+    return False
+
+
 def sync_mf_portfolios(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
@@ -328,14 +357,16 @@ def sync_mf_portfolios(
     max_decompressed_bytes: int = MAX_DECOMPRESSED_BYTES,
 ) -> dict[str, int]:
     """Import latest-month underlying stock holdings for held MFs from portfolio.db.zst."""
-    held = conn.execute(
+    held_rows = conn.execute(
         """
-        SELECT DISTINCT i.id, i.isin, i.amfi_code, i.name, i.amc
+        SELECT DISTINCT i.id, i.isin, i.amfi_code, i.name, i.amc, i.kind,
+               i.ticker, i.category, i.sub_category
         FROM instruments i
         JOIN ledger_events le ON le.instrument_id = i.id
-        WHERE i.kind = 'mutual_fund'
+        WHERE i.kind IN ('mutual_fund', 'etf', 'equity')
         """
     ).fetchall()
+    held = [r for r in held_rows if _is_lookthrough_fund(r)]
     if not held:
         return {"held_schemes": 0, "matched_schemes": 0, "holdings_upserted": 0, "equity_sectors_backfilled": 0}
 
@@ -450,18 +481,31 @@ def sync_mf_portfolios(
                 if inst_to_ext:
                     ext_sids = sorted(set(inst_to_ext.values()))
                     ph = ",".join("?" for _ in ext_sids)
-                    latest_rows = ext.execute(
-                        f"SELECT scheme_id, MAX({period_col}) AS latest_p FROM holdings WHERE scheme_id IN ({ph}) GROUP BY scheme_id",
+                    # Pick the newest valid month that is not after today (a damaged 2099-12 row
+                    # never wins over a real month, and an unreadable month is ignored).
+                    period_pairs = ext.execute(
+                        f"SELECT scheme_id, {period_col} AS p_val, {as_on_expr} FROM holdings "
+                        f"WHERE scheme_id IN ({ph}) GROUP BY scheme_id, {period_col}, "
+                        f"{'as_on' if 'as_on' in cols else period_col}",
                         ext_sids,
                     ).fetchall()
-                    latest_by_ext = {str(r["scheme_id"]): r["latest_p"] for r in latest_rows if r["latest_p"]}
+                    current_month = today_ist().strftime("%Y-%m")
+                    best_by_ext: dict[str, tuple[str, object]] = {}
+                    for pr in period_pairs:
+                        month_candidate = _normalize_month(pr["p_val"]) or _normalize_month(pr["as_on"])
+                        if not month_candidate or month_candidate > current_month:
+                            continue
+                        sid = str(pr["scheme_id"])
+                        prev = best_by_ext.get(sid)
+                        if prev is None or month_candidate > prev[0]:
+                            best_by_ext[sid] = (month_candidate, pr["p_val"])
 
                     ext_to_insts: dict[str, list[int]] = defaultdict(list)
                     for inst_id, ext_sid in inst_to_ext.items():
                         ext_to_insts[ext_sid].append(inst_id)
 
                     with write_tx(conn):
-                        for ext_sid, latest_p in latest_by_ext.items():
+                        for ext_sid, (_best_month, latest_p) in best_by_ext.items():
                             hrows = ext.execute(
                                 f"""
                                 SELECT isin, name, pct_nav, {period_col} AS p_val, {as_on_expr},
@@ -472,54 +516,58 @@ def sync_mf_portfolios(
                                 (ext_sid, latest_p),
                             ).fetchall()
                             parsed_batch: list[tuple[str, str, str, Decimal, str, str | None, int]] = []
-                            weight_sum = Decimal("0")
                             for r in hrows:
-                                h_isin = str(r["isin"] or "").strip().upper()
-                                if not h_isin:
-                                    continue
+                                h_isin = _clean_isin(r["isin"])
                                 month_str = _normalize_month(r["p_val"]) or _normalize_month(r["as_on"])
-                                if not month_str:
+                                if not month_str or month_str > current_month:
+                                    continue
+                                raw_weight = r["pct_nav"]
+                                if raw_weight is None or str(raw_weight).strip() == "":
                                     continue
                                 try:
-                                    w = Decimal(str(r["pct_nav"] or "0"))
+                                    w = Decimal(str(raw_weight))
                                 except InvalidOperation:
                                     continue
-                                if not w.is_finite() or w <= Decimal("0"):
+                                if not w.is_finite() or w == Decimal("0"):
                                     continue
-                                h_name = str(r["name"] or h_isin).strip()
-                                norm_asset, is_hedged = _classify_holding_row(
-                                    r["section"], r["subsection"], h_name, h_isin
-                                )
-                                sector_val = _clean_industry(r["ind"])
-                                weight_sum += w
+                                h_name = str(r["name"] or "").strip() or (h_isin or "Unnamed holding")
+                                section_text = _row_section(r["section"], r["subsection"])
+                                is_hedged = _is_hedged_row(r["section"], r["subsection"], h_name)
                                 parsed_batch.append(
-                                    (month_str, h_isin, h_name, w, norm_asset, sector_val, is_hedged)
+                                    (month_str, h_isin, h_name, w, section_text, _clean_industry(r["ind"]), is_hedged)
                                 )
 
-                            scale = Decimal("100") if (Decimal("0") < weight_sum <= Decimal("1.5")) else Decimal("1")
+                            # Weights given as fractions of 1. Judged on the size of every row: a
+                            # short future must not make a file in percent look like fractions.
+                            gross = sum((abs(row[3]) for row in parsed_batch), Decimal("0"))
+                            scale = Decimal("100") if gross <= Decimal("1.5") else Decimal("1")
+                            months = sorted({row[0] for row in parsed_batch})
                             for inst_id in ext_to_insts[ext_sid]:
-                                for month_str, h_isin, h_name, w, norm_asset, sector_val, is_hedged in parsed_batch:
-                                    scaled_w = (w * scale).quantize(Decimal("0.0001"))
+                                # Replace this fund/month/source as one delete+insert in the
+                                # surrounding transaction, only when the new file gave at least one
+                                # usable row. Every row is kept as published, so the stored weights
+                                # add up to the disclosed total whatever the order of the rows.
+                                for month_str in months:
+                                    conn.execute(
+                                        "DELETE FROM mf_portfolio_holdings "
+                                        "WHERE scheme_id = ? AND month = ? AND source = 'india_mf_info'",
+                                        (inst_id, month_str),
+                                    )
+                                for month_str, h_isin, h_name, w, section_text, sector_val, is_hedged in parsed_batch:
                                     conn.execute(
                                         """
                                         INSERT INTO mf_portfolio_holdings (
                                             scheme_id, month, holding_isin, holding_name, weight,
                                             asset_type, sector, is_hedged, source
                                         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'india_mf_info')
-                                        ON CONFLICT(scheme_id, month, holding_isin, source) DO UPDATE SET
-                                            holding_name = excluded.holding_name,
-                                            weight = excluded.weight,
-                                            asset_type = excluded.asset_type,
-                                            sector = excluded.sector,
-                                            is_hedged = excluded.is_hedged
                                         """,
                                         (
                                             inst_id,
                                             month_str,
                                             h_isin,
                                             h_name,
-                                            str(scaled_w),
-                                            norm_asset,
+                                            str((w * scale).quantize(Decimal("0.0001"))),
+                                            section_text,
                                             sector_val,
                                             is_hedged,
                                         ),

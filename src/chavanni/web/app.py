@@ -40,8 +40,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
+from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income, export_income_csv
-from chavanni.core.analytics.lookthrough import compute_look_through
+from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
@@ -107,6 +108,8 @@ from chavanni.core.ledger.mutations import (
     remove_ignored_instrument,
     remove_instrument_events,
     unmatched_units_by_key,
+    validate_epf_amounts,
+    validate_epf_opening_balance,
     validate_event_values,
 )
 from chavanni.core.ledger.quality import (
@@ -120,7 +123,7 @@ from chavanni.core.ledger.quality import (
     event_quality,
     figure_quality,
     gains_report_quality,
-    harvest_candidate_quality,
+    harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
     lot_quality,
@@ -133,6 +136,7 @@ from chavanni.core.ledger.quality import (
     reconcile_row_quality,
     returns_quality,
     statement_balance_note,
+    statement_display_amount,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
@@ -150,6 +154,11 @@ from chavanni.core.settings import (
     list_mcp_tokens,
     revoke_mcp_token,
     set_app_settings,
+)
+from chavanni.core.sgb import (
+    clean_sgb_exchange_prices,
+    effective_sgb_details,
+    tranche_for_isin,
 )
 from chavanni.core.tax.bonus_stripping import statement_bonus_credit_prefills
 from chavanni.core.tax.class_override import (
@@ -170,6 +179,7 @@ from chavanni.core.tax.gains import (
     SPECULATIVE_RULE_STATUS,
     _csv_safe,
     export_schedule_112a_csv,
+    harvest_decimal_text,
     realized_gains,
     tax_harvesting,
 )
@@ -218,13 +228,17 @@ from chavanni.web.schemas import (
     CorporateActionRequest,
     CorporateActionSavedResponse,
     CorporateActionUpdateRequest,
+    DataHealthResponse,
     DeleteEventRequest,
     DepositoryGroupDto,
     DiffEventDto,
     EventUpdateRequest,
     FreshnessChipDto,
     GainsResponse,
-    HarvestCandidateDto,
+    HarvestLeftOutDto,
+    HarvestReasonDto,
+    HarvestSuggestionDto,
+    HarvestWarningDto,
     HealthResponse,
     HoldingDetailResponse,
     HoldingDto,
@@ -253,7 +267,6 @@ from chavanni.web.schemas import (
     MonthlyCashflowDto,
     MonthlyIncomePointDto,
     NoteActionRequest,
-    OverlapCellDto,
     OverviewHoldingDto,
     OverviewResponse,
     PanDto,
@@ -261,7 +274,6 @@ from chavanni.web.schemas import (
     PanUpsertRequest,
     PasskeyDto,
     PendingBonusDto,
-    PlanAuditRowDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
     PricePointDto,
@@ -287,6 +299,8 @@ from chavanni.web.schemas import (
     SessionDto,
     SettingsSummaryResponse,
     SettledDepositoryRowDto,
+    SgbDetailsDto,
+    SgbDetailsUpdateRequest,
     SignOutOthersResponse,
     SpeculativeGainRowDto,
     SqliteId,
@@ -296,7 +310,6 @@ from chavanni.web.schemas import (
     TaxLabelsResponse,
     TwrPointDto,
     UnconfirmedAccountDto,
-    UnderlyingStockDto,
     UndoDecisionDto,
     UnmatchedSaleDto,
 )
@@ -554,7 +567,19 @@ def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
         "nse_bhavcopy": int(
             prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
         ),
+        "mf_portfolios": int(cfg.staleness_days.get("mf_portfolios", 40)),
     }
+
+
+def _event_amount_detail(ev: LedgerEvent, key: str) -> str | None:
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    raw = detail.get(key)
+    if raw is None:
+        return None
+    try:
+        return format_event_decimal(Decimal(str(raw)), 2)
+    except (ValueError, ArithmeticError):
+        return str(raw)
 
 
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
@@ -562,17 +587,17 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     facts = event_facts(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
-        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN")
-        and not (
-            ev.statement_units is not None
-            and abs(ev.quantity) < ev.statement_units
-            and not ev.detail.get("edited_from_event_id")
-        )
+        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") and facts.acquired_known
         else None
     )
     acc = ledger.accounts.get(ev.account_id)
+    inst = ledger.instruments.get(ev.instrument_id)
     pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
     return {
+        "instrument_kind": inst.kind if inst is not None else None,
+        "employee_amount": _event_amount_detail(ev, "employee_amount"),
+        "employer_amount": _event_amount_detail(ev, "employer_amount"),
+        "taxable_corpus": _event_amount_detail(ev, "taxable_corpus"),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -593,6 +618,16 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
     }
 
 
+def _display_event_amount(ev: LedgerEvent) -> Decimal:
+    """Amount shown for an event: a statement balance shows the amount for its added units."""
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("entered_for_units") is not None or ev.source_kind == "manual_edit":
+            return ev.amount
+        return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
+    return ev.amount
+
+
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
@@ -606,7 +641,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
-        amount=format_event_decimal(ev.amount, 2),
+        amount=format_event_decimal(_display_event_amount(ev), 2),
         fees=format_event_decimal(ev.fees, 2),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
@@ -728,6 +763,30 @@ def _unmatched_sale_dto(s: UnmatchedSale) -> UnmatchedSaleDto:
     )
 
 
+def _sgb_details_dto(isin: str | None, metadata: dict[str, object]) -> SgbDetailsDto:
+    details = effective_sgb_details(isin, metadata)
+    return SgbDetailsDto(
+        isin=details.isin,
+        nse_symbol=details.nse_symbol,
+        series_name=details.series_name,
+        issue_date=details.issue_date.isoformat() if details.issue_date else None,
+        maturity_date=details.maturity_date.isoformat() if details.maturity_date else None,
+        face_value=_s(details.face_value),
+        coupon_pct=_s(details.coupon_pct),
+        source_issue=details.source_issue,
+        source_isin=details.source_isin,
+        from_builtin_table=details.from_builtin_table,
+        can_edit=not details.from_builtin_table,
+        has_user_details=details.has_user_details,
+    )
+
+
+def _sgb_details_for_instrument(inst) -> SgbDetailsDto | None:
+    if inst is None or inst.kind != "sgb":
+        return None
+    return _sgb_details_dto(inst.isin, inst.metadata if isinstance(inst.metadata, dict) else {})
+
+
 def _holding_dto(
     ledger: Ledger,
     h: HoldingSummary,
@@ -738,6 +797,7 @@ def _holding_dto(
     bucket: str | None = None,
     staleness_days=None,
 ) -> HoldingDto:
+    inst = ledger.instruments.get(h.instrument_id)
     return HoldingDto(
         instrument_id=h.instrument_id,
         isin=h.isin,
@@ -785,6 +845,7 @@ def _holding_dto(
             h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
         ),
         pending_bonus_note=h.pending_bonus_note,
+        sgb_details=_sgb_details_for_instrument(inst),
         bonus_stripping_adjustment=_s(h.bonus_stripping_adjustment) or "0.00",
         tax_cost_basis=_s(h.tax_cost_basis),
         paid_avg_cost=_s(h.paid_avg_cost),
@@ -1491,8 +1552,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
         )
 
-        # Allocation table
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
+        # Allocation table and look-through coverage
+        lt = compute_look_through(
+            ledger,
+            pan=pan or None,
+            bucket=bucket,
+            holdings_list=holdings_list,
+            staleness_days=staleness,
+            replay=rep,
+        )
         scope_mismatches_by_label: dict[str, list] = {}
         for r in reconcile_rows_ov:
             if r.status != "mismatch":
@@ -1635,7 +1703,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -1841,6 +1909,27 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             look_through_dates=list(provenance["look_through_dates"]),
         )
 
+    @app.get("/api/data-health", response_model=DataHealthResponse, tags=["portfolio"])
+    def get_data_health(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        bucket: str = Query(default="all"),
+    ) -> DataHealthResponse:
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
+        payload = build_data_health(
+            ledger,
+            conn,
+            cfg,
+            pan=pan,
+            pan_id=_pan_id_for(ledger, pan),
+            bucket=bucket,
+            family_scope="Family",
+        )
+        return DataHealthResponse(**payload)
+
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
     def get_holdings(
         request: Request,
@@ -1982,8 +2071,19 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 m.instrument_id == instrument_id
                 and (pan is None or m.owner_pan == pan)
                 for m in rep.closed_matches
+            ) or any(
+                ev.instrument_id == instrument_id
+                and (
+                    pan is None
+                    or (
+                        (acc := ledger.accounts.get(ev.account_id)) is not None
+                        and acc.owner_pan == pan
+                    )
+                )
+                for ev in ledger.events
             ):
-                # Fully sold out with matched sales: reachable so its tax class can still be set.
+                # Fully sold out with matched sales, or an emptied cash-ledger fund (EPF/PPF with
+                # a full withdrawal): reachable so its events and tax class can still be opened.
                 h = _sold_out_holding(
                     ledger,
                     instrument_id,
@@ -2053,7 +2153,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2062,7 +2162,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
 
         px_hist = [
-            PricePointDto(as_of=p.as_of.isoformat(), price=_s(p.price) or "0.00", source=p.source)
+            PricePointDto(
+                as_of=p.as_of.isoformat(),
+                price=_s(p.price) or "0.00",
+                source=p.source,
+                sgb_price_estimated=p.sgb_price_estimated,
+            )
             for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]
         ]
         cas = _corporate_action_dtos(
@@ -2133,6 +2238,93 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             bonus_credit_prefills=prefill_dtos,
             fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
         )
+
+    @app.patch(
+        "/api/instruments/{instrument_id}/sgb-details",
+        response_model=SgbDetailsDto,
+        tags=["portfolio"],
+    )
+    def patch_sgb_details(
+        instrument_id: int,
+        body: SgbDetailsUpdateRequest,
+        request: Request,
+        conn: DbDep,
+    ) -> SgbDetailsDto:
+        require_full_session(request, conn, cfg)
+        row = conn.execute(
+            "SELECT id, kind, isin, metadata FROM instruments WHERE id = ?", (instrument_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Instrument not found.")
+        if str(row["kind"]) != "sgb":
+            raise HTTPException(
+                status_code=400, detail="SGB issue details apply only to Sovereign Gold Bonds."
+            )
+        isin = str(row["isin"]).strip().upper() if row["isin"] else None
+        if tranche_for_isin(isin) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This ISIN's issue details come from the built-in SGB table and can't be "
+                    "changed. The table has the issue date, maturity date, nominal issue price "
+                    "and coupon."
+                ),
+            )
+        try:
+            metadata = json.loads(row["metadata"] or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        try:
+            date_re = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", re.ASCII)
+            for field, label in (
+                ("issue_date", "issue date"),
+                ("maturity_date", "maturity date"),
+            ):
+                value = getattr(body, field)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if not text:
+                    metadata.pop(field, None)
+                    continue
+                if not date_re.match(text):
+                    raise ValueError(f"The {label} must be YYYY-MM-DD.")
+                try:
+                    parsed_date = date.fromisoformat(text)
+                except ValueError as exc:
+                    raise ValueError(f"The {label} must be a valid date in YYYY-MM-DD.") from exc
+                metadata[field] = parsed_date.isoformat()
+            for field, label in (("face_value", "face value"), ("coupon_pct", "coupon percent")):
+                value = getattr(body, field)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if not text:
+                    metadata.pop(field, None)
+                    continue
+                parsed_dec = parse_event_decimal(label, text)
+                if parsed_dec < ZERO:
+                    raise ValueError(f"The {label} can't be negative.")
+                if field == "face_value" and parsed_dec == ZERO:
+                    raise ValueError("The face value must be more than 0.")
+                if field == "coupon_pct" and parsed_dec > Decimal("20"):
+                    raise ValueError("The coupon percent can't be more than 20.")
+                metadata[field] = format(parsed_dec, "f")
+            issue_s = metadata.get("issue_date")
+            maturity_s = metadata.get("maturity_date")
+            if issue_s and maturity_s:
+                if date.fromisoformat(str(issue_s)) >= date.fromisoformat(str(maturity_s)):
+                    raise ValueError("The issue date must be before the maturity date.")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with write_tx(conn):
+            conn.execute(
+                "UPDATE instruments SET metadata = ? WHERE id = ?",
+                (json.dumps(metadata, sort_keys=True), instrument_id),
+            )
+        return _sgb_details_dto(isin, metadata)
 
     @app.get("/api/lots", response_model=list[LotDto], tags=["portfolio"])
     def get_lots(
@@ -2217,7 +2409,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2239,27 +2431,45 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = load_ledger(conn)
         shown = next((ev for ev in ledger.events if ev.id == event_id), None)
         patch_quantity = body.quantity
+        patch_amount = body.amount
+        display_units = None
         if (
             shown is not None
             and shown.event_type == "OPENING_LOT"
             and shown.statement_units is not None
-            and abs(shown.quantity) < shown.statement_units
-            and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
-            and patch_quantity is not None
         ):
-            # The screen shows the units this statement balance adds. Sending that number back
-            # means "unchanged": keep the stored statement balance Q so the replay still explains
-            # the same units. A different added number is saved as Q = added + already explained.
-            try:
-                sent_qty = parse_event_decimal("quantity", patch_quantity)
-            except ValueError:
-                sent_qty = None
-            if sent_qty is not None:
-                if sent_qty == abs(shown.quantity):
-                    patch_quantity = None
-                else:
-                    explained = shown.statement_explained or ZERO
-                    patch_quantity = str(sent_qty + explained)
+            shown_units = abs(shown.quantity)
+            display_units = shown_units
+            if patch_amount is not None and body.cost_known is not True:
+                # The screen shows the amount for the units this balance adds. Sending that amount
+                # back unchanged is a no-op, not a change to the stored full statement amount.
+                try:
+                    sent_amt = parse_event_decimal("amount", patch_amount)
+                except ValueError:
+                    sent_amt = None
+                shown_amt = statement_display_amount(
+                    shown.statement_units, shown_units, shown.amount
+                )
+                if sent_amt is not None and sent_amt == shown_amt:
+                    patch_amount = None
+            if (
+                patch_quantity is not None
+                and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
+            ):
+                # The screen shows the units this statement balance adds. Sending that number back
+                # means "unchanged": keep the stored statement balance Q so the replay still explains
+                # the same units. A different added number is saved as Q = added + already explained.
+                try:
+                    sent_qty = parse_event_decimal("quantity", patch_quantity)
+                except ValueError:
+                    sent_qty = None
+                if sent_qty is not None:
+                    display_units = sent_qty
+                    if sent_qty == shown_units:
+                        patch_quantity = None
+                    else:
+                        explained = shown.statement_explained or ZERO
+                        patch_quantity = str(sent_qty + explained)
         try:
             updated = edit_event(
                 conn,
@@ -2268,10 +2478,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 trade_date=body.trade_date,
                 quantity=patch_quantity,
                 price=body.price,
-                amount=body.amount,
+                amount=patch_amount,
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                display_units=display_units,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
+                taxable_corpus=body.taxable_corpus,
                 confirm_shortfall=body.confirm_shortfall,
             )
         except KeyError as exc:
@@ -2831,31 +3045,55 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         h_gains = realized_gains(ledger, clean_fy, pan)
         staleness = _staleness_limits(conn, cfg)
 
-        def _map_cand(c) -> HarvestCandidateDto:
-            return HarvestCandidateDto(
-                lot_id=c.lot_id,
+        def _map_suggestion(c) -> HarvestSuggestionDto:
+            return HarvestSuggestionDto(
+                account_id=c.account_id,
+                account_label=c.account_label,
                 instrument_id=c.instrument_id,
                 instrument_name=c.instrument_name,
                 isin=c.isin,
                 kind=c.kind,
-                account_label=c.account_label,
-                acq_date=c.acq_date.isoformat(),
-                holding_days=c.holding_days,
-                holding_from=c.holding_from.isoformat(),
-                rule_note=c.rule_note,
-                bonus_stripping_adjustment=_s(c.bonus_stripping_adjustment) or "0.00",
-                units=f"{c.units:.4f}",
-                cost_basis=_s(c.cost_basis) or "0.00",
-                market_value=_s(c.market_value) or "0.00",
-                unrealized_gain=_s(c.unrealized_gain) or "0.00",
-                term=c.term,
-                eligible_for=c.eligible_for,
+                scheme_basis=c.scheme_basis,
+                scheme_basis_source=c.scheme_basis_source,
+                sale_date=c.sale_date.isoformat(),
+                price=harvest_decimal_text(c.price, 2),
+                price_date=c.price_date.isoformat(),
+                sale_amount=f"{c.sale_amount:.2f}",
+                units=harvest_decimal_text(c.units, 4),
+                short_term_gain=f"{c.short_term_gain:.2f}",
+                long_term_gain=f"{c.long_term_gain:.2f}",
+                total_gain=f"{c.total_gain:.2f}",
+                bonus_stripping_adjustment=f"{c.bonus_stripping_adjustment:.2f}",
+                bonus_stripping_note=c.bonus_stripping_note,
+                warnings=[
+                    HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
+                ],
+                rule_notes=list(c.rule_notes),
                 quality=_quality_dto(
-                    harvest_candidate_quality(
+                    harvest_suggestion_quality(
                         ledger, c, pan_id=h_pan_id, staleness_days=staleness
                     ),
                     pan_id=h_pan_id,
                     instrument_id=c.instrument_id,
+                ),
+            )
+
+        def _map_left_out(e) -> HarvestLeftOutDto:
+            return HarvestLeftOutDto(
+                account_id=e.account_id,
+                account_label=e.account_label,
+                instrument_id=e.instrument_id,
+                instrument_name=e.instrument_name,
+                isin=e.isin,
+                kind=e.kind,
+                units=harvest_decimal_text(e.units, 4),
+                reasons=[
+                    HarvestReasonDto(code=r.code, message=r.message) for r in e.reasons
+                ],
+                locked_units=harvest_decimal_text(e.locked_units, 4),
+                unlocks_on=e.unlocks_on.isoformat() if e.unlocks_on else None,
+                unlocks_last_on=(
+                    e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
                 ),
             )
 
@@ -2869,8 +3107,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
-            gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
-            loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
+            headroom_note=res.headroom_note,
+            gain_suggestions=[_map_suggestion(c) for c in res.gain_suggestions],
+            loss_suggestions=[_map_suggestion(c) for c in res.loss_suggestions],
+            left_out=[_map_left_out(e) for e in res.left_out],
+            loss_offset_note=res.loss_offset_note,
+            option_note=res.option_note,
+            separate_lists_note=res.separate_lists_note,
+            year_note=res.year_note,
             rows_filter=res.rows_filter,
             quality=_quality_dto(
                 gains_report_quality(
@@ -2886,77 +3130,33 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         pan_id: str | None = Query(default=None),
         bucket: str = Query(default="all"),
+        as_of: str | None = Query(default=None),
     ) -> LookThroughResponse:
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
-        ledger = ledger_cache.get()
+        if as_of is not None:
+            try:
+                eff_date = date.fromisoformat(as_of.strip()[:10])
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail="Invalid as_of date; expected YYYY-MM-DD."
+                ) from exc
+            ledger = ledger_cache.get(eff_date)
+        else:
+            ledger = ledger_cache.get()
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
-        provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
+        staleness = _staleness_limits(conn, cfg)
+        lt = compute_look_through(
+            ledger,
+            pan=pan or None,
+            bucket=bucket,
+            holdings_list=holdings_list,
+            staleness_days=staleness,
+            replay=rep,
+        )
         return LookThroughResponse(
-            total_equity_value=_s(lt.total_equity_value) or "0.00",
-            total_portfolio_value=_s(lt.total_portfolio_value) or "0.00",
-            effective_stocks=_s(lt.effective_stocks, 1),
-            top_10_concentration_pct=_s(lt.top_10_concentration_pct, 1),
-            underlying_stocks=[
-                UnderlyingStockDto(
-                    isin=u.isin,
-                    name=u.name,
-                    sector=u.sector,
-                    market_cap=u.market_cap,
-                    direct_value=_s(u.direct_value) or "0.00",
-                    mf_value=_s(u.mf_value) or "0.00",
-                    total_value=_s(u.total_value) or "0.00",
-                    direct_pct=_s(u.direct_pct) or "0.00",
-                    mf_pct=_s(u.mf_pct) or "0.00",
-                    total_pct=_s(u.total_pct) or "0.00",
-                    fund_names=list(u.fund_names),
-                )
-                for u in lt.underlying_stocks
-            ],
-            mf_schemes=[
-                {"instrument_id": sid, "name": sname, "market_value": _s(sval)}
-                for sid, sname, sval in lt.mf_schemes
-            ],
-            overlap_matrix=[
-                OverlapCellDto(
-                    scheme_a_id=c.scheme_a_id,
-                    scheme_a_name=c.scheme_a_name,
-                    scheme_b_id=c.scheme_b_id,
-                    scheme_b_name=c.scheme_b_name,
-                    overlap_pct=_s(c.overlap_pct, 1) or "0.0",
-                    common_stocks=c.common_stocks,
-                )
-                for c in lt.overlap_matrix
-            ],
-            asset_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.asset_allocation
-            ],
-            sector_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.sector_allocation
-            ],
-            market_cap_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.market_cap_allocation
-            ],
-            plan_audit=[
-                PlanAuditRowDto(
-                    instrument_id=p.instrument_id,
-                    scheme_name=p.scheme_name,
-                    isin=p.isin,
-                    plan_type=p.plan_type,
-                    market_value=_s(p.market_value) or "0.00",
-                    ter=_s(p.ter),
-                    estimated_annual_drag=_s(p.estimated_annual_drag),
-                )
-                for p in lt.plan_audit
-            ],
-            regular_plan_value=_s(lt.regular_plan_value) or "0.00",
-            estimated_annual_commission_drag=_s(lt.estimated_annual_commission_drag) or "0.00",
-            look_through_dates=list(provenance["look_through_dates"]),
+            **lookthrough_payload(lt, pan_id=_pan_id_for(ledger, pan or None))
         )
 
     # --- Inbox / Ingestion ---
@@ -3242,6 +3442,22 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             amt_d = parse_event_decimal("amount", body.amount)
             fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
             validate_event_values(ev_type, qty_d, px_d, amt_d)
+            epf_detail = validate_epf_amounts(
+                event_type=ev_type,
+                instrument_kind=kind,
+                total=amt_d,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
+            )
+            epf_detail.update(
+                validate_epf_opening_balance(
+                    event_type=ev_type,
+                    instrument_kind=kind,
+                    total=amt_d,
+                    trade_date=trade_d,
+                    taxable_corpus=body.taxable_corpus,
+                )
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3281,6 +3497,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
                         (body.ticker.upper(), kind),
                     ).fetchone()
+                if inst is None and not body.isin and not body.ticker:
+                    # Manual EPF/PPF/custom entries have no ISIN or ticker; reuse the same
+                    # unnamed-identifier instrument by kind and name so later contributions and
+                    # interest land on the same fund.
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+                        "AND isin IS NULL AND ticker IS NULL",
+                        (kind, inst_name),
+                    ).fetchone()
                 if inst is None:
                     inst_id = int(
                         conn.execute(
@@ -3314,6 +3539,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     amount=amt_d,
                     fees=fees_d,
                     now=now,
+                    detail=epf_detail,
                 )
                 if before_unmatched is not None:
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
@@ -3573,8 +3799,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_income=_s(rep.total_income) or "0.00",
             taxable_dividend=_s(rep.taxable_dividend) or "0.00",
             exempt_dividend=_s(rep.exempt_dividend) or "0.00",
-            taxable_interest=_s(rep.taxable_interest) or "0.00",
-            exempt_interest=_s(rep.exempt_interest) or "0.00",
+            taxable_interest=_s(rep.taxable_interest),
+            exempt_interest=_s(rep.exempt_interest),
             not_verified=rep.not_verified,
             dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
             rule_notes=[
@@ -3587,9 +3813,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     label=m.label,
                     taxable_dividend=_s(m.taxable_dividend) or "0.00",
                     exempt_dividend=_s(m.exempt_dividend) or "0.00",
-                    taxable_interest=_s(m.taxable_interest) or "0.00",
-                    exempt_interest=_s(m.exempt_interest) or "0.00",
+                    taxable_interest=_s(m.taxable_interest),
+                    exempt_interest=_s(m.exempt_interest),
                     total=_s(m.total) or "0.00",
+                    unknown_interest=_s(m.unknown_interest) or "0.00",
                 )
                 for m in rep.monthly_series
             ],
@@ -3601,8 +3828,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     kind=r.kind,
                     events_count=r.events_count,
                     total_amount=_s(r.total_amount) or "0.00",
-                    taxable_amount=_s(r.taxable_amount) or "0.00",
-                    exempt_amount=_s(r.exempt_amount) or "0.00",
+                    taxable_amount=_s(r.taxable_amount),
+                    exempt_amount=_s(r.exempt_amount),
+                    quality=_quality_dto(r.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+                    unknown_interest=_s(r.unknown_interest) or "0.00",
                 )
                 for r in rep.by_instrument
             ],
@@ -3618,14 +3847,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     account_label=e.account_label,
                     owner_pan=e.owner_pan,
                     amount=_s(e.amount) or "0.00",
-                    taxable_amount=_s(e.taxable_amount) or "0.00",
-                    exempt_amount=_s(e.exempt_amount) or "0.00",
+                    taxable_amount=_s(e.taxable_amount),
+                    exempt_amount=_s(e.exempt_amount),
                     tax_bucket=e.tax_bucket,
                     rule_section=e.rule_section,
                     rule_status=e.rule_status,
+                    quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for e in rep.events
             ],
+            quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
+            unknown_interest=_s(rep.unknown_interest) or "0.00",
         )
 
     @app.get("/api/income.csv", tags=["tax"])
@@ -3657,17 +3889,33 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         q: str = Query(default="", max_length=100),
     ) -> list[InstrumentSearchDto]:
         require_full_session(request, conn, cfg)
+
+        def _search_price(r: sqlite3.Row) -> str | None:
+            if r["latest_price"] is None:
+                return None
+            price = Decimal(r["latest_price"])
+            if r["kind"] == "sgb":
+                # The same clean price the holding shows, without the accrued coupon (#22).
+                cleaned, _estimated = clean_sgb_exchange_prices(
+                    r["isin"],
+                    json.loads(r["metadata"] or "{}"),
+                    [(date.fromisoformat(r["price_as_of"]), r["price_source"], price, None)],
+                )
+                price = cleaned[0][0]
+            return str(price)
+
         like = f"%{q.strip()}%"
         rows = conn.execute(
             """
             SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name, i.plan_type,
-                   i.category, i.sub_category,
-                   (
-                       SELECT p.price FROM prices p
-                       WHERE p.instrument_id = i.id
-                       ORDER BY p.as_of DESC LIMIT 1
-                   ) AS latest_price
+                   i.category, i.sub_category, i.metadata,
+                   p.price AS latest_price, p.as_of AS price_as_of, p.source AS price_source
             FROM instruments i
+            LEFT JOIN prices p ON p.rowid = (
+                SELECT q.rowid FROM prices q
+                WHERE q.instrument_id = i.id
+                ORDER BY q.as_of DESC LIMIT 1
+            )
             WHERE i.kind != 'benchmark'
               AND (? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?)
             ORDER BY (CASE WHEN latest_price IS NOT NULL THEN 0 ELSE 1 END), i.name ASC
@@ -3696,7 +3944,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 exchange=r["exchange"],
                 name=r["name"],
                 plan_type=r["plan_type"],
-                latest_price=str(r["latest_price"]) if r["latest_price"] is not None else None,
+                latest_price=_search_price(r),
             )
             for r in rows
         ]
