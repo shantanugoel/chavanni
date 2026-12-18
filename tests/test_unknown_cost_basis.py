@@ -642,7 +642,11 @@ def test_cdsl_transfers_in_have_unknown_cost_and_date(tmp_path: Path, fixture: s
 def test_twr_of_zero_cost_transfers_is_not_a_made_up_gain(tmp_path: Path) -> None:
     """A CDSL credit at zero cost is valued at market for TWR, so a flat price gives a flat TWR."""
     cfg, conn = _setup(tmp_path)
-    _import_file(conn, cfg, (FIXTURES / "cdsl_udiff_sot_soh.csv").read_bytes(), "cdsl_udiff_sot_soh.csv")
+    raw = (FIXTURES / "cdsl_udiff_sot_soh.csv").read_bytes()
+    # Only the credit: the fixture's market sale has no price, which leaves the instrument out of
+    # returns altogether (#84, see test_twr_leaves_out_an_instrument_with_a_market_sale_of_unknown_price).
+    credit_only = b"\n".join(line for line in raw.split(b"\n") if b'"DR"' not in line)
+    _import_file(conn, cfg, credit_only, "cdsl_udiff_sot_soh.csv")
     rel = "INE002A01018"
     for d in ("2026-11-20", "2026-11-23", "2026-11-24", "2026-12-09"):
         _price(conn, rel, "2980", d)
@@ -650,6 +654,20 @@ def test_twr_of_zero_cost_transfers_is_not_a_made_up_gain(tmp_path: Path) -> Non
         ov = client.get("/api/overview?period=1M").json()
         assert ov["twr_pct"] == "0.0"
         assert ov["xirr_pct"] is None
+    conn.close()
+
+
+def test_twr_leaves_out_an_instrument_with_a_market_sale_of_unknown_price(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _import_file(conn, cfg, (FIXTURES / "cdsl_udiff_sot_soh.csv").read_bytes(), "cdsl_udiff_sot_soh.csv")
+    for d in ("2026-11-20", "2026-11-23", "2026-11-24", "2026-12-09"):
+        _price(conn, "INE002A01018", "2980", d)
+    with _client(cfg, conn) as client:
+        ov = client.get("/api/overview?period=1M").json()
+        # The credit has no known cost and the 5-unit sale has no price: neither return is a fact.
+        assert ov["twr_pct"] is None and ov["xirr_pct"] is None
+        assert ov["twr_excluded_count"] == 1 and ov["xirr_excluded_count"] == 1
+        assert {r["code"] for r in ov["returns_left_out"]} >= {"sale_price_unknown", "cost_unknown"}
     conn.close()
 
 

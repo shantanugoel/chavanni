@@ -44,12 +44,14 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     portfolio_totals,
+    returns_left_out,
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
     IngestionError,
@@ -98,7 +100,14 @@ from chavanni.core.ledger.mutations import (
     unmatched_units_by_key,
     validate_event_values,
 )
-from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, UNMATCHED_SALE_NOTE
+from chavanni.core.ledger.quality import (
+    ACQUIRED_ON_KEY,
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    RETURN_LEFT_OUT_LABELS,
+    TWR_LEFT_OUT_REASONS,
+    UNMATCHED_SALE_NOTE,
+)
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
@@ -217,6 +226,7 @@ from chavanni.web.schemas import (
     RegisterVerifyRequest,
     RemoveInstrumentRequest,
     RemoveInstrumentResponse,
+    ReturnsLeftOutDto,
     ReverseImportDto,
     RiskNoteDto,
     ScheduledJobDto,
@@ -464,6 +474,8 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
         unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
         xirr_pct=_s(h.xirr_pct, 1),
         xirr_annualised=h.xirr_annualised,
+        xirr_left_out_reasons=list(h.xirr_left_out_reasons),
+        xirr_note=h.xirr_note,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
         **_holding_quality(h),
@@ -471,7 +483,10 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
 
 
 def _sold_out_holding(
-    ledger: Ledger, instrument_id: int, sales: list[UnmatchedSale]
+    ledger: Ledger,
+    instrument_id: int,
+    sales: list[UnmatchedSale],
+    left_out_reasons: tuple[str, ...] = (),
 ) -> HoldingSummary:
     """Summary for the detail panel of an instrument whose only record is unmatched sales."""
     inst = ledger.instruments[instrument_id]
@@ -522,6 +537,7 @@ def _sold_out_holding(
         cost_unknown_units=ZERO,
         quality_note=UNMATCHED_SALE_NOTE,
         unmatched_sales=tuple(sales),
+        xirr_left_out_reasons=left_out_reasons,
     )
 
 
@@ -677,7 +693,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     cfg = config or Config.load()
     if tighten_permissions:
         _tighten_data_permissions(cfg)
-    mcp_server = create_mcp_server(cfg)
+    ledger_cache = LedgerCache(cfg.db_path)
+    mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
     mcp_asgi = create_http_mcp_asgi(cfg, mcp_server)
 
     @contextlib.asynccontextmanager
@@ -711,8 +728,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     app.state.config = cfg
     app.state.auth_limits = AuthRateLimits()
-    ledger_cache = LedgerCache(cfg.db_path)
     app.state.ledger_cache = ledger_cache
+
+    def _schedule_price_refresh_if_needed(conn: sqlite3.Connection) -> None:
+        if import_prices.instruments_needing_prices(conn):
+            import_prices.schedule_price_refresh(cfg)
 
     @app.middleware("http")
     async def _mcp_exact_path(request: Request, call_next):
@@ -896,7 +916,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
         # Invested, gain and XIRR leave out holdings whose cost or purchase date is unknown
         # (core/ledger/quality.py); net worth still includes their market value.
-        totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket)
+        totals = portfolio_totals(ledger, holdings_list, pan=pan or None, bucket=bucket, replay=rep)
         net_worth_opt = totals.net_worth
         total_gain = totals.gain
         total_gain_pct = totals.gain_pct
@@ -910,7 +930,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
         start_d = _period_start(period.upper(), today)
         twr_res = twr_and_series(
-            ledger, start_d, today, pan=pan or None, bucket=bucket, max_points=_MAX_CHART_POINTS
+            ledger,
+            start_d,
+            today,
+            pan=pan or None,
+            bucket=bucket,
+            max_points=_MAX_CHART_POINTS,
+            replay=rep,
         )
         xirr_res = totals.xirr
 
@@ -942,11 +968,34 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
                     f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
                 )
-            n_date_only = totals.xirr_excluded_count - totals.cost_unknown_count
+            # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+            n_date_only = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+            )
+            n_sold_cost = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None
+                and COST_UNKNOWN in h.xirr_left_out_reasons
+                and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+            )
             if n_date_only > 0:
                 lead += (
                     f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
                     "with an unknown purchase date."
+                )
+            if n_sold_cost > 0:
+                lead += (
+                    f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
+                    "with an unknown cost for units already sold."
+                )
+            n_sales = totals.twr_excluded_count
+            if n_sales > 0:
+                lead += (
+                    f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
+                    "with a sale or transfer out whose price, value or earlier purchase is unknown."
                 )
 
         # Freshness chips (honoring live app_settings staleness overrides)
@@ -1236,7 +1285,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     as_of=p.as_of.isoformat(),
                     portfolio_value=_s(p.portfolio_value) or "0.00",
                     invested=_s(p.invested) or "0.00",
-                    twr_pct=_s(p.twr_pct, 1) or "0.0",
+                    twr_pct=_s(p.twr_pct, 1),
                     benchmark_pct=_s(p.benchmark_pct, 1),
                 )
                 for p in twr_res.points
@@ -1270,6 +1319,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
             xirr_excluded_count=totals.xirr_excluded_count,
+            twr_excluded_count=totals.twr_excluded_count,
+            returns_left_out=[
+                ReturnsLeftOutDto(
+                    code=code,
+                    label=RETURN_LEFT_OUT_LABELS[code],
+                    count=n,
+                    twr=code in TWR_LEFT_OUT_REASONS,
+                )
+                for code, n in totals.left_out_counts
+            ],
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
@@ -1327,7 +1386,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     status_code=404,
                     detail="No active holding for this instrument in current scope.",
                 )
-            h = _sold_out_holding(ledger, instrument_id, sales)
+            h = _sold_out_holding(
+                ledger,
+                instrument_id,
+                sales,
+                returns_left_out(ledger, rep, pan=pan or None).reasons.get(instrument_id, ()),
+            )
         cur_px = h.latest_price
         held_ids = held_instrument_ids(rep, pan=pan or None)
         lots_out: list[LotDto] = []
@@ -1520,6 +1584,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _schedule_price_refresh_if_needed(conn)
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -2150,6 +2215,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         # The raw statement was saved under the server's umask; make it private to this user.
         harden_permissions(cfg.imports_dir)
+        # Fetch prices/history for any holding that now matters without a stored price; never blocks
+        # or fails the commit when the network is slow or down.
+        _schedule_price_refresh_if_needed(conn)
         with _PREVIEW_LOCK:
             _PREVIEW_CACHE.pop(body.preview_token, None)
         return ImportCommitResponse(
@@ -2200,6 +2268,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             res = reverse_import(conn, import_file_id)
         except IngestionError as exc:
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        _schedule_price_refresh_if_needed(conn)
         return ReverseImportDto(
             import_file_id=import_file_id,
             reversed_events=res.reversed_events,
@@ -2322,6 +2391,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
         except ShortfallRequiredError as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
+        _schedule_price_refresh_if_needed(conn)
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 
     @app.post("/api/corporate-actions", tags=["portfolio"])

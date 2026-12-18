@@ -354,8 +354,9 @@ def test_bhavcopy_gap_fill_writes_only_held_instruments(tmp_path: Path) -> None:
     with nse.client() as http:
         res = sync_nse_bhavcopy(conn, http, as_of=date(2026, 12, 16), gap_fill_days=3)
     assert res["gaps_filled"] == ["2026-12-15"]
-    # The latest file keeps adding the wider catalogue (unchanged behaviour); gap days do not.
-    assert _bhav_days(conn, OTHER_ISIN) == ["2026-12-16"]
+    # The wider catalogue stays for search, but prices are stored only for held instruments (#29).
+    assert conn.execute("SELECT count(*) FROM instruments WHERE isin = ?", (OTHER_ISIN,)).fetchone()[0] == 1
+    assert _bhav_days(conn, OTHER_ISIN) == []
     conn.close()
 
 

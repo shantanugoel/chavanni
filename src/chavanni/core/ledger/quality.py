@@ -28,6 +28,9 @@ PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
 SALE_PRICE_UNKNOWN = "sale_price_unknown"
 # A taxable sale larger than the units bought on or before its date (issue #15).
 UNMATCHED_DISPOSAL = "unmatched_disposal"
+# A transfer out (not a fund merger) recorded with no amount, so what the units were worth is not
+# known (issue #84).
+DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -42,6 +45,25 @@ USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (
     "No earlier purchase on record — an earlier statement may be missing."
 )
+
+# Why an instrument is left out of XIRR (and, for the disposal reasons, TWR), in the words shown to
+# the user (issue #84). The rule itself is `returns_left_out()` in core/analytics/returns.py.
+RETURN_LEFT_OUT_LABELS = {
+    COST_UNKNOWN: "an acquisition has no known cost",
+    PURCHASE_DATE_UNKNOWN: "an acquisition has no known purchase date",
+    SALE_PRICE_UNKNOWN: "a sale has no known price",
+    DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
+    UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
+}
+# Reasons that also leave an instrument out of TWR: the units left, but what they fetched is unknown
+# or has no purchase behind it. An unknown cost is not one: TWR values those units at market.
+TWR_LEFT_OUT_REASONS = frozenset({SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, UNMATCHED_DISPOSAL})
+
+def left_out_note(reasons: Collection[str]) -> str | None:
+    """The sentence shown when an instrument's return is left out, or None when it is not."""
+    labels = [RETURN_LEFT_OUT_LABELS[code] for code in RETURN_LEFT_OUT_LABELS if code in reasons]
+    return f"Left out of returns: {'; '.join(labels)}." if labels else None
+
 
 _BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
 # `-`, `_` and whitespace are equal separators in statement narrations (issue #14).

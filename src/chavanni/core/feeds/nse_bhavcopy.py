@@ -16,6 +16,7 @@ import httpx
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.models import is_etf_instrument
+from chavanni.core.ledger.scope import instruments_that_matter
 
 NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
@@ -254,15 +255,16 @@ def fill_bhavcopy_gaps(
     Only held instruments get prices for gap days; the wider catalogue comes from the latest file.
     """
     out: dict[str, list[str]] = {"gaps_filled": [], "no_data_days": [], "gap_errors": []}
+    matter = instruments_that_matter(conn).priced
     held: dict[str, sqlite3.Row] = {
         str(r["isin"]).upper(): r
         for r in conn.execute(
             """
             SELECT i.id, i.isin, i.kind, i.metadata FROM instruments i
             WHERE i.kind IN ('equity', 'etf', 'sgb') AND i.isin IS NOT NULL AND trim(i.isin) != ''
-              AND EXISTS (SELECT 1 FROM ledger_events le WHERE le.instrument_id = i.id)
             """
         )
+        if int(r["id"]) in matter
     }
     if not held or gap_fill_days <= 0:
         return out
@@ -445,6 +447,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
 
     prices_upserted = 0
     with write_tx(conn):
+        matter = instruments_that_matter(conn).priced
         for r in rows:
             inst_row = existing_by_isin.get(r.isin)
             if inst_row is None:
@@ -480,6 +483,7 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                     (r.symbol, inst_id),
                 )
 
-            _upsert_price(conn, inst_id, inst_row, r)
-            prices_upserted += 1
+            if inst_id in matter:
+                _upsert_price(conn, inst_id, inst_row, r)
+                prices_upserted += 1
     return prices_upserted

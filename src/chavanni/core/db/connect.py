@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,6 +12,10 @@ from urllib.parse import quote
 
 SCHEMA_VERSION = 2
 _SIDECARS = ("-wal", "-shm", "-journal")
+# How often, and how far apart, a read is tried again before a `-journal` counts as left over. A
+# writer in rollback-journal mode has one beside the database for a moment during every commit.
+_JOURNAL_RETRIES = 10
+_JOURNAL_RETRY_SECONDS = 0.05
 
 
 class SchemaVersionError(RuntimeError):
@@ -130,6 +135,11 @@ def _is_readonly_folder_error(exc: sqlite3.Error) -> bool:
     return _primary_error_code(exc) in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN)
 
 
+def _is_hot_journal_error(exc: sqlite3.Error) -> bool:
+    """Whether read-only SQLite refused because a rollback journal must be rolled back first."""
+    return getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK
+
+
 def _readonly_folder_sidecars_error(db_path: Path) -> sqlite3.OperationalError:
     return sqlite3.OperationalError(
         f"Could not read {db_path}: the data folder is read-only and SQLite sidecar files exist "
@@ -143,6 +153,22 @@ def _writable_folder_sqlite_error(db_path: Path, exc: sqlite3.Error) -> sqlite3.
         f"Could not read {db_path}: SQLite could not open the database read-only ({exc}), but the "
         "data folder is writable, so the immutable fallback was not used. Nothing was changed."
     )
+
+
+def _read_past_a_passing_journal[T](
+    db_path: Path, operation: Callable[[sqlite3.Connection], T], *, check_version: bool
+) -> T:
+    """Plain `?mode=ro` read, tried again while a rollback journal that may go away is the cause."""
+    for attempt in range(_JOURNAL_RETRIES + 1):
+        try:
+            return _execute_read(db_path, operation, immutable=False, check_version=check_version)
+        except sqlite3.DatabaseError as exc:
+            # The journal may be gone again by now, so its own error code counts as well.
+            passing = _sidecar_exists(db_path, "-journal") or _is_hot_journal_error(exc)
+            if attempt == _JOURNAL_RETRIES or not passing:
+                raise
+        time.sleep(_JOURNAL_RETRY_SECONDS)
+    raise AssertionError("unreachable")
 
 
 def run_read_only[T](
@@ -173,7 +199,8 @@ def run_read_only[T](
     sidecar exists beside a read-only folder, the read is refused with a clear message instead of
     reading stale or torn pages. With a `-journal` present, plain read-only cannot roll a hot
     journal back, so that failure is reported as `DatabaseNeedsRecoveryError` instead of returning
-    partially recovered data.
+    partially recovered data. Another process that is committing in rollback-journal mode has that
+    file for a moment too, so the read is tried again for about half a second first.
 
     `immutable_if_clean=True` is only for callers that already confirmed no sidecar exists and will
     re-check the file header and stat after the read (currently `_inspect_header()` counting
@@ -184,7 +211,7 @@ def run_read_only[T](
     if has_sidecars(db_path) and not os.access(db_path.parent, os.W_OK):
         raise _readonly_folder_sidecars_error(db_path)
     try:
-        return _execute_read(db_path, operation, immutable=False, check_version=check_version)
+        return _read_past_a_passing_journal(db_path, operation, check_version=check_version)
     except sqlite3.DatabaseError as exc:
         if _sidecar_exists(db_path, "-journal"):
             raise DatabaseNeedsRecoveryError(
