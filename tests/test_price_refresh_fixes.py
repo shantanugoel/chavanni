@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -227,6 +228,8 @@ NEWCO,INENEW00029,2026-10-05,NSE,buy,5,100.00,Z29B
 def test_refresh_missing_prices_fetches_latest_and_history_and_records_network_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Pin a weekday so the bhavcopy lookback always requests the date the mock answers.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 18, 6, 0, tzinfo=UTC))
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     with write_tx(conn):

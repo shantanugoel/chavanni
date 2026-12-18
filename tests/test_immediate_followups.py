@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 
+from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -61,7 +62,11 @@ def _bhav_zip(today: date, rows: list[tuple[str, str, str]]) -> bytes:
     return buf.getvalue()
 
 
-def test_isin_only_share_runs_bhavcopy_fills_ticker_then_fetches_history(tmp_path: Path) -> None:
+def test_isin_only_share_runs_bhavcopy_fills_ticker_then_fetches_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pin a weekday so the bhavcopy lookback always requests the date the mock answers.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 18, 6, 0, tzinfo=UTC))
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     with write_tx(conn):
