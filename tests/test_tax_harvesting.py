@@ -1667,3 +1667,78 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
     with sqlite3.connect(cfg.db_path) as raw:
         events_after = raw.execute("SELECT * FROM ledger_events ORDER BY id").fetchall()
     assert len(events_after) == 2
+
+def test_api_and_mcp_bonus_stripping_suggestion_quality_notes_once(tmp_path: Path) -> None:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test One', 1, '2026-01-01')",
+            (PAN,),
+        )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('demat', 'TestBroker', 'T1', ?, '2026-01-01')",
+                (PAN,),
+            ).lastrowid
+        )
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, category, sub_category)"
+                " VALUES ('equity', 'INE000T99B01', 'Bonus Test Ltd', 'Equity', 'IT')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity,"
+            " price, amount, fees, source_kind, dedup_key, detail, created_at)"
+            " VALUES ('BUY', ?, ?, '2025-11-10', '100', '200', '20000', '0', 'manual', 'b1', '{}', '2026-01-01')",
+            (acc, inst),
+        )
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity,"
+            " price, amount, fees, source_kind, dedup_key, detail, created_at)"
+            " VALUES ('SELL', ?, ?, '2026-05-01', '100', '100', '10000', '0', 'manual', 's1', '{}', '2026-01-01')",
+            (acc, inst),
+        )
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, record_date,"
+            " allotment_date, ratio_num, ratio_den, source, created_at)"
+            " VALUES (?, 'BONUS', '2025-12-01', '2025-12-01', '2025-12-10', '1', '1', 'manual', '2026-01-01')",
+            (inst,),
+        )
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price)"
+            " VALUES (?, '2026-12-15', 'nse_bhavcopy', '200')",
+            (inst,),
+        )
+    sess = create_session(conn, scope="full")
+    conn.close()
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    meta = client.get("/api/meta").json()
+    pid = next(p["pan_id"] for p in meta["pans"] if p["pan"] == PAN)
+    fy = meta["current_fy"]
+    api = client.get(f"/api/gains/harvest?fy={fy}&pan_id={pid}").json()
+    res = asyncio.run(
+        create_mcp_server(cfg).call_tool("get_tax_harvesting", {"pan": PAN, "fy": fy})
+    )
+    sc = getattr(res, "structured_content", None)
+    payload = sc.get("result", sc) if isinstance(sc, dict) else res
+    assert len(api["gain_suggestions"]) == 1
+    sug = api["gain_suggestions"][0]
+    assert sug["units"] == "100.0000" and sug["total_gain"] == "10000.00"
+    assert sug["bonus_stripping_adjustment"] == "10000.00"
+    note = sug["bonus_stripping_note"]
+    assert note is not None and "10,000.00" in note and "bonus-stripping" in note
+    assert sug["rule_notes"] == []
+    reasons = [r for r in sug["quality"]["reasons"] if r["code"] == "bonus_stripping"]
+    assert len(reasons) == 1 and reasons[0]["label"] == "Bonus stripping"
+    assert sug["quality"]["state"] == "estimated"
+    assert sug["quality"]["note"].count(note) == 1
+    assert reasons[0]["note"].count(note) == 1
+    mcp_sug = payload["gain_suggestions"][0]
+    assert {k: v for k, v in mcp_sug.items() if k != "owner_pan"} == sug
+

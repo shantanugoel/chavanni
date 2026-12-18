@@ -1375,7 +1375,7 @@ def _trial_sale_event(
         related_event_id=None,
         source_kind="manual",
         import_file_id=None,
-        dedup_key="harvest-option",
+        dedup_key=f"harvest-option-{event_id}",
         occurrence_index=0,
         detail={},
     )
