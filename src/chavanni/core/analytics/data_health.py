@@ -240,44 +240,6 @@ def _item(
     }
 
 
-def _reason_item(
-    reason: QualityReason,
-    *,
-    subject: str,
-    instrument_id: int | None,
-    pan_id: str | None,
-    category: str = "holding",
-    account_id: int | None = None,
-    account_label: str | None = None,
-    subject_kind: str = "instrument",
-    key_prefix: str | None = None,
-) -> dict[str, Any]:
-    spec = reason_spec(reason.code)
-    link_path = _link(
-        spec.link_path,
-        pan_id=pan_id,
-        instrument_id=instrument_id,
-    )
-    return _item(
-        key=f"{key_prefix or category}:{reason.code}:{instrument_id if instrument_id is not None else subject}",
-        category=category,
-        code=reason.code,
-        label=spec.label,
-        state=spec.state,
-        subject=subject,
-        subject_kind=subject_kind,
-        count=reason.count,
-        value=reason.value,
-        explanation=spec.explanation,
-        detail=reason.detail,
-        instrument_id=instrument_id,
-        account_id=account_id,
-        account_label=account_label,
-        link_path=link_path,
-        link_label=spec.link_label if link_path else None,
-    )
-
-
 def _merge_coverage(covs: Iterable[ImportCoverage]) -> tuple[list[dict[str, str | None]], list[dict[str, Any]]]:
     """Merge covered intervals and return (periods, gaps between them)."""
     raw: list[tuple[date | None, date | None]] = []

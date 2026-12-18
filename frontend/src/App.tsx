@@ -199,9 +199,8 @@ export const App: React.FC = () => {
   const inflightTabPromiseRef = useRef<Map<string, Promise<void>>>(new Map());
   const healthPromiseRef = useRef<Map<string, Promise<DataHealthResponse>>>(new Map());
   const healthAbortRef = useRef<AbortController | null>(null);
-  const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(
-    createLatestOnly((data) => setDataHealth(data))
-  );
+  const liveHealthKeyRef = useRef("");
+  const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(createLatestOnly(() => {}));
   const activeLoadCountRef = useRef(0);
   const gChordRef = useRef<number>(0);
 
@@ -362,6 +361,10 @@ export const App: React.FC = () => {
     return p.toString();
   }, [selectedPan, selectedBucket]);
 
+  // The scope/epoch this render is showing; a response for any other key is stale even if the
+  // next effect has not started its request yet.
+  liveHealthKeyRef.current = `${dataEpoch}|${selectedPan}|${selectedBucket}`;
+
   // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
   // calls refreshData() updates both without a manual reload. Only the newest request may update
   // the page and badge; older in-flight ones are aborted and their late answers are ignored.
@@ -382,11 +385,12 @@ export const App: React.FC = () => {
         );
         p = accepted
           .then((data) => {
-            if (data === null) {
+            if (data === null || key !== liveHealthKeyRef.current) {
               const err = new Error("Aborted");
               err.name = "AbortError";
               throw err;
             }
+            setDataHealth(data);
             return data;
           })
           .finally(() => {
