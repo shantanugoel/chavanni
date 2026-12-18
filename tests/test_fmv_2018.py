@@ -6,6 +6,7 @@ exchange files for 31 January 2018 (scripts/build_fmv_2018.py). Figures are work
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import sqlite3
@@ -32,6 +33,7 @@ from chavanni.core.ledger.fmv_2018 import (
 from chavanni.core.ledger.quality import fmv_2018_missing
 from chavanni.core.pans import pan_ids
 from chavanni.core.tax.gains import realized_gains
+from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -241,6 +243,99 @@ def test_source_labels_say_entered_by_you_for_user_values() -> None:
     assert fmv_2018_source_label("user") == "Entered by you"
     assert "not verified" in (fmv_2018_source_label("nse_bse_low") or "")
     assert "31 Jan 2018" in (fmv_2018_source_label("nse_high") or "")
+
+
+def test_dual_listed_value_marks_tax_row_total_csv_harvest_and_mcp_not_verified(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, RELIANCE, ticker="RELIANCE", name="Reliance Industries")
+    # 20 bought in 2017 for 2,000 total; 10 sold in 2026, 10 still held for harvesting.
+    _event(conn, acc, inst, "BUY", "2017-05-10", "20", "2000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-09', 'nse_bhavcopy', '1500')",
+            (inst,),
+        )
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        gains = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        row = gains["rows"][0]
+        # 10 x 964.50 = 9,645; deemed cost > actual 1,000 and < sale 30,000.
+        assert row["grandfathered"] is True
+        assert row["fmv_2018_total"] == "9645.00"
+        assert row["cost_of_acquisition"] == "9645.00"
+        assert row["gain"] == "20355.00"
+        assert row["rule_note"] is not None
+        assert "lower of the nse and bse highs" in row["rule_note"].lower()
+        assert "not verified" in row["rule_note"].lower()
+        assert row["quality"]["state"] == "estimated"
+        assert any(
+            r["code"] == "holding_period_unverified"
+            and "not verified" in (r["note"] or "").lower()
+            for r in row["quality"]["reasons"]
+        )
+        assert gains["tax_quality"]["state"] == "estimated"
+        assert any(
+            r["code"] == "holding_period_unverified"
+            for r in gains["tax_quality"]["reasons"]
+        )
+        assert "not verified" in (gains["estimate_note"] or "").lower()
+
+        csv_resp = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={pid}")
+        assert csv_resp.status_code == 200
+        assert "Complete, not verified" in csv_resp.text
+
+        harvest = client.get(f"/api/gains/harvest?fy={FY}&pan_id={pid}").json()
+        sug = next(
+            s
+            for s in harvest["gain_suggestions"] + harvest["loss_suggestions"]
+            if s["instrument_id"] == inst
+        )
+        assert any("lower of the nse and bse highs" in n.lower() for n in sug["rule_notes"])
+        assert sug["quality"]["state"] == "estimated"
+        assert any(
+            r["code"] == "holding_period_unverified"
+            for r in sug["quality"]["reasons"]
+        )
+
+    res = asyncio.run(
+        create_mcp_server(cfg).call_tool(
+            "get_realized_gains",
+            {"pan": PAN, "fy": FY, "include_rows": True},
+        )
+    )
+    sc = getattr(res, "structured_content", None)
+    payload = sc.get("result", sc) if isinstance(sc, dict) else res
+    mcp_row = payload["rows"][0]
+    assert "lower of the nse and bse highs" in (mcp_row["rule_note"] or "").lower()
+    assert mcp_row["quality"]["state"] == "estimated"
+    conn.close()
+
+
+def test_dual_listing_note_only_when_the_value_changes_the_cost(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, RELIANCE, ticker="RELIANCE", name="Reliance Industries")
+    # Cost is 1,000 per share, above the dual-listing value 964.50: the cost is unchanged.
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "10000", price="1000")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with _client(cfg, conn) as client:
+        gains = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()
+        row = gains["rows"][0]
+        assert row["grandfathered"] is False
+        assert row["cost_of_acquisition"] == "10000.00"
+        assert row["rule_note"] is None
+        assert row["quality"]["state"] == "exact"
+        assert gains["tax_quality"]["state"] == "exact"
+        csv_resp = client.get(
+            f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={_pid(conn)}"
+        )
+        assert "Complete, not verified" not in csv_resp.text
+        assert "Complete" in csv_resp.text
+    conn.close()
 
 
 # --------------------------------------------------------------------------------------

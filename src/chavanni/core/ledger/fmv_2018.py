@@ -32,6 +32,10 @@ FMV_DATA_FILE = "fmv_2018_01_31.csv"
 FMV_DATA_SHA256 = "29158ca060c391a957b815c67a14a6dc41e139164e4591f48864b9485cf916a7"
 USER_SOURCE = "user"
 EXCHANGE_SOURCES = frozenset({"nse_bse_low", "nse_high", "bse_high"})
+DUAL_LISTING_VALUE_NOTE = (
+    "31-Jan-2018 value is the lower of the NSE and BSE highs (not verified). "
+    "(docs/tax-rules.md#grandfathering-31-jan-2018)"
+)
 
 _SOURCE_LABELS = {
     USER_SOURCE: "Entered by you",
