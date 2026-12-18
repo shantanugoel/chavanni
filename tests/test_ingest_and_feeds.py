@@ -9,7 +9,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds.amfi import parse_nav_all, sync_amfi_nav
 from chavanni.core.feeds.nse_bhavcopy import parse_bhavcopy_csv, sync_nse_bhavcopy
@@ -110,7 +110,33 @@ def test_amfi_nav_and_nse_bhavcopy_parsers_and_backup(tmp_path: Path) -> None:
     assert rows[1].plan_type == "regular"
     assert rows[1].option_type == "growth"
     res = sync_amfi_nav(conn, raw_text=amfi_txt)
-    assert res["prices_upserted"] == 2
+    # The full catalogue is kept for search; only held instruments get daily prices (#29).
+    assert res["prices_upserted"] == 0
+    assert conn.execute("SELECT count(*) FROM instruments WHERE kind = 'mutual_fund'").fetchone()[0] == 2
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) "
+            "VALUES ('ABCDE1234F', 'Me', 1, '2026-01-01T00:00:00+00:00')"
+        )
+        acc = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('mf_folio', 'PPFAS', 'F1', 'ABCDE1234F', '2026-01-01T00:00:00+00:00')"
+        ).lastrowid
+        held = conn.execute(
+            "SELECT id FROM instruments WHERE isin = 'INF879O01027'"
+        ).fetchone()["id"]
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-04-10', '10', '80', '800', '0', 'manual', 'h1', "
+            "'2026-01-01T00:00:00+00:00')",
+            (acc, held),
+        )
+    res = sync_amfi_nav(conn, raw_text=amfi_txt)
+    assert res["prices_upserted"] == 1
+    assert Decimal(
+        conn.execute("SELECT price FROM prices WHERE instrument_id = ?", (held,)).fetchone()["price"]
+    ) == Decimal("85.1234")
 
     bhav_csv = (
         "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
@@ -122,6 +148,23 @@ def test_amfi_nav_and_nse_bhavcopy_parsers_and_backup(tmp_path: Path) -> None:
     b_rows = parse_bhavcopy_csv(bhav_csv)
     assert len(b_rows) == 1
     assert b_rows[0].close_price == Decimal("1792.40")
+    bres = sync_nse_bhavcopy(conn, zip_bytes=buf.getvalue())
+    assert bres["prices_upserted"] == 0
+    assert conn.execute("SELECT count(*) FROM instruments WHERE isin = 'INE040A01034'").fetchone()[0] == 1
+    # A held stock gets its Bhavcopy price.
+    stock = conn.execute("SELECT id FROM instruments WHERE isin = 'INE040A01034'").fetchone()["id"]
+    with write_tx(conn):
+        demat = conn.execute(
+            "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at) "
+            "VALUES ('demat', 'Broker', 'D1', 'ABCDE1234F', '2026-01-01T00:00:00+00:00')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, "
+            "price, amount, fees, source_kind, dedup_key, created_at) "
+            "VALUES ('BUY', ?, ?, '2026-04-10', '10', '1700', '17000', '0', 'manual', 'h2', "
+            "'2026-01-01T00:00:00+00:00')",
+            (demat, stock),
+        )
     bres = sync_nse_bhavcopy(conn, zip_bytes=buf.getvalue())
     assert bres["prices_upserted"] == 1
     conn.close()

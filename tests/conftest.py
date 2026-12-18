@@ -50,6 +50,17 @@ class NextMigration:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never reach the network: only an explicit MockTransport may answer a request."""
+    import httpx
+
+    def _blocked(self, request):  # noqa: ANN001, ANN002
+        raise httpx.ConnectError("Network access is disabled in tests.", request=request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _blocked)
+
+
+@pytest.fixture(autouse=True)
 def _normal_umask() -> Iterator[None]:
     """Run every test under the usual umask (022) and undo any umask a test or the CLI sets.
 

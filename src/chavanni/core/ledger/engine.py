@@ -48,6 +48,7 @@ from chavanni.core.ledger.quality import (
     acquisition_facts,
     is_opening_balance,
 )
+from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     POOLED_INSTRUMENT_KINDS,
@@ -130,16 +131,24 @@ def load_ledger(
     """
     effective_as_of = as_of or today_ist()
     as_of_iso = effective_as_of.isoformat()
-    allowed = sorted({int(i) for i in instrument_ids}) if instrument_ids is not None else None
-    inst_where = ""
-    inst_params: tuple[object, ...] = ()
-    if allowed is not None:
-        if allowed:
-            inst_where = f" AND instrument_id IN ({','.join('?' for _ in allowed)})"
-            inst_params = tuple(allowed)
-        else:
-            inst_where = " AND 0"
+    # Only instruments that matter are loaded: event instruments (held, sold out, bought again),
+    # benchmarks, and lookup/reconcile metadata. The full catalogue stays in `instruments` for search.
+    if instrument_ids is not None:
+        loaded_ids = sorted({int(i) for i in instrument_ids})
+        price_ids = loaded_ids
+    else:
+        matter = instruments_that_matter(conn)
+        loaded_ids = sorted(matter.loaded)
+        price_ids = sorted(matter.priced)
+
+    def _in(column: str, ids: list[int]) -> tuple[str, tuple[object, ...]]:
+        if not ids:
+            return " AND 0", ()
+        return f" AND {column} IN ({','.join('?' for _ in ids)})", tuple(ids)
+
+    inst_where, inst_params = _in("instrument_id", loaded_ids)
     inst_where_only = inst_where.replace(" AND ", " WHERE ", 1) if inst_where else ""
+    price_where, price_params = _in("instrument_id", price_ids)
 
     pans: dict[str, PanInfo] = {}
     for r in conn.execute("SELECT pan, label, is_primary FROM pans"):
@@ -165,11 +174,11 @@ def load_ledger(
 
     instruments: dict[int, Instrument] = {}
     inst_query = (
-        (f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT * FROM instruments WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM instruments"
+        f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT * FROM instruments WHERE 0"
     )
-    for r in conn.execute(inst_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(inst_query, tuple(loaded_ids)):
         instruments[r["id"]] = Instrument(
             id=r["id"],
             kind=r["kind"],
@@ -268,7 +277,7 @@ def load_ledger(
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for r in conn.execute(
         f"""
-        SELECT * FROM prices WHERE as_of <= ?{inst_where}
+        SELECT * FROM prices WHERE as_of <= ?{price_where}
         ORDER BY instrument_id ASC, as_of ASC,
                  CASE source
                      WHEN 'amfi_nav' THEN 3
@@ -278,7 +287,7 @@ def load_ledger(
                  END ASC,
                  source ASC
         """,
-        (as_of_iso, *inst_params),
+        (as_of_iso, *price_params),
     ):
         prices_by_inst[r["instrument_id"]].append(
             PricePoint(
@@ -294,10 +303,10 @@ def load_ledger(
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
         f"SELECT * FROM scheme_classification{inst_where_only} ORDER BY instrument_id ASC, effective_from ASC"
-        if allowed is not None
-        else "SELECT * FROM scheme_classification ORDER BY instrument_id ASC, effective_from ASC"
+        if loaded_ids
+        else "SELECT * FROM scheme_classification WHERE 0 ORDER BY instrument_id ASC, effective_from ASC"
     )
-    for r in conn.execute(sc_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(sc_query, tuple(inst_params)):
         scheme_classes[r["instrument_id"]].append(
             SchemeClassRow(
                 instrument_id=r["instrument_id"],
@@ -310,11 +319,11 @@ def load_ledger(
 
     nav_2018: dict[int, Decimal] = {}
     nav_query = (
-        (f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0")
-        if allowed is not None
-        else "SELECT instrument_id, fmv FROM nav_2018_01_31"
+        f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0"
     )
-    for r in conn.execute(nav_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(nav_query, tuple(loaded_ids)):
         nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
 
     snapshots: list[StatementSnapshot] = []
@@ -344,11 +353,11 @@ def load_ledger(
 
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
-        (f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in allowed)}) ORDER BY scheme_id, month DESC" if allowed else "SELECT * FROM mf_portfolio_holdings WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id, month DESC"
+        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC"
+        if loaded_ids
+        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC"
     )
-    for r in conn.execute(mf_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(mf_query, tuple(loaded_ids)):
         mf_holdings[r["scheme_id"]].append(
             MfHoldingRow(
                 scheme_id=r["scheme_id"],
