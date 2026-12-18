@@ -1264,7 +1264,7 @@ def test_review_a_long_term_loss_that_lowers_slab_gain_is_suggested():
         category="Debt Scheme",
         sub_category="Liquid Fund",
     )
-    b.buy(acc, debt, "2022-01-01", "1000", "100000")
+    b.buy(acc, debt, "2026-04-01", "1000", "100000")
     b.sell(acc, debt, "2026-05-01", "1000", "140000")
     # Held: 100 shares bought 2020 at 1,000, now 500 -> LT loss 30,000 for 60 units.
     held = b.instrument("Held Ltd")
