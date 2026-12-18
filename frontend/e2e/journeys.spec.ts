@@ -73,6 +73,15 @@ test("import preview and commit update Holdings and Overview without reloading",
   await expect(metricCard(page, "Invested Capital")).toContainText(
     inr(holdingCost(HOLDING.initialUnits))
   );
+  // Load Holdings before the import so the test notices a missing refresh after commit.
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  await expect(
+    page.getByRole("row", { name: new RegExp(HOLDING.name) })
+  ).toContainText(unitsLabel(HOLDING.initialUnits));
+  await primaryNav(page).getByRole("button", { name: "Overview" }).click();
+  await expect(metricCard(page, "Invested Capital")).toContainText(
+    inr(holdingCost(HOLDING.initialUnits))
+  );
 
   await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
   await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
