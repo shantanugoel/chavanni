@@ -258,7 +258,7 @@ class _Sequence:
             }
             edit_event(self.conn, int(row["id"]), **args)
         else:
-            delete_events(self.conn, [int(row["id"])])
+            delete_events(self.conn, [int(row["id"])], confirm_shortfall=True)
         self.ops.append((what, _identity(self.conn, row), owner, args))
         self.log.append(f"{what} {args}")
 
@@ -276,7 +276,7 @@ class _Sequence:
                         if op[0] == "edit":
                             edit_event(conn, int(row["id"]), **op[3])
                         else:
-                            delete_events(conn, [int(row["id"])])
+                            delete_events(conn, [int(row["id"])], confirm_shortfall=True)
                         break
         state = _state(conn)
         conn.close()

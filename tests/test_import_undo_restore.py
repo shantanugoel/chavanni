@@ -1172,7 +1172,7 @@ def test_undo_reimport_discards_user_suppression(tmp_path: Path, kind: str, chan
     if change == "edit":
         edit_event(conn, event_id, amount="10000", cost_known=True)
     else:
-        assert delete_events(conn, [event_id]) == 1
+        assert delete_events(conn, [event_id], confirm_shortfall=True) == 1
     live = preview_import(conn, raw, filename, force_reparse=True)
     assert any(d.reason == "Previously deleted or edited by user" for d in live.diff_events)
     history = conn.execute("SELECT * FROM ledger_events ORDER BY id").fetchall()
