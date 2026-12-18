@@ -750,3 +750,47 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
             if a.after.units > 0
         } == restored
         conn.close()
+
+
+def test_dpc9_cut_off_rows_are_refused_with_a_warning() -> None:
+    from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_dpc9
+
+    good = (
+        b"01~12081600~1208160012345678~ABCDE1234F~01112025~30112025\n"
+        b"02~INE040A01034~HDFC BANK LTD~S1~0~EQ\n"
+        b"04~10-03-2026~Off-Market Transfer~C~10~10~1~2\n"
+        b"05~30112025~Closing Balance~~~10.000\n"
+    )
+    parsed = parse_cdsl_dpc9(good)
+    assert len(parsed.events) == 1 and parsed.events[0].quantity == D("10")
+
+    cut_after_c1 = (
+        b"01~12081600~1208160012345678~ABCDE1234F~01112025~30112025\n"
+        b"02~INE040A01034~HDFC BANK LTD~S1~0~EQ\n"
+        b"04~10-03-2026~Off-Market Transfer~C~1"
+    )
+    p1 = parse_cdsl_dpc9(cut_after_c1)
+    assert p1.events == []
+    assert any("Line 3" in w and "skip" in w.lower() for w in p1.warnings), p1.warnings
+
+    cut_in_remark = (
+        b"01~12081600~1208160012345678~ABCDE1234F~01112025~30112025\n"
+        b"02~INE040A01034~HDFC BANK LTD~S1~0~EQ\n"
+        b"04~10-03-2026~Off-Market"
+    )
+    p2 = parse_cdsl_dpc9(cut_in_remark)
+    assert p2.events == []
+    assert any("Line 3" in w and "skip" in w.lower() for w in p2.warnings), p2.warnings
+
+    # Correct multi-column fixture still imports; without its price field the row is refused.
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures" / "cdsl_dpc9_multicolumn.dpc9"
+    assert len(parse_cdsl_dpc9(fixture.read_bytes()).events) == 1
+    raw_lines = fixture.read_bytes().splitlines()
+    truncated = b"\n".join(
+        line.rsplit(b"~", 1)[0] if line.startswith(b"04~") else line for line in raw_lines
+    )
+    p3 = parse_cdsl_dpc9(truncated)
+    assert p3.events == []
+    assert any("skip" in w.lower() for w in p3.warnings), p3.warnings

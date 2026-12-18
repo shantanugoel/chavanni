@@ -175,6 +175,8 @@ def _parse_dpc9_hybrid_fields(
     The name is the text column after the ISIN; every other free-text column is a remark (chosen
     by position, never by length). Remarks after the numeric columns are preferred when present.
     """
+    if len(parts) < 9:
+        return None
     isin_idx = next((i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None)
     if isin_idx is None:
         return None
@@ -255,7 +257,7 @@ def _parse_dpc9_positional_fields(
     parts: list[str], isin: str | None, name: str | None
 ) -> tuple[str, str, str, date, Decimal, Decimal, str, str, bool] | None:
     """Parse the documented DPC9 line 04: date, particulars, C/D, qty, balance, ids..."""
-    if not isin or len(parts) < 5:
+    if not isin or len(parts) < 6:
         return None
     t_date = _parse_cdsl_date(parts[1])
     if t_date is None or not (1990 <= t_date.year <= 2100):
@@ -263,7 +265,8 @@ def _parse_dpc9_positional_fields(
     narration = parts[2].strip()
     drcr = parts[3].strip().upper()
     qty = _dec(parts[4])
-    if qty is None or qty <= Decimal("0"):
+    balance = _dec(parts[5])
+    if qty is None or qty <= Decimal("0") or balance is None:
         return None
     if drcr not in ("CR", "DR", "CREDIT", "DEBIT", "C", "D", "IN", "OUT", "BUY", "SELL"):
         return None
@@ -360,7 +363,10 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 ):
                     cur_share_bad = True
             _register_bo(cur_bo_id)
-        elif rec == "04" and len(parts) >= 4:
+        elif rec == "04":
+            if len(parts) < 4:
+                warnings.append(f"Line {line_no}: skipped incomplete DPC9 04 transaction row.")
+                continue
             if len(parts) <= 7 and ISIN_RE.match(parts[1].upper()):
                 _register_bo(cur_bo_id)
                 isin = parts[1].upper()
