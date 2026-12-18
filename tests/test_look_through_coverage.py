@@ -169,7 +169,7 @@ def _disclosure(
                 isin, name, weight = item
                 row_asset_type = asset_type
             conn.execute(
-                "INSERT OR REPLACE INTO mf_portfolio_holdings "
+                "INSERT INTO mf_portfolio_holdings "
                 "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
                 "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
                 (scheme_id, month, isin, name, weight, row_asset_type, 1 if hedged else 0, source),
@@ -1492,3 +1492,128 @@ def test_real_feed_row_shapes_classified_and_duplicates_negative_rows(tmp_path: 
     assert f6.status == "covered"
     assert f6.covered_value == Decimal("1000.00")
     conn.close()
+
+
+# ----------------------------------------------------------------------------------------------
+# Every disclosed row is kept as published (schema v4)
+# ----------------------------------------------------------------------------------------------
+
+
+def _synced_fund(tmp_path: Path, rows: list[tuple[str, str, str, str | None, object]]):
+    """Hold ₹1,000 of one fund, sync these (section, name, isin, industry, weight) rows, report."""
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A97001", name="Row Shape Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, acc, fund, "10")
+    _price(conn, fund, "100")
+    feed = [
+        ("F1", "2026-12", "2026-12-31", section, "", name, isin, industry, 1, 1, weight, None)
+        for section, name, isin, industry, weight in rows
+    ]
+    zst = _sync_feed(tmp_path / "feed", [("F1", "AMC", "Row Shape Fund", "INF000A97001")], feed)
+    sync_mf_portfolios(conn, local_zst_path=zst)
+    lt = _report(conn)
+    conn.close()
+    return lt, next(f for f in lt.funds if f.name == "Row Shape Fund")
+
+
+EQ = "Equity & Equity related"
+
+
+def test_every_row_without_an_isin_counts_so_a_full_disclosure_is_trusted(tmp_path: Path) -> None:
+    lt, fund = _synced_fund(
+        tmp_path,
+        [
+            (EQ, "HDFC Bank Ltd", HDFC, "Banks", 98),
+            ("TREPS / Reverse Repo", "Clearing Corporation of India", "", None, 3),
+            ("Others", "Net Receivables / (Payables)", "", None, -1),
+        ],
+    )
+    assert fund.status == "covered" and fund.covered_value == Decimal("1000.00")
+    assert fund.not_in_shares_value == Decimal("20.00")
+    assert {u.name: u.total_value for u in lt.underlying_stocks} == {"HDFC Bank Ltd": Decimal("980.00")}
+
+
+@pytest.mark.parametrize(
+    ("long", "short"), [([70], Decimal("-69.5")), ([70, 30], Decimal("-99"))]
+)
+def test_short_futures_do_not_turn_percent_weights_into_fractions(
+    tmp_path: Path, long: list[int], short: Decimal
+) -> None:
+    shares = [("HDFC Bank Ltd", HDFC), ("Infosys Ltd", INFY)]
+    rows = [(EQ, name, isin, None, w) for (name, isin), w in zip(shares, long, strict=False)]
+    lt, fund = _synced_fund(tmp_path, [*rows, ("Derivatives", "HDFC Futures", "", None, float(short))])
+    assert all(u.total_value <= Decimal("1000") for u in lt.underlying_stocks)
+    assert fund.status != "covered"
+
+
+def test_fraction_weights_are_still_read_as_percent(tmp_path: Path) -> None:
+    lt, fund = _synced_fund(
+        tmp_path, [(EQ, "HDFC Bank Ltd", HDFC, None, 0.6), (EQ, "Infosys Ltd", INFY, None, 0.4)]
+    )
+    assert fund.status == "covered"
+    assert {u.name: u.total_value for u in lt.underlying_stocks} == {
+        "HDFC Bank Ltd": Decimal("600.00"), "Infosys Ltd": Decimal("400.00"),
+    }
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_share_and_future_with_one_isin_stay_apart_in_any_order(tmp_path: Path, flip: bool) -> None:
+    rows: list[tuple[str, str, str, str | None, object]] = [
+        ("Derivatives", "HDFC Bank Ltd", HDFC, None, -10),
+        (EQ, "HDFC Bank Ltd", HDFC, "Banks", 60),
+        (EQ, "Infosys Ltd", INFY, "IT", 50),
+    ]
+    lt, fund = _synced_fund(tmp_path, rows[::-1] if flip else rows)
+    assert {u.name: u.total_value for u in lt.underlying_stocks} == {
+        "HDFC Bank Ltd": Decimal("600.00"), "Infosys Ltd": Decimal("500.00"),
+    }
+    assert fund.not_in_shares_value == Decimal("-100.00")
+
+
+@pytest.mark.parametrize("placeholder", ["N/A", "-", "nil", ""])
+def test_placeholder_isins_do_not_join_different_rows(tmp_path: Path, placeholder: str) -> None:
+    lt, fund = _synced_fund(
+        tmp_path,
+        [
+            (EQ, "HDFC Bank Ltd", HDFC, "Banks", 50),
+            (EQ, "Unlisted Co", placeholder, None, 10),
+            (EQ, "TREPS", placeholder, None, 40),
+        ],
+    )
+    by_name = {u.name: u for u in lt.underlying_stocks}
+    assert by_name["Unlisted Co"].total_value == Decimal("100.00")
+    assert by_name["Unlisted Co"].no_isin is True
+    assert "TREPS" not in by_name
+    assert fund.not_in_shares_value == Decimal("400.00")
+
+
+def test_a_foreign_fund_named_only_by_its_industry_is_not_a_company(tmp_path: Path) -> None:
+    lt, fund = _synced_fund(
+        tmp_path,
+        [
+            ("Privately placed / Unlisted", "Sample Global Innovation S USD ACC", "LU1547288214",
+             "Overseas Mutual Fund", 80),
+            ("Foreign Securities", "Royal Gold Inc", "US7802871084", "Metals & Mining", 15),
+            ("Foreign Securities", "SPDR Gold Shares", "US78463V1070", None, 5),
+        ],
+    )
+    assert {u.name for u in lt.underlying_stocks} == {"Royal Gold Inc"}
+    assert fund.not_in_shares_value == Decimal("850.00")
+
+
+def test_a_company_with_future_in_its_name_is_a_company(tmp_path: Path) -> None:
+    lt, _fund = _synced_fund(
+        tmp_path,
+        [
+            (EQ, "Sample Future Tek Ltd", "INE000A01012", None, 60),
+            (EQ, "HDFC Bank Ltd Future 31-Dec-2026", HDFC, None, 40),
+        ],
+    )
+    assert {u.name for u in lt.underlying_stocks} == {"Sample Future Tek Ltd"}

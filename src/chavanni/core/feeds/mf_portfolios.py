@@ -228,10 +228,23 @@ def _row_section(section: str | None, subsection: str | None) -> str:
     return " ".join(part.strip() for part in (section, subsection) if part and part.strip())
 
 
+_HEDGED_SECTION_RE = re.compile(r"deriv|hedg|future|option", re.IGNORECASE)
+# A name says it is a future or option with the plural, at its end, or before an expiry date.
+# "Quadrant Future Tek Ltd" is a company.
+_HEDGED_NAME_RE = re.compile(
+    r"deriv|hedg|\b(?:futures|options)\b|\b(?:future|option)\b(?=\W*$|.*\d)", re.IGNORECASE
+)
+
+
 def _is_hedged_row(section: str | None, subsection: str | None, name: str) -> int:
-    sec_txt = f"{section or ''} {subsection or ''}".lower()
-    full_txt = f"{sec_txt} {name.lower()}"
-    return 1 if any(k in full_txt for k in ("deriv", "hedg", "future", "option")) else 0
+    in_section = _HEDGED_SECTION_RE.search(f"{section or ''} {subsection or ''}")
+    return 1 if in_section or _HEDGED_NAME_RE.search(name) else 0
+
+
+def _clean_isin(val: object) -> str:
+    """The ISIN as published, or "" when the text holds no code at all ("N/A", "-", "Nil")."""
+    s = str(val or "").strip().upper()
+    return s if any(ch.isdigit() for ch in s) else ""
 
 
 def _clean_industry(val: object) -> str | None:
@@ -283,7 +296,7 @@ def _backfill_direct_equity_sectors(
         row_section = _row_section(r["sec"], r["sub"])
         is_hedged = _is_hedged_row(r["sec"], r["sub"], row_name)
         if not is_hedged and classify_listed_row(
-            str(r["isin"] or ""), row_name, row_section
+            str(r["isin"] or ""), row_name, row_section, industry=ind
         ) == "share":
             counts_by_isin[str(r["isin"])][ind] += 1
 
@@ -503,9 +516,8 @@ def sync_mf_portfolios(
                                 (ext_sid, latest_p),
                             ).fetchall()
                             parsed_batch: list[tuple[str, str, str, Decimal, str, str | None, int]] = []
-                            weight_sum = Decimal("0")
                             for r in hrows:
-                                h_isin = str(r["isin"] or "").strip().upper()
+                                h_isin = _clean_isin(r["isin"])
                                 month_str = _normalize_month(r["p_val"]) or _normalize_month(r["as_on"])
                                 if not month_str or month_str > current_month:
                                     continue
@@ -521,68 +533,46 @@ def sync_mf_portfolios(
                                 h_name = str(r["name"] or "").strip() or (h_isin or "Unnamed holding")
                                 section_text = _row_section(r["section"], r["subsection"])
                                 is_hedged = _is_hedged_row(r["section"], r["subsection"], h_name)
-                                sector_val = _clean_industry(r["ind"])
-                                weight_sum += w
                                 parsed_batch.append(
-                                    (month_str, h_isin, h_name, w, section_text, sector_val, is_hedged)
+                                    (month_str, h_isin, h_name, w, section_text, _clean_industry(r["ind"]), is_hedged)
                                 )
 
-                            scale = Decimal("100") if (Decimal("0") < weight_sum <= Decimal("1.5")) else Decimal("1")
+                            # Weights given as fractions of 1. Judged on the size of every row: a
+                            # short future must not make a file in percent look like fractions.
+                            gross = sum((abs(row[3]) for row in parsed_batch), Decimal("0"))
+                            scale = Decimal("100") if gross <= Decimal("1.5") else Decimal("1")
+                            months = sorted({row[0] for row in parsed_batch})
                             for inst_id in ext_to_insts[ext_sid]:
-                                # Group by month, adding duplicate ISIN weights together. The table
-                                # allows one blank-ISIN row per scheme/month/source; further no-ISIN
-                                # rows fall into the uncovered part instead of overwriting it.
-                                by_month: dict[str, dict[str, dict[str, object]]] = {}
-                                for month_str, h_isin, h_name, w, section_text, sector_val, is_hedged in parsed_batch:
-                                    group = by_month.setdefault(month_str, {})
-                                    key = h_isin  # "" is the one blank-ISIN slot
-                                    existing = group.get(key)
-                                    if existing is None:
-                                        group[key] = {
-                                            "isin": h_isin,
-                                            "name": h_name,
-                                            "weight": w,
-                                            "asset_type": section_text,
-                                            "sector": sector_val,
-                                            "hedged": is_hedged,
-                                        }
-                                    elif h_isin:
-                                        existing["weight"] = Decimal(existing["weight"]) + w  # type: ignore[arg-type]
-                                    # a second no-ISIN row of the same month is not stored
-                                for month_str, group in by_month.items():
-                                    if not group:
-                                        continue
-                                    # Replace this fund/month/source as one delete+insert in the
-                                    # surrounding transaction, only when the new file gave at least
-                                    # one usable row. A dropped company disappears.
+                                # Replace this fund/month/source as one delete+insert in the
+                                # surrounding transaction, only when the new file gave at least one
+                                # usable row. Every row is kept as published, so the stored weights
+                                # add up to the disclosed total whatever the order of the rows.
+                                for month_str in months:
                                     conn.execute(
                                         "DELETE FROM mf_portfolio_holdings "
                                         "WHERE scheme_id = ? AND month = ? AND source = 'india_mf_info'",
                                         (inst_id, month_str),
                                     )
-                                    for slot in group.values():
-                                        scaled_w = (
-                                            Decimal(slot["weight"]) * scale  # type: ignore[arg-type]
-                                        ).quantize(Decimal("0.0001"))
-                                        conn.execute(
-                                            """
-                                            INSERT INTO mf_portfolio_holdings (
-                                                scheme_id, month, holding_isin, holding_name, weight,
-                                                asset_type, sector, is_hedged, source
-                                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'india_mf_info')
-                                            """,
-                                            (
-                                                inst_id,
-                                                month_str,
-                                                slot["isin"],
-                                                slot["name"],
-                                                str(scaled_w),
-                                                slot["asset_type"],
-                                                slot["sector"],
-                                                slot["hedged"],
-                                            ),
-                                        )
-                                        upserted += 1
+                                for month_str, h_isin, h_name, w, section_text, sector_val, is_hedged in parsed_batch:
+                                    conn.execute(
+                                        """
+                                        INSERT INTO mf_portfolio_holdings (
+                                            scheme_id, month, holding_isin, holding_name, weight,
+                                            asset_type, sector, is_hedged, source
+                                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'india_mf_info')
+                                        """,
+                                        (
+                                            inst_id,
+                                            month_str,
+                                            h_isin,
+                                            h_name,
+                                            str((w * scale).quantize(Decimal("0.0001"))),
+                                            section_text,
+                                            sector_val,
+                                            is_hedged,
+                                        ),
+                                    )
+                                    upserted += 1
 
                 if ind_col:
                     backfilled = _backfill_direct_equity_sectors(

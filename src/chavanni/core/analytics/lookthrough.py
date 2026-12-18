@@ -469,7 +469,7 @@ def _classify_disclosure_row(row: MfHoldingRow, *, fund_is_equity: bool = True) 
     if row.is_hedged:
         return "not_share"
     return classify_listed_row(
-        row.holding_isin, row.holding_name, row.asset_type, row.weight
+        row.holding_isin, row.holding_name, row.asset_type, row.weight, industry=row.sector
     )
 
 
