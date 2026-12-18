@@ -233,8 +233,6 @@ def test_b1_credit_and_debit_displacing_stored_rows_asks_question(env) -> None:
     do_import(
         env,
         zerodha(
-            ("INFY", INFY, "2025-01-01", "buy", "10", "1000.00", "B1"),
-            ("INFY", INFY, "2025-01-02", "sell", "10", "1100.00", "S1"),
             ("INFY", INFY, "2025-01-04", "buy", "10", "1200.00", "B2"),
             ("INFY", INFY, "2025-01-05", "sell", "10", "1300.00", "S2"),
         ),
@@ -288,8 +286,6 @@ def test_b1_credit_and_debit_displacing_stored_rows_asks_question(env) -> None:
         do_import(
             e2,
             zerodha(
-                ("INFY", INFY, "2025-01-01", "buy", "10", "1000.00", "B1"),
-                ("INFY", INFY, "2025-01-02", "sell", "10", "1100.00", "S1"),
                 ("INFY", INFY, "2025-01-04", "buy", "10", "1200.00", "B2"),
                 ("INFY", INFY, "2025-01-05", "sell", "10", "1300.00", "S2"),
             ),
