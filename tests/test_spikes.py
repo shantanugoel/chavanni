@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sqlite3
-import time
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +11,7 @@ from chavanni.core.db.connect import connect_ro, connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.engine import replay_lots
 from chavanni.core.ledger.models import ZERO, Account, Instrument, Ledger, LedgerEvent, PanInfo
+from speed import fastest
 
 
 def test_spike1_50k_event_decimal_replay_under_budget() -> None:
@@ -31,10 +31,11 @@ def test_spike1_50k_event_decimal_replay_under_budget() -> None:
     events: list[LedgerEvent] = []
     start_d = date(2016, 1, 1)
     expected_total_fees = ZERO
-    # 2,500 events per fund = 50,000 events (2,000 buys + 500 partial sells)
+    # 50,000 events in two funds (20,000 buys + 5,000 partial sells each): many lots in one fund, so
+    # work done over all its lots at every event is far above the limit.
     eid = 1
-    for inst_id in range(1, 21):
-        for k in range(2000):
+    for inst_id in (1, 2):
+        for k in range(20000):
             td = start_d + timedelta(days=k % 3000)
             fee = Decimal("1.25")
             expected_total_fees += fee
@@ -60,7 +61,7 @@ def test_spike1_50k_event_decimal_replay_under_budget() -> None:
                 )
             )
             eid += 1
-        for k in range(500):
+        for k in range(5000):
             td = start_d + timedelta(days=2000 + (k % 1000))
             events.append(
                 LedgerEvent(
@@ -101,11 +102,9 @@ def test_spike1_50k_event_decimal_replay_under_budget() -> None:
         import_latest_dates={},
     )
 
-    t0 = time.perf_counter()
     rep = replay_lots(ledger)
-    elapsed = time.perf_counter() - t0
-
-    assert elapsed < 2.5, f"50k-event replay took {elapsed:.3f}s"
+    elapsed = fastest(lambda: replay_lots(ledger), 4.0)
+    assert elapsed < 4.0, f"50k-event replay took {elapsed:.3f}s"
     # Fee conservation: remaining_fees + closed allocated_acq_fees == expected_total_fees
     rem_fees = sum((lot.remaining_fees for lot in rep.open_lots), ZERO)
     closed_fees = sum((m.allocated_acq_fees for m in rep.closed_matches), ZERO)

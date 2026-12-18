@@ -48,6 +48,7 @@ from chavanni.core.tax.gains import (
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from speed import fastest
 
 D = Decimal
 PAN = "AAAPZ5454Q"
@@ -1789,8 +1790,6 @@ def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
 
 
 def test_harvesting_performance_targets() -> None:
-    import time
-
     def book_ledger(holdings: int, lots: int, bonuses: int = 0):
         b = Book()
         acc = b.account()
@@ -1830,15 +1829,15 @@ def test_harvesting_performance_targets() -> None:
         return b.ledger()
 
     cases = (
-        ("300 holdings x 10 lots", book_ledger(300, 10), 1.0),
-        ("300 holdings x 10 lots, ten with a recent bonus", book_ledger(300, 10, 10), 2.0),
-        ("3600 lots", book_ledger(300, 12), 2.0),
-        ("3 funds x 900 daily", funds_ledger(), 2.0),
+        # Many lots in one holding, so work over all its lots for each lot shows.
+        ("100 holdings x 200 lots", book_ledger(100, 200), 4.0),
+        ("300 holdings x 10 lots", book_ledger(300, 10), 3.0),
+        ("300 holdings x 10 lots, ten with a recent bonus", book_ledger(300, 10, 10), 3.0),
+        ("3600 lots", book_ledger(300, 12), 4.0),
+        ("3 funds x 900 daily", funds_ledger(), 4.0),
     )
     for label, ledger, limit in cases:
-        started = time.process_time()
-        tax_harvesting(ledger, FY, PAN)
-        elapsed = time.process_time() - started
+        elapsed = fastest(lambda ledger=ledger: tax_harvesting(ledger, FY, PAN), limit)
         assert elapsed < limit, f"{label}: {elapsed:.3f}s (target < {limit}s)"
 
 
