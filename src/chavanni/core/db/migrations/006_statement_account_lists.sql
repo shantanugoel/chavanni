@@ -1,4 +1,4 @@
--- Schema v5: depositories' statements list the demat accounts in the file (fix122d point 1).
+-- Schema v6: depositories' statements list the demat accounts in the file (fix122d point 1).
 --
 -- A depository CAS lists every share of every demat account in it, including accounts that hold
 -- none. Saving which accounts a complete CAS listed lets replay give a missing share a balance of

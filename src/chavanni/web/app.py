@@ -83,6 +83,14 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
+from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
+from chavanni.core.ledger.fmv_2018 import (
+    clear_user_fmv_2018,
+    fmv_2018_source_label,
+    fmv_2018_value_allowed,
+    format_fmv_value,
+    set_user_fmv_2018,
+)
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -122,10 +130,12 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     event_quality,
     figure_quality,
+    fmv_2018_split_label,
     gains_report_quality,
     harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
+    instrument_fmv_2018_applicable,
     lot_quality,
     mismatch_reasons,
     plain_units,
@@ -171,7 +181,6 @@ from chavanni.core.tax.class_override import (
 )
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
-    LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
@@ -180,11 +189,14 @@ from chavanni.core.tax.gains import (
     _csv_safe,
     export_schedule_112a_csv,
     harvest_decimal_text,
+    loss_set_off_note,
     realized_gains,
     tax_harvesting,
 )
 from chavanni.core.tax.rules import (
+    RULES_DISCLAIMER,
     fy_tax_labels,
+    rules_payload,
 )
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
@@ -233,6 +245,8 @@ from chavanni.web.schemas import (
     DepositoryGroupDto,
     DiffEventDto,
     EventUpdateRequest,
+    Fmv2018Request,
+    Fmv2018Response,
     FreshnessChipDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -308,6 +322,7 @@ from chavanni.web.schemas import (
     TaxClassPeriodDto,
     TaxHarvestResponse,
     TaxLabelsResponse,
+    TaxRuleDto,
     TwrPointDto,
     UnconfirmedAccountDto,
     UndoDecisionDto,
@@ -2040,7 +2055,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     @app.get("/api/holdings/{instrument_id}", response_model=HoldingDetailResponse, tags=["portfolio"])
     def get_holding_detail(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2220,6 +2235,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     ],
                 )
             )
+        fmv18_source = ledger.nav_2018_source.get(instrument_id) if fmv18 is not None else None
 
         return HoldingDetailResponse(
             holding=_holding_dto(
@@ -2236,7 +2252,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             corporate_actions=cas,
             pending_bonus=pending,
             bonus_credit_prefills=prefill_dtos,
-            fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
+            fmv_2018_01_31=format_fmv_value(fmv18) if fmv18 is not None else None,
+            fmv_2018_source=fmv18_source,
+            fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
+            fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
+            fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
+            fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
         )
 
     @app.patch(
@@ -2245,7 +2266,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def patch_sgb_details(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: SgbDetailsUpdateRequest,
         request: Request,
         conn: DbDep,
@@ -2557,7 +2578,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def remove_instrument(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: RemoveInstrumentRequest,
         request: Request,
         conn: DbDep,
@@ -2619,7 +2640,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         require_full_session(request, conn, cfg)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2630,7 +2651,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def preview_instrument_classification(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2696,7 +2717,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_classification(
-        instrument_id: int, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+        instrument_id: SqliteId, body: TaxClassChoiceRequest, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
         require_full_session(request, conn, cfg)
@@ -2714,7 +2735,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Go back to the automatic class."""
         require_full_session(request, conn, cfg)
@@ -2725,6 +2746,72 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         clear_user_override(conn, instrument_id)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
+
+    def _fmv_response(ledger: Ledger, instrument_id: int) -> Fmv2018Response:
+        fmv = ledger.nav_2018.get(instrument_id)
+        source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
+        return Fmv2018Response(
+            instrument_id=instrument_id,
+            fmv=format_fmv_value(fmv) if fmv is not None else None,
+            source=source,
+            source_label=fmv_2018_source_label(source),
+            entered_by_user=source == FMV_USER_SOURCE,
+        )
+
+    @app.get(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def get_instrument_fmv_2018(
+        instrument_id: SqliteId, request: Request, conn: DbDep
+    ) -> Fmv2018Response:
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(conn, instrument_id)
+        return _fmv_response(ledger, instrument_id)
+
+    @app.put(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def put_instrument_fmv_2018(
+        instrument_id: SqliteId,
+        body: Fmv2018Request,
+        request: Request,
+        conn: DbDep,
+    ) -> Fmv2018Response:
+        """Enter or change your own 31-Jan-2018 value; it survives price syncs and imports."""
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(conn, instrument_id)
+        allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason)
+        try:
+            value = parse_event_decimal("31-Jan-2018 value", body.fmv)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if value < Decimal("0.01"):
+            raise HTTPException(
+                status_code=400,
+                detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
+            )
+        set_user_fmv_2018(conn, instrument_id, value)
+        return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
+
+    @app.delete(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def delete_instrument_fmv_2018(
+        instrument_id: SqliteId, request: Request, conn: DbDep
+    ) -> Fmv2018Response:
+        """Remove the value you entered, falling back to any stored or official value."""
+        require_full_session(request, conn, cfg)
+        _classification_ledger(conn, instrument_id)
+        clear_user_fmv_2018(conn, instrument_id)
+        return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
 
     @app.get("/api/reconcile", response_model=list[ReconcileRowDto], tags=["reconcile"])
     def get_reconcile(
@@ -2822,6 +2909,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             rule_version=labels.rule_version,
             status=labels.status,
             rule_ref=labels.rule_ref,
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_111a_label=labels.stcg_111a_label,
             stcg_111a_rate_label=labels.stcg_111a_rate_label,
             stcg_111a_note=labels.stcg_111a_note,
@@ -2891,7 +2979,18 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     section=r.section,
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label or r.section,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
+                    loss_not_set_off=r.loss_not_set_off,
                     rule_note=r.rule_note,
+                    fmv_2018_source=r.fmv_2018_source,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
                     bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
                     bonus_stripping_unallocated_loss=(
@@ -2931,6 +3030,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     status=r.status,
                     quality_reasons=list(r.reasons),
                     quality_note=r.note,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
                     lot_event=(
                         _event_dto(ledger, lot_events[r.lot_id])
                         if r.lot_id is not None and r.lot_id in lot_events
@@ -2965,6 +3073,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     sale_fees=_s(r.sale_fees) or "0.00",
                     sale_stt=_s(r.sale_stt) or "0.00",
                     gain=_s(r.gain) or "0.00",
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
                 )
                 for r in rep.speculative_rows
             ],
@@ -2975,7 +3089,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             speculative_note=SPECULATIVE_NOTE,
             loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
             loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
-            loss_set_off_note=LOSS_SET_OFF_NOTE,
+            loss_set_off_note=loss_set_off_note(rep.fy),
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             guessed_class_count=rep.guessed_class_count,
@@ -2989,6 +3103,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
             estimate_note=rep.estimate_note,
+            estimate_leaves_out=list(rep.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -3069,6 +3185,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
                 ],
                 rule_notes=list(c.rule_notes),
+                rule_ids=list(c.rule_ids),
+                rules=[TaxRuleDto(**item) for item in rules_payload(c.rule_ids, res.fy)],
+                rule_evidence=c.rule_evidence,
+                assumptions=list(c.assumptions),
+                section_labels=list(c.section_labels),
                 quality=_quality_dto(
                     harvest_suggestion_quality(
                         ledger, c, pan_id=h_pan_id, staleness_days=staleness
@@ -3104,6 +3225,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
             estimate_note=res.estimate_note,
+            estimate_leaves_out=list(res.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
@@ -3804,7 +3927,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             not_verified=rep.not_verified,
             dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
             rule_notes=[
-                IncomeRuleNoteDto(section=n.section, status=n.status, note=n.note)
+                IncomeRuleNoteDto(
+                    section=n.section,
+                    status=n.status,
+                    note=n.note,
+                    rule_ids=list(n.rule_ids),
+                    rules=[TaxRuleDto(**item) for item in rules_payload(n.rule_ids, rep.fy)],
+                )
                 for n in rep.rule_notes
             ],
             monthly_series=[
@@ -3852,12 +3981,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_bucket=e.tax_bucket,
                     rule_section=e.rule_section,
                     rule_status=e.rule_status,
+                    rule_ids=list(e.rule_ids),
+                    rule_evidence=e.rule_evidence,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
+                    assumptions=list(e.assumptions),
                     quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for e in rep.events
             ],
             quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
             unknown_interest=_s(rep.unknown_interest) or "0.00",
+            rules_disclaimer=RULES_DISCLAIMER,
         )
 
     @app.get("/api/income.csv", tags=["tax"])

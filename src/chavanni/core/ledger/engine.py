@@ -19,6 +19,7 @@ from decimal import (
 )
 
 from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.models import (
     HUNDRED,
     ONE,
@@ -66,9 +67,13 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
+    KIND_MARKET,
+    KIND_UNKNOWN,
     POOLED_INSTRUMENT_KINDS,
+    SETTLEMENT_WINDOW_DAYS,
     account_order_key,
     apply_settlement,
+    classify_narration,
     depository_order_key,
     depository_says_market_sale,
     depository_side,
@@ -562,13 +567,35 @@ def load_ledger(
         )
 
     nav_2018: dict[int, Decimal] = {}
+    nav_2018_source: dict[int, str] = {}
     nav_query = (
-        f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        "SELECT instrument_id, fmv, source FROM nav_2018_01_31 "
+        f"WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)}) "
+        "ORDER BY instrument_id ASC, CASE WHEN source = 'user' THEN 0 ELSE 1 END, rowid ASC"
         if loaded_ids
-        else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0"
+        else "SELECT instrument_id, fmv, source FROM nav_2018_01_31 WHERE 0"
     )
     for r in conn.execute(nav_query, tuple(loaded_ids)):
-        nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
+        iid = r["instrument_id"]
+        if iid in nav_2018:
+            # The user's own row wins; otherwise the first stored/official row is used.
+            continue
+        nav_2018[iid] = Decimal(r["fmv"])
+        nav_2018_source[iid] = str(r["source"])
+    # Listed shares and equity ETFs/units come from the compact official exchange list shipped
+    # inside the package (issue #24). A stored row (a user entry or a feed/demo value) always wins.
+    # Exact ISIN only; non-exchange-traded mutual funds use their stored NAV, never this list.
+    for iid in loaded_ids:
+        inst = instruments.get(iid)
+        if inst is None or iid in nav_2018:
+            continue
+        if inst.effective_kind not in ("equity", "etf"):
+            continue
+        listed = listed_fmv_for_isin(inst.isin)
+        if listed is not None:
+            fmv, source = listed
+            nav_2018[iid] = fmv
+            nav_2018_source[iid] = source
 
     snapshots: list[StatementSnapshot] = []
     for r in conn.execute(
@@ -680,6 +707,7 @@ def load_ledger(
         prices_by_inst=prices_by_inst,
         scheme_classes=scheme_classes,
         nav_2018=nav_2018,
+        nav_2018_source=nav_2018_source,
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
@@ -1856,6 +1884,10 @@ def _folio_balance_decision(
                 ledger, lots_by_acc, donor_limits, aid, need, account_rank, next_lot_id
             )
             need -= moved
+    if ev.detail.get("replay_snapshot_balance"):
+        # A detailed CAS lists its own transactions, so its closing balance only moves units
+        # between folios. Units it can't explain are a difference for Reconcile, never a new lot.
+        need = ZERO
     added = need
     return added, q - added, q
 
@@ -1926,6 +1958,47 @@ def _weekday_settlement_date(trade_date: date) -> date:
     return d
 
 
+def _proven_late_settlements(
+    trades: Sequence[LedgerEvent], rows: Sequence[LedgerEvent]
+) -> dict[int, date]:
+    """Trades that the depository's rows show to have settled later than the weekday rule says.
+
+    The rule gives the earliest possible date, and a holiday can only move it later. Each trade day
+    is expected in the first row of its direction on or after that date. That is proof only when
+    the rows of that date add up to exactly the trade days expected there: a file that starts or
+    ends in between, or lacks a row, proves nothing. The matcher's pairing is not used here: it
+    also pairs rows that don't add up, which is good enough to count units but not to date one.
+    """
+    if not rows:
+        return {}
+    net: dict[date, Decimal] = defaultdict(lambda: ZERO)
+    by_day: dict[date, list[int]] = defaultdict(list)
+    for ev in trades:
+        net[ev.trade_date] += abs(ev.quantity) if ev.event_type == "BUY" else -abs(ev.quantity)
+        by_day[ev.trade_date].append(ev.id)
+    delivered: dict[tuple[str, date], Decimal] = defaultdict(lambda: ZERO)
+    for ev in rows:
+        delivered[(depository_side(ev), ev.trade_date)] += abs(ev.quantity)
+    expected: dict[tuple[str, date], list[date]] = defaultdict(list)
+    for day, qty in net.items():
+        if qty == ZERO:
+            continue
+        side = "in" if qty > ZERO else "out"
+        earliest = _weekday_settlement_date(day)
+        latest = day + timedelta(days=SETTLEMENT_WINDOW_DAYS)
+        arrived = [d for s, d in delivered if s == side and earliest <= d <= latest]
+        if arrived:
+            expected[(side, min(arrived))].append(day)
+    out: dict[int, date] = {}
+    for (side, arrived_on), days in expected.items():
+        if sum((abs(net[day]) for day in days), ZERO) != delivered[(side, arrived_on)]:
+            continue
+        for day in days:
+            for trade_id in by_day[day]:
+                out[trade_id] = arrived_on
+    return out
+
+
 def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
     """Work out the initial weekday settlement cut point for every demat statement day.
 
@@ -1933,20 +2006,20 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
     replaying once and refining the schedule in `_replay`.
     """
     links: dict[int, date] = {}
-    matches = ledger.memo.get("_settlement_matches")
+    events_by_inst: dict[int, list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date <= cutoff:
+            events_by_inst[ev.instrument_id].append(ev)
+    # The depository's own rows before any of them was settled against a broker trade.
     source_map = ledger.memo.get("_source_events")
-    if isinstance(matches, Mapping) and isinstance(source_map, Mapping):
-        for row_id, match in matches.items():
-            dep_ev = source_map.get(row_id)
-            if dep_ev is None:
-                continue
-            for alloc in getattr(match, "allocations", ()):  # RowMatch.allocations
-                if getattr(alloc, "quantity", ZERO) <= ZERO:
-                    continue
-                for ref in getattr(alloc, "refs", ()):
-                    prev = links.get(ref)
-                    if prev is None or dep_ev.trade_date < prev:
-                        links[ref] = dep_ev.trade_date
+    source_rows: dict[int, list[LedgerEvent]] = defaultdict(list)
+    if isinstance(source_map, Mapping):
+        for ev in source_map.values():
+            if is_depository_row(ev) and classify_narration(ev.detail) in (
+                KIND_MARKET,
+                KIND_UNKNOWN,
+            ):
+                source_rows[ev.instrument_id].append(ev)
 
     grouped: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
@@ -1984,23 +2057,22 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
         iid = group_instrument[gkey]
         demat_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "demat"}
         broker_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "broker"}
+        inst_events = events_by_inst[iid]
         broker_trades = [
             ev
-            for ev in ledger.events
-            if ev.instrument_id == iid
-            and ev.account_id in broker_accounts
-            and ev.trade_date <= cutoff
+            for ev in inst_events
+            if ev.account_id in broker_accounts
             and ev.event_type in ("BUY", "SELL")
             and not is_depository_row(ev)
         ]
+        links.update(
+            _proven_late_settlements(
+                broker_trades, [ev for ev in source_rows[iid] if ev.account_id in accounts]
+            )
+        )
         depository_rows: dict[int, list[tuple[date, Decimal]]] = defaultdict(list)
-        for ev in ledger.events:
-            if (
-                ev.instrument_id != iid
-                or ev.account_id not in accounts
-                or ev.trade_date > cutoff
-                or not is_depository_row(ev)
-            ):
+        for ev in inst_events:
+            if ev.account_id not in accounts or not is_depository_row(ev):
                 continue
             signed = abs(ev.quantity) if depository_side(ev) == "in" else -abs(ev.quantity)
             depository_rows[ev.account_id].append((ev.trade_date, signed))
@@ -2013,13 +2085,8 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
         )
         days: dict[date, _CutDayMeta] = {}
         real_keys: set[tuple[int, int, date]] = set()
-        for ev in ledger.events:
-            if (
-                ev.instrument_id != iid
-                or ev.account_id not in demat_accounts
-                or ev.trade_date > cutoff
-                or not _is_statement_opening(ev)
-            ):
+        for ev in inst_events:
+            if ev.account_id not in demat_accounts or not _is_statement_opening(ev):
                 continue
             real_keys.add((ev.account_id, iid, ev.trade_date))
             day_meta = days.setdefault(ev.trade_date, _CutDayMeta(set(), {}))
@@ -2091,18 +2158,27 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
 
 def _refine_statement_cut_schedule(
     plan: _CutPlan,
-    _schedule: dict[tuple[object, date], date],
+    schedule: dict[tuple[object, date], date],
     pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
 ) -> dict[tuple[object, date], date]:
-    """Apply the holiday rule: an earlier broker-trade cut point that exactly explains the statement."""
+    """Apply the holiday rule: an earlier broker-trade cut point that exactly explains the statement.
+
+    Statement days are settled in date order, one change per pass and share. The units before a
+    later day depend on the cut points of the days before it, so after a change the later days
+    start again from the weekday rule. A day that has moved stays where it is: the units at its
+    weekday cut point now include its own balance and can't be compared with it again. So every
+    pass settles at least one more day, and the search always ends.
+    """
     new_schedule: dict[tuple[object, date], date] = {}
     for gkey, meta in plan.groups.items():
         if not meta.days:
             continue
         prev: date | None = None
+        changed = False
         for D in sorted(meta.days):
             day_meta = meta.days[D]
             S = day_meta.accounts
+            current = schedule[(gkey, D)]
             window = [
                 ev for ev in meta.broker_trades if D - timedelta(days=6) <= ev.trade_date <= D
             ]
@@ -2166,9 +2242,12 @@ def _refine_statement_cut_schedule(
                     total += max(ZERO, q - net)
                 return total
 
-            baseline_units = _units(baseline)
             target = baseline
-            if baseline_units is None or baseline_units != _statement_total(baseline):
+            if changed:
+                pass
+            elif current != baseline:
+                target = current
+            elif _units(baseline) != _statement_total(baseline):
                 candidates = sorted(
                     {
                         ev.trade_date
@@ -2185,6 +2264,7 @@ def _refine_statement_cut_schedule(
                         target = t
                         break
             new_schedule[(gkey, D)] = target
+            changed = changed or target != current
             prev = target
     return new_schedule
 
@@ -3097,9 +3177,7 @@ def _replay(
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
     plan = _build_statement_cut_plan(ledger, cutoff)
     schedule = dict(plan.schedule)
-    final_rep: ReplayResult | None = None
-    final_cp: dict[tuple[int, int], list[Checkpoint]] | None = None
-    for _attempt in range(10):
+    while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
         pre_sink: dict[
             tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
@@ -3107,7 +3185,7 @@ def _replay(
         post_sink: dict[
             tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
         ] = {}
-        final_rep, final_cp = _replay_core(
+        rep, cp = _replay_core(
             ledger,
             cutoff,
             checkpoints,
@@ -3117,24 +3195,16 @@ def _replay(
             pre_boundary_sink=pre_sink,
             post_boundary_sink=post_sink,
         )
-        if not plan.groups:
-            if opening_adjustments is not None:
-                opening_adjustments.clear()
-                opening_adjustments.update(temp_adj)
-            ledger.memo[("statement_schedule", cutoff)] = schedule
-            ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
-            return final_rep, final_cp
         refined = _refine_statement_cut_schedule(plan, schedule, pre_sink)
         if refined == schedule:
-            if opening_adjustments is not None:
-                opening_adjustments.clear()
-                opening_adjustments.update(temp_adj)
-            ledger.memo[("statement_schedule", cutoff)] = schedule
-            ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
-            return final_rep, final_cp
+            break
         schedule = refined
-    assert final_rep is not None and final_cp is not None
-    return final_rep, final_cp
+    if opening_adjustments is not None:
+        opening_adjustments.clear()
+        opening_adjustments.update(temp_adj)
+    ledger.memo[("statement_schedule", cutoff)] = schedule
+    ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
+    return rep, cp
 
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
@@ -3983,6 +4053,11 @@ def compute_reconcile(
     boundary_schedule = ledger.memo.get(("statement_schedule", reconcile_cutoff), {})
     boundary_states = ledger.memo.get(("statement_boundary_checkpoints", reconcile_cutoff), {})
 
+    depository_rows: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if is_depository_row(ev):
+            depository_rows[(ev.account_id, ev.instrument_id)].append(ev)
+
     def _computed(acc_id: int, inst_id: int, as_of: date) -> Decimal:
         acc = ledger.accounts.get(acc_id)
         owner = acc.owner_pan if acc is not None and acc.owner_pan else f"account:{acc_id}"
@@ -3995,13 +4070,8 @@ def compute_reconcile(
                 units = units_map.get(acc_id, ZERO)
                 # The statement quantity was taken back by its own depository rows between the
                 # cut point and D before solving; add those settled rows back when comparing at D.
-                for ev in ledger.events:
-                    if (
-                        ev.account_id == acc_id
-                        and ev.instrument_id == inst_id
-                        and is_depository_row(ev)
-                        and cut < ev.trade_date <= as_of
-                    ):
+                for ev in depository_rows.get((acc_id, inst_id), ()):
+                    if cut < ev.trade_date <= as_of:
                         signed = (
                             abs(ev.quantity) if depository_side(ev) == "in" else -abs(ev.quantity)
                         )

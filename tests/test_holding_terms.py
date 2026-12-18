@@ -48,7 +48,9 @@ def _classify(
 
 def test_sgb_sold_on_the_exchange_before_23_jul_2024_is_long_term_after_12_months() -> None:
     d = _classify("sgb", "other", date(2019, 1, 10), date(2021, 6, 1))
-    assert (d.term, d.section, d.rate_pct) == ("LTCG", "112", Decimal("20"))
+    # A series after the 2015 Scheme gets no indexation (Unverified), so a listed bond pays 10%
+    # of the unindexed gain; an unknown series uses the same reading (#23).
+    assert (d.term, d.section, d.rate_pct) == ("LTCG", "112", Decimal("10"))
 
 
 def test_taxable_sgb_redemption_of_a_bond_bought_on_the_exchange_is_long_term_after_12_months() -> None:
@@ -188,10 +190,12 @@ def test_a_fund_stored_as_equity_waits_36_months_before_23_jul_2024(basis: str) 
     assert _classify("equity", basis, acq, date(2024, 7, 23)).section == "112"
 
 
-def test_redemption_of_a_bond_subscribed_at_issue_stays_exempt() -> None:
-    # Unchanged here: the exemption rules belong to #23.
+def test_redemption_without_maturity_details_is_incomplete_not_exempt() -> None:
+    # From 1 April 2026 the exemption needs original issue to maturity; without the bond's
+    # maturity date the result is incomplete (#23).
     d = _classify("sgb", "other", date(2016, 1, 1), date(2026, 8, 1), event="REDEMPTION", lot="SGB_ISSUE")
-    assert (d.term, d.section) == ("EXEMPT", "EXEMPT")
+    assert (d.term, d.section) == ("INCOMPLETE", "INCOMPLETE")
+    assert d.incomplete_reason == "sgb_maturity_unknown"
 
 
 # --- Through the Tax page's calculation and harvesting -------------------------------------------

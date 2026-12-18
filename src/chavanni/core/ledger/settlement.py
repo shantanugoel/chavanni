@@ -13,8 +13,10 @@ The rule (deterministic, one to one, documented in docs/architecture.md):
    `SETTLEMENT_WINDOW_DAYS` (5) calendar days before the row's date. That covers T+1 and T+2 settlement
    over weekends and holidays. A row never settles a trade that happened after it.
 3. Rows are taken in date order (credits before debits on the same date, then a stable source key).
-   Each row takes quantity from the nearest matching trade day first, then earlier days in the
-   window. A trade day's quantity can be used once.
+   Each row takes quantity from the earliest matching trade day in the window first, then later
+   ones: trades settle in the order they were made. With one window length for every row this also
+   settles as much as any pairing can, so busy weeks leave no false remainder. A trade day's
+   quantity can be used once.
 4. A row whose narration says off-market, gift, IPO, bonus, corporate action and so on is never matched:
    those units did not come from a broker trade. It is asked about instead.
 5. Whatever a row could not settle is its remainder. The importer asks the user what to do with it.
@@ -204,9 +206,8 @@ def match_settlements(
         if row.kind not in (KIND_OFF_MARKET, KIND_UNCLEAR) and row.quantity > ZERO:
             side = _side_for(row)
             need = row.quantity
-            # Nearest trade day on or before the row first.
-            nearest = row.trade_date.toordinal()
-            for ordinal in range(nearest, nearest - window_days - 1, -1):
+            row_day = row.trade_date.toordinal()
+            for ordinal in range(row_day - window_days, row_day + 1):
                 if need <= ZERO:
                     break
                 key = (side, ordinal)

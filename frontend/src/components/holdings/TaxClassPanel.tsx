@@ -11,15 +11,15 @@ type PanDto = components["schemas"]["PanDto"];
 
 export const CLASS_LABELS: Record<string, string> = {
   equity_oriented: "Equity-oriented fund",
-  specified_mf: "Specified fund (s.50AA)",
+  specified_mf: "Specified fund (s.50AA / s.76)",
   other: "Other fund",
 };
 
 const CLASS_HELP: Record<string, string> = {
   equity_oriented:
-    "At least 65% in domestic listed equity shares (or a qualifying equity ETF fund of funds). Long-term gains get the s.112A rate and exemption; short-term gains the s.111A rate.",
+    "At least 65% in domestic listed equity shares (or a qualifying equity ETF fund of funds). Long-term gains get the s.112A/s.198 rate and exemption; short-term gains the s.111A/s.196 rate.",
   specified_mf:
-    "A 'specified' fund under s.50AA: from 1 Apr 2025, more than 65% in debt and money-market instruments (or 65% or more in units of such funds). Before 1 Apr 2025 the old test was not more than 35% in domestic equity shares. Units bought on or after 1 Apr 2023 are always short-term at slab rate.",
+    "A 'specified' fund under s.50AA/s.76: from 1 Apr 2025, more than 65% in debt and money-market instruments (or 65% or more in units of such funds). Before 1 Apr 2025 the old test was not more than 35% in domestic equity shares. Units bought on or after 1 Apr 2023 are always short-term at slab rate.",
   other:
     "Neither equity-oriented nor specified: long-term gains are taxed under s.112 (12.5% from 23 Jul 2024), short-term gains at slab rate.",
 };

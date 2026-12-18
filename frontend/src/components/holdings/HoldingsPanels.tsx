@@ -4,7 +4,6 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { panOptionLabel } from "../../lib/pan";
 import { LedgerChart } from "../../charts/LedgerChart";
-import { InfoTip } from "../common/InfoTip";
 import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
 import type { QualityLike } from "../../lib/quality";
 import { Money, ReturnBadge } from "../money/Money";
@@ -14,6 +13,7 @@ import { todayIst } from "../../lib/istDate";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { TaxClassPanel } from "./TaxClassPanel";
+import { Fmv2018Panel } from "./Fmv2018Panel";
 import { CorporateActions } from "./CorporateActions";
 import {
   beforeEpfTaxableStart,
@@ -378,6 +378,11 @@ export interface HoldingDetailPanelProps {
   /** Open this transaction's edit form (a quality fix link from another screen). */
   editEventId?: number | null;
   onEditEventHandled?: () => void;
+  /** Open the 31-Jan-2018 value form (from a fix link, for held or sold-out instruments). */
+  openFmv?: boolean;
+  onFmvOpenHandled?: () => void;
+  /** Reload every figure after the 31-Jan-2018 value is saved or removed. */
+  onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
 }
 
@@ -399,6 +404,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onSgbDetailsChanged,
   editEventId = null,
   onEditEventHandled,
+  openFmv = false,
+  onFmvOpenHandled,
+  onFmvChanged,
   pans,
 }) => {
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
@@ -432,6 +440,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   } | null>(null);
   const [panelBonusCreditDate, setPanelBonusCreditDate] = useState<string | null>(null);
   const taxClassRef = useRef<HTMLDivElement | null>(null);
+  const fmvRef = useRef<HTMLDivElement | null>(null);
+  const [fmvEditSignal, setFmvEditSignal] = useState(0);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -458,6 +468,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     onEditEventHandled?.();
   }, [detail, editEventId, onEditEventHandled]);
 
+  useEffect(() => {
+    if (!detail || !openFmv) return;
+    setMutErr(null);
+    setCostEntryEvId(null);
+    setEditingEvId(null);
+    fmvRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    setFmvEditSignal((n) => n + 1);
+    onFmvOpenHandled?.();
+  }, [detail, openFmv, onFmvOpenHandled]);
+
   // Any change to the edit form while a shortfall notice is open clears the notice, so
   // confirming can never submit an older payload.
   useEffect(() => {
@@ -469,6 +489,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     detail !== null &&
     Number(detail.holding.units) === 0 &&
     Number(detail.holding.pending_bonus_units || 0) === 0;
+  const fmvMissing = (d: HoldingDetailResponse): boolean =>
+    (d.holding.quality.reasons ?? []).some((r) => r.code === "fmv_2018_missing") ||
+    d.lots.some((l) => (l.quality.reasons ?? []).some((r) => r.code === "fmv_2018_missing"));
+
   const canHandlePanelFix = (q: QualityLike): boolean => {
     if (!detail) return false;
     const codes = new Set((q.reasons ?? []).map((r) => r.code));
@@ -496,6 +520,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       const reason = (q.reasons ?? []).find((r) => r.code === "epf_employee_amount_missing");
       const match = reason?.link_path?.match(/[?&]edit_event=(\d+)/);
       return match ? detail.events.some((e) => e.id === Number(match[1])) : true;
+    }
+    if (codes.has("fmv_2018_missing")) {
+      return detail.fmv_2018_applicable || detail.fmv_2018_01_31 !== null || fmvMissing(detail);
     }
     return false;
   };
@@ -550,6 +577,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       setCostEntryEvId(null);
       setEditingEvId(ev.id);
       setEvDraft(eventFormValues(ev));
+      return true;
+    }
+    if (codes.has("fmv_2018_missing")) {
+      fmvRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      (fmvRef.current as HTMLElement | null)?.focus();
+      setFmvEditSignal((n) => n + 1);
       return true;
     }
     return false;
@@ -806,13 +839,21 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             <span>Record transaction for this holding</span>
           </button>
 
-          {detail.fmv_2018_01_31 && (
-            <div className="p-2.5 rounded-[6px] border border-[var(--cv-gold)]/40 bg-[var(--cv-gold-soft)]/50 text-[12px] flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1 text-[var(--cv-ink)]">
-                <span>31 Jan 2018 FMV</span>
-                <InfoTip term="GRANDFATHERING" />
-              </span>
-              <span className="font-semibold font-mono-code">₹{detail.fmv_2018_01_31}</span>
+          {(detail.fmv_2018_applicable ||
+            detail.fmv_2018_01_31 !== null ||
+            fmvMissing(detail)) && (
+            <div ref={fmvRef} tabIndex={-1} className="outline-none">
+              <Fmv2018Panel
+                instrumentId={detail.holding.instrument_id}
+                fmv={detail.fmv_2018_01_31}
+                sourceLabel={detail.fmv_2018_source_label ?? null}
+                enteredByUser={detail.fmv_2018_entered_by_user}
+                privacy={privacy}
+                canEnter={detail.fmv_2018_applicable || fmvMissing(detail)}
+                splitOn={detail.fmv_2018_split ?? null}
+                editSignal={fmvEditSignal}
+                onChanged={onFmvChanged}
+              />
             </div>
           )}
 

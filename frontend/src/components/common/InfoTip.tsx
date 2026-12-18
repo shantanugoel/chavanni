@@ -14,17 +14,17 @@ export const GLOSSARY = {
       "Your money-weighted annualized return, accounting for the exact dates and amounts of every SIP, purchase, dividend, and redemption.",
   },
   SEC_112A: {
-    term: "Section 112A (Equity LTCG)",
+    term: "Equity LTCG (s.112A / s.198)",
     explanation:
       "Long-term capital gains on Indian equities and equity mutual funds. The rate and yearly exemption depend on the selected financial year and follow the dated tax rule table.",
   },
   SEC_111A: {
-    term: "Section 111A (Equity STCG)",
+    term: "Equity STCG (s.111A / s.196)",
     explanation:
       "Short-term capital gains on listed Indian equities and equity-oriented mutual funds. The rate depends on the transfer date and selected financial year and follows the dated tax rule table.",
   },
   SEC_50AA: {
-    term: "Section 50AA (Debt & Specified MFs)",
+    term: "Specified funds (s.50AA / s.76)",
     explanation:
       "Gains on specified mutual funds and other debt assets follow the dated tax rule table for the selected financial year. Specified funds acquired on or after the cutoff are treated as short-term and taxed at your slab rate.",
   },
@@ -49,9 +49,9 @@ export const GLOSSARY = {
       "Same-day buys and sells of the same share or ETF in one account are treated as speculative business income, not capital gains (1961 Act s.43(5), s.73; 2025 Act s.66(31), s.113). Matching same-day trades before FIFO is not prescribed by any Act, Rule or circular, so it is not verified. Speculation income is taxed at slab rates and is not included in the capital-gains estimate; a speculation loss can be set off only against speculation profit, so it never reduces capital gains.",
   },
   IFOS: {
-    term: "IFOS (Income from Other Sources)",
+    term: "Income from Other Sources",
     explanation:
-      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
+      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under Income from Other Sources. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
   },
 } as const;
 
