@@ -1308,15 +1308,20 @@ def _loss_saves(before: _TrialMetrics, after: _TrialMetrics) -> bool:
     )
 
 
+def _gain_not_too_big(
+    before: _TrialMetrics, after: _TrialMetrics, gain_room: Decimal | None
+) -> bool:
+    """The upper limit of a gain option: within the room, without raising tax or slab gains."""
+    return _common_ok(before, after) and (
+        gain_room is None or after.sale_lt112a_gain <= gain_room
+    )
+
+
 def _gain_allowed(
     before: _TrialMetrics, after: _TrialMetrics, gain_room: Decimal | None
 ) -> bool:
-    """A gain option: a positive 112A long-term gain within the room, without raising tax/slab."""
-    return (
-        _common_ok(before, after)
-        and after.sale_lt112a_gain > ZERO
-        and (gain_room is None or after.sale_lt112a_gain <= gain_room)
-    )
+    """A gain option: a positive 112A long-term gain that is not too big."""
+    return after.sale_lt112a_gain > ZERO and _gain_not_too_big(before, after, gain_room)
 
 
 def _metric_key(m: _TrialMetrics) -> tuple[Decimal, Decimal]:
@@ -2041,20 +2046,29 @@ def _fast_search(
         if lo_n > hi_n:
             continue
         if mode == "gain":
-            if sl.lt112a_gain <= ZERO:
+            # Inside one lot every figure moves one way only. A gain lot goes from allowed to too
+            # big, so its last allowed quantity gains the most; a loss lot goes the other way, so
+            # its first allowed quantity does. Whether the gain is above zero is checked on that
+            # quantity alone: it can be false at one end of the lot and "too big" at the other.
+            consider(lo_n)
+
+            def fits(n: int) -> bool:
+                return _gain_not_too_big(before, evaluator.metrics(n), gain_room)
+
+            if sl.gain <= ZERO:
+                first_fit = _first_true_index(lo_n, hi_n, fits)
+                if first_fit is not None:
+                    consider(first_fit)
                 continue
-
-            def ok_gain(n: int) -> bool:
-                return _gain_allowed(before, evaluator.metrics(n), gain_room)
-
-            lo_ok = ok_gain(lo_n)
-            hi_ok = ok_gain(hi_n)
-            if lo_ok and not hi_ok:
-                idx = _last_true_index(lo_n, hi_n, ok_gain)
-                if idx > 0:
-                    consider(idx)
-            elif not lo_ok and hi_ok:
-                return None, True
+            last_fit = _last_true_index(lo_n, hi_n, fits)
+            if last_fit > 0:
+                top = evaluator.metrics(last_fit).sale_lt112a_gain
+                fewest = _first_true_index(
+                    lo_n,
+                    last_fit,
+                    lambda n, t=top: evaluator.metrics(n).sale_lt112a_gain >= t,
+                )
+                consider(fewest if fewest is not None else last_fit)
         else:
             if sl.gain >= ZERO:
                 continue
@@ -2120,6 +2134,9 @@ def _search_best(
     def gain_ok(m: _TrialMetrics) -> bool:
         return _gain_allowed(before, m, gain_room)
 
+    def gain_fits(m: _TrialMetrics) -> bool:
+        return _gain_not_too_big(before, m, gain_room)
+
     best_key: tuple | None = None
     best_idx: int | None = None
     best_metrics: _TrialMetrics | None = None
@@ -2173,11 +2190,18 @@ def _search_best(
 
         va, vb = state_ok(ma), state_ok(mb)
         if va != vb:
-            seg |= boundary(a, b, state_ok)
-        if not (va and vb):
-            for idx in sorted(seg):
-                if 0 <= idx <= max_steps:
-                    consider(idx)
+            # Search the usable part of the segment only.
+            good, bad = (a, b) if va else (b, a)
+            while abs(good - bad) > 1:
+                mid = (good + bad) // 2
+                if state_ok(res(mid)):
+                    good = mid
+                else:
+                    bad = mid
+            a, b = (a, good) if va else (good, b)
+            ma, mb = res(a), res(b)
+            seg = {a, b}
+        elif not va:
             continue
         if mode == "loss":
             la, lb = loss_ok(ma), loss_ok(mb)
@@ -2205,9 +2229,8 @@ def _search_best(
                         and g(m) <= t,
                     )
         else:
-            ca, cb = gain_ok(ma), gain_ok(mb)
-            if ca != cb:
-                seg |= boundary(a, b, gain_ok)
+            seg |= boundary(a, b, gain_fits)
+            seg |= boundary(a, b, gain_ok)
             ga, gb = ma.sale_lt112a_gain, mb.sale_lt112a_gain
             if gain_ok(mb) and (gb > ga or not gain_ok(ma)):
                 seg |= boundary(
@@ -2310,57 +2333,75 @@ def _actual_sequence(
     """Replay the list in order; return final gains, savings and per-step prefix gains."""
     if not chosen:
         return [], [], []
-    uses_replay = any(
-        opt.position.needs_exact or opt.position.full_invalid is not None
-        for opt in chosen
-    )
-    if not uses_replay:
-        state_raw = defaultdict(Decimal, base_raw)
-        before = base_metrics
-        gains: list[tuple[Decimal, Decimal, Decimal]] = []
-        savings: list[tuple[Decimal, Decimal]] = []
-        for opt in chosen:
-            after_raw = defaultdict(Decimal, state_raw)
-            for group, value in _raw_groups(list(opt.rows)).items():
-                after_raw[group] += value
-            total, slab = _metrics_from_raw(after_raw, limit)
-            after = _TrialMetrics(total_tax=total, slab_gain=slab)
-            savings.append(_option_saving(before, after))
-            gains.append(_sum_sale_gains(opt.rows))
-            state_raw = after_raw
-            before = after
-        return gains, savings, None
-    # Full-ledger replay in order (only lists containing a bonus-stripping holding).
-    draft = ledger
-    event_ids: list[int] = []
-    next_id = max((ev.id for ev in ledger.events), default=0) + 1
-    step_metrics = [base_metrics]
-    prefix_gains: list[list[tuple[Decimal, Decimal, Decimal]]] = []
-    for opt in chosen:
-        eid = next_id
-        next_id += 1
-        event_ids.append(eid)
-        event = _trial_sale_event(opt.position, eval_date, opt.qty, eid)
-        draft = replace(draft, events=[*draft.events, event], memo={})
-        rep = replay_lots(draft, as_of=eval_date)
-        gains_report = realized_gains(draft, fy, pan, replay=rep, _rows_only=True)
-        total, slab = _metrics_from_raw(_raw_groups(list(gains_report.rows)), limit)
-        step_metrics.append(_TrialMetrics(total_tax=total, slab_gain=slab))
-        rows_by_event: dict[int, list[RealizedGainRow]] = defaultdict(list)
-        for row in gains_report.rows:
-            rows_by_event[row.sell_event_id].append(row)
-        prefix_gains.append(
-            [
-                _sum_sale_gains(tuple(rows_by_event.get(event_ids[k], ())))
-                for k in range(len(event_ids))
-            ]
+    def replayed_rows(
+        instrument_id: int, trials: list[LedgerEvent]
+    ) -> tuple[RealizedGainRow, ...]:
+        """This instrument's sales in the year with the trial sales added, for one person."""
+        draft = replace(
+            ledger,
+            events=[
+                *(
+                    ev
+                    for ev in ledger.events
+                    if ev.account_id in pan_accounts and ev.instrument_id == instrument_id
+                ),
+                *trials,
+            ],
+            corporate_actions={
+                instrument_id: list(ledger.corporate_actions.get(instrument_id, ()))
+            },
+            memo={},
         )
-    final_gains = prefix_gains[-1]
-    savings = [
-        _option_saving(step_metrics[i], step_metrics[i + 1])
-        for i in range(len(chosen))
-    ]
-    return final_gains, savings, prefix_gains
+        rep = replay_lots(draft, as_of=eval_date)
+        return tuple(realized_gains(draft, fy, pan, replay=rep, _rows_only=True).rows)
+
+    # Only a holding with a bonus in its nine-month window can change an earlier sale, and only of
+    # the same instrument. Those instruments are replayed; every other sale keeps its own rows.
+    pan_accounts = {aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan}
+    replayed = {
+        opt.position.instrument_id
+        for opt in chosen
+        if opt.position.needs_exact or opt.position.full_invalid is not None
+    }
+    trials: dict[int, list[LedgerEvent]] = {iid: [] for iid in replayed}
+    raw = defaultdict(Decimal, base_raw)
+    counted = {iid: _raw_groups(list(replayed_rows(iid, []))) for iid in replayed}
+    event_ids: list[int | None] = []
+    next_id = max((ev.id for ev in ledger.events), default=0) + 1
+    gains: list[tuple[Decimal, Decimal, Decimal]] = []
+    savings: list[tuple[Decimal, Decimal]] = []
+    prefix_gains: list[list[tuple[Decimal, Decimal, Decimal]]] = []
+    before = base_metrics
+    for opt in chosen:
+        iid = opt.position.instrument_id
+        if iid not in replayed:
+            for group, value in _raw_groups(list(opt.rows)).items():
+                raw[group] += value
+            event_ids.append(None)
+            gains.append(_sum_sale_gains(opt.rows))
+        else:
+            event_ids.append(next_id)
+            trials[iid].append(_trial_sale_event(opt.position, eval_date, opt.qty, next_id))
+            next_id += 1
+            rows = replayed_rows(iid, trials[iid])
+            for group, value in counted[iid].items():
+                raw[group] -= value
+            counted[iid] = _raw_groups(list(rows))
+            for group, value in counted[iid].items():
+                raw[group] += value
+            gains.append((ZERO, ZERO, ZERO))
+            by_event: dict[int, list[RealizedGainRow]] = defaultdict(list)
+            for row in rows:
+                by_event[row.sell_event_id].append(row)
+            for k, (other, event_id) in enumerate(zip(chosen, event_ids, strict=False)):
+                if event_id is not None and other.position.instrument_id == iid:
+                    gains[k] = _sum_sale_gains(tuple(by_event.get(event_id, ())))
+        total, slab = _metrics_from_raw(raw, limit)
+        after = _TrialMetrics(total_tax=total, slab_gain=slab)
+        savings.append(_option_saving(before, after))
+        before = after
+        prefix_gains.append(list(gains))
+    return gains, savings, prefix_gains if replayed else None
 
 
 def _reconcile_options(

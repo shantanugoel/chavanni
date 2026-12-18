@@ -1791,7 +1791,7 @@ def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
 def test_harvesting_performance_targets() -> None:
     import time
 
-    def book_ledger(holdings: int, lots: int):
+    def book_ledger(holdings: int, lots: int, bonuses: int = 0):
         b = Book()
         acc = b.account()
         # Some realised gains so loss search is exercised as well as gain search.
@@ -1808,6 +1808,8 @@ def test_harvesting_performance_targets() -> None:
                 day = "2021-01-01"
                 b.buy(acc, inst, day, "10", str(D(10) * D(100 + j * 3)))
             b.price(inst, TODAY.isoformat(), rng.choice(["80", "120", "180", "280", "400"]))
+            if i < bonuses:
+                b.bonus(inst, "2026-08-01", record_date="2026-08-01")
         return b.ledger()
 
     def funds_ledger():
@@ -1829,6 +1831,7 @@ def test_harvesting_performance_targets() -> None:
 
     cases = (
         ("300 holdings x 10 lots", book_ledger(300, 10), 1.0),
+        ("300 holdings x 10 lots, ten with a recent bonus", book_ledger(300, 10, 10), 2.0),
         ("3600 lots", book_ledger(300, 12), 2.0),
         ("3 funds x 900 daily", funds_ledger(), 2.0),
     )
@@ -2345,3 +2348,96 @@ def test_api_and_mcp_bonus_stripping_suggestion_quality_notes_once(tmp_path: Pat
     mcp_sug = payload["gain_suggestions"][0]
     assert {k: v for k, v in mcp_sug.items() if k != "owner_pan"} == sug
 
+
+
+# ----------------------------------------------------------------------------------------------
+# Gains larger than the tax-free room, where neither end of a lot may be sold
+# ----------------------------------------------------------------------------------------------
+
+
+def test_gain_found_when_only_the_middle_of_a_lot_fits() -> None:
+    """A small old loss lot, then a lot whose whole gain is far above the room."""
+    b = Book()
+    _simple_case(b, [("2020-01-01", "10", "11000"), ("2021-01-01", "300", "60000")], "1000")
+    ledger, report = _result(b)
+    assert _only_units_gain(report) == (D(167), D(0), D("124600.00"), D("124600.00"))
+    _assert_recorded_matches(ledger, report.gain_suggestions[0])
+
+
+def test_gain_found_for_a_recent_bonus_share_with_a_first_lot_above_the_room() -> None:
+    b = Book()
+    inst = _simple_case(b, [("2021-01-01", "100", "20000")], "5000")
+    b.bonus(inst, "2026-08-01", record_date="2026-08-01")
+    ledger, report = _result(b)
+    assert _only_units_gain(report) == (D(26), D(0), D("124800.00"), D("124800.00"))
+    _assert_recorded_matches(ledger, report.gain_suggestions[0])
+
+
+def test_gain_may_take_part_of_a_loss_lot_to_fit_the_room() -> None:
+    """4 units gain ₹1,27,200 (too much); one unit of the loss lot behind brings it under."""
+    b = Book()
+    _simple_case(b, [("2021-01-01", "4", "12800"), ("2021-06-01", "6", "336000")], "35000")
+    _ledger, report = _result(b)
+    assert _only_units_gain(report) == (D(5), D(0), D("106200.00"), D("106200.00"))
+
+
+def _big_gain_book(seed: int) -> tuple[Ledger, int, int, Decimal]:
+    import random
+
+    rng = random.Random(seed)
+    b = Book()
+    acc = b.account()
+    if rng.random() < 0.5:
+        _existing_gain(b, acc, str(rng.choice(["60000", "130000", "190000", "260000"])),
+                       short_term=rng.random() < 0.4)
+    inst = b.instrument("Big Ltd")
+    price = rng.choice([2000, 9000, 20000])
+    held = 0
+    for day in sorted(rng.sample(["2017-05-01", "2020-01-01", "2021-01-01", "2023-03-01", "2024-05-01", "2026-06-15"], rng.randint(1, 4))):
+        q = rng.randint(1, 14)
+        held += q
+        b.buy(acc, inst, day, str(q), str(q * int(price * rng.choice([0.1, 0.3, 0.8, 1.2, 2.5]))))
+    if rng.random() < 0.4:
+        b.bonus(inst, "2026-08-01", record_date="2026-08-01")
+        held *= 2
+    b.price(inst, TODAY.isoformat(), str(price))
+    return b.ledger(), acc, inst, D(price)
+
+
+def _check_big_gain(seed: int) -> bool:
+    """Sell every quantity through the whole ledger and compare the best gain. True if one exists."""
+    ledger, acc, inst, price = _big_gain_book(seed)
+    report = tax_harvesting(ledger, FY, PAN)
+    if any(s.instrument_id == inst for s in report.loss_suggestions):
+        return False  # a holding is offered once, as a loss
+    found = next((s for s in report.gain_suggestions if s.instrument_id == inst), None)
+    before_tax, before_slab, _ = _metrics(ledger)
+    room = report.ltcg_112a_headroom
+    units = sum(
+        (lot.remaining_units for lot in replay_lots(ledger, as_of=ledger.as_of).open_lots
+         if lot.instrument_id == inst), ZERO,
+    )
+    eid = max(e.id for e in ledger.events) + 1
+    best: tuple[Decimal, int] | None = None
+    for n in range(1, int(units) + 1):
+        sale = LedgerEvent(
+            id=eid, event_type="SELL", account_id=acc, instrument_id=inst, trade_date=TODAY,
+            settle_date=None, quantity=D(n), price=price, amount=D(n) * price, fees=ZERO,
+            currency="INR", related_event_id=None, source_kind="manual", import_file_id=None,
+            dedup_key=f"big-{eid}", occurrence_index=0, detail={},
+        )
+        tax, slab, trial = _metrics(replace(ledger, events=[*ledger.events, sale], memo={}))
+        rows = [r for r in trial.rows if r.sell_event_id == eid]
+        if sum((r.units for r in rows), ZERO) != D(n) or tax > before_tax or slab > before_slab:
+            continue
+        gain = sum((r.gain for r in rows if r.term == "LTCG" and r.section == "112A"), ZERO)
+        if ZERO < gain <= room and (best is None or gain > best[0]):
+            best = (gain, n)
+    assert (found.units if found else None) == (D(best[1]) if best else None), (seed, best, found)
+    return best is not None
+
+
+@pytest.mark.parametrize("shard", range(4))
+def test_gains_above_the_room_against_plain_brute_force(shard: int) -> None:
+    with_gain = sum(_check_big_gain(seed) for seed in range(shard * 30, shard * 30 + 30))
+    assert with_gain >= 8  # the portfolios do exercise the search
