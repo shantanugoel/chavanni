@@ -30,7 +30,6 @@ from chavanni.core.ledger.quality import (
     INCOMPLETE,
     PRICE_MISSING,
     PRICE_STALE,
-    UNITS_MISMATCH,
     build_quality,
     harvest_candidate_quality,
     holding_quality,
@@ -40,7 +39,6 @@ from chavanni.core.ledger.quality import (
     price_is_stale,
     quality_payload,
     realized_row_quality,
-    reconcile_row_quality,
     worst_state,
 )
 from chavanni.core.pans import pan_ids
@@ -522,12 +520,6 @@ def test_classification_guessed_code_is_estimated_and_worst_order_respected(tmp_
 
 
 def test_units_mismatch_reason_for_reconcile_row_and_holding(tmp_path: Path) -> None:
-    row = SimpleNamespace(status="mismatch", reported_value=Decimal("9000"))
-    q = reconcile_row_quality(row)
-    assert q.state == "incomplete"
-    assert any(r.code == UNITS_MISMATCH for r in q.reasons)
-    assert q.reasons[0].value == Decimal("9000")
-
     cfg, conn = _setup(tmp_path)
     with _client(cfg, conn) as client:
         _manual(client)

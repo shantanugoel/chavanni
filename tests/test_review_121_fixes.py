@@ -21,7 +21,7 @@ from chavanni.core.analytics.returns import returns_left_out, twr_and_series
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
-from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.engine import latest_price, load_ledger, price_on, replay_lots
 from chavanni.core.pans import pan_ids
 from chavanni.core.settings import create_mcp_token, set_app_settings
 from chavanni.mcp.server import create_mcp_server
@@ -1194,4 +1194,159 @@ def test_complete_data_has_no_reason_and_fixing_every_cause_gives_exact(tmp_path
         mcp_ov = _mcp(cfg, "get_overview", {})
         assert mcp_ov["net_worth_quality"] == ov["net_worth_quality"]
         assert mcp_ov["xirr_quality"] == ov["xirr_quality"]
+    conn.close()
+
+
+def _overview(cfg: Config, conn: sqlite3.Connection) -> tuple[dict[str, Any], dict[str, Any]]:
+    with _client(cfg, conn) as client:
+        r = client.get("/api/overview?period=ALL")
+        assert r.status_code == 200, r.text
+        return r.json(), _mcp(cfg, "get_overview", {})
+
+
+def test_a_dividend_or_a_typed_cost_is_never_a_share_price(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2025-12-18", "100", "100", "10000")
+    _price(conn, inst, "2026-12-17", "150")
+    _event(conn, acc, inst, "DIVIDEND", "2026-12-18", "100", "5", "500")
+    ov, _ = _overview(cfg, conn)
+    assert (ov["net_worth"], ov["twr_pct"]) == ("15000.00", "55.0")
+    ledger = load_ledger(conn, as_of=TODAY)
+    point = price_on(ledger, inst, TODAY)
+    assert point is not None and (point.price, point.source) == (Decimal("150"), "nse_bhavcopy")
+    # The cost in an opening balance or a transfer is what the user paid, not a price of that day.
+    for n, kind in enumerate(("OPENING_LOT", "TRANSFER_IN")):
+        other = _inst(conn, isin=f"INE000B0100{n}", name=f"Other {n}", ticker=f"OTH{n}")
+        _event(conn, acc, other, kind, "2026-06-01", "10", "7", "70", detail={"cost_known": True})
+        assert price_on(load_ledger(conn, as_of=TODAY), other, TODAY) is None
+    conn.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "num", "den", "price_now"), [("SPLIT", "10", "1", "10"), ("BONUS", "1", "1", "50")]
+)
+def test_an_old_price_is_given_per_unit_as_units_are_today(
+    tmp_path: Path, kind: str, num: str, den: str, price_now: str
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, inst, "2026-06-01", "100", prev_close="80")
+    _ca(conn, inst, kind, "2026-07-01", num, den, allotment_date="2026-07-01" if kind == "BONUS" else None)
+    ov, mcp_ov = _overview(cfg, conn)
+    for got in (ov, mcp_ov):
+        assert Decimal(got["net_worth"]) == Decimal("10000")
+        assert got["net_worth_quality"]["state"] == "estimated"
+    assert (Decimal(ov["total_gain"]), ov["xirr_pct"], ov["twr_pct"]) == (Decimal("0"), "0.0", "0.0")
+    ledger = load_ledger(conn, as_of=TODAY)
+    point = latest_price(ledger, inst, max_step_back_days=None)
+    assert point is not None and point.price == Decimal(price_now)
+    assert point.prev_close == Decimal(price_now) * Decimal("0.8")
+    # Before the ex-date the price is as it was.
+    before = latest_price(ledger, inst, date(2026, 6, 30), max_step_back_days=None)
+    assert before is not None and before.price == Decimal("100")
+    conn.close()
+
+
+def test_a_fund_split_is_not_a_day_change(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, kind="mf_folio", institution="Sample Mutual Fund")
+    inst = _inst(conn, kind="mutual_fund", isin="INF000A01001", name="Sample Equity Fund")
+    _event(conn, acc, inst, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, inst, "2026-12-16", "100", source="amfi_nav")
+    _price(conn, inst, "2026-12-17", "11", source="amfi_nav")
+    _ca(conn, inst, "SPLIT", "2026-12-17", "10", "1")
+    ov, _ = _overview(cfg, conn)
+    assert (Decimal(ov["net_worth"]), Decimal(ov["day_change"])) == (Decimal("11000"), Decimal("1000"))
+    conn.close()
+
+
+def test_invested_says_that_it_leaves_out_a_holding_with_no_price(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    priced = _inst(conn)
+    _event(conn, acc, priced, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, priced, "2026-12-17", "110")
+    unpriced = _inst(conn, isin="INE000A01002", name="No Price", ticker="NOPX")
+    _event(conn, acc, unpriced, "BUY", "2026-01-05", "100", "900", "90000")
+    ov, mcp_ov = _overview(cfg, conn)
+    for got in (ov, mcp_ov):
+        assert got["total_invested"] == "10000.00"
+        assert got["invested_quality"]["state"] == "incomplete"
+        assert [(r["code"], r["count"]) for r in got["invested_quality"]["reasons"]] == [("price_missing", 1)]
+    with _client(cfg, conn) as client:
+        summary = client.get("/api/holdings/summary").json()
+        assert summary["invested_quality"] == ov["invested_quality"]
+    conn.close()
+
+
+def test_returns_carry_the_mismatch_of_a_sold_out_holding(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    kept = _inst(conn)
+    _event(conn, acc, kept, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, kept, "2026-12-17", "110")
+    sold = _inst(conn, isin="INE000A01002", name="Sold Out", ticker="SOLD")
+    _event(conn, acc, sold, "BUY", "2026-01-05", "50", "100", "5000")
+    _event(conn, acc, sold, "SELL", "2026-06-05", "50", "110", "5500")
+    _price(conn, sold, "2026-12-17", "110")
+    _snapshot(conn, acc, sold, as_of="2026-11-30", reported_units="50", reported_value="5500")
+    ov, mcp_ov = _overview(cfg, conn)
+    for got in (ov, mcp_ov):
+        for figure in ("net_worth_quality", "xirr_quality", "twr_quality"):
+            assert got[figure]["state"] != "exact", figure
+            assert [r["code"] for r in got[figure]["reasons"]] == ["units_mismatch"], figure
+        for figure in ("xirr_quality", "twr_quality"):
+            note = got[figure]["note"]
+            assert "counts every instrument" in note and "leaves" not in note
+    conn.close()
+
+
+def test_a_guessed_class_does_not_say_that_sales_are_left_out(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A, kind="mf_folio", institution="Sample Mutual Fund")
+    inst = _inst(conn, kind="mutual_fund", isin="INF000A01001", name="Sample Opportunities Fund")
+    _event(conn, acc, inst, "BUY", "2025-01-05", "100", "100", "10000")
+    _event(conn, acc, inst, "SELL", "2026-06-05", "100", "110", "11000")
+    with _client(cfg, conn) as client:
+        tax = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()["tax_quality"]
+    assert (tax["state"], [r["code"] for r in tax["reasons"]]) == ("estimated", ["classification_guessed"])
+    assert "leave out" not in tax["note"]
+    conn.close()
+
+
+@pytest.mark.parametrize("new_price", [None, "10"])
+def test_a_mismatch_from_before_a_split_keeps_its_value(tmp_path: Path, new_price: str | None) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, inst, "2026-06-01", "100")
+    _snapshot(conn, acc, inst, as_of="2026-06-01", reported_units="110", reported_value="11000")
+    _ca(conn, inst, "SPLIT", "2026-07-01", "10", "1")
+    if new_price:
+        _price(conn, inst, "2026-12-17", new_price)
+    ov, mcp_ov = _overview(cfg, conn)
+    with _client(cfg, conn) as client:
+        (row,) = client.get("/api/reconcile").json()
+        (holding,) = client.get("/api/holdings").json()
+    for quality in (
+        ov["net_worth_quality"],
+        mcp_ov["net_worth_quality"],
+        ov["xirr_quality"],
+        row["quality"],
+        holding["quality"],
+    ):
+        values = [Decimal(r["value"]) for r in quality["reasons"] if r["code"] == "units_mismatch"]
+        assert values == [Decimal("1000")], quality
     conn.close()
