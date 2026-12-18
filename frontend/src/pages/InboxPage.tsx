@@ -332,7 +332,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             commitResult: null,
             commitError: null,
           });
-          if (files.length === 1 || res.conflict_count > 0 || res.warnings.length > 0) {
+          if (
+            files.length === 1 ||
+            res.conflict_count > 0 ||
+            res.question_count > 0 ||
+            res.warnings.length > 0
+          ) {
             nextExpanded[id] = true;
           }
         } catch (err) {
@@ -1288,7 +1293,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     <>
                                       <div className="text-[var(--cv-warning)]">{g.reason}</div>
                                       <select
-                                        aria-label={`Depository answer for ${g.instrument_name} ${g.pan ?? ""}`}
+                                        aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}
                                         value={item.depositoryAnswers[g.group_key] || ""}
                                         onChange={(e) => {
                                           const val = e.target.value;
@@ -1327,7 +1332,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     </>
                                   ) : (
                                     <div className="text-[var(--cv-ink-muted)]">
-                                      No question: these rows settle broker trades.
+                                      {g.has_broker_trades
+                                        ? "No question: these rows settle broker trades."
+                                        : "No question: no broker trades exist for this holding, so these rows are recorded as new."}
                                     </div>
                                   )}
                                 </div>

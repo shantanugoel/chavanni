@@ -1842,6 +1842,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     question_kind=g.question_kind,
                     needs_answer=g.needs_answer,
                     reason=g.reason,
+                    has_broker_trades=g.has_broker_trades,
                 )
                 for g in prev.depository_groups
             ],

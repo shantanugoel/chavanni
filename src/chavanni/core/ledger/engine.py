@@ -47,6 +47,8 @@ from chavanni.core.ledger.settlement import (
     POOLED_INSTRUMENT_KINDS,
     account_order_key,
     apply_settlement,
+    depository_order_key,
+    event_content_hash,
     is_depository_row,
     is_market_sale,
 )
@@ -107,10 +109,29 @@ def _dec(val: str | None, default: Decimal = ZERO) -> Decimal:
     return Decimal(val)
 
 
-def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
-    """Load all facts and reference data as of `as_of` in a single read transaction."""
+def load_ledger(
+    conn: sqlite3.Connection,
+    as_of: date | None = None,
+    *,
+    instrument_ids: list[int] | tuple[int, ...] | set[int] | None = None,
+) -> Ledger:
+    """Load all facts and reference data as of `as_of` in a single read transaction.
+
+    `instrument_ids` is an optional internal filter for snapshot captures; it never changes the
+    result for the selected instruments.
+    """
     effective_as_of = as_of or today_ist()
     as_of_iso = effective_as_of.isoformat()
+    allowed = sorted({int(i) for i in instrument_ids}) if instrument_ids is not None else None
+    inst_where = ""
+    inst_params: tuple[object, ...] = ()
+    if allowed is not None:
+        if allowed:
+            inst_where = f" AND instrument_id IN ({','.join('?' for _ in allowed)})"
+            inst_params = tuple(allowed)
+        else:
+            inst_where = " AND 0"
+    inst_where_only = inst_where.replace(" AND ", " WHERE ", 1) if inst_where else ""
 
     pans: dict[str, PanInfo] = {}
     for r in conn.execute("SELECT pan, label, is_primary FROM pans"):
@@ -135,7 +156,12 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         )
 
     instruments: dict[int, Instrument] = {}
-    for r in conn.execute("SELECT * FROM instruments"):
+    inst_query = (
+        (f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT * FROM instruments WHERE 0")
+        if allowed is not None
+        else "SELECT * FROM instruments"
+    )
+    for r in conn.execute(inst_query, tuple(allowed) if allowed else ()):
         instruments[r["id"]] = Instrument(
             id=r["id"],
             kind=r["kind"],
@@ -157,12 +183,12 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         )
 
     raw_events = conn.execute(
-        """
+        f"""
         SELECT * FROM ledger_events
-        WHERE trade_date <= ?
+        WHERE trade_date <= ?{inst_where}
         ORDER BY trade_date ASC, id ASC
         """,
-        (as_of_iso,),
+        (as_of_iso, *inst_params),
     ).fetchall()
 
     reversed_ids: set[int] = set()
@@ -209,13 +235,13 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
 
     corporate_actions: dict[int, list[CorporateAction]] = defaultdict(list)
     for r in conn.execute(
-        """
-        SELECT * FROM corporate_actions WHERE ex_date <= ?
+        f"""
+        SELECT * FROM corporate_actions WHERE ex_date <= ?{inst_where}
         ORDER BY ex_date ASC,
                  CASE action_kind WHEN 'SPLIT' THEN 0 WHEN 'DEMERGER' THEN 1 ELSE 2 END ASC,
                  id ASC
         """,
-        (as_of_iso,),
+        (as_of_iso, *inst_params),
     ):
         corporate_actions[r["instrument_id"]].append(
             CorporateAction(
@@ -233,8 +259,8 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
 
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for r in conn.execute(
-        """
-        SELECT * FROM prices WHERE as_of <= ?
+        f"""
+        SELECT * FROM prices WHERE as_of <= ?{inst_where}
         ORDER BY instrument_id ASC, as_of ASC,
                  CASE source
                      WHEN 'amfi_nav' THEN 3
@@ -244,7 +270,7 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
                  END ASC,
                  source ASC
         """,
-        (as_of_iso,),
+        (as_of_iso, *inst_params),
     ):
         prices_by_inst[r["instrument_id"]].append(
             PricePoint(
@@ -258,9 +284,12 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         )
 
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
-    for r in conn.execute(
-        "SELECT * FROM scheme_classification ORDER BY instrument_id ASC, effective_from ASC"
-    ):
+    sc_query = (
+        f"SELECT * FROM scheme_classification{inst_where_only} ORDER BY instrument_id ASC, effective_from ASC"
+        if allowed is not None
+        else "SELECT * FROM scheme_classification ORDER BY instrument_id ASC, effective_from ASC"
+    )
+    for r in conn.execute(sc_query, tuple(allowed) if allowed else ()):
         scheme_classes[r["instrument_id"]].append(
             SchemeClassRow(
                 instrument_id=r["instrument_id"],
@@ -272,18 +301,23 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         )
 
     nav_2018: dict[int, Decimal] = {}
-    for r in conn.execute("SELECT instrument_id, fmv FROM nav_2018_01_31"):
+    nav_query = (
+        (f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0")
+        if allowed is not None
+        else "SELECT instrument_id, fmv FROM nav_2018_01_31"
+    )
+    for r in conn.execute(nav_query, tuple(allowed) if allowed else ()):
         nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
 
     snapshots: list[StatementSnapshot] = []
     for r in conn.execute(
-        """
+        f"""
         SELECT s.* FROM statement_snapshots s
         JOIN import_files f ON f.id = s.import_file_id
-        WHERE f.status = 'committed' AND s.as_of <= ?
+        WHERE f.status = 'committed' AND s.as_of <= ?{inst_where.replace('instrument_id', 's.instrument_id')}
         ORDER BY s.as_of DESC, s.id DESC
         """,
-        (as_of_iso,),
+        (as_of_iso, *inst_params),
     ):
         snapshots.append(
             StatementSnapshot(
@@ -301,7 +335,12 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         )
 
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
-    for r in conn.execute("SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id, month DESC"):
+    mf_query = (
+        (f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in allowed)}) ORDER BY scheme_id, month DESC" if allowed else "SELECT * FROM mf_portfolio_holdings WHERE 0")
+        if allowed is not None
+        else "SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id, month DESC"
+    )
+    for r in conn.execute(mf_query, tuple(allowed) if allowed else ()):
         mf_holdings[r["scheme_id"]].append(
             MfHoldingRow(
                 scheme_id=r["scheme_id"],
@@ -344,6 +383,10 @@ def load_ledger(conn: sqlite3.Connection, as_of: date | None = None) -> Ledger:
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
+        memo={
+            "_source_events": {ev.id: ev for ev in live_events},
+            "_settlement_matches": settled.matches,
+        },
         settlement_remainders=settled.remainders,
     )
 
@@ -536,54 +579,47 @@ def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, 
     return (0 if broker else 1, acc.institution, acc.external_id, account_id)
 
 
-def _pool_total_sort_key(
-    ev: LedgerEvent,
-    order_by_account: dict[int, int],
-    file_order: dict[tuple[int, int], tuple[object, ...]],
-    file_ids: dict[int, tuple[int, int]],
-    intra_order: dict[int, int],
-) -> tuple[object, ...]:
-    """One total FIFO key over every event in a pool (issue #14).
+def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[object, ...]:
+    """A total content order used whenever a replay group contains depository rows.
 
-    Orders by date, event priority, market-sale flag (same-day off-market debits before
-    market-sale debits), execution time, account order, then a stable per-file fingerprint and
-    the event's `_event_sort_key()` position within its file. No-CDSL single accounts do not
-    enter a pool, so they keep main's exact `_event_sort_key()` FIFO order.
+    Same-day depository rows are ordered by content (type, direction, quantity, normalized
+    narration, row hash), never by CSV position or `ev.id`. Other events in the same mixed group
+    also use stable content instead of ids, so import order and row order cannot change FIFO lots
+    or tax. Pure non-CDSL groups keep `_event_sort_key()` exactly as on main.
     """
-    trade_date, prio, exec_time, _position, ev_id = _event_sort_key(ev)
+    trade_date, prio, exec_time, _position, _ev_id = _event_sort_key(ev)
+    acc = ledger.accounts.get(ev.account_id)
+    if is_depository_row(ev):
+        if acc is not None:
+            dep = depository_order_key(ev, acc)
+        else:
+            dep = (
+                ev.trade_date,
+                1 if is_market_sale(ev.event_type, ev.detail) else 0,
+                ev.event_type,
+                "in" if ev.event_type == "TRANSFER_IN" else "out",
+                abs(ev.quantity),
+                "",
+                event_content_hash(ev, None),
+            )
+        sub = dep[2:]
+        return (trade_date, prio, dep[1], exec_time, 1, sub)
+    content_hash = event_content_hash(ev, acc)
+    direction = (
+        "buy"
+        if ev.event_type == "BUY"
+        else "sell"
+        if ev.event_type == "SELL"
+        else ev.event_type.lower()
+    )
+    sub = (ev.event_type, direction, abs(ev.quantity), "", content_hash)
     return (
         trade_date,
         prio,
-        is_market_sale(ev.event_type, ev.detail),
+        1 if is_market_sale(ev.event_type, ev.detail) else 0,
         exec_time,
-        order_by_account[ev.account_id],
-        file_order[file_ids[ev.id]],
-        intra_order[ev.id],
-        ev_id,
-    )
-
-
-def _pool_file_fingerprint(ev: LedgerEvent) -> tuple[object, ...]:
-    """A stable identity for one event inside its import file, independent of import order."""
-    detail = ev.detail
-    if ev.source_kind == "manual_edit":
-        return (
-            ev.event_type,
-            ev.trade_date.isoformat(),
-            str(detail.get("trade_id") or ""),
-            str(detail.get("settlement_id") or ""),
-            str(detail.get("narration") or detail.get("description") or ""),
-            str(detail.get("original_acq_date") or ""),
-            str(detail.get("cost_known")),
-            str(detail.get("acquired_known")),
-            ev.occurrence_index,
-        )
-    return (
-        ev.source_kind,
-        ev.event_type,
-        ev.trade_date.isoformat(),
-        ev.dedup_key,
-        ev.occurrence_index,
+        0,
+        sub,
     )
 
 
@@ -594,30 +630,14 @@ def _merge_pool_events(
     account_ids: list[int],
 ) -> list[LedgerEvent]:
     """Sort every event in a pool with one total key (never merge differently sorted lists)."""
-    order_by_account = {aid: i for i, aid in enumerate(account_ids)}
+    _ = account_ids
     all_events: list[LedgerEvent] = []
     for key in keys:
         all_events.extend(grouped_events[key])
-    file_groups: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
-    file_ids: dict[int, tuple[int, int]] = {}
-    for ev in all_events:
-        fid = ev.import_file_id if ev.import_file_id is not None else -ev.id
-        file_key = (ev.account_id, fid)
-        file_ids[ev.id] = file_key
-        file_groups[file_key].append(ev)
-    intra_order: dict[int, int] = {}
-    file_order: dict[tuple[int, int], tuple[object, ...]] = {}
-    for file_key, evs in file_groups.items():
-        evs.sort(key=_event_sort_key)
-        for idx, ev in enumerate(evs):
-            intra_order[ev.id] = idx
-        fingerprints = [_pool_file_fingerprint(ev) for ev in evs]
-        file_order[file_key] = (min(fingerprints), max(fingerprints), len(fingerprints))
-    all_events.sort(
-        key=lambda ev: _pool_total_sort_key(
-            ev, order_by_account, file_order, file_ids, intra_order
-        )
-    )
+    if any(is_depository_row(ev) for ev in all_events):
+        all_events.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
+    else:
+        all_events.sort(key=_event_sort_key)
     return all_events
 
 
@@ -779,7 +799,10 @@ def _replay(
             events_all = []
             for key in keys:
                 events_all.extend(grouped_events[key])
-            events_all.sort(key=_event_sort_key)
+            if any(is_depository_row(ev) for ev in events_all):
+                events_all.sort(key=lambda ev: _deterministic_event_sort_key(ledger, ev))
+            else:
+                events_all.sort(key=_event_sort_key)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]

@@ -26,6 +26,8 @@ the ledger plus the file's rows.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -233,45 +235,100 @@ def account_order_key(acc: Account) -> tuple[str, str, str]:
     return acc.kind, acc.institution, acc.external_id
 
 
-def source_event_order_key(ev: LedgerEvent) -> tuple[object, ...]:
-    """Order economically distinct same-day events by their source attributes."""
-    detail = ev.detail
-    return (
-        str(detail.get("settlement_id") or ""),
-        str(detail.get("trade_id") or ""),
-        narration_of(detail).casefold(),
+# Fields that are bookkeeping/links rather than the row's own content. They differ between a
+# rolled-back preview commit and the real commit (ids and relation flags), so they must not take
+# part in content ordering, identities or snapshots.
+_VOLATILE_DETAIL_KEYS = frozenset(
+    {
+        "user_added",
+        "restored_root",
+        "replaces_event_id",
+        "replaced_by_import_file_id",
+        "reversed_event_id",
+        "edited_from_event_id",
+    }
+)
+
+
+def _norm_decimal_text(val: Decimal) -> str:
+    return format(val.normalize(), "f") or "0"
+
+
+def event_content_hash(ev: LedgerEvent, acc: Account | None) -> str:
+    """A stable hash of a event's own content (never its id, CSV position or import file)."""
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    parts: list[str] = [
+        acc.kind if acc is not None else "",
+        acc.institution if acc is not None else "",
+        acc.external_id if acc is not None else "",
         ev.event_type,
-        ev.quantity,
-        ev.amount,
-        ev.price,
-        ev.fees,
-        str(detail.get("stt") or ""),
-        str(detail.get("original_acq_date") or ""),
-        str(detail.get("cost_known")),
-        str(detail.get("acquired_known")),
-        str(detail.get("post_2018_split_factor") or ""),
+        ev.trade_date.isoformat(),
+        ev.settle_date.isoformat() if ev.settle_date else "",
+        _norm_decimal_text(ev.quantity),
+        _norm_decimal_text(ev.price),
+        _norm_decimal_text(ev.amount),
+        _norm_decimal_text(ev.fees),
+        ev.currency,
+        "" if ev.source_kind == "manual_edit" else ev.dedup_key,
         ev.source_kind,
-        ev.dedup_key,
-        ev.occurrence_index,
-    )
+    ]
+    for key in sorted(detail):
+        name = str(key)
+        if name in _VOLATILE_DETAIL_KEYS:
+            continue
+        val = detail[key]
+        if isinstance(val, (str, int, bool)) or val is None:
+            rendered = repr(val)
+        else:
+            rendered = json.dumps(val, sort_keys=True, separators=(",", ":"), default=str)
+        parts.append(name)
+        parts.append(rendered)
+    raw = "\x1f".join(parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def depository_row_hash(ev: LedgerEvent, acc: Account) -> str:
+    return event_content_hash(ev, acc)
 
 
 def depository_order_key(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
-    """Deterministic order in which the matcher consumes depository rows (one group)."""
+    """Content order for same-day depository rows (issue #14).
+
+    Ordered by market-sale type, credit/debit direction, quantity, normalized narration and a
+    stable hash of the row's content. Never by CSV position or `ev.id`, so row order inside a
+    file and file import order do not change settlement, FIFO lots or tax.
+    """
+    direction = "in" if ev.event_type == "TRANSFER_IN" else "out"
+    narration = _normalize_narration(narration_of(ev.detail)).casefold()
     return (
         ev.trade_date,
-        0 if ev.event_type == "TRANSFER_IN" else 1,
-        account_order_key(acc),
-        str(ev.detail.get("settlement_id") or ""),
-        narration_of(ev.detail).casefold(),
-        ev.quantity,
-        # Equally plausible credits can overlap. Keep the unsupported cost or date
-        # visible in the remainder when the broker already supplies the matched facts.
+        1 if is_market_sale(ev.event_type, ev.detail) else 0,
+        ev.event_type,
+        direction,
+        abs(ev.quantity),
+        narration,
+        # Keep the unsupported cost/date visible in the remainder when equally plausible rows
+        # overlap, as before. These are row content, never CSV position or `ev.id`.
         not bool(ev.detail.get(COST_KNOWN_KEY)),
         not bool(ev.detail.get(ACQUIRED_ON_KEY)),
-        source_event_order_key(ev),
-        ev.id < 0,
-        abs(ev.id),
+        account_order_key(acc),
+        str(ev.detail.get("settlement_id") or ""),
+        depository_row_hash(ev, acc),
+    )
+
+
+def depository_event_identity(ev: LedgerEvent, acc: Account) -> tuple[object, ...]:
+    """Stable identity of a stored depository row for parent/child snapshots."""
+    return (
+        acc.kind,
+        acc.institution,
+        acc.external_id,
+        ev.event_type,
+        ev.trade_date.isoformat(),
+        _norm_decimal_text(abs(ev.quantity)),
+        ev.dedup_key,
+        int(ev.occurrence_index),
+        ev.source_kind,
     )
 
 
@@ -320,6 +377,7 @@ class SettlementResult:
 
     events: list[LedgerEvent]
     remainders: dict[int, LedgerEvent]
+    matches: dict[int, RowMatch] = field(default_factory=dict)
 
 
 def apply_settlement(
@@ -362,7 +420,7 @@ def apply_settlement(
             )
         )
         remainders[ev.id] = ev
-    return SettlementResult(events=effective, remainders=remainders)
+    return SettlementResult(events=effective, remainders=remainders, matches=matches)
 
 
 def depository_row_of(ev: LedgerEvent, order: int = 0) -> DepositoryRow:
@@ -435,11 +493,7 @@ def find_possible_double_counts(ledger: Ledger) -> list[PossibleDoubleCount]:
             continue
         ordered = sorted(
             dep_events,
-            key=lambda ev: (
-                ev.trade_date,
-                account_order_key(ledger.accounts[ev.account_id]),
-                source_event_order_key(ev),
-            ),
+            key=lambda ev: depository_order_key(ev, ledger.accounts[ev.account_id]),
         )
         rows = [depository_row_of(ev, i) for i, ev in enumerate(ordered)]
         matches = match_settlements(rows, broker_trades_of(broker_events))

@@ -1178,6 +1178,12 @@ export interface components {
              * @default
              */
             reason: string;
+            /**
+             * Has Broker Trades
+             * @description Whether stored or incoming broker trades exist for this (PAN, instrument) group.
+             * @default false
+             */
+            has_broker_trades: boolean;
         };
         /** DiffEventDto */
         DiffEventDto: {

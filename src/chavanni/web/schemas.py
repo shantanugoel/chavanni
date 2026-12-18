@@ -621,6 +621,10 @@ class DepositoryGroupDto(BaseModel):
     )
     needs_answer: bool = False
     reason: str = ""
+    has_broker_trades: bool = Field(
+        default=False,
+        description="Whether stored or incoming broker trades exist for this (PAN, instrument) group.",
+    )
 
 
 class SettledDepositoryRowDto(BaseModel):

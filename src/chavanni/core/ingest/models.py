@@ -158,6 +158,22 @@ class DiffEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupSnapshot:
+    """Per (PAN, instrument) state at the fixed preview/commit date (issue #14).
+
+    Canonical tuples hold economic facts only (no ledger ids or import-order positions), so a
+    rolled-back preview commit and the real commit compare equal without relying on row ids.
+    """
+
+    units: Decimal = Decimal("0")
+    open_lots: tuple[tuple[object, ...], ...] = ()
+    realized_rows: tuple[tuple[object, ...], ...] = ()
+    incomplete_rows: tuple[tuple[object, ...], ...] = ()
+    depository_rows: tuple[tuple[object, ...], ...] = ()
+    unmatched_disposals: tuple[tuple[object, ...], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class DepositoryGroupPreview:
     """One (PAN, instrument) depository group's two preview answers (issue #14)."""
 
@@ -172,6 +188,9 @@ class DepositoryGroupPreview:
     skip_row_indices: tuple[int, ...] = ()
     question_kind: str | None = None
     reason: str = ""
+    has_broker_trades: bool = False
+    add_snapshot: GroupSnapshot | None = None
+    skip_snapshot: GroupSnapshot | None = None
 
     @property
     def needs_answer(self) -> bool:
