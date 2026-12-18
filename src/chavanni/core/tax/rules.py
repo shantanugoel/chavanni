@@ -65,6 +65,9 @@ class TaxRuleDecision:
     rate_pct: Decimal | None  # None means slab rate
     holding_days: int
     ltcg_threshold_days: int
+    # The date the holding period was counted from: the acquisition date, or the split date for a
+    # gain on split shares (docs/tax-rules.md#corporate-actions-and-transfers, decision 1).
+    holding_from: date
     # Set when the decision rests on a reading the docs mark "not verified".
     not_verified_note: str | None = None
 
@@ -94,6 +97,41 @@ SGB_NOT_LISTED_NOTE = (
     "Not verified: a bond that was not bought on the exchange may be held only as an RBI "
     "certificate, which is treated as not listed (docs/tax-rules.md#holding-periods)."
 )
+
+
+def _split_note(split_date: date, *, gain: bool) -> str:
+    """The "not verified" line for shares that went through a split or consolidation."""
+    # See docs/tax-rules.md#corporate-actions-and-transfers, decision 1
+    when = f"{split_date.day} {split_date:%b %Y}"
+    if gain:
+        text = (
+            f"Not verified: split shares sold at a gain count as bought on the split date, {when} (the "
+            "ex-date: no allotment date is recorded)."
+        )
+        if split_date > GRANDFATHERING_DATE:
+            text += " The 31-Jan-2018 value does not apply."
+    else:
+        text = (
+            "Not verified: split shares sold at a loss keep their original purchase date. At a gain "
+            f"the term would run from the split, {when}."
+        )
+    return f"{text} (docs/tax-rules.md#corporate-actions-and-transfers)"
+
+
+def split_term_unknown_note(split_date: date) -> str:
+    """Why a split lot has no term: it depends on whether the lot is at a gain, which is unknown."""
+    # See docs/tax-rules.md#corporate-actions-and-transfers, decision 1
+    when = f"{split_date.day} {split_date:%b %Y}"
+    return (
+        f"Not verified: these shares were split on {when}, so the term depends on whether they are "
+        "sold at a gain, which is unknown without a price and a known cost "
+        "(docs/tax-rules.md#corporate-actions-and-transfers)."
+    )
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _sgb_redemption_exempt(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
@@ -126,13 +164,29 @@ def classify_disposal(
     sell_date: date,
     sell_event_type: str,
     lot_event_type: str,
+    split_date: date | None = None,
+    gain: bool | None = None,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
     `kind` is the instrument's effective kind (`Instrument.effective_kind`): an ETF is often stored
     as `equity`. The holding period comes from three facts only: listed or not, unit or not, and
     equity-oriented or not (the table in docs/tax-rules.md#holding-periods).
+
+    `split_date` is the ex-date of the latest split or consolidation the lot went through, if any.
+    The law does not say when the holding period of split shares starts, so (not verified) the
+    reading that does not understate tax is used: a **gain** counts from the split date, a **loss**
+    keeps `acq_date`. `gain` says which one this is and is required when `split_date` is given;
+    callers decide it from the actual cost, before any 31-Jan-2018 value.
+    See docs/tax-rules.md#corporate-actions-and-transfers, decision 1.
     """
+    split_note: str | None = None
+    if split_date is not None:
+        if gain is None:
+            raise ValueError("A split lot needs to know whether the result is a gain.")
+        split_note = _split_note(split_date, gain=gain)
+        if gain:
+            acq_date = max(acq_date, split_date)
     days = (sell_date - acq_date).days
 
     # Sovereign Gold Bonds: RBI maturity redemption of primary subscription is exempt
@@ -145,6 +199,7 @@ def classify_disposal(
             rate_pct=Decimal("0"),
             holding_days=days,
             ltcg_threshold_days=2922,
+            holding_from=acq_date,
         )
 
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
@@ -152,6 +207,7 @@ def classify_disposal(
     not_verified_note = None
     if kind == "sgb":
         not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
+    not_verified_note = _join_notes(not_verified_note, split_note)
 
     # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
     # from 23 Jul 2024: always short-term, slab rate.
@@ -167,6 +223,7 @@ def classify_disposal(
             holding_days=days,
             ltcg_threshold_days=999999,
             not_verified_note=not_verified_note,
+            holding_from=acq_date,
         )
 
     # Holding period in months: "more than" this many months is long-term.
@@ -193,6 +250,8 @@ def classify_disposal(
                 rate_pct=LTCG_112A_RATE_FROM_BUDGET_2024 if post_budget_24 else LTCG_112A_RATE_BEFORE_BUDGET_2024,
                 holding_days=days,
                 ltcg_threshold_days=threshold,
+                not_verified_note=not_verified_note,
+                holding_from=acq_date,
             )
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
@@ -201,6 +260,8 @@ def classify_disposal(
             rate_pct=STCG_111A_RATE_FROM_BUDGET_2024 if post_budget_24 else STCG_111A_RATE_BEFORE_BUDGET_2024,
             holding_days=days,
             ltcg_threshold_days=threshold,
+            not_verified_note=not_verified_note,
+            holding_from=acq_date,
         )
 
     # Everything else: s.112 long-term, or slab-rate short-term
@@ -214,6 +275,7 @@ def classify_disposal(
             holding_days=days,
             ltcg_threshold_days=threshold,
             not_verified_note=not_verified_note,
+            holding_from=acq_date,
         )
     return TaxRuleDecision(
         rule_version=RULE_VERSION,
@@ -223,6 +285,7 @@ def classify_disposal(
         holding_days=days,
         ltcg_threshold_days=threshold,
         not_verified_note=not_verified_note,
+        holding_from=acq_date,
     )
 
 
@@ -232,13 +295,24 @@ def open_lot_term(
     scheme_basis: str,
     acq_date: date,
     on_date: date,
-) -> TaxRuleDecision:
+    split_date: date | None = None,
+    unrealized_gain: Decimal | None = None,
+) -> TaxRuleDecision | None:
     """Term an open lot would have if sold on `on_date`.
 
-    Holdings, Lots, MCP and tax harvesting all use this so that a lot shows the same term as the
-    Tax page would give the same sale: it is `classify_disposal` for a market sale, where how the
-    lot was acquired makes no difference.
+    Holdings, Lots, MCP, tax harvesting and the "turns long-term" alert all use this so that a lot
+    shows the same term as the Tax page would give the same sale: it is `classify_disposal` for a
+    market sale, where how the lot was acquired makes no difference.
+
+    For a lot that went through a split (`split_date`), the term depends on whether the sale would
+    be a gain (`unrealized_gain`, market value less cost with fees). Without a price, or with an
+    unknown cost, that is not known, so neither reading is stated and this returns None.
     """
+    gain: bool | None = None
+    if split_date is not None:
+        if unrealized_gain is None:
+            return None
+        gain = unrealized_gain > 0
     return classify_disposal(
         kind=kind,
         scheme_basis=scheme_basis,
@@ -246,6 +320,8 @@ def open_lot_term(
         sell_date=on_date,
         sell_event_type="SELL",
         lot_event_type="BUY",
+        split_date=split_date,
+        gain=gain,
     )
 
 

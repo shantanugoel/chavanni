@@ -461,8 +461,10 @@ def _apply_corporate_action(
     if not lots:
         return
     if ca.action_kind == "SPLIT":
-        # Split lots keep their original date; the doc marks that Unverified and uses the split date
-        # for gains (docs/tax-rules.md#corporate-actions-and-transfers, difference 20, #68).
+        # A split lot keeps its original `acq_date` and its cost; `split_date` records the latest
+        # split. Which of the two dates a sale counts from depends on gain or loss, and the
+        # grandfathering test, so it is decided where the sale is classified, not here
+        # (docs/tax-rules.md#corporate-actions-and-transfers, decision 1, #68).
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
         factor = ca.ratio_num / ca.ratio_den
@@ -475,6 +477,7 @@ def _apply_corporate_action(
                     if lot.remaining_units > ZERO
                     else ZERO
                 )
+                lot.split_date = ca.ex_date
                 if ca.ex_date > DATE_2018_01_31:
                     lot.post_2018_split_factor *= factor
     elif ca.action_kind == "BONUS":
@@ -1080,20 +1083,24 @@ def _replay(
                     acq_date = acquisition_date(ev)
                     facts = event_facts(ledger, ev)
                     split_factor = ONE
+                    split_date: date | None = None
                     # See docs/tax-rules.md#corporate-actions-and-transfers
                     if ev.event_type in _ORIGINAL_DATE_EVENTS:
+                        # Units carried in after a split (a move between own accounts, a merger, an
+                        # opening balance with its original date) are already post-split, so the
+                        # corporate action is not applied to them again: record it here instead.
+                        for ca in actions:
+                            if (
+                                ca.action_kind == "SPLIT"
+                                and acq_date < ca.ex_date <= ev.trade_date
+                                and ca.ratio_den > ZERO
+                                and ca.ratio_num > ZERO
+                            ):
+                                split_date = ca.ex_date
+                                if ca.ex_date > DATE_2018_01_31 and acq_date <= DATE_2018_01_31:
+                                    split_factor *= ca.ratio_num / ca.ratio_den
                         if ev.detail.get("post_2018_split_factor") is not None:
                             split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
-                        elif acq_date <= DATE_2018_01_31:
-                            for ca in actions:
-                                if (
-                                    ca.action_kind == "SPLIT"
-                                    and DATE_2018_01_31 < ca.ex_date <= ev.trade_date
-                                    and acq_date < ca.ex_date
-                                    and ca.ratio_den > ZERO
-                                    and ca.ratio_num > ZERO
-                                ):
-                                    split_factor *= ca.ratio_num / ca.ratio_den
                     unit_cost = amount / qty if qty > ZERO else ZERO
                     new_lot = OpenLot(
                         lot_id=ev.id,
@@ -1114,6 +1121,7 @@ def _replay(
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
+                        split_date=split_date,
                     )
                     if lots and new_lot.acq_date < lots[-1].acq_date:
                         if pooled or has_depository:
@@ -1221,6 +1229,7 @@ def _replay(
                                     acquired_known=lot.acquired_known,
                                     quality_note=lot.quality_note,
                                     sale_price_known=sale_price_known,
+                                    split_date=lot.split_date,
                                 )
                             )
                             qty_to_close -= take

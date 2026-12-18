@@ -60,7 +60,7 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import open_lot_term
+from chavanni.core.tax.rules import open_lot_term, split_term_unknown_note
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -257,6 +257,7 @@ def _format_gains_report(
                 "acq_date": r.acq_date.isoformat(),
                 "sell_date": r.sell_date.isoformat(),
                 "holding_days": r.holding_days,
+                "holding_from": r.holding_from.isoformat(),
                 "units": f"{r.units:.4f}",
                 "cost_of_acquisition": f"{r.cost_of_acquisition:.2f}",
                 "sale_consideration": f"{r.sale_consideration:.2f}",
@@ -327,11 +328,13 @@ def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dic
         "owner_pan": mask_pan(owner_pan) if owner_pan else None,
         "acq_date": c.acq_date.isoformat(),
         "holding_days": c.holding_days,
+        "holding_from": c.holding_from.isoformat(),
         "units": f"{c.units:.4f}",
         "cost_basis": f"{c.cost_basis:.2f}",
         "market_value": f"{c.market_value:.2f}",
         "unrealized_gain": f"{c.unrealized_gain:.2f}",
         "term": c.term,
+        "rule_note": c.rule_note,
     }
 
 
@@ -585,13 +588,17 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             px = latest_price(ledger, lot.instrument_id)
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis = scheme_basis_on(ledger, lot.instrument_id, eff_date)
-            # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
+            # An unknown purchase date has no term; an unknown cost no cost or gain. A split lot's
+            # term depends on whether it is at a gain, so with no price or cost it has none. Never a
+            # guess.
             decision = (
                 open_lot_term(
                     kind=inst.effective_kind,
                     scheme_basis=basis,
                     acq_date=lot.acq_date,
                     on_date=eff_date,
+                    split_date=lot.split_date,
+                    unrealized_gain=lot.unrealized_gain(mv),
                 )
                 if lot.acquired_known
                 else None
@@ -622,6 +629,16 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "market_value": f"{mv:.2f}" if mv is not None else None,
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
+                    "holding_from": decision.holding_from.isoformat() if decision else None,
+                    "rule_note": (
+                        decision.not_verified_note
+                        if decision
+                        else (
+                            split_term_unknown_note(lot.split_date)
+                            if lot.split_date is not None and lot.acquired_known
+                            else None
+                        )
+                    ),
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,

@@ -314,6 +314,7 @@ def _canonical_lot(ledger: Ledger, lot) -> tuple[object, ...]:
         bool(lot.acquired_known),
         lot.quality_note or "",
         lot.recorded_on.isoformat() if lot.recorded_on else "",
+        lot.split_date.isoformat() if lot.split_date else "",
     )
 
 

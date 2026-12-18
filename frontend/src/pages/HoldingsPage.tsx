@@ -3,6 +3,7 @@ import { ChevronRight, Download, Pencil, Plus, Trash2, Upload } from "lucide-rea
 import React, { useEffect, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { InfoTip } from "../components/common/InfoTip";
+import { NotVerifiedChip } from "../components/common/NotVerifiedChip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
@@ -421,19 +422,28 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Term",
         cell: ({ row }) =>
           row.original.term_status === null ? (
-            <span className="text-[11px] text-[var(--cv-ink-muted)]" title="Needs the purchase date">
-              Unknown
+            <span className="inline-flex items-center gap-1">
+              <span
+                className="text-[11px] text-[var(--cv-ink-muted)]"
+                title={row.original.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+              >
+                Unknown
+              </span>
+              {row.original.rule_note && <NotVerifiedChip note={row.original.rule_note} />}
             </span>
           ) : (
-          <span
-            className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
-              row.original.term_status === "LTCG"
-                ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
-            }`}
-          >
-            {row.original.term_status} · {row.original.holding_days}d
-          </span>
+            <span className="inline-flex flex-wrap items-center gap-1">
+              <span
+                className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
+                  row.original.term_status === "LTCG"
+                    ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                    : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
+                }`}
+              >
+                {row.original.term_status} · {row.original.holding_days}d
+              </span>
+              {row.original.rule_note && <NotVerifiedChip note={row.original.rule_note} />}
+            </span>
           ),
       },
     ],
