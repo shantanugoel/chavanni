@@ -80,10 +80,14 @@ from chavanni.core.ledger.settlement import (
 from chavanni.core.ledger.user_actions import (
     action_checksum,
     commit_checksum,
+    commits_scope,
     content_checksum,
     detail_of_row,
+    forget_saved,
     next_seq,
+    note_saved,
     row_values,
+    saved_sets_off,
 )
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
@@ -360,7 +364,11 @@ def _user_suppressed_events_for_dedup(
     account_id: int,
     dedup_key: str,
 ) -> list[sqlite3.Row]:
-    """Original events edited or deleted during their import's current commit."""
+    """Original events edited or deleted during their import's current commit.
+
+    Not those an undo released (`ledger_released` of the file's summary): the file's rows without
+    them are what a fresh import of the remaining files would have made.
+    """
     return conn.execute(
         """
         SELECT le.id, le.import_file_id FROM ledger_events le
@@ -368,6 +376,9 @@ def _user_suppressed_events_for_dedup(
         WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
           AND le.event_type != 'REVERSAL' AND f.status = 'committed'
           AND le.id > json_extract(f.summary, '$.ledger_id_floor')
+          AND NOT EXISTS (
+              SELECT 1 FROM json_each(f.summary, '$.ledger_released') j WHERE j.value = le.id
+          )
           AND EXISTS (
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL'
@@ -2386,10 +2397,21 @@ def _store_commit(
         ).fetchone()[0]
         if origin is not None:
             held[str(d.row_index)] = origin
+    # For each conflict row, the origin of the row its answer was about.
+    partners: dict[str, str] = {}
+    for d in preview.diff_events:
+        if d.status == "conflict" and d.conflicting_event_id is not None:
+            origin = conn.execute(
+                "SELECT origin FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)
+            ).fetchone()[0]
+            if origin is not None:
+                partners[str(d.row_index)] = origin
     beside: dict[str, list[str]] = {}
     for d in preview.diff_events:
         ev = d.event
-        if not (d.held_duplicate or d.status == "new") or ev.detail.get("cdsl_depository_txn"):
+        # A row that was answered replace or keep both is in the ledger, beside the rows it left.
+        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in ("keep_both", "replace_existing")
+        if not (d.held_duplicate or d.status == "new" or kept) or ev.detail.get("cdsl_depository_txn"):
             continue
         acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
         pan = account_pans[ev.account_key]
@@ -2419,6 +2441,7 @@ def _store_commit(
         "resolutions": {str(i): act for i, act in conflict_actions.items()},
         "answers": dict(answers),
         "beside": beside,
+        "partners": partners,
         "held": held,
         "ignored": list_ignored_instruments(conn),
         "force_reparse": force_reparse,
@@ -2432,6 +2455,7 @@ def _store_commit(
         "VALUES (?, ?, ?, ?, ?, ?)",
         (seq, import_file_id, instruments, text, sha, commit_checksum(seq, import_file_id, instruments, sha)),
     )
+    note_saved(conn, commits_scope(import_file_id), seq)
 
 
 def _chunks(ids: list[int], size: int = 500) -> Iterator[list[int]]:
@@ -2624,6 +2648,7 @@ class _StoredCommit:
     resolutions: dict[str, str]
     answers: dict[str, str]
     beside: dict[str, frozenset[str]]  # statement row -> origins of the rows beside it
+    partners: dict[str, str]  # conflict row -> origin of the row its answer was about
     held: dict[int, str]  # statement row -> origin of the row that already held it
     ignored: list[dict[str, Any]]
     force_reparse: bool
@@ -2676,12 +2701,11 @@ def _check_saved_records(conn: sqlite3.Connection) -> None:
             r["seq"], r["after_commit"], r["kind"], r["instrument_id"], r["content_sha"]
         ):
             raise _damaged_action()
-    # Nothing deletes from `user_actions`: its numbers run from 1 to the highest ever used.
-    count, ever = conn.execute(
-        "SELECT (SELECT count(*) FROM user_actions), "
-        "COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'user_actions'), 0)"
-    ).fetchone()
-    if count != ever:
+    # Every saved set adds up with its count (see `saved_records`): none has lost a record, in the
+    # middle or at the end, or has one that came from elsewhere.
+    for scope in saved_sets_off(conn):
+        if scope.startswith("commits:"):
+            raise _damaged_commit(int(scope.split(":")[1]))
         raise _damaged_action()
 
 
@@ -2722,6 +2746,7 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             resolutions=content["resolutions"],
             answers=content["answers"],
             beside={str(k): frozenset(str(o) for o in v) for k, v in content["beside"].items()},
+            partners={str(k): str(v) for k, v in content["partners"].items()},
             held={int(k): str(v) for k, v in content["held"].items()},
             ignored=content["ignored"],
             force_reparse=content["force_reparse"],
@@ -2955,15 +2980,18 @@ class _Replay:
                 continue
             original = str(keep[diff.row_index])
             action = c.resolutions.get(original)
+            partner = self.db.execute(
+                "SELECT le.origin, le.event_type, le.trade_date, le.quantity, "
+                "f.filename FROM ledger_events le LEFT JOIN import_files f ON f.id = le.import_file_id "
+                "WHERE le.id = ?",
+                (diff.conflicting_event_id,),
+            ).fetchone()
+            # An answer was about one row. Against another row nobody was asked.
+            if action is not None and not self._is_same_row(c.partners.get(original), partner["origin"]):
+                action = None
             if action is None:
-                # A duplicate then, a conflict now: it only replaces a row that was not beside
-                # it when the import finished.
-                partner = self.db.execute(
-                    "SELECT le.origin, le.event_type, le.trade_date, le.quantity, "
-                    "f.filename FROM ledger_events le LEFT JOIN import_files f ON f.id = le.import_file_id "
-                    "WHERE le.id = ?",
-                    (diff.conflicting_event_id,),
-                ).fetchone()
+                # A duplicate then, a conflict now (or a conflict with another row): it only replaces
+                # a row that was not beside it when the import finished.
                 # The partner is beside the row if it is, or is the same row as, one that was.
                 was_beside = bool(
                     c.beside.get(original, frozenset())
@@ -3090,6 +3118,12 @@ class _Replay:
                 f"{_sentence(exc)} Nothing was changed."
             ) from exc
 
+    def _is_same_row(self, saved: str | None, now: str | None) -> bool:
+        """Whether two origins name one row (or rows recorded as the same row)."""
+        return saved is not None and now is not None and (
+            saved == now or saved in self._same.get(now, ())
+        )
+
     def _resolve(self, origin: str | None) -> int | None:
         """The active row of the replay that has this origin, or is recorded as the same row.
 
@@ -3142,16 +3176,20 @@ def _apply_replay(
     by_id = {int(r["id"]): r for r in rows}
     # A delete or edit made before its file was last committed no longer suppresses that file's row
     # (see `_user_suppressed_events_for_dedup`), so it cannot stand in for the replay's own.
-    floors = {
-        int(f["id"]): int(f["floor"] or 0)
-        for f in conn.execute(
-            "SELECT id, json_extract(summary, '$.ledger_id_floor') AS floor FROM import_files"
-        )
-    }
+    floors: dict[int, int] = {}
+    released: dict[int, set[int]] = {}
+    for f in conn.execute("SELECT id, summary FROM import_files"):
+        summary = _detail_dict(f["summary"])
+        floors[int(f["id"])] = int(summary.get("ledger_id_floor") or 0)
+        released[int(f["id"])] = {int(i) for i in summary.get("ledger_released", ())}
     live = [
         (r, rev)
         for r, rev in _kept_rows(rows)
-        if rev is None or int(r["id"]) > floors.get(r["import_file_id"], 0)
+        if rev is None
+        or (
+            int(r["id"]) > floors.get(r["import_file_id"], 0)
+            and int(r["id"]) not in released.get(r["import_file_id"], ())
+        )
     ]
     wanted = _kept_rows(replay.db.execute("SELECT * FROM ledger_events ORDER BY id"))
 
@@ -3163,6 +3201,21 @@ def _apply_replay(
         queue = spare.get(_signature(r, rev))
         if queue:
             same[int(r["id"])] = int(queue.popleft()[0]["id"])
+
+    # A row the user deleted or edited, of a file that stays, that the replay does not have: the
+    # file is not importing that row any more, so what the user did to it is about nothing.
+    for queue in spare.values():
+        for r, rev in queue:
+            if rev is not None and r["import_file_id"] not in (None, target):
+                file_id = int(r["import_file_id"])
+                released[file_id].add(int(r["id"]))
+                summary = _detail_dict(
+                    conn.execute("SELECT summary FROM import_files WHERE id = ?", (file_id,)).fetchone()[0]
+                )
+                summary["ledger_released"] = sorted(released[file_id])
+                conn.execute(
+                    "UPDATE import_files SET summary = ? WHERE id = ?", (json.dumps(summary), file_id)
+                )
 
     by_day: dict[tuple[int, str], list[int]] = defaultdict(list)
     for r, rev in wanted:
@@ -3412,6 +3465,7 @@ def _reverse_import(
         finally:
             replay.db.close()
         conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
+        forget_saved(conn, commits_scope(import_file_id))
         conn.execute("UPDATE import_files SET status = 'reversed' WHERE id = ?", (import_file_id,))
     return ReverseImportResult(
         import_file_id=import_file_id,

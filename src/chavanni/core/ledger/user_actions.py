@@ -87,6 +87,63 @@ def action_checksum(seq: int, after_commit: int, kind: str, instrument_id: int, 
     return record_checksum("action", seq, after_commit, kind, instrument_id, content_sha)
 
 
+def _count_checksum(scope: str, n: int, last: int) -> str:
+    return record_checksum("count", scope, n, last)
+
+
+def commits_scope(import_file_id: int) -> str:
+    return f"commits:{import_file_id}"
+
+
+ACTIONS_SCOPE = "actions"
+
+
+def note_saved(conn: sqlite3.Connection, scope: str, seq: int) -> None:
+    """Count one more saved record (number `seq`) in its set, in the transaction that saves it.
+
+    A count that does not match its checksum is left as it is: it stays found.
+    """
+    old = conn.execute("SELECT n, last, checksum FROM saved_records WHERE scope = ?", (scope,)).fetchone()
+    if old is not None and old["checksum"] != _count_checksum(scope, old["n"], old["last"]):
+        return
+    n = (old["n"] if old is not None else 0) + 1
+    conn.execute(
+        "INSERT OR REPLACE INTO saved_records (scope, n, last, checksum) VALUES (?, ?, ?, ?)",
+        (scope, n, seq, _count_checksum(scope, n, seq)),
+    )
+
+
+def forget_saved(conn: sqlite3.Connection, scope: str) -> None:
+    """Drop the count of a set whose records are all deleted (an undone import's saved copies)."""
+    conn.execute("DELETE FROM saved_records WHERE scope = ?", (scope,))
+
+
+def saved_sets_off(conn: sqlite3.Connection) -> list[str]:
+    """The scopes whose records do not add up: wrong count or last number, or a count that is damaged.
+
+    Every saved set is compared with its count in both directions: a set with records and no count
+    is off, and so is a count with no records.
+    """
+    actual: dict[str, tuple[int, int]] = {
+        commits_scope(int(r[0])): (int(r[1]), int(r[2]))
+        for r in conn.execute("SELECT import_file_id, count(*), max(seq) FROM import_commits GROUP BY import_file_id")
+    }
+    n, last = conn.execute("SELECT count(*), COALESCE(max(seq), 0) FROM user_actions").fetchone()
+    if n:
+        actual[ACTIONS_SCOPE] = (int(n), int(last))
+    kept = {r["scope"]: r for r in conn.execute("SELECT scope, n, last, checksum FROM saved_records")}
+    off = []
+    for scope in sorted(actual.keys() | kept.keys()):
+        row = kept.get(scope)
+        if (
+            row is None
+            or row["checksum"] != _count_checksum(scope, row["n"], row["last"])
+            or (row["n"], row["last"]) != actual.get(scope, (0, 0))
+        ):
+            off.append(scope)
+    return off
+
+
 def next_seq(conn: sqlite3.Connection, table: str) -> int:
     """The number the next row of an AUTOINCREMENT table gets (numbers never repeat)."""
     return int(
@@ -114,6 +171,7 @@ def record_user_action(
     sha = content_checksum(text)
     after = commits_so_far(conn)
     seq = next_seq(conn, "user_actions")
+    note_saved(conn, ACTIONS_SCOPE, seq)
     conn.execute(
         "INSERT INTO user_actions (seq, after_commit, kind, instrument_id, content, content_sha, checksum) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",

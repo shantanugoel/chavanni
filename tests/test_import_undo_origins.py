@@ -9,14 +9,23 @@ All PANs, names and statements are made up.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from datetime import UTC, date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
+from chavanni.core.ledger.mutations import (
+    delete_events,
+    edit_event,
+    insert_manual_event,
+    remove_instrument_events,
+)
 from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, COST_KNOWN_KEY
 from test_import_undo_shared_rows import (
     INFY,
@@ -277,12 +286,6 @@ def _dump(conn: sqlite3.Connection) -> list[str]:
 
 @pytest.mark.parametrize("kind", ["edit", "delete", "remove", "add"])
 def test_a_deleted_record_of_what_the_user_did_refuses_the_undo(tmp_path: Path, kind: str) -> None:
-    from datetime import UTC, date, datetime
-    from decimal import Decimal
-
-    from chavanni.core.db.connect import write_tx
-    from chavanni.core.ledger.mutations import insert_manual_event
-
     _cfg, conn, a, _b = _overlapping_with_actions(tmp_path)
     inst = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (RELIANCE,)).fetchone()[0])
     acc = int(conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()[0])
@@ -314,13 +317,50 @@ def _price_of(conn: sqlite3.Connection, price: str) -> int:
     return _one(conn, RELIANCE, lambda r: r["price"] == price)
 
 
-def test_the_last_record_of_what_the_user_did_can_not_be_deleted_without_notice(tmp_path: Path) -> None:
-    """Numbers are never reused, so a record deleted from the end leaves a gap too."""
+@pytest.mark.parametrize("which", ["first", "middle", "last", "all"])
+def test_a_record_of_what_the_user_did_can_not_be_deleted_without_notice(tmp_path: Path, which: str) -> None:
+    """The number of records and the last number are kept with them, so one gone from the middle or
+    the end (numbers are never reused, but a gap at the end shows nowhere else) is found."""
     _cfg, conn, a, _b = _overlapping_with_actions(tmp_path)
-    edit_event(conn, _price_of(conn, "1020.00"), quantity="12")
-    conn.execute("DELETE FROM user_actions")
+    for price, qty in (("1000.00", "11"), ("1010.00", "6"), ("1020.00", "12")):
+        edit_event(conn, _price_of(conn, price), quantity=qty)
+    seqs = [r[0] for r in conn.execute("SELECT seq FROM user_actions ORDER BY seq")]
+    assert len(seqs) == 3
+    if which == "all":
+        conn.execute("DELETE FROM user_actions")
+    else:
+        conn.execute("DELETE FROM user_actions WHERE seq = ?", ({"first": seqs[0], "middle": seqs[1], "last": seqs[2]}[which],))
+    before = _dump(conn)
     with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
         reverse_import(conn, a)
+    assert _dump(conn) == before
+    conn.close()
+
+
+@pytest.mark.parametrize("which", ["first", "last", "all"])
+def test_a_saved_copy_of_a_reparsed_file_can_not_be_deleted_without_notice(tmp_path: Path, which: str) -> None:
+    """z2 was imported and parsed again, so it has two saved copies. With one gone, an undo of z1 would
+    replay z2 from the other and drop what the user did to z2's rows: it must be refused."""
+    cfg, conn = _setup_ledger(tmp_path)
+    trade = ("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")
+    other = ("RELIANCE", RELIANCE, "2026-01-11", "buy", "1", "2500.00", "T2")
+    z1 = _import(conn, cfg, zerodha(trade), "z1.csv")
+    raw = zerodha(trade, other)
+    _import(conn, cfg, raw, "z2.csv")
+    prev = preview_import(conn, raw, "z2.csv", force_reparse=True)
+    z2 = commit_import(
+        conn, cfg, prev, raw, pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        force_reparse=True,
+    ).import_file_id
+    seqs = [r[0] for r in conn.execute("SELECT seq FROM import_commits WHERE import_file_id = ? ORDER BY seq", (z2,))]
+    assert len(seqs) == 2
+    edit_event(conn, _one(conn, RELIANCE, lambda r: True), quantity="2")
+    marks = {"first": seqs[:1], "last": seqs[1:], "all": seqs}[which]
+    conn.execute(f"DELETE FROM import_commits WHERE seq IN ({','.join('?' * len(marks))})", marks)
+    before = _dump(conn)
+    with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
+        reverse_import(conn, z1)
+    assert _dump(conn) == before
     conn.close()
 
 
@@ -330,7 +370,9 @@ def test_a_file_whose_rows_were_all_duplicates_still_has_its_saved_copy(tmp_path
     a = _import(conn, cfg, tradebook(row), "f1.csv")
     again = _import(conn, cfg, tradebook(row) + b"\n", "f2.csv")  # every row is f1's
     assert conn.execute("SELECT count(*) FROM ledger_events WHERE import_file_id = ?", (again,)).fetchone()[0] == 0
+    # A file saved before Chavanni kept copies has neither a copy nor a count of them.
     conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (again,))
+    conn.execute("DELETE FROM saved_records WHERE scope = ?", (f"commits:{again}",))
     before = _dump(conn)
     with pytest.raises(IngestionError, match="no saved copy.*Nothing was changed"):
         reverse_import(conn, a)
@@ -521,3 +563,109 @@ def test_a_row_kept_beside_another_is_told_about_when_the_user_has_edited_the_ot
     # The third file's row, beside the second file's row as the user edited it.
     assert sorted((r["event_type"], r["quantity"]) for r in _active(conn, HDFC)) == [("SELL", "4"), ("SELL", "6")]
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# An answer is about the row it was given for (reviews H and G of 293b94a)
+# --------------------------------------------------------------------------------------
+
+
+def _chav(day: str, qty: int, price: int, isin: str = INFY) -> bytes:
+    line = f"BROKERX,{PAN},equity,{isin},INFY,Infosys Ltd,BUY,{day},{qty},{price},{qty * price},0\n"
+    return (CHAV_HEADER + line).encode()
+
+
+def _zc(day: str, price: str) -> bytes:
+    """A Zerodha row without a trade id: a conflict with every other same-day row of the account."""
+    return zerodha(("INFY", INFY, day, "buy", "10", price, ""))
+
+
+def _three_files(tmp_path: Path, answer: str, *, manual: bool = False):  # type: ignore[no-untyped-def]
+    """za holds a trade, cb (another source) is kept beside it, and zc (blank trade id, so a conflict
+    with za's row first) is answered `answer`. The answer was about za's row."""
+    cfg, conn = _setup_ledger(tmp_path)
+    za = _import(conn, cfg, zerodha(("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")), "za.csv")
+    _import(conn, cfg, _chav("2026-01-10", 10, 1500), "cb.csv", resolution="keep_both")
+    if manual:
+        inst = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (INFY,)).fetchone()[0])
+        acc = int(conn.execute("SELECT account_id FROM ledger_events WHERE id = 1").fetchone()[0])
+        with write_tx(conn):
+            insert_manual_event(
+                conn, account_id=acc, instrument_id=inst, event_type="BUY", trade_date=date(2026, 1, 10),
+                quantity=Decimal("10"), price=Decimal("1507"), amount=Decimal("15070"), fees=Decimal("0"),
+                now=datetime.now(UTC).isoformat(),
+            )
+    _import(conn, cfg, _zc("2026-01-10", "1500.00"), "zc.csv", resolution=answer)
+    return cfg, conn, za
+
+
+def _units_and_cost(conn: sqlite3.Connection) -> tuple[int, int]:
+    rows = [r for r in _active(conn, INFY) if r["event_type"] == "BUY"]
+    return sum(int(r["quantity"]) for r in rows), sum(int(r["quantity"]) * float(r["price"]) for r in rows)
+
+
+def test_a_replace_answered_for_one_row_does_not_replace_another_after_an_undo(tmp_path: Path) -> None:
+    """zc replaced za's row while cb's row stood beside it. Undo za: zc now clashes with cb's row,
+    which it never replaced and stood beside: both stay, and the user is told they were kept."""
+    _cfg, conn, za = _three_files(tmp_path, "replace_existing")
+    assert _units_and_cost(conn) == (20, 30000)
+    result = reverse_import(conn, za)
+    assert _units_and_cost(conn) == (20, 30000)
+    assert [d.kind for d in result.decisions] == ["kept_both"]
+    conn.close()
+
+
+def test_a_replace_answered_for_a_row_that_was_deleted_does_not_replace_the_one_beside_it(tmp_path: Path) -> None:
+    """The same, with a row the user entered by hand between them."""
+    _cfg, conn, za = _three_files(tmp_path, "replace_existing", manual=True)
+    assert _units_and_cost(conn) == (30, 45070)
+    result = reverse_import(conn, za)
+    assert _units_and_cost(conn) == (30, 45070)
+    assert [d.kind for d in result.decisions] == ["kept_both"]
+    conn.close()
+
+
+def test_a_skip_answered_for_one_row_does_not_skip_a_row_that_clashes_with_another(tmp_path: Path) -> None:
+    """zc was skipped because of za's row. Undo za: nobody was asked about zc against cb's row, so it
+    is treated as any unasked clash (it replaces) and the user is told so; it was not skipped."""
+    _cfg, conn, za = _three_files(tmp_path, "skip")
+    assert _units_and_cost(conn) == (20, 30000)
+    result = reverse_import(conn, za)
+    assert [d.kind for d in result.decisions] == ["replaced"]
+    assert _units_and_cost(conn) == (10, 15000)
+    conn.close()
+
+
+def test_an_answer_still_applies_when_the_row_it_was_given_for_is_there(tmp_path: Path) -> None:
+    """Undo of an unrelated file leaves every answer as it was, with nothing to tell the user."""
+    cfg, conn, _za = _three_files(tmp_path, "replace_existing")
+    other = _import(conn, cfg, zerodha(("RELIANCE", RELIANCE, "2026-02-10", "buy", "1", "2600.00", "T9")), "o.csv")
+    result = reverse_import(conn, other)
+    assert _units_and_cost(conn) == (20, 30000)
+    assert not result.decisions
+    conn.close()
+
+
+def test_a_deleted_row_of_a_file_that_the_replay_does_not_have_stops_suppressing_the_file(tmp_path: Path) -> None:
+    """z2's row was kept beside c1's and the user deleted it. Undo c1: z2's row is a duplicate of z1's
+    again, so there is no deleted row to remember, and a file with the trade twice has one new row."""
+    trade = ("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "")
+    other = ("RELIANCE", RELIANCE, "2026-01-11", "buy", "1", "2500.00", "")
+
+    def probe(conn):  # type: ignore[no-untyped-def]
+        diffs = preview_import(conn, zerodha(trade, trade), "probe.csv").diff_events
+        return [(d.status, re.sub(r"#\d+", "#n", d.reason or "")) for d in diffs]
+
+    cfg, conn = _setup_ledger(tmp_path / "live")
+    _import(conn, cfg, zerodha(trade), "z1.csv")
+    c1 = _import(conn, cfg, _chav("2026-01-10", 10, 1500), "c1.csv", resolution="replace_existing")
+    _import(conn, cfg, zerodha(trade, other), "z2.csv", resolution="keep_both")
+    delete_events(conn, [_one(conn, INFY, lambda r: r["source_kind"] == "zerodha_tradebook")])
+    reverse_import(conn, c1)
+    fcfg, fresh = _setup_ledger(tmp_path / "fresh")
+    _import(fresh, fcfg, zerodha(trade), "z1.csv")
+    _import(fresh, fcfg, zerodha(trade, other), "z2.csv")
+    assert probe(conn) == probe(fresh)
+    assert [s for s, _ in probe(fresh)] == ["duplicate", "new"]
+    conn.close()
+    fresh.close()

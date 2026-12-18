@@ -39,6 +39,18 @@ CREATE TABLE IF NOT EXISTS user_actions (
 
 CREATE INDEX IF NOT EXISTS idx_user_actions_instrument ON user_actions(instrument_id);
 
+-- How many records each saved set has and the number of the last one, written in the same
+-- transaction as every record. Scope `commits:<import_file_id>`: the saved copies of a file (undo
+-- deletes them with the file). Scope `actions`: every user action. A record that is missing, in
+-- the middle or at the end, or has come back from elsewhere, no longer adds up with its set. The
+-- checksum covers the scope, the count and the last number.
+CREATE TABLE IF NOT EXISTS saved_records (
+    scope TEXT PRIMARY KEY,
+    n INTEGER NOT NULL,
+    last INTEGER NOT NULL,
+    checksum TEXT NOT NULL
+) STRICT;
+
 -- Undo reads every ledger row of the instruments a file touches.
 CREATE INDEX IF NOT EXISTS idx_ledger_events_instrument
     ON ledger_events(instrument_id, trade_date);

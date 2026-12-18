@@ -90,6 +90,7 @@ def test_import_saved_before_stored_content_is_refused_and_nothing_changes(tmp_p
     cfg, conn, a, b = _two_overlapping(tmp_path)
     # Make `a` look like an import of the previous release: no stored copy of what it held.
     conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (a.import_file_id,))
+    conn.execute("DELETE FROM saved_records WHERE scope = ?", (f"commits:{a.import_file_id}",))
     before = _dump(conn)
     with pytest.raises(IngestionError, match="Nothing was changed"):
         reverse_import(conn, a.import_file_id)
