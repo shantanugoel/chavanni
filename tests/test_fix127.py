@@ -1051,3 +1051,23 @@ def test_search_shows_the_clean_gold_bond_price_and_a_zero_face_value_is_refused
         )
         assert bad.status_code == 400, bad.text
         assert "more than 0" in bad.json()["detail"]
+
+
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_old_interest_alone_does_not_make_later_interest_known(
+    tmp_path: Path, withdrawn: bool
+) -> None:
+    _cfg, conn = _setup(tmp_path)
+    acc = _account(conn, kind="fixed_income", ext="EPF-OLD")
+    inst = _instrument(conn, "epf", "EPF Old")
+    if withdrawn:
+        _event(conn, acc, inst, "CONTRIBUTION", "2018-04-30", "100000", dedup="c0")
+        _event(conn, acc, inst, "WITHDRAWAL", "2019-04-30", "100000", dedup="w0")
+    _event(conn, acc, inst, "INTEREST", "2020-03-31", "60000", dedup="i1")
+    _event(conn, acc, inst, "INTEREST", "2023-03-31", "80000", dedup="i2")
+    ledger = load_ledger(conn, as_of=date(2026, 6, 30))
+    old = compute_income(ledger, "2019-20", pan=PAN)
+    assert (old.taxable_interest, old.exempt_interest) == (Decimal("0.00"), Decimal("60000.00"))
+    later = compute_income(ledger, "2022-23", pan=PAN)
+    assert (later.taxable_interest, later.exempt_interest) == (None, None)
+    assert later.unknown_interest == Decimal("80000.00")

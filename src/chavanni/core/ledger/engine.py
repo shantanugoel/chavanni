@@ -1508,6 +1508,9 @@ def _replay(
         exempt_corpus = ZERO
         taxable_corpus = ZERO
         unknown_corpus = ZERO
+        # True while a contribution or opening balance still backs the fund. Interest alone, however
+        # old, says nothing about what later interest is earned on.
+        has_base = False
         if inst.kind == "epf":
             state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
@@ -1519,6 +1522,8 @@ def _replay(
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.manual_valuation = None
                 state.total_contributions += ev.amount
+                if ev.amount > ZERO:
+                    has_base = True
                 if inst.kind == "epf":
                     # See docs/tax-rules.md#epf-taxable-interest
                     detail = ev.detail if isinstance(ev.detail, dict) else {}
@@ -1570,13 +1575,15 @@ def _replay(
                             w -= from_unknown
                         if w > ZERO:
                             taxable_corpus = max(ZERO, taxable_corpus - min(taxable_corpus, w))
+                    if exempt_corpus + unknown_corpus + taxable_corpus <= ZERO:
+                        has_base = False
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
                     if ev.trade_date >= EPF_TAXABLE_START and (
-                        tot_c <= ZERO or unknown_corpus > ZERO
+                        not has_base or tot_c <= ZERO or unknown_corpus > ZERO
                     ):
                         # No balance/composition to split by, or a full withdrawal before this
                         # credit: the split is unknown, never 0 taxable (issue #22 fix round).
