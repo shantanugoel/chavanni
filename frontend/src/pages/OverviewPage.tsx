@@ -640,20 +640,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               </div>
             )}
           </div>
-            )}
-            {data.cost_unknown_count > 0 && (
-              <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.cost_unknown_count} holding
-                {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost
-              </div>
-            )}
-            {data.xirr_date_unknown_count > 0 && (
-              <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_date_unknown_count} holding
-                {data.xirr_date_unknown_count === 1 ? "" : "s"} with an unknown purchase date
-              </div>
-            )}
-          </div>
         </div>
       </section>
 
