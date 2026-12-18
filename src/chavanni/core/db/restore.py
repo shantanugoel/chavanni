@@ -45,6 +45,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from chavanni.core.clock import now_ist
@@ -180,6 +181,34 @@ def _inspect(staged: Path, source: Path) -> int:
             f"{', '.join(sorted(REQUIRED_TABLES - tables)) or 'none'}). {_NOTHING_CHANGED}"
         )
     return version
+
+
+def _finish_running_jobs(staged: Path) -> None:
+    """Mark jobs that were still running when a backup was taken as interrupted by the restore.
+
+    A backup taken while the backup job (or any other job) was running contains its `running`
+    row with no finish time. Restoring that copy must not leave the job looking alive.
+    """
+    conn = sqlite3.connect(str(staged), isolation_level=None)
+    try:
+        now = datetime.now(UTC).isoformat()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE job_runs
+            SET status = 'failed',
+                finished_at = ?,
+                error = CASE
+                    WHEN error IS NULL OR trim(error) = '' THEN 'Interrupted by restore'
+                    ELSE error
+                END
+            WHERE status = 'running'
+            """,
+            (now,),
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
 
 
 def check_backup_file(source: Path) -> None:
@@ -351,6 +380,7 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
                         f"{source} has schema version {source_version} and could not be upgraded to "
                         f"{SCHEMA_VERSION}: {exc} {_NOTHING_CHANGED}"
                     ) from exc
+            _finish_running_jobs(staged)
 
             saved, verified = _save_current(config)
             _install(
