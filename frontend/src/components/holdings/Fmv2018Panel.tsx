@@ -14,7 +14,7 @@ interface Fmv2018PanelProps {
   privacy: boolean;
   /** True when a pre-Feb-2018 lot has no value and the user can enter one. */
   canEnter: boolean;
-  /** First recorded split or consolidation after 31 Jan 2018, as words ("19 Sep 2019"). */
+  /** First recorded split after 31 Jan 2018, as words ("split on 19 Sep 2019"). */
   splitOn: string | null;
   /** Increment to open the entry form (from a data-quality fix link). */
   editSignal?: number;
@@ -169,9 +169,7 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
       {fmv === null && !editing && canEnter && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            {splitOn === null
-              ? "Enter the value per share as you hold it today; it is kept as entered by you."
-              : `Enter the value per share before the split on ${splitOn}; it is kept as entered by you.`}
+            Enter the value of one share or unit on that day; it is kept as entered by you.
           </span>
           <button
             ref={actionRef}
@@ -208,22 +206,25 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
           <p id={hintId} className="text-[11.5px] text-[var(--cv-ink)]">
             {splitOn === null ? (
               <>
-                Enter the value per share <strong>as you hold it today</strong>. If the share was
-                split after January 2018, divide the old price by the split: after a 1:10 split,
-                ₹1,500.00 becomes ₹150.00.
+                Enter the value of one share <strong>as counted in the transactions below</strong>.
+                If those units are already counted after a later split, divide the old price by it:
+                after a 1:10 split, ₹1,500.00 becomes ₹150.00. If they are counted before the split,
+                for example because you sold them before it, do not divide.
               </>
             ) : (
               <>
-                This value is used only for sales before the split on {splitOn}. Enter the price per
-                share <strong>before that split</strong>; do not divide it by that split.
+                This value is used only for sales before the {splitOn}. Enter the 31 Jan 2018 price of one
+                share <strong>as counted in those sales</strong>; do not divide it by this{" "}
+                {splitOn.split(" ")[0]}. Divide it by an earlier split only if those units are
+                already counted after that one.
               </>
             )}
           </p>
           <label className="block space-y-0.5">
             <span className="block text-[11px] text-[var(--cv-ink-muted)]">
               {splitOn === null
-                ? "Value on 31 Jan 2018 per share or unit as held today (₹)"
-                : `Value on 31 Jan 2018 per share before the split on ${splitOn} (₹)`}
+                ? "Value on 31 Jan 2018 per share or unit (₹)"
+                : `Value on 31 Jan 2018 per share before the ${splitOn} (₹)`}
             </span>
             <input
               ref={inputRef}

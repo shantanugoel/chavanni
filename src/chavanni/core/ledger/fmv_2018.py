@@ -9,7 +9,7 @@ BSE 6xxxxx code, and only shares and equity ETFs/units.
 The lookup uses the exact ISIN only. A share or fund whose ISIN changed after 31 January 2018
 (split, face-value change or reclassification) gets no value from the old ISIN: the old price may
 be per old share or belong to another scheme. It stays missing and the user can enter a value per
-share as they hold it today.
+share as counted in the recorded transactions.
 """
 
 from __future__ import annotations

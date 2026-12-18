@@ -389,7 +389,7 @@ export interface HoldingDetailPanelProps {
  */
 function firstSplitAfterJan2018(detail: HoldingDetailResponse): string | null {
   const today = todayIst();
-  const dates = detail.corporate_actions
+  const [first] = detail.corporate_actions
     .filter(
       (a) =>
         a.status === "live" &&
@@ -397,9 +397,10 @@ function firstSplitAfterJan2018(detail: HoldingDetailResponse): string | null {
         a.ex_date > "2018-01-31" &&
         a.ex_date <= today
     )
-    .map((a) => a.ex_date)
-    .sort();
-  return dates.length > 0 ? formatDayMonth(dates[0]) : null;
+    .sort((a, b) => a.ex_date.localeCompare(b.ex_date));
+  if (!first) return null;
+  const word = Number(first.ratio_num) < Number(first.ratio_den) ? "consolidation" : "split";
+  return `${word} on ${formatDayMonth(first.ex_date)}`;
 }
 
 export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
