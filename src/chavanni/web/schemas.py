@@ -9,11 +9,47 @@ from pydantic import BaseModel, Field, StrictBool
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
 QUALITY_REASONS_DESC = (
-    "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
-    "`purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market "
-    "sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase "
-    "on record). Codes follow the planned data-quality model (#17)."
+    "Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, "
+    "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
+    "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and "
+    "`holding_period_unverified`. The `quality` object carries the state, counts and affected "
+    "value; see core/ledger/quality.py (issue #17)."
 )
+
+
+class QualityReasonDto(BaseModel):
+    """One reason once, with how many items it affects and the value (null = amount not known)."""
+
+    code: str
+    label: str = Field(description="Short plain-language label, from core/ledger/quality.py.")
+    note: str = Field(description="Plain-language explanation and what to do.")
+    count: int = Field(description="How many items this reason affects.")
+    value: str | None = Field(
+        description="Affected rupee value (2 decimals), or null when the amount is not known."
+    )
+    value_unknown: bool = Field(
+        description="True when the affected rupee amount itself is not known; never a made-up zero."
+    )
+    link_path: str | None = Field(description="Screen that fixes this reason, or null.")
+    link_label: str | None = None
+
+
+class QualityDto(BaseModel):
+    """The app-wide data-quality state of one figure or total (issue #17).
+
+    States: `exact` (all inputs known), `estimated` (a figure given from a guess, old price or an
+    unverified rule), `unknown` (the figure cannot be given and is shown as —, never ₹0) and
+    `incomplete` (a total that leaves something out; `reasons` says how much value / how many
+    items are affected). A total takes the worst state of its parts, with every reason once.
+    An empty portfolio is `unknown` (nothing to judge), never `exact`.
+    """
+
+    state: str = Field(description="exact | estimated | unknown | incomplete")
+    label: str = Field(description="Short label for the state or its single reason.")
+    note: str | None = Field(description="Plain-language summary, including affected values.")
+    link_path: str | None = Field(description="The main screen that fixes this figure, or null.")
+    link_label: str | None = None
+    reasons: list[QualityReasonDto] = Field(default_factory=list)
 
 
 class HealthResponse(BaseModel):
@@ -137,6 +173,7 @@ class AllocationRowDto(BaseModel):
     unrealized_gain_pct: str | None
     cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain.")
     cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
+    quality: QualityDto
 
 
 class TwrPointDto(BaseModel):
@@ -168,6 +205,7 @@ class RecentEventDto(BaseModel):
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
 
 
 class OverviewHoldingDto(BaseModel):
@@ -236,6 +274,14 @@ class OverviewResponse(BaseModel):
         default=0,
         description="Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.",
     )
+    net_worth_quality: QualityDto
+    invested_quality: QualityDto
+    gain_quality: QualityDto
+    xirr_quality: QualityDto
+    twr_quality: QualityDto
+    price_dates: list[str] = Field(default_factory=list, description="Distinct latest price dates of holdings in scope.")
+    statement_dates: dict[str, str] = Field(default_factory=dict, description="Latest imported statement date per source kind.")
+    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
 
 
 class UnmatchedSaleDto(BaseModel):
@@ -294,6 +340,7 @@ class HoldingDto(BaseModel):
     cost_unknown_units: str = "0.0000"
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
     unmatched_sales: list[UnmatchedSaleDto] = Field(
         default_factory=list,
         description="Sales/disposals of this instrument not covered by an earlier purchase on record.",
@@ -330,6 +377,7 @@ class LotDto(BaseModel):
     acquired_known: bool = True
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
 
 
 class PricePointDto(BaseModel):
@@ -399,6 +447,7 @@ class ReconcileRowDto(BaseModel):
         "units the ledger holds in them; 'account': one folio on its own.",
     )
     breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
+    quality: QualityDto
 
 
 class RealizedGainRowDto(BaseModel):
@@ -430,6 +479,7 @@ class RealizedGainRowDto(BaseModel):
         default=None,
         description="Set when the term rests on a reading marked not verified (an SGB treated as not listed).",
     )
+    quality: QualityDto
 
 
 class IncompleteGainRowDto(BaseModel):
@@ -470,6 +520,7 @@ class IncompleteGainRowDto(BaseModel):
         default=None,
         description="The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}.",
     )
+    quality: QualityDto
 
 
 class SpeculativeGainRowDto(BaseModel):
@@ -588,6 +639,8 @@ class GainsResponse(BaseModel):
             "against gains, and that it is not verified."
         ),
     )
+    gains_quality: QualityDto
+    tax_quality: QualityDto
 
 
 class HarvestCandidateDto(BaseModel):
@@ -605,6 +658,7 @@ class HarvestCandidateDto(BaseModel):
     unrealized_gain: str
     term: str
     eligible_for: str
+    quality: QualityDto
 
 
 class TaxHarvestResponse(BaseModel):
@@ -637,6 +691,7 @@ class TaxHarvestResponse(BaseModel):
             "headroom always cover all of the PAN's assets."
         ),
     )
+    quality: QualityDto
 
 
 class UnderlyingStockDto(BaseModel):

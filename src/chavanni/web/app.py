@@ -99,7 +99,21 @@ from chavanni.core.ledger.mutations import (
     unmatched_units_by_key,
     validate_event_values,
 )
-from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, UNMATCHED_SALE_NOTE
+from chavanni.core.ledger.quality import (
+    ACQUIRED_ON_KEY,
+    UNMATCHED_SALE_NOTE,
+    event_quality,
+    gains_report_quality,
+    harvest_candidate_quality,
+    holding_quality,
+    incomplete_row_quality,
+    lot_quality,
+    provenance_dates,
+    quality_payload,
+    realized_row_quality,
+    reconcile_row_quality,
+    total_quality,
+)
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
@@ -206,6 +220,7 @@ from chavanni.web.schemas import (
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
     PricePointDto,
+    QualityDto,
     RealizedGainRowDto,
     ReassignPanRequest,
     RecentEventDto,
@@ -336,16 +351,37 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
     return f"{v:.2f}"
 
 
+def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
+    if not pan:
+        return None
+    info = ledger.pans.get(pan)
+    return info.pan_id if info and info.pan_id else None
+
+
+def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:
+    pans = [p for p in (owner_pans or ()) if p]
+    if len(pans) != 1:
+        return None
+    return _pan_id_for(ledger, pans[0])
+
+
+def _quality_dto(q, *, pan_id: str | None = None, instrument_id: int | None = None) -> QualityDto:
+    return QualityDto(**quality_payload(q, pan_id=pan_id, instrument_id=instrument_id))
+
+
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
-    """Cost/purchase-date knowledge fields of RecentEventDto (see core/ledger/quality.py)."""
+    """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
     facts = event_facts(ledger, ev)
     acq_on = ev.detail.get(ACQUIRED_ON_KEY) if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") else None
+    acc = ledger.accounts.get(ev.account_id)
+    pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
     return {
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
         "quality_reasons": list(facts.reasons),
         "quality_note": facts.note,
+        "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
     }
 
 
@@ -403,16 +439,41 @@ def _lot_figures(
         "acquired_known": lot.acquired_known,
         "quality_reasons": list(lot.quality_reasons),
         "quality_note": lot.quality_note,
+        "quality": quality_payload(
+            lot_quality(ledger, lot, price=price, scheme_basis=scheme_basis, pan_id=_pan_id_for(ledger, lot.owner_pan)),
+            pan_id=_pan_id_for(ledger, lot.owner_pan),
+            instrument_id=lot.instrument_id,
+        ),
     }
 
 
-def _holding_quality(h) -> dict[str, object]:
+def _holding_quality(
+    ledger: Ledger,
+    h,
+    *,
+    replay=None,
+    reconcile_rows=(),
+    pan: str | None = None,
+) -> dict[str, object]:
+    pan_id = _pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans)
     return {
         "cost_known": h.cost_known,
         "acquired_known": h.acquired_known,
         "cost_unknown_units": f"{h.cost_unknown_units:.4f}",
         "quality_reasons": list(h.quality_reasons),
         "quality_note": h.quality_note,
+        "quality": quality_payload(
+            holding_quality(
+                ledger,
+                h,
+                replay=replay,
+                reconcile_rows=reconcile_rows,
+                pan=pan,
+                pan_id=pan_id,
+            ),
+            pan_id=pan_id,
+            instrument_id=h.instrument_id,
+        ),
         "unmatched_sales": [_unmatched_sale_dto(s) for s in h.unmatched_sales],
     }
 
@@ -434,7 +495,14 @@ def _unmatched_sale_dto(s: UnmatchedSale) -> UnmatchedSaleDto:
     )
 
 
-def _holding_dto(h: HoldingSummary) -> HoldingDto:
+def _holding_dto(
+    ledger: Ledger,
+    h: HoldingSummary,
+    *,
+    replay=None,
+    reconcile_rows=(),
+    pan: str | None = None,
+) -> HoldingDto:
     return HoldingDto(
         instrument_id=h.instrument_id,
         isin=h.isin,
@@ -465,7 +533,7 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
         xirr_annualised=h.xirr_annualised,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
-        **_holding_quality(h),
+        **_holding_quality(ledger, h, replay=replay, reconcile_rows=reconcile_rows, pan=pan),
     )
 
 
@@ -917,6 +985,52 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         )
         xirr_res = totals.xirr
 
+        reconcile_rows_ov = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+        hq_by_inst = {
+            h.instrument_id: holding_quality(
+                ledger,
+                h,
+                replay=rep,
+                reconcile_rows=reconcile_rows_ov,
+                pan=pan or None,
+                pan_id=_pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans),
+            )
+            for h in holdings_list
+        }
+        ov_pid = _pan_id_for(ledger, pan)
+        is_empty_ov = not holdings_list
+        net_quality = total_quality(
+            hq_by_inst.values(),
+            figure_known=net_worth_opt is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        invested_quality = total_quality(
+            hq_by_inst.values(),
+            figure_known=totals.invested is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        gain_quality = total_quality(
+            hq_by_inst.values(),
+            figure_known=total_gain is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        xirr_quality = total_quality(
+            hq_by_inst.values(),
+            figure_known=xirr_res.rate_pct is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        twr_quality = total_quality(
+            hq_by_inst.values(),
+            figure_known=twr_res.twr_pct is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        provenance = provenance_dates(ledger, holdings_list)
+
         scope_label = (
             f"PAN {redact_pans(ledger.pans[pan].label)}" if pan and pan in ledger.pans else "Family"
         )
@@ -1033,6 +1147,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         # Allocation table
         lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
         alloc_map: dict[str, dict[str, Decimal]] = {}
+        alloc_holdings: dict[str, list] = {}
         for h in holdings_list:
             lbl = classify_asset_label(
                 h.kind,
@@ -1042,6 +1157,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 sub_category=h.sub_category,
                 ticker=h.ticker,
             )
+            alloc_holdings.setdefault(lbl, []).append(h)
             entry = alloc_map.setdefault(
                 lbl,
                 {"cost": ZERO, "known_val": ZERO, "val": ZERO, "day": ZERO, "known": ZERO, "unknown": ZERO, "unknown_val": ZERO},
@@ -1076,6 +1192,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     unrealized_gain_pct=_s(ug_pct, 1),
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
+                    quality=_quality_dto(
+                        total_quality(
+                            (hq_by_inst[h.instrument_id] for h in alloc_holdings.get(lbl, ())),
+                            figure_known=bool(alloc_holdings.get(lbl))
+                            and any(h.market_value is not None for h in alloc_holdings.get(lbl, ())),
+                            pan_id=ov_pid,
+                        ),
+                        pan_id=ov_pid,
+                    ),
                 )
             )
 
@@ -1273,6 +1398,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
             xirr_excluded_count=totals.xirr_excluded_count,
+            net_worth_quality=_quality_dto(net_quality, pan_id=ov_pid),
+            invested_quality=_quality_dto(invested_quality, pan_id=ov_pid),
+            gain_quality=_quality_dto(gain_quality, pan_id=ov_pid),
+            xirr_quality=_quality_dto(xirr_quality, pan_id=ov_pid),
+            twr_quality=_quality_dto(twr_quality, pan_id=ov_pid),
+            price_dates=list(provenance["price_dates"]),
+            statement_dates=dict(provenance["statement_dates"]),
+            look_through_dates=list(provenance["look_through_dates"]),
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
@@ -1285,8 +1418,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
-        rows = compute_holdings(ledger, pan=pan or None, bucket=bucket)
-        return [_holding_dto(h) for h in rows]
+        rep = replay_lots(ledger)
+        rows = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
+        rec_rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+        return [
+            _holding_dto(ledger, h, replay=rep, reconcile_rows=rec_rows, pan=pan or None)
+            for h in rows
+        ]
 
     @app.get("/api/unmatched-sales", response_model=list[UnmatchedSaleDto], tags=["portfolio"])
     def get_unmatched_sales(
@@ -1316,6 +1454,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         if instrument_id not in ledger.instruments:
             raise HTTPException(status_code=404, detail="Instrument not found.")
         rep = replay_lots(ledger)
+        rec_rows = compute_reconcile(ledger, pan=pan or None)
         hs = [h for h in compute_holdings(ledger, rep, pan=pan or None) if h.instrument_id == instrument_id]
         if hs:
             h = hs[0]
@@ -1403,7 +1542,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         fmv18 = ledger.nav_2018.get(instrument_id)
 
         return HoldingDetailResponse(
-            holding=_holding_dto(h),
+            holding=_holding_dto(
+                ledger, h, replay=rep, reconcile_rows=rec_rows, pan=pan or None
+            ),
             lots=lots_out,
             events=evs_out,
             price_history=px_hist,
@@ -1524,6 +1665,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _schedule_price_refresh_if_needed(conn)
+        updated = dict(updated)
+        ledger = ledger_cache.get()
+        ev = next((e for e in ledger.events if e.id == updated.get("id")), None)
+        if ev is not None:
+            acc = ledger.accounts.get(ev.account_id)
+            updated["quality"] = quality_payload(
+                event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan if acc else None)),
+                pan_id=_pan_id_for(ledger, acc.owner_pan if acc else None),
+                instrument_id=ev.instrument_id,
+            )
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -1601,6 +1752,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
         return [
             ReconcileRowDto(
+                quality=_quality_dto(
+                    reconcile_row_quality(r, pan_id=_pan_id_for(ledger, r.owner_pan)),
+                    pan_id=_pan_id_for(ledger, r.owner_pan),
+                ),
                 account_id=r.account_id,
                 account_label=r.account_label,
                 owner_pan=r.owner_pan,
@@ -1703,6 +1858,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
+        full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan)
+        g_pan_id = _pan_id_for(ledger, pan)
         lot_events = (
             {
                 ev.id: ledger.settlement_remainders.get(ev.id, ev)
@@ -1742,6 +1899,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
                     rule_note=r.rule_note,
+                    quality=_quality_dto(
+                        realized_row_quality(ledger, r, pan_id=g_pan_id),
+                        pan_id=g_pan_id,
+                        instrument_id=r.instrument_id,
+                    ),
                 )
                 for r in rep.rows
             ],
@@ -1773,6 +1935,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         _event_dto(ledger, lot_events[r.lot_id])
                         if r.lot_id is not None and r.lot_id in lot_events
                         else None
+                    ),
+                    quality=_quality_dto(
+                        incomplete_row_quality(r, pan_id=g_pan_id),
+                        pan_id=g_pan_id,
+                        instrument_id=r.instrument_id,
                     ),
                 )
                 for r in rep.incomplete_rows
@@ -1823,6 +1990,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
             rows_filter=rep.rows_filter,
+            gains_quality=_quality_dto(
+                gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False),
+                pan_id=g_pan_id,
+            ),
+            tax_quality=_quality_dto(
+                gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=True),
+                pan_id=g_pan_id,
+            ),
         )
 
     @app.get("/api/gains/schedule-112a.csv", tags=["tax"])
@@ -1863,6 +2038,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         res = tax_harvesting(ledger, clean_fy, pan, bucket=bucket)
+        h_pan_id = _pan_id_for(ledger, pan)
+        h_gains = realized_gains(ledger, clean_fy, pan)
 
         def _map_cand(c) -> HarvestCandidateDto:
             return HarvestCandidateDto(
@@ -1880,6 +2057,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 unrealized_gain=_s(c.unrealized_gain) or "0.00",
                 term=c.term,
                 eligible_for=c.eligible_for,
+                quality=_quality_dto(
+                    harvest_candidate_quality(ledger, c, pan_id=h_pan_id),
+                    pan_id=h_pan_id,
+                    instrument_id=c.instrument_id,
+                ),
             )
 
         return TaxHarvestResponse(
@@ -1894,6 +2076,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
             loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
             rows_filter=res.rows_filter,
+            quality=_quality_dto(
+                gains_report_quality(ledger, h_gains, pan_id=h_pan_id, tax=True),
+                pan_id=h_pan_id,
+            ),
         )
 
     @app.get("/api/analytics/look-through", response_model=LookThroughResponse, tags=["analytics"])

@@ -1,67 +1,56 @@
 import React from "react";
+import type { components } from "../../api/schema";
 import { InfoTip } from "./InfoTip";
 
+type QualityDto = components["schemas"]["QualityDto"];
+
 /**
- * Says that a cost or purchase date is unknown, so the figure next to it is left out rather than
- * guessed (issue #13). Reason codes come from the API (`quality_reasons`); #17 will generalise this
- * into the app-wide data-quality badge.
+ * The one shared data-quality badge (issue #17). State, labels, explanation, affected counts and
+ * the fix link all come from the API, which reads them from core/ledger/quality.py. Exact figures
+ * show no badge. Works by hover, keyboard focus and touch through InfoTip's accessible popover.
  */
 export interface QualityBadgeProps {
-  reasons: readonly string[] | null | undefined;
-  note?: string | null;
-  /** Short label for tight cells, e.g. "Cost unknown" instead of "Cost and date unknown". */
+  quality: QualityDto | null | undefined;
   compact?: boolean;
 }
 
-export function qualityLabel(reasons: readonly string[] | null | undefined): string | null {
-  const unmatched = !!reasons?.includes("unmatched_disposal");
-  const price = !!reasons?.includes("sale_price_unknown");
-  const cost = !!reasons?.includes("cost_unknown");
-  const when = !!reasons?.includes("purchase_date_unknown");
-  if (unmatched) return "No matching purchase";
-  if (price) return "Sale price unknown";
-  if (cost && when) return "Cost & date unknown";
-  if (cost) return "Cost unknown";
-  if (when) return "Purchase date unknown";
-  return null;
+function badgeTone(state: string): string {
+  if (state === "estimated") {
+    return "border-[var(--cv-gold)]/60 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
+  }
+  return "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
 }
 
-export function qualityExplanation(reasons: readonly string[] | null | undefined, note?: string | null): string {
-  const unmatched = !!reasons?.includes("unmatched_disposal");
-  const price = !!reasons?.includes("sale_price_unknown");
-  const cost = !!reasons?.includes("cost_unknown");
-  const when = !!reasons?.includes("purchase_date_unknown");
-  if (unmatched) {
-    return `${note ? `${note} ` : "No earlier purchase on record — an earlier statement may be missing. "}Gain and tax are left out instead of guessed. Add the earlier purchase or import the missing statement.`;
-  }
-  if (price) {
-    const also =
-      cost && when
-        ? " The units' cost and purchase date are unknown too."
-        : cost
-        ? " The units' cost is unknown too."
-        : when
-        ? " The units' purchase date is unknown too."
-        : "";
-    return `${note ? `${note} ` : "The statement lists no sale price. "}Gain and tax are left empty instead of guessed.${also}`;
-  }
-  const missing = cost && when ? "what was paid and when" : cost ? "what was paid" : "when they were bought";
-  const effect = cost
-    ? "Gain, return and tax are left empty instead of guessed."
-    : "Term, XIRR and tax are left empty instead of guessed.";
-  const fix = "Open the holding and use “Enter cost & date” to fill it in.";
-  return `${note ? `${note} ` : `The statement does not say ${missing}. `}${effect} ${fix}`;
+function fullExplanation(quality: QualityDto): string {
+  const lines = (quality.reasons ?? []).map((r) => {
+    const amount = r.value_unknown || r.value === null ? "affected value not known" : `affected value ₹${r.value}`;
+    return `${r.label} (${r.count} ${r.count === 1 ? "item" : "items"}, ${amount}): ${r.note}`;
+  });
+  const head = quality.note || "";
+  if (lines.length === 0) return head;
+  return `${head}\n${lines.join("\n")}`;
 }
 
-export const QualityBadge: React.FC<QualityBadgeProps> = ({ reasons, note, compact = false }) => {
-  const label = qualityLabel(reasons);
-  if (!label) return null;
-  const shown = compact && reasons?.includes("cost_unknown") ? "Cost unknown" : label;
+export const QualityBadge: React.FC<QualityBadgeProps> = ({ quality, compact = false }) => {
+  if (!quality || quality.state === "exact" || (quality.reasons?.length ?? 0) === 0) return null;
   return (
-    <InfoTip label={label} explanation={qualityExplanation(reasons, note)}>
-      <span className="px-1.5 py-0.5 text-[10.5px] font-semibold rounded-[4px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
-        {shown}
-      </span>
-    </InfoTip>
+    <span className="inline-flex align-middle">
+      <InfoTip
+        label={quality.label}
+        explanation={fullExplanation(quality)}
+        linkPath={quality.link_path}
+        linkLabel={quality.link_label}
+      >
+        <span
+          className={`px-1.5 py-0.5 text-[10.5px] font-semibold rounded-[4px] border whitespace-nowrap ${badgeTone(
+            quality.state
+          )}`}
+        >
+          {compact && (quality.reasons?.length ?? 0) > 1
+            ? quality.reasons![0].label
+            : quality.label}
+        </span>
+      </InfoTip>
+    </span>
   );
 };

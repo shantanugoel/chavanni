@@ -149,11 +149,12 @@ def load_ledger(
     price_where, price_params = _in("instrument_id", price_ids)
 
     pans: dict[str, PanInfo] = {}
-    for r in conn.execute("SELECT pan, label, is_primary FROM pans"):
+    for r in conn.execute("SELECT pan, pan_id, label, is_primary FROM pans"):
         pans[r["pan"]] = PanInfo(
             pan=r["pan"],
             label=r["label"],
             is_primary=bool(r["is_primary"]),
+            pan_id=str(r["pan_id"] or ""),
         )
 
     accounts: dict[int, Account] = {}

@@ -21,7 +21,10 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal
+
+from chavanni.core.config import DEFAULT_STALENESS_DAYS
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
@@ -73,6 +76,7 @@ class AcquisitionFacts:
 
 
 KNOWN = AcquisitionFacts()
+_ZERO = Decimal("0")
 
 
 def is_opening_balance(detail: Mapping[str, object]) -> bool:
@@ -138,3 +142,868 @@ def acquisition_facts(
     if cost_known and acquired_known:
         return KNOWN
     return AcquisitionFacts(cost_known=cost_known, acquired_known=acquired_known, note=note)
+
+# ----------------------------------------------------------------------------------------------
+# App-wide data-quality model (issue #17).
+#
+# One definition of the four states, every reason code, their order (worst wins) and the words
+# shown in the web UI, API and MCP. Callers pass the facts they already have; nothing else decides
+# a state or invents a label.
+# ----------------------------------------------------------------------------------------------
+
+EXACT = "exact"
+ESTIMATED = "estimated"
+UNKNOWN = "unknown"
+INCOMPLETE = "incomplete"
+
+# The four states in the order used in the API documentation. "Worst" for a total is the highest
+# severity: exact < estimated < incomplete < unknown.
+STATES = (EXACT, ESTIMATED, UNKNOWN, INCOMPLETE)
+STATE_LABELS = {
+    EXACT: "Exact",
+    ESTIMATED: "Estimated",
+    UNKNOWN: "Unknown",
+    INCOMPLETE: "Incomplete",
+}
+STATE_SEVERITY = {
+    EXACT: 0,
+    ESTIMATED: 1,
+    INCOMPLETE: 2,
+    UNKNOWN: 3,
+}
+
+# Reason codes added by the data-quality model (#17) and the open issues that feed them.
+#   - `price_missing` / `price_stale`: holding has no price / an old price (issue #111, #20).
+#   - `classification_guessed`: a fund's tax class is a guess (issue #21 / PR #117).
+#   - `fmv_2018_missing`: a pre-1-Feb-2018 lot has no 31-Jan-2018 value (issue #24).
+#   - `units_mismatch`: a statement balance differs from the ledger (issue #14/#15).
+PRICE_MISSING = "price_missing"
+PRICE_STALE = "price_stale"
+CLASSIFICATION_GUESSED = "classification_guessed"
+FMV_2018_MISSING = "fmv_2018_missing"
+UNITS_MISMATCH = "units_mismatch"
+# A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
+HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# From PR #110 (issue #84): a transfer out with no amount has no known disposal value.
+DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class ReasonSpec:
+    code: str
+    label: str
+    explanation: str
+    state: str
+    screen: str  # "/holdings", "/tax", "/inbox", "/reconcile"
+    link_label: str
+
+
+# Display/order of reason codes: worst states first, then the established #13/#14/#15 order.
+_REASON_SPECS: dict[str, ReasonSpec] = {
+    COST_UNKNOWN: ReasonSpec(
+        COST_UNKNOWN,
+        "Cost unknown",
+        "The statement lists the units but not what was paid for them. Gain, return and tax leave "
+        "them out rather than guessing.",
+        UNKNOWN,
+        "/holdings",
+        "Enter cost & date",
+    ),
+    PURCHASE_DATE_UNKNOWN: ReasonSpec(
+        PURCHASE_DATE_UNKNOWN,
+        "Purchase date unknown",
+        "The statement lists the units but not when they were bought. Holding period, XIRR and tax "
+        "leave them out rather than guessing.",
+        UNKNOWN,
+        "/holdings",
+        "Enter purchase date",
+    ),
+    SALE_PRICE_UNKNOWN: ReasonSpec(
+        SALE_PRICE_UNKNOWN,
+        "Sale price unknown",
+        "The depository statement shows a sale but no price. Import the broker's tradebook or enter "
+        "the sale amount; gain and tax stay empty until then.",
+        UNKNOWN,
+        "/tax",
+        "Fix sale",
+    ),
+    DISPOSAL_VALUE_UNKNOWN: ReasonSpec(
+        DISPOSAL_VALUE_UNKNOWN,
+        "Transfer value unknown",
+        "A transfer out has no amount, so the value of the units that left is not known. Enter the "
+        "amount in the holding's transactions.",
+        UNKNOWN,
+        "/holdings",
+        "Enter transfer value",
+    ),
+    PRICE_MISSING: ReasonSpec(
+        PRICE_MISSING,
+        "Price missing",
+        "No price is stored for these units, so their value and returns cannot be worked out. Sync "
+        "the price feeds or add a price.",
+        UNKNOWN,
+        "/inbox",
+        "Sync prices",
+    ),
+    UNMATCHED_DISPOSAL: ReasonSpec(
+        UNMATCHED_DISPOSAL,
+        "No matching purchase",
+        "A sale has no earlier purchase on record — an earlier statement may be missing. Gain and "
+        "tax leave it out instead of guessing; add the earlier purchase or import the statement.",
+        INCOMPLETE,
+        "/tax",
+        "Add earlier purchase",
+    ),
+    FMV_2018_MISSING: ReasonSpec(
+        FMV_2018_MISSING,
+        "31 Jan 2018 value missing",
+        "These units were bought on or before 31 January 2018, but no 31-Jan-2018 fair-market value "
+        "is stored, so the grandfathering step-up is left out. Add the 2018 value.",
+        INCOMPLETE,
+        "/holdings",
+        "Add 2018 value",
+    ),
+    UNITS_MISMATCH: ReasonSpec(
+        UNITS_MISMATCH,
+        "Units mismatch",
+        "The statement's closing units differ from the ledger's computed units. Fix the missing "
+        "trade or opening lot in Reconcile before relying on this figure.",
+        INCOMPLETE,
+        "/reconcile",
+        "Review Reconcile",
+    ),
+    PRICE_STALE: ReasonSpec(
+        PRICE_STALE,
+        "Price is old",
+        "The latest price is older than the limit for this kind of holding. The value is estimated "
+        "from that old price; sync the price feeds to refresh it.",
+        ESTIMATED,
+        "/inbox",
+        "Sync prices",
+    ),
+    CLASSIFICATION_GUESSED: ReasonSpec(
+        CLASSIFICATION_GUESSED,
+        "Tax class guessed",
+        "The fund's tax class is a guess because its AMFI category is not known. The tax shown is "
+        "an estimate; sync the fund list or set the tax class yourself.",
+        ESTIMATED,
+        "/holdings",
+        "Set tax class",
+    ),
+    HOLDING_PERIOD_UNVERIFIED: ReasonSpec(
+        HOLDING_PERIOD_UNVERIFIED,
+        "Holding period not verified",
+        "The holding period rests on a reading the docs mark not verified (for example split "
+        "shares). Treat the term and tax as an estimate.",
+        ESTIMATED,
+        "/tax",
+        "Review tax",
+    ),
+}
+# The codes in output order (worst first, then established order), one place for every reader.
+REASON_ORDER: tuple[str, ...] = (
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    SALE_PRICE_UNKNOWN,
+    DISPOSAL_VALUE_UNKNOWN,
+    PRICE_MISSING,
+    UNMATCHED_DISPOSAL,
+    FMV_2018_MISSING,
+    UNITS_MISMATCH,
+    PRICE_STALE,
+    CLASSIFICATION_GUESSED,
+    HOLDING_PERIOD_UNVERIFIED,
+)
+_REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
+
+
+@dataclass(frozen=True, slots=True)
+class QualityReason:
+    """One reason once, with how many items it affects and their value (None = amount unknown)."""
+
+    code: str
+    count: int = 1
+    value: Decimal | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Quality:
+    state: str
+    reasons: tuple[QualityReason, ...] = ()
+    label: str = ""
+    note: str | None = None
+    link_path: str | None = None
+    link_label: str | None = None
+
+    @property
+    def exact(self) -> bool:
+        return self.state == EXACT and not self.reasons
+
+    @property
+    def codes(self) -> tuple[str, ...]:
+        return tuple(r.code for r in self.reasons)
+
+
+def _pct_pan_id(pan_id: str | None) -> str | None:
+    """Only the opaque p<12 digits> id may ever enter a link; a raw PAN never does."""
+    if pan_id and re.fullmatch(r"p[0-9]{12}", pan_id):
+        return pan_id
+    return None
+
+
+def _link_for(
+    screen: str,
+    *,
+    pan_id: str | None = None,
+    instrument_id: int | None = None,
+    extra: dict[str, str] | None = None,
+) -> str:
+    spec_screen = screen
+    params: list[tuple[str, str]] = []
+    pid = _pct_pan_id(pan_id)
+    if pid:
+        params.append(("pan_id", pid))
+    if instrument_id is not None and spec_screen == "/holdings":
+        params.append(("instrument", str(int(instrument_id))))
+    if extra:
+        params.extend((str(k), str(v)) for k, v in extra.items())
+    query = "&".join(f"{k}={v}" for k, v in params)
+    return f"{spec_screen}?{query}" if query else spec_screen
+
+
+def _reason_link(
+    code: str,
+    *,
+    pan_id: str | None = None,
+    instrument_id: int | None = None,
+) -> tuple[str, str]:
+    spec = _REASON_SPECS[code]
+    return _link_for(spec.screen, pan_id=pan_id, instrument_id=instrument_id), spec.link_label
+
+
+def _reason_sort(code: str) -> tuple[int, int, str]:
+    spec = _REASON_SPECS.get(code)
+    rank = STATE_SEVERITY[spec.state] if spec else 1
+    return (-rank, _REASON_INDEX.get(code, 999), code)
+
+
+def make_reason(
+    code: str,
+    *,
+    count: int = 1,
+    value: Decimal | None = None,
+    detail: str | None = None,
+) -> QualityReason:
+    if code not in _REASON_SPECS:
+        raise ValueError(f"Unknown quality reason code: {code!r}")
+    return QualityReason(code=code, count=max(1, int(count)), value=value, detail=detail)
+
+
+def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ...]:
+    """Merge the same code once: counts add; a value is summed only when every amount is known."""
+    grouped: dict[str, dict[str, object]] = {}
+    for r in reasons:
+        slot = grouped.setdefault(r.code, {"count": 0, "value": _ZERO, "unknown": False, "detail": None})
+        slot["count"] = int(slot["count"]) + max(1, int(r.count))
+        if r.value is None:
+            slot["unknown"] = True
+        else:
+            slot["value"] = slot["value"] + r.value
+        if r.detail and not slot["detail"]:
+            slot["detail"] = r.detail
+    out = [
+        QualityReason(
+            code=code,
+            count=int(slot["count"]),
+            value=None if slot["unknown"] else slot["value"],
+            detail=slot["detail"],  # type: ignore[arg-type]
+        )
+        for code, slot in grouped.items()
+    ]
+    out.sort(key=lambda r: _reason_sort(r.code))
+    return tuple(out)
+
+
+def worst_state(states: Collection[str]) -> str:
+    """The worst state by severity (exact < estimated < incomplete < unknown)."""
+    if not states:
+        return EXACT
+    return max(states, key=lambda s: STATE_SEVERITY.get(s, 0))
+
+
+def _state_of(reasons: Collection[QualityReason], *, figure_known: bool = True, cap_unknown: bool = False) -> str:
+    if not figure_known:
+        return UNKNOWN
+    if not reasons:
+        return EXACT
+    state = worst_state([_REASON_SPECS[r.code].state for r in reasons])
+    if cap_unknown and state == UNKNOWN:
+        return INCOMPLETE
+    return state
+
+
+def _label_for(state: str, reasons: Collection[QualityReason]) -> str:
+    codes = {r.code for r in reasons}
+    if not codes:
+        return STATE_LABELS[state]
+    if codes == {COST_UNKNOWN, PURCHASE_DATE_UNKNOWN}:
+        return "Cost & date unknown"
+    if len(codes) == 1:
+        return _REASON_SPECS[next(iter(codes))].label
+    return STATE_LABELS[state]
+
+
+def _fmt_value(value: Decimal | None) -> str:
+    if value is None:
+        return "affected value not known"
+    return f"affected value ₹{value:,.2f}"
+
+
+def _note_for(state: str, reasons: Collection[QualityReason], *, empty: bool, empty_note: str | None) -> str:
+    if empty:
+        return empty_note or "No holdings yet — there is nothing to judge."
+    if state == EXACT and not reasons:
+        return "All inputs are known."
+    parts = [
+        f"{_REASON_SPECS[r.code].label}: {r.count} {'item' if r.count == 1 else 'items'}, {_fmt_value(r.value)}"
+        for r in reasons
+    ]
+    body = "; ".join(parts)
+    if state == UNKNOWN:
+        return f"Unknown — cannot be given. {body}."
+    if state == INCOMPLETE:
+        return f"Incomplete — leaves something out. {body}."
+    return f"Estimated. {body}."
+
+
+def build_quality(
+    reasons: Collection[QualityReason],
+    *,
+    figure_known: bool = True,
+    cap_unknown: bool = False,
+    empty: bool = False,
+    pan_id: str | None = None,
+    instrument_id: int | None = None,
+    link_path: str | None = None,
+    link_label: str | None = None,
+    note: str | None = None,
+) -> Quality:
+    """Turn reasons into a state, plain-language note and one fix link (worst reason first)."""
+    merged = merge_reasons(reasons)
+    state = _state_of(merged, figure_known=figure_known, cap_unknown=cap_unknown)
+    if empty:
+        state = UNKNOWN
+    if link_path is None and merged:
+        link_path, link_label = _reason_link(
+            merged[0].code, pan_id=pan_id, instrument_id=instrument_id
+        )
+    return Quality(
+        state=state,
+        reasons=merged,
+        label=_label_for(state, merged),
+        note=note if note is not None else _note_for(state, merged, empty=empty, empty_note=None),
+        link_path=link_path,
+        link_label=link_label,
+    )
+
+
+def exact_quality(*, note: str | None = "All inputs are known.") -> Quality:
+    return Quality(
+        state=EXACT,
+        reasons=(),
+        label=STATE_LABELS[EXACT],
+        note=note,
+        link_path=None,
+        link_label=None,
+    )
+
+
+def empty_quality(note: str | None = None) -> Quality:
+    """An empty portfolio has no figures to judge: unknown, never exact (#17)."""
+    return Quality(
+        state=UNKNOWN,
+        reasons=(),
+        label=STATE_LABELS[UNKNOWN],
+        note=note or "No holdings yet — there is nothing to judge.",
+        link_path=None,
+        link_label=None,
+    )
+
+
+def _reason_note(r: QualityReason) -> str:
+    spec = _REASON_SPECS[r.code]
+    detail = f" {r.detail.strip()}" if r.detail and r.detail.strip() else ""
+    # Repeated so every reader says how much is affected, in plain words.
+    amount = _fmt_value(r.value)
+    return f"{spec.explanation}{detail} {r.count} {'item' if r.count == 1 else 'items'} affected; {amount}."
+
+
+def quality_payload(
+    q: Quality,
+    *,
+    pan_id: str | None = None,
+    instrument_id: int | None = None,
+) -> dict[str, object]:
+    """JSON-safe shape shared by the Web API and MCP, so both say exactly the same thing."""
+    return {
+        "state": q.state,
+        "label": q.label or STATE_LABELS[q.state],
+        "note": q.note,
+        "link_path": q.link_path,
+        "link_label": q.link_label,
+        "reasons": [
+            {
+                "code": r.code,
+                "label": _REASON_SPECS[r.code].label,
+                "note": _reason_note(r),
+                "count": r.count,
+                "value": f"{r.value:.2f}" if r.value is not None else None,
+                "value_unknown": r.value is None,
+                "link_path": _reason_link(
+                    r.code, pan_id=pan_id, instrument_id=instrument_id
+                )[0],
+                "link_label": _reason_link(
+                    r.code, pan_id=pan_id, instrument_id=instrument_id
+                )[1],
+            }
+            for r in q.reasons
+        ],
+    }
+
+
+# ----------------------------------------------------------------------------------------------
+# Price freshness: one definition of "old" per kind of instrument (#17).
+# Uses the existing feed staleness limits in core.config (calendar days, so weekends and holidays
+# are included): AMFI NAV for funds, NSE Bhavcopy for listed shares/ETFs/SGBs.
+# ----------------------------------------------------------------------------------------------
+
+PRICE_STALE_AFTER_DAYS: dict[str, int] = {
+    "mutual_fund": int(DEFAULT_STALENESS_DAYS["amfi_nav"]),
+    "equity": int(DEFAULT_STALENESS_DAYS["nse_bhavcopy"]),
+    "etf": int(DEFAULT_STALENESS_DAYS["nse_bhavcopy"]),
+    "sgb": int(DEFAULT_STALENESS_DAYS["nse_bhavcopy"]),
+}
+# Instruments valued from the ledger itself (EPF/PPF/custom valuation) have no feed price.
+_LEDGER_VALUED_KINDS = frozenset({"epf", "ppf", "custom", "benchmark"})
+
+
+def price_stale_days(kind: str | None) -> int | None:
+    """The one limit, in calendar days, for a kind of instrument's price to be old."""
+    if kind is None:
+        return None
+    return PRICE_STALE_AFTER_DAYS.get(kind)
+
+
+def price_is_stale(kind: str | None, price_date: date | None, as_of: date) -> bool:
+    """True when `price_date` is older than the one limit for this kind (weekends/holidays included)."""
+    limit = price_stale_days(kind)
+    if limit is None or price_date is None or kind in _LEDGER_VALUED_KINDS:
+        return False
+    return (as_of - price_date).days > limit
+
+
+# ----------------------------------------------------------------------------------------------
+# Builders from the data the engine already returns.
+# ----------------------------------------------------------------------------------------------
+
+
+def _scheme_basis_for_quality(ledger, instrument_id: int, on_date: date) -> str:
+    # Local import avoids the engine -> quality import cycle at module load.
+    from chavanni.core.ledger.engine import scheme_basis_on
+
+    return scheme_basis_on(ledger, instrument_id, on_date)
+
+
+def fmv_2018_applies(ledger, instrument_id: int, acq_date: date | None) -> bool:
+    """Whether the 31-Jan-2018 grandfathering rule applies to this acquisition (and value is needed)."""
+    if acq_date is None or acq_date > date(2018, 1, 31):
+        return False
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None:
+        return False
+    # Section 112A equity LTCG: listed equity/ETF or an equity-oriented fund. The engine's own
+    # scheme basis decides (one place); gold/debt funds are not 112A.
+    return _scheme_basis_for_quality(ledger, instrument_id, acq_date) == "equity_oriented"
+
+
+def fmv_2018_missing(ledger, instrument_id: int, acq_date: date | None) -> bool:
+    return (
+        fmv_2018_applies(ledger, instrument_id, acq_date)
+        and instrument_id not in ledger.nav_2018
+    )
+
+
+def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
+    """Quality of one ledger event (cost/date knowledge, or a disposal with an unknown value)."""
+    from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
+    from chavanni.core.ledger.settlement import is_market_sale
+
+    reasons: list[QualityReason] = []
+    if ev.event_type in ACQUISITION_EVENTS:
+        facts = event_facts(ledger, ev)
+        if not facts.cost_known:
+            reasons.append(make_reason(COST_UNKNOWN, value=None, detail=facts.note))
+        if not facts.acquired_known:
+            reasons.append(
+                make_reason(
+                    PURCHASE_DATE_UNKNOWN,
+                    value=ev.amount + ev.fees if facts.cost_known and ev.amount > _ZERO else None,
+                    detail=facts.note,
+                )
+            )
+    elif is_market_sale(ev.event_type, ev.detail):
+        reasons.append(make_reason(SALE_PRICE_UNKNOWN))
+    elif ev.event_type == "TRANSFER_OUT" and ev.amount == _ZERO and not ev.detail.get("merger"):
+        reasons.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
+    figure_known = not any(
+        _REASON_SPECS[r.code].state == UNKNOWN for r in reasons
+    )
+    q = build_quality(
+        reasons,
+        figure_known=figure_known if reasons else True,
+        pan_id=pan_id,
+        instrument_id=ev.instrument_id,
+    )
+    if not reasons:
+        return exact_quality(note="This transaction has all its inputs.")
+    return q
+
+
+def lot_quality(
+    ledger,
+    lot,
+    *,
+    price: Decimal | None = None,
+    scheme_basis: str | None = None,
+    pan_id: str | None = None,
+    classification_guessed: bool = False,
+) -> Quality:
+    """Quality of one open lot: cost/date knowledge, 31-Jan-2018 value, split/unverified term."""
+    value = lot.remaining_units * price if price is not None else None
+    reasons: list[QualityReason] = []
+    detail = lot.quality_note
+    if not lot.cost_known:
+        reasons.append(make_reason(COST_UNKNOWN, value=value, detail=detail))
+    if not lot.acquired_known:
+        reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
+    if lot.acquired_known and fmv_2018_missing(ledger, lot.instrument_id, lot.acq_date):
+        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+    # PR #116 (not merged): split lots carry `split_date`; a split term is not verified.
+    if getattr(lot, "split_date", None) is not None:
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
+    # PR #117 (not merged): `scheme_basis_source == "guess"`; connected when that field exists.
+    if classification_guessed or getattr(lot, "scheme_basis_source", None) == "guess":
+        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
+    return build_quality(
+        reasons,
+        figure_known=True,
+        pan_id=pan_id,
+        instrument_id=lot.instrument_id,
+    )
+
+
+def _instrument_event_reasons(ledger, instrument_id: int, pan: str | None) -> list[QualityReason]:
+    """Event-level disposal reasons for a holding's instrument in scope (unknowns never guessed)."""
+    from chavanni.core.ledger.settlement import is_market_sale
+
+    out: list[QualityReason] = []
+    seen_sale = False
+    seen_transfer = False
+    for ev in ledger.events:
+        if ev.instrument_id != instrument_id or ev.trade_date > ledger.as_of:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if not seen_sale and is_market_sale(ev.event_type, ev.detail):
+            out.append(make_reason(SALE_PRICE_UNKNOWN))
+            seen_sale = True
+        if (
+            not seen_transfer
+            and ev.event_type == "TRANSFER_OUT"
+            and ev.amount == _ZERO
+            and not ev.detail.get("merger")
+        ):
+            out.append(make_reason(DISPOSAL_VALUE_UNKNOWN))
+            seen_transfer = True
+    return out
+
+
+def _reconcile_mismatches_for(
+    reconcile_rows, instrument_id: int
+) -> list:
+    return [
+        r
+        for r in reconcile_rows or ()
+        if getattr(r, "instrument_id", None) == instrument_id
+        and getattr(r, "status", None) == "mismatch"
+    ]
+
+
+def holding_quality(
+    ledger,
+    h,
+    *,
+    replay=None,
+    reconcile_rows=(),
+    pan: str | None = None,
+    pan_id: str | None = None,
+    classification_guessed: bool = False,
+) -> Quality:
+    """Quality of one holding summary, built from the engine's existing fields."""
+    reasons: list[QualityReason] = []
+    price = h.latest_price
+    market_value = h.market_value
+    has_units = h.units is not None and h.units > _ZERO
+    cost_value = (
+        h.cost_unknown_units * price
+        if price is not None and getattr(h, "cost_unknown_units", _ZERO) > _ZERO
+        else (market_value if market_value is not None else None)
+    )
+    if not h.cost_known:
+        reasons.append(make_reason(COST_UNKNOWN, value=cost_value, detail=h.quality_note))
+    if not h.acquired_known:
+        reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=market_value, detail=h.quality_note))
+    if h.unmatched_sales:
+        reasons.append(make_reason(UNMATCHED_DISPOSAL, count=len(h.unmatched_sales)))
+    if has_units and h.latest_price is None and h.market_value is None:
+        reasons.append(make_reason(PRICE_MISSING))
+    elif (
+        h.latest_price is not None
+        and h.price_date is not None
+        and getattr(h, "price_source", None) != "ledger"
+        and price_is_stale(h.kind, h.price_date, ledger.as_of)
+    ):
+        reasons.append(make_reason(PRICE_STALE, value=market_value))
+    reasons.extend(_instrument_event_reasons(ledger, h.instrument_id, pan))
+    # 31-Jan-2018 value missing on an open pre-2018 equity lot; split term not verified (#116).
+    rep = replay
+    if rep is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        rep = replay_lots(ledger)
+    fmv_lots = []
+    split_lots = []
+    for lot in rep.open_lots:
+        if lot.instrument_id != h.instrument_id or lot.remaining_units <= _ZERO:
+            continue
+        if pan and lot.owner_pan != pan:
+            continue
+        if lot.acquired_known and fmv_2018_missing(ledger, lot.instrument_id, lot.acq_date):
+            fmv_lots.append(lot)
+        if getattr(lot, "split_date", None) is not None:
+            split_lots.append(lot)
+    if fmv_lots:
+        units = sum((lot.remaining_units for lot in fmv_lots), _ZERO)
+        reasons.append(
+            make_reason(
+                FMV_2018_MISSING,
+                count=len(fmv_lots),
+                value=units * price if price is not None else None,
+            )
+        )
+    if split_lots:
+        units = sum((lot.remaining_units for lot in split_lots), _ZERO)
+        reasons.append(
+            make_reason(
+                HOLDING_PERIOD_UNVERIFIED,
+                count=len(split_lots),
+                value=units * price if price is not None else None,
+            )
+        )
+    mismatch_rows = _reconcile_mismatches_for(reconcile_rows, h.instrument_id)
+    if mismatch_rows:
+        reasons.append(
+            make_reason(
+                UNITS_MISMATCH,
+                count=len(mismatch_rows),
+                value=market_value,
+            )
+        )
+    if classification_guessed or getattr(h, "scheme_basis_source", None) == "guess":
+        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=market_value))
+    return build_quality(
+        reasons,
+        figure_known=True,
+        pan_id=pan_id,
+        instrument_id=h.instrument_id,
+    )
+
+
+def reconcile_row_quality(row, *, pan_id: str | None = None) -> Quality:
+    if getattr(row, "status", None) == "mismatch":
+        return build_quality(
+            [
+                make_reason(
+                    UNITS_MISMATCH,
+                    value=getattr(row, "reported_value", None),
+                )
+            ],
+            figure_known=True,
+            pan_id=pan_id,
+        )
+    return exact_quality(note="Statement units match the ledger.")
+
+
+def realized_row_quality(ledger, row, *, pan_id: str | None = None) -> Quality:
+    """Quality of one complete realized-gain tax row."""
+    reasons: list[QualityReason] = []
+    value = row.sale_consideration
+    basis_source = getattr(row, "basis_source", None)
+    guessed = basis_source == "guess"
+    if guessed:
+        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
+    if getattr(row, "rule_note", None) and not guessed:
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
+    if (
+        getattr(row, "section", None) == "112A"
+        and fmv_2018_missing(ledger, row.instrument_id, getattr(row, "acq_date", None))
+    ):
+        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+    return build_quality(
+        reasons,
+        figure_known=True,
+        pan_id=pan_id,
+        link_path=_link_for("/tax", pan_id=pan_id),
+        link_label="Review tax",
+    )
+
+
+def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
+    """Quality of one left-out sale: the gain cannot be given, so the state is unknown."""
+    reasons = [make_reason(code, value=row.sale_consideration) for code in row.reasons]
+    if getattr(row, "basis_source", None) == "guess":
+        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
+    return build_quality(
+        reasons,
+        figure_known=False,
+        pan_id=pan_id,
+        link_path=_link_for("/tax", pan_id=pan_id),
+        link_label="Fix sale",
+    )
+
+
+def gains_report_quality(
+    ledger,
+    report,
+    *,
+    pan_id: str | None = None,
+    tax: bool = False,
+) -> Quality:
+    """Quality of the realized gains totals (or the tax estimate built on them)."""
+    reasons: list[QualityReason] = []
+    for row in report.rows:
+        qrow = realized_row_quality(ledger, row, pan_id=pan_id)
+        reasons.extend(qrow.reasons)
+    for ir in report.incomplete_rows:
+        qir = incomplete_row_quality(ir, pan_id=pan_id)
+        reasons.extend(qir.reasons)
+    # `report.rows`/`incomplete_rows` follow rows_filter; `excluded_sales_count` is PAN-wide.
+    # The caller passes an all-assets report for quality when a bucket filter is in use.
+    has_complete = bool(report.rows)
+    has_incomplete = bool(report.incomplete_rows)
+    if not has_complete and not has_incomplete:
+        return empty_quality("No realized gains in this financial year — there is nothing to judge.")
+    figure_known = has_complete or not has_incomplete
+    if tax and has_complete and report.excluded_sales_count:
+        # Estimated tax leaves out the same sales as the gain totals: keep the reasons above.
+        pass
+    return build_quality(
+        reasons,
+        figure_known=figure_known,
+        cap_unknown=figure_known,
+        pan_id=pan_id,
+        link_path=_link_for("/tax", pan_id=pan_id),
+        link_label="Review tax" if tax else "Review gains",
+    )
+
+
+def harvest_candidate_quality(ledger, cand, *, pan_id: str | None = None) -> Quality:
+    reasons: list[QualityReason] = []
+    value = getattr(cand, "market_value", None)
+    if getattr(cand, "basis_source", None) == "guess":
+        reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
+    rule_note = getattr(cand, "rule_note", None)
+    if rule_note and getattr(cand, "basis_source", None) != "guess":
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
+    if fmv_2018_missing(ledger, cand.instrument_id, getattr(cand, "acq_date", None)):
+        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+    return build_quality(
+        reasons,
+        figure_known=True,
+        pan_id=pan_id,
+        link_path=_link_for("/tax", pan_id=pan_id),
+        link_label="Review tax",
+    )
+
+
+def total_quality(
+    parts,
+    *,
+    figure_known: bool = True,
+    empty: bool = False,
+    pan_id: str | None = None,
+    link_path: str | None = None,
+    link_label: str | None = None,
+    cap_unknown: bool = True,
+) -> Quality:
+    """A total takes the worst state of its parts, keeping every reason once with its count/value.
+
+    A total that can still be given is never called unknown because one part is unknown: it is
+    incomplete and says what it leaves out. A total whose figure cannot be given (or an empty
+    portfolio) is unknown, never exact.
+    """
+    if empty:
+        return empty_quality()
+    reasons: list[QualityReason] = []
+    for part in parts:
+        if isinstance(part, Quality):
+            reasons.extend(part.reasons)
+        else:
+            reasons.extend(part)
+    return build_quality(
+        reasons,
+        figure_known=figure_known,
+        cap_unknown=cap_unknown,
+        pan_id=pan_id,
+        link_path=link_path,
+        link_label=link_label,
+    )
+
+
+def provenance_dates(ledger, holdings_list, *, lookthrough=None) -> dict[str, object]:
+    """Price, statement and look-through dates for the API and MCP (issue #17).
+
+    Same values for Web and MCP: distinct latest price dates of the holdings in scope, the latest
+    imported statement date per source kind, and the months of fund portfolio disclosures read.
+    """
+    price_dates = sorted(
+        {h.price_date.isoformat() for h in holdings_list if getattr(h, "price_date", None)}
+    )
+    statement_dates = {
+        k: d.isoformat() for k, d in sorted(ledger.import_latest_dates.items())
+    }
+    held_ids = {h.instrument_id for h in holdings_list}
+    look_through_dates = []
+    for inst_id in sorted(held_ids):
+        rows = ledger.mf_holdings.get(inst_id) or []
+        if not rows:
+            continue
+        months = sorted({r.month for r in rows})
+        sources = sorted({r.source for r in rows})
+        look_through_dates.append(
+            {
+                "instrument_id": inst_id,
+                "months": months,
+                "latest_month": months[-1] if months else None,
+                "sources": sources,
+            }
+        )
+    return {
+        "price_dates": price_dates,
+        "statement_dates": statement_dates,
+        "look_through_dates": look_through_dates,
+    }

@@ -1023,6 +1023,7 @@ export interface components {
              * @description Market value of those holdings.
              */
             cost_unknown_value?: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** AuthStatusResponse */
         AuthStatusResponse: {
@@ -1499,6 +1500,8 @@ export interface components {
              * @description The order the tax estimate and the 112A headroom use to set capital losses off against gains, and that it is not verified.
              */
             loss_set_off_note: string;
+            gains_quality: components["schemas"]["QualityDto"];
+            tax_quality: components["schemas"]["QualityDto"];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1535,6 +1538,7 @@ export interface components {
             term: string;
             /** Eligible For */
             eligible_for: string;
+            quality: components["schemas"]["QualityDto"];
         };
         /** HealthResponse */
         HealthResponse: {
@@ -1635,11 +1639,12 @@ export interface components {
             cost_unknown_units: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            quality: components["schemas"]["QualityDto"];
             /**
              * Unmatched Sales
              * @description Sales/disposals of this instrument not covered by an earlier purchase on record.
@@ -1899,13 +1904,14 @@ export interface components {
             status: string;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
             /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
             lot_event?: components["schemas"]["RecentEventDto"] | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** InstrumentIncomeDto */
         InstrumentIncomeDto: {
@@ -2078,11 +2084,12 @@ export interface components {
             acquired_known: boolean;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** ManualEventRequest */
         ManualEventRequest: {
@@ -2364,6 +2371,30 @@ export interface components {
              * @default 0
              */
             xirr_excluded_count: number;
+            net_worth_quality: components["schemas"]["QualityDto"];
+            invested_quality: components["schemas"]["QualityDto"];
+            gain_quality: components["schemas"]["QualityDto"];
+            xirr_quality: components["schemas"]["QualityDto"];
+            twr_quality: components["schemas"]["QualityDto"];
+            /**
+             * Price Dates
+             * @description Distinct latest price dates of holdings in scope.
+             */
+            price_dates?: string[];
+            /**
+             * Statement Dates
+             * @description Latest imported statement date per source kind.
+             */
+            statement_dates?: {
+                [key: string]: string;
+            };
+            /**
+             * Look Through Dates
+             * @description Fund portfolio disclosure months read for holdings in scope.
+             */
+            look_through_dates?: {
+                [key: string]: unknown;
+            }[];
         };
         /** PanDto */
         PanDto: {
@@ -2466,6 +2497,82 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * QualityDto
+         * @description The app-wide data-quality state of one figure or total (issue #17).
+         *
+         *     States: `exact` (all inputs known), `estimated` (a figure given from a guess, old price or an
+         *     unverified rule), `unknown` (the figure cannot be given and is shown as —, never ₹0) and
+         *     `incomplete` (a total that leaves something out; `reasons` says how much value / how many
+         *     items are affected). A total takes the worst state of its parts, with every reason once.
+         *     An empty portfolio is `unknown` (nothing to judge), never `exact`.
+         */
+        QualityDto: {
+            /**
+             * State
+             * @description exact | estimated | unknown | incomplete
+             */
+            state: string;
+            /**
+             * Label
+             * @description Short label for the state or its single reason.
+             */
+            label: string;
+            /**
+             * Note
+             * @description Plain-language summary, including affected values.
+             */
+            note: string | null;
+            /**
+             * Link Path
+             * @description The main screen that fixes this figure, or null.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+            /** Reasons */
+            reasons?: components["schemas"]["QualityReasonDto"][];
+        };
+        /**
+         * QualityReasonDto
+         * @description One reason once, with how many items it affects and the value (null = amount not known).
+         */
+        QualityReasonDto: {
+            /** Code */
+            code: string;
+            /**
+             * Label
+             * @description Short plain-language label, from core/ledger/quality.py.
+             */
+            label: string;
+            /**
+             * Note
+             * @description Plain-language explanation and what to do.
+             */
+            note: string;
+            /**
+             * Count
+             * @description How many items this reason affects.
+             */
+            count: number;
+            /**
+             * Value
+             * @description Affected rupee value (2 decimals), or null when the amount is not known.
+             */
+            value: string | null;
+            /**
+             * Value Unknown
+             * @description True when the affected rupee amount itself is not known; never a made-up zero.
+             */
+            value_unknown: boolean;
+            /**
+             * Link Path
+             * @description Screen that fixes this reason, or null.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+        };
         /** RealizedGainRowDto */
         RealizedGainRowDto: {
             /** Sell Event Id */
@@ -2521,6 +2628,7 @@ export interface components {
              * @description Set when the term rests on a reading marked not verified (an SGB treated as not listed).
              */
             rule_note?: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** ReassignPanRequest */
         ReassignPanRequest: {
@@ -2570,11 +2678,12 @@ export interface components {
             acquired_on?: string | null;
             /**
              * Quality Reasons
-             * @description Why a figure is missing: `cost_unknown` (the statement gave no cost), `purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase on record). Codes follow the planned data-quality model (#17).
+             * @description Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, `sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, `fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and `holding_period_unverified`. The `quality` object carries the state, counts and affected value; see core/ledger/quality.py (issue #17).
              */
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            quality: components["schemas"]["QualityDto"];
         };
         /** ReconcileAccountPartDto */
         ReconcileAccountPartDto: {
@@ -2624,6 +2733,7 @@ export interface components {
             scope: string;
             /** Breakdown */
             breakdown?: components["schemas"]["ReconcileAccountPartDto"][];
+            quality: components["schemas"]["QualityDto"];
         };
         /** RecoveryKeyCreatedResponse */
         RecoveryKeyCreatedResponse: {
@@ -2909,6 +3019,7 @@ export interface components {
              * @default all
              */
             rows_filter: string;
+            quality: components["schemas"]["QualityDto"];
         };
         /**
          * TaxLabelsResponse

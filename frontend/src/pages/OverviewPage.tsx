@@ -19,6 +19,7 @@ import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { readChartTokens } from "../charts/theme";
 import { InfoTip } from "../components/common/InfoTip";
+import { QualityBadge } from "../components/common/QualityBadge";
 import { Money, ReturnBadge } from "../components/money/Money";
 import type { NavTab } from "../components/shell/AppShell";
 import { lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
@@ -395,7 +396,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       ? allocKnown.reduce((s, r) => s + Number(r.unrealized_gain ?? 0), 0)
       : null;
   const allocUnknownCount = data.allocation_rows.reduce((s, r) => s + (r.cost_unknown_count ?? 0), 0);
-  const allocUnknownVal = data.allocation_rows.reduce((s, r) => s + Number(r.cost_unknown_value ?? 0), 0);
   const allocTotalGainPct =
     allocTotalCost !== null && allocTotalGain !== null && allocTotalCost > 0
       ? (allocTotalGain / allocTotalCost) * 100
@@ -502,6 +502,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <h1 className="text-[30px] sm:text-[36px] font-semibold tracking-tight leading-none text-[var(--cv-ink)]">
                 <Money value={data.net_worth} privacy={privacy} />
               </h1>
+              <QualityBadge quality={data.net_worth_quality} />
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] font-semibold">
                 <span className="text-[var(--cv-ink-muted)] font-normal">1D</span>
                 <Money
@@ -549,14 +550,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[19px] font-semibold text-[var(--cv-ink)]">
               <Money value={data.total_invested} privacy={privacy} />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)]">
-              {data.cost_unknown_count > 0 ? (
-                <span className="text-[var(--cv-warning)]">
-                  Leaves out {data.cost_unknown_count} holding{data.cost_unknown_count === 1 ? "" : "s"} with
-                  unknown cost (<Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
-                </span>
-              ) : (
+            <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              {data.invested_quality.state === "exact" ? (
                 "Cost basis across active lots"
+              ) : (
+                <QualityBadge quality={data.invested_quality} compact />
               )}
             </div>
           </div>
@@ -574,8 +572,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 pct={data.total_gain_pct}
               />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)]">
-              Mark-to-market above cost
+            <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              <span>Mark-to-market above cost</span>
+              <QualityBadge quality={data.gain_quality} compact />
             </div>
           </div>
 
@@ -584,8 +583,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <span>Portfolio TWR</span>
               <InfoTip term="TWR" />
             </div>
-            <div className="pt-0.5">
+            <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="TWR" ratePct={data.twr_pct} annualised={data.twr_annualised} />
+              <QualityBadge quality={data.twr_quality} compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.benchmark_twr_pct !== null ? (
@@ -617,18 +617,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <span>Your Money (XIRR)</span>
               <InfoTip term="XIRR" />
             </div>
-            <div className="pt-0.5">
+            <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} />
+              <QualityBadge quality={data.xirr_quality} compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
             </div>
-            {data.xirr_excluded_count > 0 && (
-              <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
-                unknown cost or date
-              </div>
-            )}
           </div>
         </div>
       </section>
@@ -1306,13 +1301,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       </td>
                       <td className="num">
                         {row.cost_basis === null ? (
-                          <span className="text-[11px] text-[var(--cv-warning)]">Cost unknown</span>
+                          <QualityBadge quality={row.quality} compact />
                         ) : (
                           <Money value={row.cost_basis} privacy={privacy} />
                         )}
                         {row.cost_basis !== null && (row.cost_unknown_count ?? 0) > 0 && (
-                          <div className="text-[11px] text-[var(--cv-warning)]">
-                            + {row.cost_unknown_count} with unknown cost
+                          <div className="mt-0.5">
+                            <QualityBadge quality={row.quality} compact />
                           </div>
                         )}
                       </td>
@@ -1354,11 +1349,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   </tr>
                   {allocUnknownCount > 0 && (
                     <tr>
-                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                        Invested and unrealized gain leave out {allocUnknownCount} holding
-                        {allocUnknownCount === 1 ? "" : "s"} with unknown cost (
-                        <Money value={allocUnknownVal} privacy={privacy} /> value); current value
-                        includes {allocUnknownCount === 1 ? "it" : "them"}.
+                      <td colSpan={5} className="text-[11.5px] font-normal">
+                        <QualityBadge quality={data.invested_quality} compact />
                       </td>
                     </tr>
                   )}

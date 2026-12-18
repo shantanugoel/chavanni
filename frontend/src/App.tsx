@@ -100,14 +100,29 @@ const INITIAL_URL_STATE = (() => {
   return { panRef, hash: fromHash.hash };
 })();
 
+const NAV_TABS: readonly NavTab[] = [
+  "overview",
+  "holdings",
+  "tax",
+  "inbox",
+  "reconcile",
+  "overlap",
+  "settings",
+];
+
+function initialTab(): NavTab {
+  const fromHash = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
+  if (NAV_TABS.includes(fromHash)) return fromHash;
+  const fromPath =
+    typeof window !== "undefined"
+      ? (window.location.pathname.replace(/^\/+/, "").split("/")[0] as NavTab)
+      : null;
+  return fromPath && NAV_TABS.includes(fromPath) ? fromPath : "overview";
+}
+
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
-  const [tab, setTab] = useState<NavTab>(() => {
-    const h = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
-    return ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(h)
-      ? h
-      : "overview";
-  });
+  const [tab, setTab] = useState<NavTab>(initialTab);
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
@@ -117,7 +132,10 @@ export const App: React.FC = () => {
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
   const [selectedFy, setSelectedFy] = useState("");
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(() => {
-    const m = INITIAL_URL_STATE.hash.match(/instrument=(\d+)/);
+    if (typeof window === "undefined") return null;
+    const m =
+      INITIAL_URL_STATE.hash.match(/instrument=(\d+)/) ||
+      window.location.search.match(/[?&]instrument=(\d+)/);
     return m ? Number(m[1]) : null;
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");

@@ -10,7 +10,7 @@ import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
-import { costQualityReasons, unmatchedSectionTitle } from "../../lib/unmatched";
+import { unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   changedEventFields,
@@ -259,13 +259,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
   const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
-  // A blank cost or P&L here comes from an unknown lot cost, not from an unmatched sale (which is
-  // shown in its own section), so label it by the cost reasons only.
-  const costCellQuality = costQualityReasons(
-    detail?.holding.quality_reasons,
-    detail?.holding.quality_note
-  );
-
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
     return (tokens: ReturnType<typeof import("../../charts/theme").readChartTokens>) => {
@@ -346,7 +339,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
-                  <QualityBadge {...costCellQuality} />
+                  <QualityBadge quality={detail.holding.quality} />
                 ) : (
                   <Money
                     value={detail.holding.unrealized_gain}
@@ -369,7 +362,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.cost_basis === null ? (
-                  <QualityBadge {...costCellQuality} />
+                  <QualityBadge quality={detail.holding.quality} />
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
                 )}
@@ -390,35 +383,18 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             </div>
           </div>
 
-          {(detail.holding.quality_reasons ?? []).some(
-            (r) => r === "cost_unknown" || r === "purchase_date_unknown"
-          ) && (
-            <div
-              role="note"
-              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
-            >
-              <div className="font-semibold text-[var(--cv-warning)]">
-                {detail.holding.cost_known
-                  ? "Purchase date unknown"
-                  : `${detail.holding.acquired_known ? "Cost" : "Cost and purchase date"} unknown for ${Number(detail.holding.cost_unknown_units).toLocaleString("en-IN", { maximumFractionDigits: 4 })} units`}
-              </div>
-              <p className="text-[var(--cv-ink-muted)] leading-snug">
-                {costCellQuality.note || "The statement did not say what these units cost or when they were bought."}{" "}
-                {detail.holding.cost_known
-                  ? "Term, XIRR and tax wait for the date."
-                  : "Gain, XIRR and tax stay empty until you enter what you paid."}{" "}
-                Use “Enter cost &amp; date” on a lot below.
-              </p>
-            </div>
-          )}
+
 
           {unmatchedSales.length > 0 && (
             <div
               role="note"
               className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
             >
-              <div className="font-semibold text-[var(--cv-warning)]">
-                {unmatchedSectionTitle(unmatchedSales)} ({unmatchedSales.length})
+              <div className="font-semibold text-[var(--cv-warning)] flex flex-wrap items-center gap-2">
+                <span>
+                  {unmatchedSectionTitle(unmatchedSales)} ({unmatchedSales.length})
+                </span>
+                <QualityBadge quality={detail.holding.quality} compact />
               </div>
               <ul className="space-y-1">
                 {unmatchedSales.map((sale) => (
@@ -434,10 +410,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   </li>
                 ))}
               </ul>
-              <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-                These units are left out of gain totals. Import the earlier statement or add the
-                purchase in the transactions list below.
-              </p>
             </div>
           )}
 
@@ -582,9 +554,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                       </td>
                       <td className="num">
                         {l.remaining_cost === null ? (
-                          <QualityBadge reasons={l.quality_reasons} note={l.quality_note} compact />
+                          <QualityBadge quality={l.quality} compact />
                         ) : (
-                          <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                          <span className="inline-flex flex-col items-end gap-0.5">
+                            <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
+                            {l.quality.state !== "exact" && <QualityBadge quality={l.quality} compact />}
+                          </span>
                         )}
                         {l.event_id !== null && (l.quality_reasons?.length ?? 0) > 0 && (
                           <button
@@ -880,15 +855,15 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           : ev.quantity}
                       </td>
                       <td className="num">
-                        {ev.cost_known ? (
+                        {ev.quality && ev.quality.state !== "exact" && !(ev.quality.reasons ?? []).some((q) => q.code === "cost_unknown") ? (
+                          <span className="inline-flex flex-col items-end gap-0.5">
+                            {ev.cost_known && <Money value={ev.amount} privacy={privacy} decimals={2} />}
+                            <QualityBadge quality={ev.quality} compact />
+                          </span>
+                        ) : ev.cost_known ? (
                           <Money value={ev.amount} privacy={privacy} decimals={2} />
                         ) : (
-                          <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} compact />
-                        )}
-                        {ev.cost_known && !ev.acquired_known && (
-                          <span className="block mt-0.5">
-                            <QualityBadge reasons={ev.quality_reasons} note={ev.quality_note} />
-                          </span>
+                          <QualityBadge quality={ev.quality} compact />
                         )}
                       </td>
                       <td>

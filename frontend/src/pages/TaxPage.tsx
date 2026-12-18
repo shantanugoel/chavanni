@@ -174,12 +174,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 <span>
                   {r.holding_days}d · {r.term}
                 </span>
-                {r.rule_note && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                    Not verified
-                    <InfoTip label="Holding period" explanation={r.rule_note} />
-                  </span>
-                )}
+                <QualityBadge quality={r.quality} compact />
                 {r.grandfathered && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
                     2018 Grandfathered
@@ -529,9 +524,6 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   // exceed the exemption itself (e.g. ₹1.75 L after a ₹50,000 net 112A loss).
   const limitLabel = `₹${formatIndianNumber(limitNum, { compact: true })}`;
   const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
-  const excludedCount = (tab === "harvest" ? harvest?.excluded_sales_count : gains?.excluded_sales_count) ?? 0;
-  const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
-  const hasUnmatchedSales = incompleteRows.some((r) => r.status === "needs_earlier_purchase");
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
@@ -662,24 +654,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </button>
       </div>
 
-      {selectedPan && tab !== "income" && gains && gains.excluded_sales_count > 0 && (
-        <div
-          role="status"
-          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
-        >
-          <strong className="text-[var(--cv-warning)]">
-            {gains.excluded_sales_count === 1
-              ? "1 sale is left out of these totals."
-              : `${gains.excluded_sales_count} sales are left out of these totals.`}
-          </strong>{" "}
-          Chavanni can&apos;t work out the gain for every sale: it doesn&apos;t know what was paid
-          for the units sold, when they were bought, or which earlier purchase they came from.
-          {hasUnmatchedSales
-            ? " At least one sale has no earlier purchase on record — an earlier statement may be missing."
-            : ""}{" "}
-          Gains, estimated tax and tax-free room below are incomplete until you resolve them
-          {tab === "realized" ? " in the list below" : " on the Realized gains tab"}. The 112A CSV
-          lists these sales with a status and no gain.
+      {selectedPan && tab !== "income" && gains && gains.gains_quality.state !== "exact" && (
+        <div role="status" className="flex flex-wrap items-center gap-2">
+          <QualityBadge quality={gains.gains_quality} />
+          <QualityBadge quality={gains.tax_quality} />
         </div>
       )}
 
@@ -691,16 +669,21 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
               <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
-            <div className="text-[19px] font-semibold">
-              <Money value={gains.ltcg_112a_gain} privacy={privacy} signed showArrow />
+            <div className="text-[19px] font-semibold flex items-center gap-1.5">
+              <Money
+                value={gains.gains_quality.state === "unknown" ? null : gains.ltcg_112a_gain}
+                privacy={privacy}
+                signed
+                showArrow
+              />
+              <QualityBadge quality={gains.gains_quality} compact />
             </div>
             <div className="h-2 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
               <div className={`h-full transition-all ${barTone}`} style={{ width: `${pctUsed}%` }} />
             </div>
             {gains.ltcg_112a_headroom == null ? (
-              <div className="text-[11px] text-[var(--cv-warning)]">
-                Tax-free room left: unknown until {excludedLabel}{" "}
-                {excludedCount === 1 ? "is" : "are"} resolved (missing cost, date or earlier purchase)
+              <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                Tax-free room left: <Money value={null} privacy={privacy} />
               </div>
             ) : (
               <>
@@ -724,7 +707,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <InfoTip term="SEC_111A" explanation={taxLabels?.stcg_111a_note} />
             </div>
             <div className="text-[19px] font-semibold">
-              <Money value={gains.stcg_111a_gain} privacy={privacy} signed showArrow />
+              <Money
+                value={gains.gains_quality.state === "unknown" ? null : gains.stcg_111a_gain}
+                privacy={privacy}
+                signed
+                showArrow
+              />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Est. tax: <Money value={gains.estimated_stcg_111a_tax} privacy={privacy} />
@@ -737,7 +725,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
             </div>
             <div className="text-[19px] font-semibold">
-              <Money value={gains.stcg_slab_gain} privacy={privacy} signed showArrow />
+              <Money
+                value={gains.gains_quality.state === "unknown" ? null : gains.stcg_slab_gain}
+                privacy={privacy}
+                signed
+                showArrow
+              />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               {taxLabels?.ltcg_112_label ?? "Other LTCG (112)"}:{" "}
@@ -749,15 +742,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Est. CG Tax (112A+111A+112)
             </div>
-            <div className="text-[19px] font-semibold">
+            <div className="text-[19px] font-semibold flex items-center gap-1.5">
               <Money
                 value={
-                  Number(gains.estimated_ltcg_112a_tax) +
-                  Number(gains.estimated_stcg_111a_tax) +
-                  Number(gains.estimated_ltcg_112_tax)
+                  gains.tax_quality.state === "unknown"
+                    ? null
+                    : Number(gains.estimated_ltcg_112a_tax) +
+                      Number(gains.estimated_stcg_111a_tax) +
+                      Number(gains.estimated_ltcg_112_tax)
                 }
                 privacy={privacy}
               />
+              <QualityBadge quality={gains.tax_quality} compact />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               Taxable 112A: <Money value={gains.ltcg_112a_taxable} privacy={privacy} />
@@ -769,11 +765,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               </span>
               <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} />
             </div>
-            {gains.excluded_sales_count > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)]">
-                Leaves out {excludedLabel}: the tax may be higher
-              </div>
-            )}
+
           </div>
         </div>
       )}
@@ -995,14 +987,6 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
             Sales that need a cost, date, price or earlier purchase ({incompleteRows.length})
           </h3>
-          <p className="text-[12px] text-[var(--cv-ink-muted)]">
-            These sales are left out of your gain totals and tax estimate. Some units came from a
-            statement that listed what you held but not what you paid, when you bought them, or the
-            sale price; enter what is missing from your contract notes or broker statement. A sale
-            with no earlier purchase on record may need an earlier statement imported, or the
-            missing purchase added in Holdings. A sale your depository statement shows without a
-            price needs the broker&apos;s tradebook.
-          </p>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto) => {
               const key = `${r.sell_event_id}-${r.lot_id}`;
@@ -1016,12 +1000,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         Sold <span className="font-mono-code">{r.sell_date}</span> · {r.account_label}
                         {r.acq_date ? ` · bought ${r.acq_date}` : ""}
                       </div>
-                      {r.status === "needs_earlier_purchase" && (
-                        <div className="text-[11.5px] text-[var(--cv-warning)] mt-0.5">
-                          {r.quality_note ||
-                            "No earlier purchase on record — an earlier statement may be missing."}
-                        </div>
-                      )}
+
                     </div>
                     <div className="text-[12.5px] tabular-nums text-right">
                       <div>{Number(r.units).toFixed(3)} units</div>
@@ -1034,7 +1013,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         )}
                       </div>
                     </div>
-                    <QualityBadge reasons={r.quality_reasons} note={r.quality_note} />
+                    <QualityBadge quality={r.quality} />
                     {r.status === "needs_earlier_purchase" ? (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
@@ -1088,11 +1067,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <strong>LTCG Exemption Harvesting:</strong>{" "}
               {harvest.ltcg_112a_headroom == null ? (
                 <>
-                  The tax-free room left for Section 112A gains in FY {selectedFy} is unknown:{" "}
-                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost, purchase
-                  date or earlier purchase on record, and each may be a gain or a loss. Resolve them
-                  on the Realized gains tab. Until then no gain-harvesting candidates are listed,
-                  because selling could add to the tax.
+                  Tax-free room left: <Money value={null} privacy={privacy} />.{" "}
+                  <QualityBadge quality={harvest.quality} />
                 </>
               ) : harvestHeadroomNum <= 0 ? (
                 <>
@@ -1151,7 +1127,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ) : (
                       harvest.gain_harvest_candidates.map((c) => (
                         <tr key={c.lot_id}>
-                          <td className="font-semibold">{c.instrument_name}</td>
+                          <td className="font-semibold">
+                            {c.instrument_name}
+                            <div className="mt-0.5">
+                              <QualityBadge quality={c.quality} compact />
+                            </div>
+                          </td>
                           <td className="font-mono-code text-[11px]">{c.acq_date}</td>
                           <td className="num">
                             <Money value={c.market_value} privacy={privacy} />
@@ -1196,7 +1177,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ) : (
                       harvest.loss_harvest_candidates.map((c) => (
                         <tr key={c.lot_id}>
-                          <td className="font-semibold">{c.instrument_name}</td>
+                          <td className="font-semibold">
+                            {c.instrument_name}
+                            <div className="mt-0.5">
+                              <QualityBadge quality={c.quality} compact />
+                            </div>
+                          </td>
                           <td>{c.term}</td>
                           <td className="num">
                             <Money value={c.market_value} privacy={privacy} />

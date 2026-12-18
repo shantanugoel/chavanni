@@ -17,7 +17,6 @@ import { Money, ReturnBadge } from "../components/money/Money";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import { ApiError, type Shortfall } from "../lib/api";
 import {
-  costQualityReasons,
   unmatchedBadgeLabel,
   unmatchedSectionTitle,
   unmatchedUnitVerb,
@@ -297,15 +296,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Invested",
         cell: ({ row }) => {
           const h = row.original;
-          const quality = costQualityReasons(h.quality_reasons, h.quality_note);
           return h.cost_basis === null ? (
-            <QualityBadge reasons={quality.reasons} note={quality.note} compact />
+            <QualityBadge quality={h.quality} compact />
           ) : (
             <span className="inline-flex flex-col items-end">
               <Money value={h.cost_basis} privacy={privacy} />
-              {!h.acquired_known && (
-                <QualityBadge reasons={quality.reasons} note={quality.note} />
-              )}
+              {!h.acquired_known && <QualityBadge quality={h.quality} />}
             </span>
           );
         },
@@ -315,8 +311,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         accessorFn: (r) => (r.market_value !== null ? Number(r.market_value) : -1),
         header: "Market value",
         cell: ({ row }) => (
-          <span className="font-semibold">
+          <span className="font-semibold inline-flex items-center gap-1">
             <Money value={row.original.market_value} privacy={privacy} />
+            {row.original.market_value === null && <QualityBadge quality={row.original.quality} compact />}
           </span>
         ),
       },
@@ -404,7 +401,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Cost basis",
         cell: ({ row }) =>
           row.original.remaining_cost === null ? (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+            <QualityBadge quality={row.original.quality} compact />
           ) : (
             <Money value={row.original.remaining_cost} privacy={privacy} />
           ),
@@ -516,11 +513,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <span className="inline-flex flex-col items-end">
               <Money value={row.original.amount} privacy={privacy} decimals={2} />
               {!row.original.acquired_known && (
-                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} />
+                <QualityBadge quality={row.original.quality} />
               )}
             </span>
           ) : (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+            <QualityBadge quality={row.original.quality} compact />
           ),
       },
       { accessorKey: "source_kind", header: "Source" },
@@ -700,11 +697,6 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <div className="text-[16px] font-semibold mt-0.5">
               <Money value={totalCost} privacy={privacy} />
             </div>
-            {costTotals.unknownCount > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.unknownCount} with unknown cost
-              </div>
-            )}
           </div>
           <div className="min-w-[110px]">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
@@ -980,11 +972,13 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
               <div className="font-semibold">
                 Edit transaction #{editingEv.id} · {editingEv.instrument_name}
               </div>
-              {(editingEv.quality_reasons?.length ?? 0) > 0 && (
-                <p className="text-[12px] text-[var(--cv-warning)]">
-                  This transaction&apos;s cost or purchase date is unknown. Changing the amount here
-                  does not mark it as known: open the holding and use “Enter cost &amp; date”.
-                </p>
+              {editingEv.quality && editingEv.quality.state !== "exact" && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  <QualityBadge quality={editingEv.quality} compact />
+                  <span className="text-[var(--cv-ink-muted)]">
+                    Changing the amount here does not mark it as known.
+                  </span>
+                </div>
               )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
                 <label className="block space-y-0.5">

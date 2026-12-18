@@ -61,6 +61,9 @@ export interface InfoTipProps {
   term?: GlossaryKey;
   label?: string;
   explanation?: string;
+  /** Optional link to the screen that fixes the issue being explained. */
+  linkPath?: string | null;
+  linkLabel?: string | null;
   children?: React.ReactNode;
 }
 
@@ -73,7 +76,14 @@ const EDGE_GAP = 8;
  * screen or a short window never cuts it off. It closes on Escape, on a press elsewhere, on a
  * second tap, and when its button scrolls out of sight.
  */
-export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, children }) => {
+export const InfoTip: React.FC<InfoTipProps> = ({
+  term,
+  label,
+  explanation,
+  linkPath = null,
+  linkLabel = null,
+  children,
+}) => {
   const [open, setOpen] = useState(false);
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -123,7 +133,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, chil
       window.removeEventListener("scroll", follow, true);
       window.removeEventListener("resize", follow);
     };
-  }, [open, title, body]);
+  }, [open, title, body, linkPath, linkLabel]);
 
   useEffect(() => {
     if (!open) return;
@@ -191,14 +201,23 @@ export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, chil
               e.stopPropagation();
               setOpen(false);
             }}
-            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed overflow-y-auto"
+            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed overflow-y-auto whitespace-pre-line"
           >
             {title && (
               <span className="block text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
                 {title}
               </span>
             )}
-            <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">{body}</span>
+            <span className="block text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line">{body}</span>
+            {linkPath && (
+              <a
+                href={linkPath}
+                onClick={() => setOpen(false)}
+                className="mt-1.5 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+              >
+                {linkLabel || "Open the fix"} →
+              </a>
+            )}
           </span>,
           document.body,
         )}
