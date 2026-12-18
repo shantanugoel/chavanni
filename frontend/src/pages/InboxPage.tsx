@@ -21,6 +21,7 @@ import { maskPan, panOptionLabel } from "../lib/pan";
 
 type ImportPreviewResponse = components["schemas"]["ImportPreviewResponse"];
 type ImportFileDto = components["schemas"]["ImportFileDto"];
+type UndoDecisionDto = components["schemas"]["UndoDecisionDto"];
 type JobRunDto = components["schemas"]["JobRunDto"];
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
@@ -57,7 +58,7 @@ export interface InboxPageProps {
     settled_stored_rows?: number;
   }>;
   onBatchComplete?: () => Promise<void>;
-  onReverseImport: (importId: number) => Promise<void>;
+  onReverseImport: (importId: number) => Promise<UndoDecisionDto[]>;
   onRunJob: (jobName: string) => Promise<void>;
 }
 
@@ -151,6 +152,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const [runningJob, setRunningJob] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [confirmReverseId, setConfirmReverseId] = useState<number | null>(null);
+  // What the last undo decided that nobody was asked about, said in words.
+  const [undoDecisions, setUndoDecisions] = useState<UndoDecisionDto[]>([]);
   const previewSeqRef = useRef(0);
 
   const repreviewWithPanMap = async (nextPanMap: Record<string, string>) => {
@@ -1494,6 +1497,32 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       {subTab === "history" && (
         <div className="space-y-3">
           {errorBanner}
+          {undoDecisions.length > 0 && (
+            <div
+              role="status"
+              className="p-3 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[13px] space-y-2"
+            >
+              <p className="font-semibold">
+                The import was undone. {undoDecisions.length === 1 ? "One thing was" : `${undoDecisions.length} things were`}{" "}
+                decided for you, because nobody was asked about {undoDecisions.length === 1 ? "it" : "them"}:
+              </p>
+              <ul className="space-y-2">
+                {undoDecisions.map((d, i) => (
+                  <li key={`${d.import_file_id}-${i}`} className="break-words">
+                    <span>{d.what_was_done}</span>{" "}
+                    <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() => setUndoDecisions([])}
+                className="px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)] text-[12px]"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
           <div className="cv-card overflow-x-auto">
             <table className="cv-ledger-table">
               <thead>
@@ -1543,16 +1572,18 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                 type="button"
                                 onClick={async () => {
                                   setError(null);
+                                  setUndoDecisions([]);
                                   try {
-                                    await onReverseImport(imp.id);
-                                    setConfirmReverseId(null);
+                                    setUndoDecisions(await onReverseImport(imp.id));
                                   } catch (err) {
                                     setError(
                                       err instanceof Error ? err.message : "Failed to reverse import"
                                     );
+                                  } finally {
+                                    setConfirmReverseId(null);
                                   }
                                 }}
-                                className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
+                                className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-[var(--cv-loss-ink)] font-semibold"
                               >
                                 Reverse import
                               </button>

@@ -839,6 +839,24 @@ class ImportFileDto(BaseModel):
     event_count: int
 
 
+class UndoDecisionDto(BaseModel):
+    """Something an undo had to decide that nobody was asked about (in plain words)."""
+
+    import_file_id: int
+    filename: str
+    instrument: str
+    kind: str
+    what_was_done: str
+    if_wrong: str
+
+
+class ReverseImportDto(BaseModel):
+    import_file_id: int
+    reversed_events: int
+    restored_events: int
+    decisions: list[UndoDecisionDto]
+
+
 class ManualEventRequest(BaseModel):
     pan: str
     account_institution: str = "Manual"

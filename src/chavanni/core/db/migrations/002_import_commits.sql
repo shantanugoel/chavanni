@@ -1,34 +1,43 @@
--- Schema v2: what each committed import contained, so undo can replay the imports that remain
--- (#55, #89). One row per commit: the parsed statement (events, accounts, instruments,
+-- Schema v2: what each committed import contained, and what the user did to the ledger, so undo
+-- can replay the imports that remain and the user's actions on them (#55, #89, #94).
+--
+-- `import_commits`: one row per commit: the parsed statement (events, accounts, instruments,
 -- snapshots as exact Decimal and date text) and every choice made when it was committed.
 -- A forced re-parse of a committed file adds a row. Undo deletes the rows of the undone file.
 -- An import made before this migration has no row here, so undoing it, or a file that shares
 -- an instrument with it, is refused.
+--
+-- `checksum` covers the number, the file, the instruments and `content_sha` (the hash of
+-- `content`): an undo checks it for every row before it uses or skips one, and `content_sha`
+-- against `content` for every row it reads.
 CREATE TABLE IF NOT EXISTS import_commits (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     import_file_id INTEGER NOT NULL REFERENCES import_files(id),
-    -- Highest ledger id before the commit wrote anything: places user actions around it.
-    ledger_after INTEGER NOT NULL,
     -- JSON array of the instrument ids the file touches.
     instruments TEXT NOT NULL,
-    content TEXT NOT NULL
+    content TEXT NOT NULL,
+    content_sha TEXT NOT NULL,
+    checksum TEXT NOT NULL
 ) STRICT;
 
 CREATE INDEX IF NOT EXISTS idx_import_commits_file ON import_commits(import_file_id);
 
--- Removing an instrument is an action of its own, not a set of row reversals: it also applies to
--- rows another import holds, and it can find no row at all. Undo runs it again on the replayed
--- ledger at the same point: after the user actions up to `ledger_after` and the commits up to
--- `commit_seq`.
-CREATE TABLE IF NOT EXISTS instrument_removals (
+-- What the user did, in the order it happened: one row for every edit, delete, removal of an
+-- instrument and entry by hand. `after_commit` is the highest `import_commits.seq` ever used when it
+-- was done, which places it among the commits (those numbers never repeat). `content` says what
+-- was done and to which row, described by what the row is, never by its id. Undo replays these
+-- with the commits and adds none.
+CREATE TABLE IF NOT EXISTS user_actions (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
-    -- Highest ledger id, and highest import_commits.seq, before the removal wrote anything.
-    ledger_after INTEGER NOT NULL,
-    commit_seq INTEGER NOT NULL,
+    after_commit INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('edit', 'delete', 'remove', 'add')),
     instrument_id INTEGER NOT NULL REFERENCES instruments(id),
-    pan TEXT,
-    clear_snapshots INTEGER NOT NULL
+    content TEXT NOT NULL,
+    content_sha TEXT NOT NULL,
+    checksum TEXT NOT NULL
 ) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_user_actions_instrument ON user_actions(instrument_id);
 
 -- Undo reads every ledger row of the instruments a file touches.
 CREATE INDEX IF NOT EXISTS idx_ledger_events_instrument

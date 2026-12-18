@@ -523,9 +523,21 @@ def test_cost_and_date_entered_on_a_cas_balance_two_statements_share_survive_the
     sc.close()
 
 
-def _remove(conn: sqlite3.Connection, isin: str, *, clear_snapshots: bool = True) -> None:
+def _remove(
+    conn: sqlite3.Connection,
+    isin: str,
+    *,
+    clear_snapshots: bool = True,
+    ignore_future_imports: bool = True,
+) -> None:
     iid = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()[0])
-    remove_instrument_events(conn, iid, pan=PAN, clear_snapshots=clear_snapshots)
+    remove_instrument_events(
+        conn,
+        iid,
+        pan=PAN,
+        clear_snapshots=clear_snapshots,
+        ignore_future_imports=ignore_future_imports,
+    )
 
 
 def test_removed_instrument_stays_removed_when_the_file_that_held_its_rows_is_undone(
@@ -795,6 +807,198 @@ def test_cross_source_conflict_candidates_come_nearest_day_first(tmp_path: Path)
     found = _cross_source_conflicts(conn, PAN, int(inst), accounts[0], event)  # type: ignore[arg-type]
     assert [str(r["trade_date"]) for r in found] == ["2026-04-12", "2026-04-14"]
     conn.close()
+
+
+R_BUY1_NO_ID = b"HDFCBANK,INE040A01034,2026-04-10,NSE,EQ,buy,10,1600.00,\n"
+R_BUY1_FIXED = b"HDFCBANK,INE040A01034,2026-04-10,NSE,EQ,buy,10,1650.00,T-FIX-1\n"
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_change_to_a_row_an_undo_restored_survives_the_undo_of_another_file(
+    tmp_path: Path, change: str
+) -> None:
+    """Replace, undo the replacement, change the restored row, then import and undo another file.
+
+    The replacement is over by then: the row the user changed is the restored one, and the replay
+    must not take it for a change made on the replacing row."""
+    sc = _scenario(tmp_path, a=tradebook(R_BUY1_NO_ID, R_INFY), b=tradebook(R_BUY1_FIXED), c=tradebook(R_SELL2))
+    sc.resolution = "replace_existing"
+    sc.imp("a")
+    sc.imp("b")  # replaces a's row of the same day
+    assert sc.conn.execute(
+        "SELECT count(*) FROM ledger_events WHERE json_extract(detail, '$.replaced_by_import_file_id') IS NOT NULL"
+    ).fetchone()[0] == 1
+    sc.undo("b")  # a's row is back
+    if change == "edit":
+        edit_event(sc.conn, _active_id(sc.conn, HDFC), quantity="10", price="1750.00", amount="17500.00")
+    else:
+        _delete_active(sc.conn, HDFC)
+    sc.imp("c")
+    sc.undo("c")
+    held = [lot for lot in _state(sc.conn)["lots"] if lot[0] == HDFC]
+    assert held == ([(HDFC, date(2026, 4, 10), "BUY", Decimal("10"), Decimal("17500.00"))] if change == "edit" else [])
+    sc.close()
+
+
+def _active_of_type(conn: sqlite3.Connection, isin: str, event_type: str) -> int:
+    return _first_active(
+        conn,
+        "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+        f"WHERE i.isin = '{isin}' AND le.event_type = '{event_type}'",
+    )
+
+
+def _units_and_cost(conn: sqlite3.Connection, isin: str) -> tuple[Decimal, Decimal]:
+    lots = [lot for lot in _state(conn)["lots"] if lot[0] == isin]
+    return sum((lot[3] for lot in lots), Decimal("0")), sum((lot[4] for lot in lots), Decimal("0"))
+
+
+INFY_A = (
+    b"INFY,INE009A01021,2024-04-10,NSE,EQ,buy,10,1500.00,\n"
+    b"INFY,INE009A01021,2024-04-05,NSE,EQ,buy,3,1400.00,Z-9\n"
+)
+INFY_B = b"INFY,INE009A01021,2024-04-10,NSE,EQ,buy,10,1500.00,\n"
+INFY_C = INFY_B + INFY_B  # two identical rows
+INFY_D = b"INFY,INE009A01021,2024-04-06,NSE,EQ,buy,4,1450.00,Z-10\n"
+
+
+@pytest.mark.parametrize(
+    "second_undo, units, cost", [("d", "10", "15000.00"), ("b", "20", "30000.00")]
+)
+def test_a_removed_instrument_stays_removed_across_two_undos(
+    tmp_path: Path, second_undo: str, units: str, cost: str
+) -> None:
+    """The removal is the user's action: an undo does it again once, where it happened, and the
+    reversals it wrote are never taken for deletes of rows a later import brought in."""
+    files = {
+        "a": tradebook(INFY_A),
+        "b": tradebook(INFY_B),
+        "c": tradebook(INFY_C),
+        "d": tradebook(INFY_D),
+    }
+    live = _scenario(tmp_path / "live", **files)
+    for name in ("a", "b"):
+        live.imp(name)
+    _remove(live.conn, INFY, ignore_future_imports=False)
+    for name in ("c", "d"):
+        live.imp(name)
+    live.undo("a")
+    live.undo(second_undo)
+    # A fresh database that holds what is left, with the removal where it happened.
+    fresh = _scenario(tmp_path / "fresh", **files)
+    if second_undo == "d":
+        fresh.imp("b")
+        _remove(fresh.conn, INFY, ignore_future_imports=False)
+        fresh.imp("c")
+    else:  # a and b are gone: the removal found nothing, and c brings both of its rows
+        fresh.imp("c")
+        fresh.imp("d")
+    assert _state(live.conn) == _state(fresh.conn)
+    assert _units_and_cost(live.conn, INFY)[0] == Decimal(units) + (Decimal("4") if second_undo == "b" else 0)
+    if second_undo == "d":
+        assert _units_and_cost(live.conn, INFY) == (Decimal(units), Decimal(cost))
+    live.close()
+    fresh.close()
+
+
+def test_a_deleted_added_depository_row_is_one_delete_after_an_undo(tmp_path: Path) -> None:
+    """The user said "add" to a depository question, then deleted the row; undoing the broker file
+    asks the question no more. The delete is still one delete: a later file with two identical
+    credits gets one of them as new."""
+    credit = ("15-04-2026", HDFC, "CR", "5.000", "Off Market Transfer")
+    c1 = cdsl([credit], [(HDFC, "HDFC", "5.000")])
+    # Two credits that are the same in every field, the settlement id too (the helper numbers them).
+    c2 = cdsl([credit, credit], [(HDFC, "HDFC", "10.000")]).replace(b'"2026001"', b'"2026000"')
+    live = _scenario(tmp_path / "live", z1=tradebook(R_BUY1))
+    live.imp("z1")
+    prev = preview_import(live.conn, c1, "c1.csv")
+    answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+    assert answers
+    commit_import(
+        live.conn,
+        live.cfg,
+        prev,
+        c1,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        depository_answers=answers,
+    )
+    assert delete_events(live.conn, [_active_of_type(live.conn, HDFC, "TRANSFER_IN")]) == 1
+    live.undo("z1")
+    shown = preview_import(live.conn, c2, "c2.csv")
+    assert (shown.new_count, shown.duplicate_count) == (1, 1)
+    live.close()
+
+
+@pytest.mark.parametrize("other", ["more", "cas_b"])
+def test_cost_and_date_entered_on_a_restored_opening_balance_survive_another_undo(
+    tmp_path: Path, other: str
+) -> None:
+    """A statement's opening balance, replaced by real trades; undo the trades, enter the cost and
+    date on the balance that came back, import another file and undo it: still entered."""
+    files = _opening_balance_files()
+    sc = Scenario(tmp_path / "live", dict(files))
+    for name in ("base", "cas_a", "trades"):
+        sc.imp(name)
+    sc.undo("trades")  # the opening balance of HDFCBANK is back
+    edit_event(
+        sc.conn,
+        _active_of_type(sc.conn, HDFC, "OPENING_LOT"),
+        amount="15000.00",
+        cost_known=True,
+        acquired_on="2025-01-15",
+    )
+    sc.imp(other)
+    sc.undo(other)
+    lots = [lot for lot in _state(sc.conn)["lots"] if lot[0] == HDFC]
+    assert [(lot[1], lot[4]) for lot in lots] == [(date(2025, 1, 15), Decimal("15000.00"))]
+    sc.close()
+
+
+def test_an_undo_that_adds_units_nobody_was_asked_about_says_so(tmp_path: Path) -> None:
+    """Broker trades explained a depository credit; undo them and the credit is on its own: its
+    units are added with the cost unknown, and the undo says that, in words."""
+    files = {
+        "buys": zerodha(T1, T2),
+        "sale": zerodha(T2),
+        "cdsl": cdsl([CREDIT_1], [(RELIANCE, "RELIANCE", "7.000")]),
+    }
+    sc = _scenario(tmp_path, **files)
+    for name in files:
+        sc.imp(name)  # the credit is settled by the trades: nothing to ask
+    result = reverse_import(sc.conn, sc.ids["buys"])  # the sale alone does not explain it
+    assert [d.kind for d in result.decisions] == ["units_added"]
+    said = result.decisions[0]
+    assert said.filename == "cdsl.csv" and said.instrument.upper().startswith("RELIANCE")
+    assert "cost unknown" in said.what_was_done and "7 units" in said.what_was_done
+    assert "delete the row" in said.if_wrong
+    # Undoing what was already undone says nothing and writes nothing.
+    assert reverse_import(sc.conn, sc.ids["buys"]).decisions == ()
+    sc.close()
+
+
+def test_a_kept_row_is_told_about_even_when_the_row_it_was_kept_beside_is_deleted(tmp_path: Path) -> None:
+    """z4 shares its row with z1; undo z1 and z4's row clashes with z0's, which nobody was asked
+    about: both are kept. The user had deleted z4's row, but z0's row is only still held because of
+    that choice, so the undo says so."""
+    clash = b"HDFCBANK,INE040A01034,2026-04-10,NSE,EQ,buy,10,%s,\n"
+    z0, z1 = tradebook(clash % b"1600.00"), tradebook(clash % b"1650.00")
+    z4 = tradebook(clash % b"1650.00", R_INFY)
+    sc = _scenario(tmp_path, z0=z0, z1=z1, z4=z4)
+    sc.resolution = "keep_both"
+    for name in ("z0", "z1", "z4"):
+        sc.imp(name)  # z4's HDFCBANK row is z1's: no question
+    shared = sc.conn.execute(
+        """
+        SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+        WHERE i.isin = ? AND le.event_type = 'BUY' AND le.price = '1650.00' AND NOT EXISTS (
+            SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+        """,
+        (HDFC,),
+    ).fetchone()[0]
+    assert delete_events(sc.conn, [int(shared)]) == 1
+    result = reverse_import(sc.conn, sc.ids["z1"])
+    assert [(d.kind, d.filename) for d in result.decisions] == [("kept_both", "z4.csv")]
+    sc.close()
 
 
 # --------------------------------------------------------------------------------------

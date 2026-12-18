@@ -29,6 +29,11 @@ from chavanni.core.ledger.quality import (
     acquisition_facts,
 )
 from chavanni.core.ledger.settlement import is_market_sale
+from chavanni.core.ledger.user_actions import (
+    record_added_row,
+    record_row_action,
+    record_user_action,
+)
 
 IGNORED_INSTRUMENTS_KEY = "ignored_instruments"
 ALLOWED_EDIT_EVENT_TYPES = frozenset(
@@ -100,6 +105,47 @@ def _append_user_reversal(
     return int(cur.lastrowid)
 
 
+def insert_manual_event(
+    conn: sqlite3.Connection,
+    *,
+    account_id: int,
+    instrument_id: int,
+    event_type: str,
+    trade_date: date,
+    quantity: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    fees: Decimal,
+    now: str,
+) -> int:
+    """Append a row the user entered by hand, and save the action (inside a write transaction)."""
+    dkey = hashlib.sha256(
+        f"MANUAL|{account_id}|{instrument_id}|{event_type}|{trade_date.isoformat()}|{quantity}|{amount}|{now}".encode()
+    ).hexdigest()[:32]
+    cur = conn.execute(
+        """
+        INSERT INTO ledger_events (
+            event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+            currency, source_kind, dedup_key, occurrence_index, detail, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?)
+        """,
+        (
+            event_type,
+            account_id,
+            instrument_id,
+            trade_date.isoformat(),
+            _plain_decimal(quantity),
+            _plain_decimal(price),
+            _plain_decimal(amount),
+            _plain_decimal(fees),
+            dkey,
+            now,
+        ),
+    )
+    record_added_row(conn, conn.execute("SELECT * FROM ledger_events WHERE id = ?", (cur.lastrowid,)).fetchone())
+    return int(cur.lastrowid)
+
+
 def delete_events(
     conn: sqlite3.Connection,
     event_ids: list[int],
@@ -139,6 +185,7 @@ def delete_events(
         before = None if confirm_shortfall else unmatched_units_by_key(conn, instrument_ids)
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
+            record_row_action(conn, "delete", r, reason=reason)
             reversed_count += 1
         if before is not None:
             check_new_shortfalls(
@@ -878,7 +925,6 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
-    new_detail.pop("position", None)  # when an undo put the edited row back: not this edit's
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.
@@ -934,6 +980,25 @@ def edit_event(
             before_unmatched = unmatched_units_by_key(conn, [inst_id])
 
         _append_user_reversal(conn, still_active, now=now, reason="Edited by user", user_edited=True)
+        record_row_action(
+            conn,
+            "edit",
+            still_active,
+            **{
+                name: value
+                for name, value in (
+                    ("event_type", event_type),
+                    ("trade_date", trade_date),
+                    ("quantity", quantity),
+                    ("price", price),
+                    ("amount", amount),
+                    ("fees", fees),
+                    ("cost_known", cost_known),
+                    ("acquired_on", acquired_on),
+                )
+                if value is not None
+            },
+        )
         cur = conn.execute(
             """
             INSERT INTO ledger_events (
@@ -1158,13 +1223,12 @@ def remove_instrument_events(
                 (instrument_id,),
             ).fetchall()
 
-        # Undo runs the removal again at this point of the history, whichever rows exist then.
-        conn.execute(
-            "INSERT INTO instrument_removals "
-            "(ledger_after, commit_seq, instrument_id, pan, clear_snapshots) VALUES ("
-            "(SELECT COALESCE(MAX(id), 0) FROM ledger_events), "
-            "(SELECT COALESCE(MAX(seq), 0) FROM import_commits), ?, ?, ?)",
-            (int(inst_row["id"]), clean_pan, int(clear_snapshots)),
+        # An undo does the removal again at this point of the history, whichever rows exist then.
+        record_user_action(
+            conn,
+            "remove",
+            int(inst_row["id"]),
+            {"pan": clean_pan, "clear_snapshots": clear_snapshots},
         )
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason="Removed instrument", user_deleted=True)

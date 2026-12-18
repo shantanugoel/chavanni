@@ -730,6 +730,12 @@ def _setup_scenario(conn) -> None:
             now,
         ),
     )
+    from chavanni.core.ledger.user_actions import record_added_row
+
+    # (a row with no file is a row entered by hand, as far as an undo is concerned)
+    record_added_row(
+        conn, conn.execute("SELECT * FROM ledger_events WHERE dedup_key = ?", (f"opening-{SGB}",)).fetchone()
+    )
     # Split and bonus between early broker rows and later CDSL rows.
     conn.execute(
         "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "

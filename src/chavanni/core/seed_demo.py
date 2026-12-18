@@ -13,6 +13,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.parsers.cas_pdf import PARSER_VERSION as CAS_PARSER_VERSION
 from chavanni.core.ingest.parsers.cdsl_dpc9 import PARSER_VERSION as CDSL_DPC9_PARSER_VERSION
 from chavanni.core.ingest.parsers.zerodha import PARSER_VERSION as ZERODHA_PARSER_VERSION
+from chavanni.core.ledger.user_actions import record_added_row
 
 
 def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
@@ -223,7 +224,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         # Import file records for Freshness chips & Reconcile
         floor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0]
 
-        demo_summary = json.dumps({"ledger_id_floor": floor})
+        demo_summary = json.dumps({"ledger_id_floor": floor, "demo": True})
 
         imp_cas = conn.execute(
             "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) VALUES ('demo_cas_sha', 'cams_kfintech_family_cas.pdf', ?, 'cas_cams', ?, 'committed', ?)",
@@ -244,7 +245,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             nonlocal events_added
             d_json = json.dumps(detail or {})
             dk = hashlib.sha256(f"{acc_key}|{inst_key}|{ev_type}|{td.isoformat()}|{qty}|{amt}|{events_added}".encode()).hexdigest()[:32]
-            conn.execute(
+            event_id = conn.execute(
                 """
                 INSERT INTO ledger_events (
                     event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
@@ -252,7 +253,9 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, 0, ?, ?)
                 """,
                 (ev_type, acc_ids[acc_key], inst_ids[inst_key], td.isoformat(), qty, px, amt, fees, src, imp_id, dk, d_json, now),
-            )
+            ).lastrowid
+            if imp_id is None:  # entered by hand, as far as an undo is concerned
+                record_added_row(conn, conn.execute("SELECT * FROM ledger_events WHERE id = ?", (event_id,)).fetchone())
             events_added += 1
 
         # Mutual Funds (~₹2.18 Cr)

@@ -12,7 +12,7 @@ import json
 import random
 import shutil
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -20,9 +20,10 @@ from unittest.mock import patch
 import pytest
 
 import chavanni.core.ingest.pipeline as pipeline
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
-from chavanni.core.ledger.mutations import delete_events, edit_event
+from chavanni.core.ledger.mutations import delete_events, edit_event, insert_manual_event
 from test_import_undo_shared_rows import (
     HDFC,
     INFY,
@@ -123,12 +124,54 @@ DAMAGE = {
     ),
     "a resolution is unknown": ("content", "json_set(content, '$.resolutions.0', 'shrug')"),
     "beside is a number": ("content", "json_set(content, '$.beside', 3)"),
+    # What a checksum catches that a check of each field would have to name (all refused alike).
+    "a quantity is NaN": ("content", "json_set(content, '$.statement.events[0].quantity', 'NaN')"),
+    "a quantity is sNaN": ("content", "json_set(content, '$.statement.events[0].quantity', 'sNaN')"),
+    "a price is Infinity": ("content", "json_set(content, '$.statement.events[0].price', 'Infinity')"),
+    "an amount is -Infinity": (
+        "content",
+        "json_set(content, '$.statement.events[0].amount', '-Infinity')",
+    ),
+    "a fee is huge": ("content", "json_set(content, '$.statement.events[0].fees', '1e100000000')"),
+    "an amount has 200 digits": (
+        "content",
+        "json_set(content, '$.statement.events[0].amount', printf('%.200d', 9))",
+    ),
+    "a quantity is negative": ("content", "json_set(content, '$.statement.events[0].quantity', '-10')"),
+    "an event detail is a list": (
+        "content",
+        "json_set(content, '$.statement.events[0].detail', json('[\"not\", \"a\", \"dict\"]'))",
+    ),
+    "an occurrence index is text": (
+        "content",
+        "json_set(content, '$.statement.events[0].occurrence_index', 'zero')",
+    ),
+    "instruments names no instrument": ("instruments", "'[99999]'"),
+    "instruments is empty": ("instruments", "'[]'"),
+    "an answer is not an answer": ("content", "json_set(content, '$.answers.X', 'bogus_answer')"),
+    "account_ids is empty": ("content", "json_set(content, '$.account_ids', json('{}'))"),
+    "beside holds a flag": ("content", "json_set(content, '$.beside', json('{\"0\": [[true, \"k\"]]}'))"),
+    "holder_names is text": (
+        "content",
+        "json_set(content, '$.statement.accounts[0].holder_names', 'Alice')",
+    ),
+    "a PAN is not a PAN": (
+        "content",
+        "json_set(content, '$.account_pans.' || (SELECT key FROM json_each(json_extract(content, '$.account_ids')) LIMIT 1), 'NOTAPAN')",
+    ),
+    "the checksum is wrong": ("checksum", "'0000'"),
+    "the content hash is wrong": ("content_sha", "'0000'"),
+    "the file is another file": (
+        "import_file_id",
+        "(SELECT min(id) FROM import_files WHERE id != import_commits.import_file_id)",
+    ),
+    "the order is changed": ("seq", "seq + 100"),
 }
 
 
 # The content of the import being undone is never read (only its instruments), so it can't block the undo.
 DAMAGED = [(d, "other") for d in sorted(DAMAGE)] + [
-    (d, "own") for d in sorted(DAMAGE) if DAMAGE[d][0] == "instruments"
+    (d, "own") for d in sorted(DAMAGE) if DAMAGE[d][0] != "content"
 ]
 
 
@@ -147,6 +190,107 @@ def test_damaged_stored_content_is_refused_with_a_clear_error_and_nothing_change
     with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
         reverse_import(conn, undone.import_file_id)
     assert _dump(conn) == before
+    conn.close()
+
+
+ACTION_DAMAGE = {
+    "the content is changed": ("content", "'{\"row\": {}, \"args\": {}}'"),
+    "the content is not JSON": ("content", "'{oops'"),
+    "the kind is changed": ("kind", "'delete'"),
+    "the instrument is changed": (
+        "instrument_id",
+        "(SELECT max(id) FROM instruments WHERE id != user_actions.instrument_id)",
+    ),
+    "the place among the imports is changed": ("after_commit", "after_commit + 1"),
+    "the content hash is wrong": ("content_sha", "'0000'"),
+    "the checksum is wrong": ("checksum", "'0000'"),
+}
+
+
+def _import_with_a_user_action(tmp_path: Path, isin: str):
+    """Two overlapping imports, a user edit of a row of `isin` and an import on another instrument."""
+    cfg, conn, a, b = _two_overlapping(tmp_path)
+    edit_event(
+        conn,
+        int(
+            conn.execute(
+                "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+                "WHERE i.isin = ? AND le.event_type = 'BUY' AND NOT EXISTS (SELECT 1 FROM ledger_events r "
+                "WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id) LIMIT 1",
+                (isin,),
+            ).fetchone()[0]
+        ),
+        quantity="1",
+    )
+    return cfg, conn, a, b
+
+
+@pytest.mark.parametrize("damage", sorted(ACTION_DAMAGE))
+@pytest.mark.parametrize("on", ["the instruments of the undo", "another instrument"])
+def test_a_damaged_user_action_refuses_the_undo_whatever_instrument_it_is_on(
+    tmp_path: Path, damage: str, on: str
+) -> None:
+    """What decides which records an undo reads or leaves out is checked for every record.
+
+    The content of a record the undo does not read does not matter to it."""
+    isin = HDFC if on == "the instruments of the undo" else INFY
+    cfg, conn, a, _b = _import_with_a_user_action(tmp_path, isin)
+    column, expression = ACTION_DAMAGE[damage]
+    conn.execute(f"UPDATE user_actions SET {column} = {expression}")
+    before = _dump(conn)
+    if column == "content" and on == "another instrument":
+        reverse_import(conn, a.import_file_id)  # the record is not read
+    else:
+        with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
+            reverse_import(conn, a.import_file_id)
+        assert _dump(conn) == before
+    conn.close()
+
+
+def test_the_replay_does_not_hold_the_write_lock_and_a_change_made_meanwhile_is_not_lost(
+    tmp_path: Path,
+) -> None:
+    """The replay only reads: another writer can write while it runs. If it does, the undo is done
+    again on the changed ledger, so the new row is neither lost nor undone by mistake."""
+    from chavanni.core.db.connect import connect_rw
+
+    cfg, conn, a, b = _two_overlapping(tmp_path)
+    other = connect_rw(cfg.db_path)
+    other.execute("PRAGMA busy_timeout = 0")
+    runs = {"n": 0, "writer_got_lock": None}
+    real_run = pipeline._Replay.run
+
+    def run_and_let_another_writer_in(self, commits, actions):  # type: ignore[no-untyped-def]
+        runs["n"] += 1
+        real_run(self, commits, actions)
+        if runs["n"] == 1:
+            try:
+                with write_tx(other):  # would fail at once if the undo held the write lock
+                    acc = other.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()[0]
+                    inst = other.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0]
+                    insert_manual_event(
+                        other,
+                        account_id=acc,
+                        instrument_id=inst,
+                        event_type="BUY",
+                        trade_date=date(2026, 4, 11),
+                        quantity=Decimal("2"),
+                        price=Decimal("1000"),
+                        amount=Decimal("2000"),
+                        fees=Decimal("0"),
+                        now=datetime.now(UTC).isoformat(),
+                    )
+                runs["writer_got_lock"] = True
+            except sqlite3.OperationalError:
+                runs["writer_got_lock"] = False
+
+    with patch.object(pipeline._Replay, "run", run_and_let_another_writer_in):
+        reverse_import(conn, a.import_file_id)
+    other.close()
+    assert runs["writer_got_lock"] is True
+    assert runs["n"] == 2  # the ledger had moved: the replay was done again under the write lock
+    # `b` is left (its 4 units) and so is the row entered meanwhile (2 units); `a`'s 10 are gone.
+    assert sorted(lot[3] for lot in _state(conn)["lots"] if lot[0] == HDFC) == [Decimal("2"), Decimal("4")]
     conn.close()
 
 
@@ -192,6 +336,91 @@ def test_damaged_stored_content_gives_a_400_through_the_api(tmp_path: Path) -> N
     assert resp.status_code == 400, resp.text
     assert "damaged" in resp.json()["detail"] and "Nothing was changed" in resp.json()["detail"]
     assert ledger_tables() == before
+    conn.close()
+
+
+def test_the_api_tells_what_an_undo_decided_where_nobody_was_asked(tmp_path: Path) -> None:
+    from test_depository_settlement import _api_client
+    from test_import_undo_shared_rows import CREDIT_1, T1, T2, cdsl, zerodha
+
+    cfg, conn = _setup(tmp_path)
+    ids = {}
+    for name, raw in (
+        ("buys", zerodha(T1, T2)),
+        ("sale", zerodha(T2)),
+        ("cdsl", cdsl([CREDIT_1], [(RELIANCE, "RELIANCE", "7.000")])),
+    ):
+        ids[name] = _import(conn, cfg, raw, f"{name}.csv")[1].import_file_id
+    with _api_client(cfg, conn) as client:
+        resp = client.post(
+            f"/api/imports/{ids['buys']}/reverse", headers={"Origin": "https://localhost"}
+        )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["import_file_id"] == ids["buys"]
+    assert [d["kind"] for d in body["decisions"]] == ["units_added"]
+    said = body["decisions"][0]
+    assert said["import_file_id"] == ids["cdsl"] and said["filename"] == "cdsl.csv"
+    assert said["instrument"] and "cost unknown" in said["what_was_done"] and said["if_wrong"]
+    conn.close()
+
+
+def test_demo_data_can_not_be_undone_and_says_so(tmp_path: Path) -> None:
+    from chavanni.core.seed_demo import seed_demo_data
+
+    cfg, conn = _setup(tmp_path)
+    seed_demo_data(conn)
+    demo = [int(r[0]) for r in conn.execute("SELECT id FROM import_files ORDER BY id")]
+    assert demo
+    before = _dump(conn)
+    for file_id in demo:
+        with pytest.raises(IngestionError, match=r"^Demo data can't be undone\. Nothing was changed\.$"):
+            reverse_import(conn, file_id)
+    # A file of the user's own that shares an instrument with demo data is refused for that reason.
+    hdfc_demo = conn.execute(
+        "SELECT 1 FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+        "WHERE i.isin = ? AND le.import_file_id IS NOT NULL",
+        (HDFC,),
+    ).fetchone()
+    assert hdfc_demo, "the demo data holds HDFCBANK in an import"
+    _, mine = _import(conn, cfg, tradebook(R_BUY1), "mine.csv")
+    with pytest.raises(IngestionError, match=r"shares an instrument with demo data.*Nothing was changed"):
+        reverse_import(conn, mine.import_file_id)
+    assert _dump(conn) != before  # the import itself was made; the refusals changed nothing
+    conn.close()
+
+
+def test_a_hand_entered_row_saved_before_actions_were_kept_blocks_the_undo_and_changes_nothing(
+    tmp_path: Path,
+) -> None:
+    """A row with no file and no record of its entry can not be put back: the undo says so rather
+    than reverse it as something the replay does not have."""
+    cfg, conn, a, _b = _two_overlapping(tmp_path)
+    acc = conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()[0]
+    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0]
+    now = datetime.now(UTC).isoformat()
+    conn.execute(
+        "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, "
+        "amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+        "VALUES ('BUY', ?, ?, '2026-04-11', '2', '1000', '2000', '0', 'INR', 'manual', 'OLD', 0, '{}', ?)",
+        (acc, inst, now),
+    )
+    before = _dump(conn)
+    with pytest.raises(IngestionError, match="entered before Chavanni kept a copy.*Nothing was changed"):
+        reverse_import(conn, a.import_file_id)
+    assert _dump(conn) == before
+    conn.close()
+
+
+def test_an_edited_hand_entered_row_does_not_block_an_undo_and_keeps_its_edit(tmp_path: Path) -> None:
+    """The edit of a hand entry is a row with no file and no dedup key of its own; it is the same
+    entry as before, and its record of entry is the one the undo goes by."""
+    _cfg, conn, a, _b = _two_overlapping(tmp_path)
+    entered = _manual_add(conn, HDFC, "2026-04-11", "2")
+    edit_event(conn, entered, quantity="3")
+    reverse_import(conn, a.import_file_id)
+    units = sorted(lot[3] for lot in _state(conn)["lots"] if lot[0] == HDFC)
+    assert units == [Decimal("3"), Decimal("4")]  # b's 4 units and the entry, as edited
     conn.close()
 
 
@@ -264,14 +493,19 @@ def _manual_add(conn, isin: str, day: str, qty: str) -> int:
         )
     )
     inst = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()[0])
-    return int(
-        conn.execute(
-            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, "
-            "amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
-            "VALUES ('BUY', ?, ?, ?, ?, '1000.00', ?, '0', 'INR', 'manual', ?, 0, '{}', ?)",
-            (acc, inst, day, qty, str(Decimal(qty) * 1000), f"MANUAL|{isin}|{day}|{qty}|{now}", now),
-        ).lastrowid
-    )
+    with write_tx(conn):
+        return insert_manual_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date=date.fromisoformat(day),
+            quantity=Decimal(qty),
+            price=Decimal("1000.00"),
+            amount=Decimal(qty) * 1000,
+            fees=Decimal("0"),
+            now=now,
+        )
 
 
 def _root(conn, row: sqlite3.Row) -> sqlite3.Row:

@@ -277,12 +277,30 @@ class ImportResult:
 
 
 @dataclass(frozen=True, slots=True)
+class UndoDecision:
+    """Something an undo had to decide that nobody was ever asked about, said in plain words.
+
+    The file that was imported again for the undo no longer has what answered a question when it
+    was first imported (the file that explained its units is gone, or a row it had skipped as a
+    duplicate now clashes with another), so Chavanni chose and says what it chose.
+    """
+
+    import_file_id: int  # the surviving file the choice is about
+    filename: str
+    instrument: str
+    kind: str  # units_added | kept_both | replaced
+    what_was_done: str
+    if_wrong: str
+
+
+@dataclass(frozen=True, slots=True)
 class ReverseImportResult:
     """Outcome of undoing one import batch."""
 
     import_file_id: int
     reversed_events: int  # events of this import that the undo removed
     restored_events: int  # rows put back: held by another surviving import, or restored after a replacement or an opening balance's supersession
+    decisions: tuple[UndoDecision, ...] = ()
 
 
 def _opt_date(text: object) -> date | None:

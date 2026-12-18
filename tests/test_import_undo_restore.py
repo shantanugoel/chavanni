@@ -352,6 +352,7 @@ def test_reverse_endpoint_reports_removed_and_restored(tmp_path: Path) -> None:
             "import_file_id": res_b.import_file_id,
             "reversed_events": 1,
             "restored_events": 1,
+            "decisions": [],
         }
 
 
