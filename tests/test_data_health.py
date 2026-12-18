@@ -1,0 +1,902 @@
+"""Data Health page, API and MCP (issue #18).
+
+All PANs, accounts, instruments, statements and backups here are made up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from chavanni.core import clock
+from chavanni.core.analytics import data_health as data_health_mod
+from chavanni.core.config import Config
+from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.migrate import migrate
+from chavanni.core.ledger import quality as quality_mod
+from chavanni.core.ledger.quality import (
+    ReasonSpec,
+    build_quality,
+    make_reason,
+)
+from chavanni.core.pans import pan_ids
+from chavanni.core.settings import create_mcp_token, set_app_settings
+from chavanni.mcp.server import create_mcp_server
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
+
+PAN_A = "QQQQQ1111Q"
+PAN_B = "WWWWW1234W"
+TODAY = date(2026, 12, 18)
+ORIGIN = {"Origin": "https://localhost"}
+ACCEPT = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.fixture(autouse=True)
+def _pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = datetime.combine(TODAY, datetime.min.time(), tzinfo=UTC).replace(hour=6)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
+
+
+def _setup(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
+    cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
+    cfg.ensure_dirs()
+    migrate(cfg.db_path)
+    return cfg, connect_rw(cfg.db_path)
+
+
+def _client(cfg: Config, conn: sqlite3.Connection) -> TestClient:
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    return client
+
+
+def _mcp(cfg: Config, tool: str, args: dict[str, Any]) -> Any:
+    res = asyncio.run(create_mcp_server(cfg).call_tool(tool, args))
+    sc = getattr(res, "structured_content", None)
+    assert isinstance(sc, dict)
+    return sc.get("result", sc)
+
+
+def _rpc(client: TestClient, token: str, method: str, params: dict | None = None):
+    return client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}},
+        headers={"Authorization": f"Bearer {token}", **ACCEPT},
+    )
+
+
+def _call_http(client: TestClient, token: str, tool: str, args: dict | None = None) -> Any:
+    r = _rpc(client, token, "tools/call", {"name": tool, "arguments": args or {}})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "error" not in body, body
+    res = body["result"]
+    payload = res.get("structuredContent")
+    if isinstance(payload, dict) and "result" in payload:
+        payload = payload["result"]
+    if payload is None and res.get("content"):
+        payload = json.loads(res["content"][0]["text"])
+    return payload
+
+
+def _pid(conn: sqlite3.Connection, pan: str = PAN_A) -> str:
+    return pan_ids(conn)[pan]
+
+
+def _pan(conn: sqlite3.Connection, pan: str, label: str = "Sample", primary: bool = False) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
+            (pan, label, 1 if primary else 0, TODAY.isoformat()),
+        )
+
+
+def _account(
+    conn: sqlite3.Connection,
+    pan: str,
+    external_id: str = "ACC-1",
+    *,
+    kind: str = "broker",
+    institution: str = "Sample Broker",
+) -> int:
+    with write_tx(conn):
+        return int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, created_at) "
+                "VALUES (?, ?, ?, ?, 'single', 'active', ?)",
+                (kind, institution, external_id, pan, TODAY.isoformat()),
+            ).lastrowid
+        )
+
+
+def _inst(
+    conn: sqlite3.Connection,
+    *,
+    kind: str = "equity",
+    isin: str = "INE000A01001",
+    name: str = "Sample Share",
+    ticker: str = "SMPL",
+    amfi_code: str | None = None,
+    category: str | None = None,
+    sub_category: str | None = None,
+) -> int:
+    with write_tx(conn):
+        return int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, amfi_code, ticker, name, category, sub_category, currency) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'INR')",
+                (kind, isin, amfi_code, ticker, name, category, sub_category),
+            ).lastrowid
+        )
+
+
+def _event(
+    conn: sqlite3.Connection,
+    acc: int,
+    inst: int,
+    event_type: str,
+    trade_date: str,
+    qty: str,
+    price: str,
+    amount: str,
+    *,
+    detail: dict[str, object] | None = None,
+    source_kind: str = "manual",
+    import_file_id: int | None = None,
+) -> int:
+    dedup = f"{event_type}:{inst}:{trade_date}:{qty}:{price}:{amount}:{len(detail or {})}"
+    with write_tx(conn):
+        return int(
+            conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees, currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, '0', 'INR', ?, ?, ?, 0, ?, ?)",
+                (
+                    event_type,
+                    acc,
+                    inst,
+                    trade_date,
+                    qty,
+                    price,
+                    amount,
+                    source_kind,
+                    import_file_id,
+                    dedup,
+                    json.dumps(detail or {}),
+                    f"{TODAY.isoformat()}T00:00:00+00:00",
+                ),
+            ).lastrowid
+        )
+
+
+def _price(
+    conn: sqlite3.Connection,
+    inst: int,
+    on: str,
+    px: str,
+    *,
+    source: str = "nse_bhavcopy",
+) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT OR REPLACE INTO prices (instrument_id, as_of, source, price, prev_close, currency) VALUES (?, ?, ?, ?, NULL, 'INR')",
+            (inst, on, source, px),
+        )
+
+
+def _ca(
+    conn: sqlite3.Connection,
+    inst: int,
+    action_kind: str,
+    ex_date: str,
+    ratio_num: str,
+    ratio_den: str,
+) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "
+            "VALUES (?, ?, ?, ?, ?, 'manual', ?)",
+            (inst, action_kind, ex_date, ratio_num, ratio_den, TODAY.isoformat()),
+        )
+
+
+def _import_file(
+    conn: sqlite3.Connection,
+    source_kind: str,
+    imported_at: str,
+    *,
+    sha: str | None = None,
+) -> int:
+    sha = sha or f"sha-{source_kind}-{imported_at}-{conn.execute('SELECT count(*) FROM import_files').fetchone()[0]}"
+    with write_tx(conn):
+        return int(
+            conn.execute(
+                "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status) "
+                "VALUES (?, ?, '1', ?, ?, 'committed')",
+                (sha, f"{source_kind}.dat", source_kind, imported_at),
+            ).lastrowid
+        )
+
+
+def _coverage(
+    conn: sqlite3.Connection,
+    import_id: int,
+    account_id: int,
+    start: str | None,
+    end: str | None,
+) -> None:
+    with write_tx(conn):
+        conn.execute(
+            "INSERT OR REPLACE INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) VALUES (?, ?, ?, ?)",
+            (import_id, account_id, start, end),
+        )
+
+
+def _snapshot(
+    conn: sqlite3.Connection,
+    acc: int,
+    inst: int,
+    *,
+    as_of: str,
+    reported_units: str,
+    reported_value: str | None = None,
+    source_kind: str = "cdsl_dpc9",
+    imported_at: str | None = None,
+) -> int:
+    imported_at = imported_at or f"{TODAY.isoformat()}T03:00:00+00:00"
+    imp = _import_file(conn, source_kind, imported_at)
+    _coverage(conn, imp, acc, as_of, as_of)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, reported_value, source_kind) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (imp, acc, inst, as_of, reported_units, reported_value, source_kind),
+        )
+    return imp
+
+
+def _items_by_code(data: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for item in data["items"]:
+        out.setdefault(item["code"], []).append(item)
+    return out
+
+
+# --------------------------------------------------------------------------------------
+# Empty, completeness, ordering and grouping facts
+# --------------------------------------------------------------------------------------
+
+
+def test_empty_portfolio_says_nothing_to_check_not_all_clear(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    with _client(cfg, conn) as client:
+        r = client.get("/api/data-health")
+        assert r.status_code == 200, r.text
+        d = r.json()
+        assert d["empty"] is True
+        assert d["summary"]["complete_pct"] is None
+        assert d["summary"]["attention_count"] == 0
+        assert d["summary"]["all_clear"] is False
+        assert d["items"] == []
+        assert d["summary"]["unpriced_count"] == 0
+        mcp = _mcp(cfg, "get_data_health", {})
+        assert mcp == d
+    conn.close()
+
+
+def test_completeness_percentage_counts_priced_holdings_and_unpriced_separately(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    complete = _inst(conn, isin="INE000A01001", ticker="OK", name="Complete Share")
+    unknown = _inst(conn, isin="INE000A01002", ticker="UK", name="Unknown Cost Share")
+    unpriced = _inst(conn, isin="INE000A01003", ticker="NP", name="No Price Share")
+    _event(conn, acc, complete, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, complete, "2026-12-17", "120")  # 1200, complete
+    _event(
+        conn,
+        acc,
+        unknown,
+        "BUY",
+        "2025-01-10",
+        "5",
+        "100",
+        "500.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _price(conn, unknown, "2026-12-17", "120")  # 600, has reasons
+    _event(conn, acc, unpriced, "BUY", "2025-01-10", "10", "50", "500.00")
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        s = d["summary"]
+        assert s["holdings_count"] == 3
+        assert s["priced_holdings_count"] == 2
+        assert s["unpriced_count"] == 1
+        assert s["priced_value"] == "1800.00"
+        assert s["complete_value"] == "1200.00"
+        assert s["complete_pct"] == "66.7"  # 1200 / 1800
+        assert s["complete_holdings_count"] == 1
+        codes = _items_by_code(d)
+        assert {"cost_unknown", "purchase_date_unknown", "price_missing"} <= set(codes)
+        assert codes["cost_unknown"][0]["subject"] == "Unknown Cost Share"
+        assert codes["cost_unknown"][0]["value"] == "600.00"
+        assert codes["price_missing"][0]["value"] is None
+        assert codes["price_missing"][0]["value_unknown"] is True
+        # No priced holding -> no percentage, never 0% or 100%.
+        with write_tx(conn):
+            conn.execute("DELETE FROM prices")
+        d2 = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        assert d2["summary"]["priced_holdings_count"] == 0
+        assert d2["summary"]["complete_pct"] is None
+        assert d2["summary"]["priced_value"] is None
+        assert "No priced holdings yet" not in json.dumps(d2)  # wording is the page's job
+    conn.close()
+
+
+def test_one_item_per_reason_and_instrument_not_per_lot_and_ordered_by_value(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    many_lots = _inst(conn, isin="INE000A01001", ticker="LOTS", name="Many Lots Share")
+    smaller = _inst(conn, isin="INE000A01002", ticker="SML", name="Smaller Share")
+    # Two unknown-cost lots of the same instrument become one item with count 2.
+    _event(
+        conn,
+        acc,
+        many_lots,
+        "OPENING_LOT",
+        "2026-01-10",
+        "4",
+        "100",
+        "400.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _event(
+        conn,
+        acc,
+        many_lots,
+        "OPENING_LOT",
+        "2026-02-10",
+        "6",
+        "100",
+        "600.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _price(conn, many_lots, "2026-12-17", "150")  # 10 * 150 = 1500
+    _event(
+        conn,
+        acc,
+        smaller,
+        "OPENING_LOT",
+        "2026-01-10",
+        "2",
+        "100",
+        "200.00",
+        detail={"cost_known": False, "acquired_known": True},
+    )
+    _price(conn, smaller, "2026-12-17", "100")  # 200, sale_price_unknown item also null
+    _event(
+        conn,
+        acc,
+        smaller,
+        "TRANSFER_OUT",
+        "2026-06-10",
+        "1",
+        "0",
+        "0",
+        detail={"cdsl_depository_txn": True, "description": "Market Sale"},
+    )
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        cost_items = [i for i in d["items"] if i["code"] == "cost_unknown"]
+        assert len(cost_items) == 2  # one per instrument, not one per lot
+        big = next(i for i in cost_items if i["subject"] == "Many Lots Share")
+        assert big["count"] == 2
+        assert big["value"] == "1500.00"
+        sale = next(i for i in d["items"] if i["code"] == "sale_price_unknown")
+        assert sale["value"] is None and sale["value_unknown"] is True
+        # Known values descending, unknown values after them.
+        known_values = [Decimal(i["value"]) for i in d["items"] if i["value"] is not None]
+        assert known_values == sorted(known_values, reverse=True)
+        first_unknown = next(idx for idx, i in enumerate(d["items"]) if i["value"] is None)
+        assert all(i["value"] is None for i in d["items"][first_unknown:])
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Every reason code, links and the made-up future reason
+# --------------------------------------------------------------------------------------
+
+
+def _all_reasons_case(cfg: Config, conn: sqlite3.Connection) -> None:
+    _pan(conn, PAN_A, "Person A", primary=True)
+    acc = _account(conn, PAN_A)
+    # cost_unknown + purchase_date_unknown
+    unknown = _inst(conn, isin="INE000A01001", ticker="UK", name="Unknown Cost")
+    _event(
+        conn,
+        acc,
+        unknown,
+        "OPENING_LOT",
+        "2026-01-10",
+        "10",
+        "100",
+        "1000.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _price(conn, unknown, "2026-12-17", "120")
+    # price_missing
+    no_price = _inst(conn, isin="INE000A01002", ticker="NP", name="No Price")
+    _event(conn, acc, no_price, "BUY", "2025-01-10", "10", "100", "1000.00")
+    # price_stale
+    stale = _inst(conn, isin="INE000A01003", ticker="ST", name="Old Price")
+    _event(conn, acc, stale, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, stale, "2026-12-05", "150")  # 13 days old, equity limit 4
+    # fmv_2018_missing
+    old = _inst(conn, isin="INE000A01004", ticker="OLD", name="Old Share")
+    _event(conn, acc, old, "BUY", "2016-01-10", "10", "50", "500.00")
+    _price(conn, old, "2026-12-17", "70")
+    # holding_period_unverified (split lot)
+    split = _inst(conn, isin="INE000A01005", ticker="SPL", name="Split Share")
+    _event(conn, acc, split, "BUY", "2020-01-10", "10", "50", "500.00")
+    _ca(conn, split, "SPLIT", "2025-06-01", "2", "1")
+    _price(conn, split, "2026-12-17", "35")
+    # classification_guessed (real guessed fund class)
+    guessed = _inst(
+        conn,
+        kind="mutual_fund",
+        isin="INF000C00010",
+        ticker=None,
+        name="Test Balanced Advantage Fund - Direct Growth",
+        category="Hybrid Scheme",
+        sub_category="Dynamic Asset Allocation or Balanced Advantage",
+    )
+    _event(conn, acc, guessed, "BUY", "2024-01-10", "100", "100", "10000.00")
+    _price(conn, guessed, "2026-12-17", "120", source="amfi_nav")
+    # sale_price_unknown
+    market_sale = _inst(conn, isin="INE000A01006", ticker="MS", name="Market Sale Share")
+    _event(conn, acc, market_sale, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _event(
+        conn,
+        acc,
+        market_sale,
+        "TRANSFER_OUT",
+        "2026-06-10",
+        "5",
+        "0",
+        "0",
+        detail={"cdsl_depository_txn": True, "description": "Market Sale"},
+    )
+    _price(conn, market_sale, "2026-12-17", "120")
+    # disposal_value_unknown
+    transfer = _inst(conn, isin="INE000A01007", ticker="TO", name="Transfer Out Share")
+    _event(conn, acc, transfer, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _event(conn, acc, transfer, "TRANSFER_OUT", "2026-06-10", "5", "0", "0")
+    _price(conn, transfer, "2026-12-17", "120")
+    # unmatched_disposal (sold out, no earlier purchase enough)
+    unmatched = _inst(conn, isin="INE000A01008", ticker="UM", name="Unmatched Sale Share")
+    _event(conn, acc, unmatched, "BUY", "2025-01-10", "5", "100", "500.00")
+    _event(conn, acc, unmatched, "SELL", "2026-06-10", "10", "120", "1200.00")
+    _price(conn, unmatched, "2026-12-17", "120")
+    # units_mismatch on a held instrument
+    mismatch = _inst(conn, isin="INE000A01009", ticker="MM", name="Mismatch Share")
+    _event(conn, acc, mismatch, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, mismatch, "2026-12-17", "180")
+    _snapshot(conn, acc, mismatch, as_of="2026-12-17", reported_units="7", reported_value="1260")
+
+
+def test_every_reason_code_appears_with_the_right_link_or_no_dead_link(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _all_reasons_case(cfg, conn)
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+    codes = _items_by_code(d)
+    expected = {
+        "cost_unknown",
+        "purchase_date_unknown",
+        "sale_price_unknown",
+        "disposal_value_unknown",
+        "price_missing",
+        "unmatched_disposal",
+        "fmv_2018_missing",
+        "units_mismatch",
+        "price_stale",
+        "classification_guessed",
+        "holding_period_unverified",
+    }
+    assert expected <= set(codes), sorted(set(codes))
+    pid = _pid(conn)
+    for code in expected:
+        assert codes[code], code
+    assert codes["cost_unknown"][0]["link_path"].startswith("/holdings?") and f"pan_id={pid}" in codes["cost_unknown"][0]["link_path"]
+    assert codes["cost_unknown"][0]["link_label"]
+    assert codes["purchase_date_unknown"][0]["link_path"].startswith("/holdings?")
+    sale_link = codes["sale_price_unknown"][0]["link_path"]
+    assert sale_link.startswith("/inbox?") and "tab=upload" in sale_link and f"pan_id={pid}" in sale_link
+    assert codes["disposal_value_unknown"][0]["link_path"].startswith("/holdings?")
+    assert codes["price_missing"][0]["link_path"] is None
+    assert codes["fmv_2018_missing"][0]["link_path"] is None
+    assert codes["price_stale"][0]["link_path"] is None
+    assert codes["holding_period_unverified"][0]["link_path"] is None
+    assert codes["classification_guessed"][0]["link_path"].startswith("/holdings?")
+    assert codes["unmatched_disposal"][0]["link_path"].startswith("/holdings?")
+    rec_link = codes["units_mismatch"][0]["link_path"]
+    assert rec_link.startswith("/reconcile?") and f"pan_id={pid}" in rec_link
+    # No reason carries the raw PAN anywhere in the payload.
+    text = json.dumps(d)
+    assert PAN_A not in text
+    conn.close()
+
+
+def test_a_made_up_new_reason_appears_without_a_page_change(tmp_path: Path, monkeypatch) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    _event(conn, acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, inst, "2026-12-17", "120")
+
+    monkeypatch.setitem(
+        quality_mod._REASON_SPECS,
+        "future_reason",
+        ReasonSpec(
+            "future_reason",
+            "Future reason",
+            "Do the new thing to fix it.",
+            "estimated",
+            "/tax",
+            "Fix future reason",
+        ),
+    )
+    monkeypatch.setitem(
+        quality_mod._REASON_SPECS,
+        "future_no_fix",
+        ReasonSpec(
+            "future_no_fix",
+            "Future no fix",
+            "Nothing in the app can change this yet; here is what helps.",
+            "unknown",
+            None,
+            None,
+        ),
+    )
+    real_holding_quality = data_health_mod.holding_quality
+
+    def with_future(*args, **kwargs):
+        q = real_holding_quality(*args, **kwargs)
+        reasons = list(q.reasons) + [
+            make_reason("future_reason", value=Decimal("123.45"), detail="New fact."),
+            make_reason("future_no_fix", value=None),
+        ]
+        return build_quality(reasons, pan_id=kwargs.get("pan_id"))
+
+    monkeypatch.setattr(data_health_mod, "holding_quality", with_future)
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+    codes = _items_by_code(d)
+    assert codes["future_reason"][0]["label"] == "Future reason"
+    assert codes["future_reason"][0]["explanation"] == "Do the new thing to fix it."
+    assert codes["future_reason"][0]["detail"] == "New fact."
+    assert codes["future_reason"][0]["value"] == "123.45"
+    assert codes["future_reason"][0]["link_path"].startswith("/tax?")
+    assert codes["future_reason"][0]["link_label"] == "Fix future reason"
+    assert codes["future_no_fix"][0]["explanation"].startswith("Nothing in the app")
+    assert codes["future_no_fix"][0]["link_path"] is None
+    assert codes["future_no_fix"][0]["link_label"] is None
+    assert codes["future_no_fix"][0]["value_unknown"] is True
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Sources, feeds and backup
+# --------------------------------------------------------------------------------------
+
+
+def test_sources_have_last_import_coverage_gaps_and_settings_limit(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    _pan(conn, PAN_B, "Person B")
+    a_acc = _account(conn, PAN_A, "CPA-1", kind="mf_folio", institution="Fund House A")
+    z_acc = _account(conn, PAN_A, "ZRD-1", kind="demat", institution="Zerodha")
+    csv_acc = _account(conn, PAN_A, "CSV-1", kind="demat", institution="Manual")
+    b_acc = _account(conn, PAN_B, "CPB-1", kind="mf_folio", institution="Fund House B")
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    _event(conn, a_acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, inst, "2026-12-17", "120")
+
+    # CAS account: two covered periods with a July gap, last import 40 days ago (35-day limit).
+    imp1 = _import_file(conn, "cas_cams", "2026-10-19T04:00:00+00:00")  # IST 2026-10-19, 60 days ago
+    _coverage(conn, imp1, a_acc, "2026-01-01", "2026-06-30")
+    imp2 = _import_file(conn, "cas_cams", "2026-11-08T04:00:00+00:00")  # IST 2026-11-08, 40 days ago
+    _coverage(conn, imp2, a_acc, "2026-08-01", "2026-11-30")
+    # Zerodha account: recent (6 days ago) and no limit issue.
+    imp3 = _import_file(conn, "zerodha_tradebook", "2026-12-12T04:00:00+00:00")
+    _coverage(conn, imp3, z_acc, "2026-11-01", "2026-12-10")
+    # Chavanni CSV: old but no renewal limit.
+    imp4 = _import_file(conn, "chavanni_csv", "2026-01-01T04:00:00+00:00")
+    _coverage(conn, imp4, csv_acc, None, None)
+    # Other PAN's source.
+    imp5 = _import_file(conn, "cas_cams", "2026-01-01T04:00:00+00:00", sha="pan-b")
+    _coverage(conn, imp5, b_acc, "2025-01-01", "2025-12-31")
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn, PAN_A)}").json()
+        rows = {(s["source_kind"], s["account_id"]): s for s in d["sources"]}
+        cas = rows[("cas_cams", a_acc)]
+        assert cas["source_label"] == "CAMS MF CAS"
+        assert cas["last_import_date"] == "2026-11-08"
+        assert cas["days_since_import"] == 40
+        assert cas["limit_days"] == 35
+        assert cas["due"] is True
+        assert cas["coverage_periods"] == [
+            {"start": "2026-01-01", "end": "2026-06-30"},
+            {"start": "2026-08-01", "end": "2026-11-30"},
+        ]
+        assert cas["gaps"] == [{"start": "2026-07-01", "end": "2026-07-31", "days": 31}]
+        assert rows[("zerodha_tradebook", z_acc)]["due"] is False
+        csv_row = rows[("chavanni_csv", csv_acc)]
+        assert csv_row["limit_days"] is None and csv_row["due"] is False
+        assert csv_row["coverage_periods"] == []
+        assert not any(s["account_id"] == b_acc for s in d["sources"])
+        items = _items_by_code(d)
+        assert any(i["subject_kind"] == "account" and i["account_id"] == a_acc for i in items["source_due"])
+        gap_item = next(i for i in items["source_gap"] if i["account_id"] == a_acc)
+        assert gap_item["count"] == 1
+        assert "2026-07-01" in gap_item["detail"]
+        assert gap_item["link_path"].startswith("/inbox?")
+        assert "tab=upload" in gap_item["link_path"]
+
+        # Changing the Settings limit changes whether it is due.
+        set_app_settings(conn, {"staleness_cas_days": "50"})
+        d2 = client.get(f"/api/data-health?pan_id={_pid(conn, PAN_A)}").json()
+        cas2 = next(s for s in d2["sources"] if s["account_id"] == a_acc)
+        assert cas2["limit_days"] == 50
+        assert cas2["due"] is False
+        assert not any(
+            i["code"] == "source_due" and i["account_id"] == a_acc for i in d2["items"]
+        )
+
+        # Household includes both PANs; a limited token sees only its PAN's sources.
+        fam = client.get("/api/data-health").json()
+        assert any(s["account_id"] == b_acc for s in fam["sources"])
+        _, _, token_a = create_mcp_token(
+            conn, "A only", allowed_pan_ids=[_pid(conn, PAN_A)]
+        )
+        limited = _call_http(client, token_a, "get_data_health", {})
+        assert limited["scope"] == "Selected PANs"
+        assert {s["account_id"] for s in limited["sources"]} == {a_acc, z_acc, csv_acc}
+        text = json.dumps(limited)
+        assert "Fund House B" not in text
+        assert "CPB-1" not in text
+        assert "2025-12-31" not in text
+    conn.close()
+
+
+def test_feeds_show_data_date_last_run_and_error(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    _event(conn, acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, inst, "2026-12-17", "120")
+    now = datetime.combine(TODAY, datetime.min.time(), tzinfo=UTC).replace(hour=6)
+    with write_tx(conn):
+        # Earlier successful AMFI run with an old data date.
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES ('sync-nav', 'ok', ?, ?, ?)",
+            (
+                (now - timedelta(days=10)).isoformat(),
+                (now - timedelta(days=10)).isoformat(),
+                json.dumps({"data_date": (TODAY - timedelta(days=10)).isoformat()}),
+            ),
+        )
+        # Latest AMFI run failed; its error must be shown, while data date stays the last good one.
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, error, summary) VALUES ('sync-nav', 'failed', ?, ?, 'AMFI download timed out', '{}')",
+            ((now - timedelta(hours=2)).isoformat(), (now - timedelta(hours=1)).isoformat()),
+        )
+        # Bhavcopy synced successfully today through sync-all's part.
+        conn.execute(
+            "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) VALUES ('sync-all', 'ok', ?, ?, ?)",
+            (
+                (now - timedelta(hours=1)).isoformat(),
+                (now - timedelta(minutes=50)).isoformat(),
+                json.dumps(
+                    {
+                        "sync_nav": {"error": "AMFI download timed out"},
+                        "sync_bhavcopy": {"data_date": TODAY.isoformat()},
+                        "sync_benchmark": {"data_date": TODAY.isoformat()},
+                    }
+                ),
+            ),
+        )
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        feeds = {f["job_name"]: f for f in d["feeds"]}
+        nav = feeds["sync-nav"]
+        assert nav["data_date"] == (TODAY - timedelta(days=10)).isoformat()
+        assert nav["stale"] is True
+        assert nav["last_run_status"] == "failed"
+        assert nav["last_error"] == "AMFI download timed out"
+        assert nav["last_run_at"].startswith((TODAY - timedelta(hours=1)).isoformat()[:10])
+        bhav = feeds["sync-bhavcopy"]
+        assert bhav["data_date"] == TODAY.isoformat()
+        assert bhav["stale"] is False
+        assert bhav["last_run_status"] == "ok"
+        assert bhav["last_error"] is None
+        bench = feeds["sync-benchmark"]
+        assert bench["data_date"] == TODAY.isoformat()
+        assert bench["stale"] is False
+        codes = _items_by_code(d)
+        assert codes["feed_error"][0]["subject"] == "AMFI NAV"
+        assert codes["feed_error"][0]["detail"] == "AMFI download timed out"
+        assert codes["feed_error"][0]["link_path"].startswith("/inbox?")
+        assert "tab=jobs" in codes["feed_error"][0]["link_path"]
+        assert codes["feed_stale"][0]["subject"] == "AMFI NAV"
+        assert codes["feed_stale"][0]["link_path"].startswith("/inbox?")
+        # MCP returns the same content.
+        mcp = _mcp(cfg, "get_data_health", {"pan": PAN_A})
+        assert mcp == d
+    conn.close()
+
+
+def test_last_good_backup_date_and_warning_when_none(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    _event(conn, acc, inst, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _price(conn, inst, "2026-12-17", "120")
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        assert d["backup"]["last_good_date"] is None
+        assert d["backup"]["status"] == "missing"
+        missing = _items_by_code(d)["backup_missing"][0]
+        assert missing["link_path"].startswith("/settings?")
+        assert "tab=system" in missing["link_path"]
+        # Create a good backup file (the backup job only keeps files that passed integrity_check).
+        daily = cfg.backups_dir / "daily"
+        daily.mkdir(parents=True, exist_ok=True)
+        (daily / "chavanni-2026-12-17.db").write_bytes(b"checked backup")
+        d2 = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        assert d2["backup"]["last_good_date"] == "2026-12-17"
+        assert d2["backup"]["file"] == "chavanni-2026-12-17.db"
+        assert d2["backup"]["status"] == "ok"
+        assert "backup_missing" not in _items_by_code(d2)
+        # No backup age limit exists in the app today: the date is shown without an old warning.
+        assert d2["backup"]["limit_days"] is None
+        assert d2["backup"]["stale"] is False
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Fixing an item, scopes and token parity
+# --------------------------------------------------------------------------------------
+
+
+def test_fixing_a_cost_unknown_item_removes_it_without_a_manual_refresh(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn, isin="INE000A01001", ticker="SMPL", name="Sample Share")
+    ev = _event(
+        conn,
+        acc,
+        inst,
+        "OPENING_LOT",
+        "2026-01-10",
+        "10",
+        "100",
+        "1000.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _price(conn, inst, "2026-12-17", "120")
+    with _client(cfg, conn) as client:
+        before = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        assert {"cost_unknown", "purchase_date_unknown"} <= set(_items_by_code(before))
+        r = client.patch(
+            f"/api/events/{ev}",
+            json={"amount": "1000.00", "cost_known": True, "acquired_on": "2025-01-10"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        after = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        codes = set(_items_by_code(after))
+        assert "cost_unknown" not in codes
+        assert "purchase_date_unknown" not in codes
+        assert after["summary"]["complete_pct"] == "100.0"
+    conn.close()
+
+
+def test_pan_bucket_and_as_of_scopes_and_mcp_parity(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    _pan(conn, PAN_B, "Person B")
+    acc_a = _account(conn, PAN_A, "A-1")
+    acc_b = _account(conn, PAN_B, "B-1")
+    eq = _inst(conn, isin="INE000A01001", ticker="EQ", name="Equity A")
+    mf = _inst(conn, kind="mutual_fund", isin="INF000A01002", ticker=None, name="Fund A")
+    eq_b = _inst(conn, isin="INE000B01003", ticker="EQB", name="Equity B")
+    _event(conn, acc_a, eq, "BUY", "2025-01-10", "10", "100", "1000.00", detail={"cost_known": False, "acquired_known": False})
+    _event(conn, acc_a, mf, "BUY", "2025-01-10", "10", "100", "1000.00", detail={"cost_known": False, "acquired_known": False})
+    _event(conn, acc_b, eq_b, "BUY", "2025-01-10", "10", "100", "1000.00", detail={"cost_known": False, "acquired_known": False})
+    _price(conn, eq, "2026-12-17", "120")
+    _price(conn, mf, "2026-12-17", "120", source="amfi_nav")
+    _price(conn, eq_b, "2026-12-17", "120")
+    with _client(cfg, conn) as client:
+        def held_subjects(payload):
+            return {
+                i["subject"]
+                for i in payload["items"]
+                if i["category"] in ("holding", "reconcile")
+            }
+
+        family = client.get("/api/data-health").json()
+        assert held_subjects(family) >= {"Equity A", "Fund A", "Equity B"}
+        stocks = client.get("/api/data-health?bucket=stocks").json()
+        assert held_subjects(stocks) == {"Equity A", "Equity B"}
+        a = client.get(f"/api/data-health?pan_id={_pid(conn, PAN_A)}").json()
+        assert held_subjects(a) == {"Equity A", "Fund A"}
+        assert all(f"pan_id={_pid(conn, PAN_A)}" in (i["link_path"] or "") for i in a["items"] if i["link_path"])
+        # Web and MCP return the same content for the same scope.
+        mcp_a = _mcp(cfg, "get_data_health", {"pan": PAN_A, "bucket": "stocks"})
+        web_a_stocks = client.get(f"/api/data-health?pan_id={_pid(conn, PAN_A)}&bucket=stocks").json()
+        assert mcp_a == web_a_stocks
+        mcp_as_of = _mcp(cfg, "get_data_health", {"pan": PAN_A, "as_of": "2026-12-10"})
+        assert mcp_as_of["as_of"] == "2026-12-10"
+        assert mcp_as_of["summary"]["complete_pct"] is None  # prices after as_of are not loaded
+    conn.close()
+
+
+def test_mcp_tool_respects_token_pan_limit(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Person A", primary=True)
+    _pan(conn, PAN_B, "Person B")
+    acc_a = _account(conn, PAN_A, "A-1")
+    acc_b = _account(conn, PAN_B, "B-1")
+    a = _inst(conn, isin="INE000A01001", ticker="A", name="A Share")
+    b = _inst(conn, isin="INE000B01002", ticker="B", name="B Share")
+    _event(conn, acc_a, a, "BUY", "2025-01-10", "10", "100", "1000.00", detail={"cost_known": False, "acquired_known": False})
+    _event(conn, acc_b, b, "BUY", "2025-01-10", "10", "100", "1000.00", detail={"cost_known": False, "acquired_known": False})
+    _price(conn, a, "2026-12-17", "120")
+    _price(conn, b, "2026-12-17", "120")
+    imp_a = _import_file(conn, "cdsl_dpc9", "2026-12-17T04:00:00+00:00")
+    _coverage(conn, imp_a, acc_a, "2026-12-01", "2026-12-17")
+    imp_b = _import_file(conn, "cas_cams", "2026-02-01T04:00:00+00:00")
+    _coverage(conn, imp_b, acc_b, "2025-01-01", "2025-12-31")
+    _, _, token_a = create_mcp_token(conn, "A only", allowed_pan_ids=[_pid(conn, PAN_A)])
+    with _client(cfg, conn) as client:
+        limited = _call_http(client, token_a, "get_data_health", {})
+        assert limited["scope"] == "Selected PANs"
+        assert {
+            i["subject"]
+            for i in limited["items"]
+            if i["category"] in ("holding", "reconcile")
+        } == {"A Share"}
+        assert {s["account_id"] for s in limited["sources"]} == {acc_a}
+        text = json.dumps(limited)
+        assert "B Share" not in text and "B-1" not in text and PAN_B not in text
+        # Asking for B by any name is refused like an unknown PAN.
+        r = _rpc(
+            client,
+            token_a,
+            "tools/call",
+            {"name": "get_data_health", "arguments": {"pan": PAN_B}},
+        )
+        assert r.status_code == 200
+        assert r.json()["result"].get("isError") is True
+    conn.close()

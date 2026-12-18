@@ -282,6 +282,63 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
     return FeedCheck(last_checked_at=None, data_date=None)
 
 
+@dataclass(frozen=True, slots=True)
+class FeedRun:
+    """The latest run of a feed, including a failed one and its error, for Data Health."""
+
+    last_run_at: str | None
+    status: str | None  # ok | failed | running | None
+    error: str | None
+
+
+def latest_feed_run(conn: sqlite3.Connection, job_name: str) -> FeedRun:
+    """Latest run of a feed from its own job or its part of `sync-all`, failed runs included.
+
+    `latest_feed_check` gives the latest *successful* check and data date; this tells the Data
+    Health page what happened on the latest attempt, including its error. A `sync-all` row is used
+    only when its summary has this feed's part (or the feed's own job recorded the failure).
+    """
+    part_key = FEED_JOBS.get(job_name)
+    rows = conn.execute(
+        """
+        SELECT job_name, status, started_at, finished_at, summary, error FROM job_runs
+        WHERE job_name IN (?, 'sync-all')
+        ORDER BY id DESC
+        """,
+        (job_name,),
+    )
+    for row in rows:
+        summary: object = None
+        try:
+            summary = json.loads(row["summary"]) if row["summary"] else None
+        except ValueError:
+            summary = None
+        run_at = row["finished_at"] or row["started_at"]
+        if row["job_name"] == "sync-all":
+            if part_key is None or not isinstance(summary, dict):
+                continue
+            part = summary.get(part_key)
+            if not isinstance(part, dict):
+                continue
+            if "error" in part:
+                return FeedRun(
+                    last_run_at=str(run_at) if run_at else None,
+                    status="failed",
+                    error=str(part["error"]),
+                )
+            return FeedRun(
+                last_run_at=str(run_at) if run_at else None,
+                status=str(row["status"]) if row["status"] else "ok",
+                error=None if row["status"] == "ok" else (str(row["error"]) if row["error"] else None),
+            )
+        return FeedRun(
+            last_run_at=str(run_at) if run_at else None,
+            status=str(row["status"]) if row["status"] else None,
+            error=str(row["error"]) if row["error"] else None,
+        )
+    return FeedRun(last_run_at=None, status=None, error=None)
+
+
 def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | None:
     """One data-date definition shared by Overview freshness chips and Settings schedules.
 

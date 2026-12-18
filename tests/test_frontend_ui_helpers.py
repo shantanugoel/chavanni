@@ -29,6 +29,13 @@ import {
   qualityExplanation,
   qualityBadgeAriaLabel,
 } from "./frontend/src/lib/quality.ts";
+import {
+  attentionCountLabel,
+  formatHealthPct,
+  groupHealthItems,
+  healthItemValueUnknownText,
+  unpricedHoldingsLabel,
+} from "./frontend/src/lib/dataHealth.ts";
 
 assert.ok(CRON_PRESETS.some((p) => p.value === "45 23 * * 1-5"));
 assert.equal(cronScheduleLabel("45 23 * * 1-5"), "Weekdays 23:45 IST");
@@ -160,6 +167,27 @@ assert.equal(
 assert.ok(!qualityExplanation(quality, true).includes("391,600"));
 assert.equal(qualityBadgeAriaLabel("Net worth", quality), "Explain Net worth: Incomplete");
 assert.equal(qualityBadgeAriaLabel("Tax", quality), "Explain Tax: Incomplete");
+
+// Data Health: a made-up future reason works without a page change; value order is kept.
+const futureItems = [
+  { key: "b", code: "future_reason", label: "Future reason", explanation: "What helps for the future reason.", subject: "Big", value: "500.00" },
+  { key: "a", code: "cost_unknown", label: "Cost unknown", explanation: "Enter the cost.", subject: "Small", value: "100.00" },
+  { key: "c", code: "future_reason", label: "Future reason", explanation: "What helps for the future reason.", subject: "Unknown", value: null },
+];
+const grouped = groupHealthItems(futureItems);
+assert.equal(grouped.length, 2);
+assert.equal(grouped[0].code, "future_reason");
+assert.equal(grouped[0].items.length, 2);
+assert.equal(grouped[0].explanation, "What helps for the future reason.");
+assert.equal(grouped[1].code, "cost_unknown");
+assert.equal(formatHealthPct("92.0"), "92%");
+assert.equal(formatHealthPct("87.7"), "87.7%");
+assert.equal(formatHealthPct(null), null);
+assert.equal(attentionCountLabel(1), "1 thing needs attention");
+assert.equal(attentionCountLabel(3), "3 things need attention");
+assert.equal(unpricedHoldingsLabel(0), "0 holdings have no price and are not counted in this percentage.");
+assert.equal(unpricedHoldingsLabel(1), "1 holding has no price and is not counted in this percentage.");
+assert.equal(healthItemValueUnknownText(), "Value not known");
 """
 
 

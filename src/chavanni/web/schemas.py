@@ -701,6 +701,120 @@ class ReconcileRowDto(BaseModel):
     quality: QualityDto
 
 
+class DataHealthItemDto(BaseModel):
+    """One item in the Data Health to-do list: one per reason and instrument (or account)."""
+
+    key: str
+    category: str = Field(description="holding | reconcile | source | feed | backup.")
+    code: str = Field(description="Reason code (from core/ledger/quality.py) or source/feed/backup code.")
+    label: str
+    state: str = Field(description="exact | estimated | incomplete | unknown.")
+    subject: str = Field(description="Instrument, account/source, feed or backup name.")
+    subject_kind: str = Field(description="instrument | account | feed | backup.")
+    instrument_id: int | None = None
+    account_id: int | None = None
+    account_label: str | None = None
+    count: int = 1
+    value: str | None = Field(description="Affected rupee value (2 decimals), or null when not known.")
+    value_unknown: bool = Field(description="True when value is null; shown as 'value not known'.")
+    explanation: str = Field(description="Plain words on what the problem means and what helps.")
+    detail: str | None = None
+    link_path: str | None = Field(
+        description="Screen path that fixes this item, keeping the person filter; null when the app has no fix."
+    )
+    link_label: str | None = None
+
+
+class DataHealthCheckedDto(BaseModel):
+    """What the page checked, so an all-clear state can say what was checked."""
+
+    holdings: int
+    reconcile_rows: int
+    sources: int
+    feeds: int
+    backup: bool
+
+
+class DataHealthSummaryDto(BaseModel):
+    holdings_count: int
+    priced_holdings_count: int
+    complete_holdings_count: int
+    unpriced_count: int = Field(description="Holdings with no price; not counted in the percentage.")
+    priced_value: str | None = Field(description="Market value of all priced holdings, or null when none have a price.")
+    complete_value: str | None = Field(description="Market value of priced holdings without any quality reason.")
+    complete_pct: str | None = Field(
+        description=(
+            "Percentage of priced value whose holdings have no reason (1 decimal); null when no "
+            "holding has a price."
+        )
+    )
+    attention_count: int = Field(description="Number of items in the to-do list.")
+    all_clear: bool
+    checked: DataHealthCheckedDto
+
+
+class DataHealthPeriodDto(BaseModel):
+    start: str | None
+    end: str | None
+
+
+class DataHealthGapDto(BaseModel):
+    start: str
+    end: str
+    days: int
+
+
+class DataHealthSourceDto(BaseModel):
+    source_kind: str
+    source_label: str
+    account_id: int
+    account_label: str
+    last_import_date: str | None
+    days_since_import: int | None
+    limit_days: int | None = Field(description="Live Settings limit for this statement kind, or null when none applies.")
+    due: bool
+    coverage_periods: list[DataHealthPeriodDto] = Field(default_factory=list)
+    gaps: list[DataHealthGapDto] = Field(default_factory=list)
+
+
+class DataHealthFeedDto(BaseModel):
+    job_name: str
+    label: str
+    data_date: str | None = Field(description="Date of the data fetched (trading/NAV date), not the run time.")
+    age_days: int | None
+    limit_days: int
+    stale: bool
+    last_run_at: str | None = Field(description="Latest run (including a failed one), UTC ISO timestamp.")
+    last_run_status: str | None
+    last_error: str | None
+    last_success_at: str | None = Field(description="Latest successful check, UTC ISO timestamp.")
+
+
+class DataHealthBackupDto(BaseModel):
+    last_good_date: str | None
+    file: str | None
+    kind: str | None
+    size_bytes: int | None
+    modified_at: str | None
+    limit_days: int | None = Field(description="Existing backup age limit, if any; null when the app has none.")
+    age_days: int | None
+    stale: bool
+    status: str = Field(description="ok | missing | old.")
+
+
+class DataHealthResponse(BaseModel):
+    as_of: str
+    scope: str = Field(description="Masked PAN or Family/Selected PANs; never a raw PAN.")
+    pan_id: str | None = Field(description="Opaque PAN id of the person filter, or null for the household.")
+    bucket: str
+    empty: bool = Field(description="True when there is no portfolio data to check yet.")
+    summary: DataHealthSummaryDto
+    items: list[DataHealthItemDto] = Field(default_factory=list)
+    sources: list[DataHealthSourceDto] = Field(default_factory=list)
+    feeds: list[DataHealthFeedDto] = Field(default_factory=list)
+    backup: DataHealthBackupDto
+
+
 class RealizedGainRowDto(BaseModel):
     sell_event_id: int
     lot_id: int

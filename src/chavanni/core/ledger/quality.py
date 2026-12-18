@@ -316,6 +316,14 @@ REASON_ORDER: tuple[str, ...] = (
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
+
+def reason_spec(code: str) -> ReasonSpec:
+    """The one definition of a reason code (label, explanation, state, fix link)."""
+    try:
+        return _REASON_SPECS[code]
+    except KeyError as exc:
+        raise ValueError(f"Unknown quality reason code: {code!r}") from exc
+
 # ----------------------------------------------------------------------------------------------
 # One table: which reason affects which figure (decision 2). Nothing else decides this, including
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
@@ -974,64 +982,115 @@ def lot_quality(
     )
 
 
-def _event_reason_breakdown_for_instrument(
-    ledger, instrument_id: int, pan: str | None, bucket: str | None = None
-) -> dict[str, QualityReason]:
-    """Counts/values for the event-driven reasons from the one `returns_left_out` rule."""
+def event_reason_breakdowns(
+    ledger,
+    rep,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> dict[int, dict[str, QualityReason]]:
+    """One pass over events and disposals: event-driven reasons per instrument, cached per scope.
+
+    Counts are distinct events/sales, never lots; the affected value is unknown because the
+    event itself does not carry a market value. Callers that hold lots add their own lot-based
+    affected value instead (holding_quality); sold-out instruments use these counts.
+    """
     from chavanni.core.analytics.returns import is_unvalued_transfer_out, returns_left_out
-    from chavanni.core.ledger.engine import replay_lots
+    from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
     from chavanni.core.ledger.settlement import is_market_sale
 
-    rep = replay_lots(ledger)
+    key = ("quality_event_breakdowns", pan, bucket)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
     left = returns_left_out(ledger, rep, pan=pan, bucket=bucket)
-    codes = set(left.reasons.get(instrument_id, ()))
-    out: dict[str, QualityReason] = {}
-    if SALE_PRICE_UNKNOWN in codes:
-        sale_ids = set()
-        for ev in ledger.events:
-            if ev.instrument_id != instrument_id or ev.trade_date > ledger.as_of:
-                continue
-            acc = ledger.accounts.get(ev.account_id)
-            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            if is_market_sale(ev.event_type, ev.detail):
-                sale_ids.add(ev.id)
-        out[SALE_PRICE_UNKNOWN] = make_reason(
-            SALE_PRICE_UNKNOWN, count=max(1, len(sale_ids)), value=None
-        )
-    if DISPOSAL_VALUE_UNKNOWN in codes:
-        transfer_ids = set()
-        for ev in ledger.events:
-            if ev.instrument_id != instrument_id or ev.trade_date > ledger.as_of:
-                continue
-            acc = ledger.accounts.get(ev.account_id)
-            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            if is_unvalued_transfer_out(ev):
-                transfer_ids.add(ev.id)
-        out[DISPOSAL_VALUE_UNKNOWN] = make_reason(
-            DISPOSAL_VALUE_UNKNOWN, count=max(1, len(transfer_ids)), value=None
-        )
-    if UNMATCHED_DISPOSAL in codes:
-        sale_ids = set()
-        for ud in rep.unmatched_disposals:
-            if ud.instrument_id != instrument_id or not ud.taxable:
-                continue
-            acc = ledger.accounts.get(ud.account_id)
-            if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            sale_ids.add(ud.event_id)
-        out[UNMATCHED_DISPOSAL] = make_reason(
-            UNMATCHED_DISPOSAL, count=max(1, len(sale_ids)), value=None
-        )
+    sale_ids: dict[int, set[int]] = {}
+    transfer_ids: dict[int, set[int]] = {}
+    cost_ids: dict[int, set[int]] = {}
+    date_ids: dict[int, set[int]] = {}
+    for ev in ledger.events:
+        if ev.trade_date > ledger.as_of:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        if is_market_sale(ev.event_type, ev.detail):
+            sale_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+        elif is_unvalued_transfer_out(ev):
+            transfer_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+        if ev.event_type in ACQUISITION_EVENTS:
+            facts = event_facts(ledger, ev)
+            if not facts.cost_known:
+                cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+            if not facts.acquired_known:
+                date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+    unmatched_ids: dict[int, set[int]] = {}
+    for ud in rep.unmatched_disposals:
+        if not ud.taxable:
+            continue
+        acc = ledger.accounts.get(ud.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(ud.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        unmatched_ids.setdefault(ud.instrument_id, set()).add(ud.event_id)
+    out: dict[int, dict[str, QualityReason]] = {}
+    for inst_id, codes in left.reasons.items():
+        code_set = set(codes)
+        item: dict[str, QualityReason] = {}
+        if SALE_PRICE_UNKNOWN in code_set:
+            item[SALE_PRICE_UNKNOWN] = make_reason(
+                SALE_PRICE_UNKNOWN, count=max(1, len(sale_ids.get(inst_id, ()))), value=None
+            )
+        if DISPOSAL_VALUE_UNKNOWN in code_set:
+            item[DISPOSAL_VALUE_UNKNOWN] = make_reason(
+                DISPOSAL_VALUE_UNKNOWN,
+                count=max(1, len(transfer_ids.get(inst_id, ()))),
+                value=None,
+            )
+        if UNMATCHED_DISPOSAL in code_set:
+            item[UNMATCHED_DISPOSAL] = make_reason(
+                UNMATCHED_DISPOSAL,
+                count=max(1, len(unmatched_ids.get(inst_id, ()))),
+                value=None,
+            )
+        if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
+            item[COST_UNKNOWN] = make_reason(
+                COST_UNKNOWN, count=len(cost_ids[inst_id]), value=None
+            )
+        if PURCHASE_DATE_UNKNOWN in code_set and date_ids.get(inst_id):
+            item[PURCHASE_DATE_UNKNOWN] = make_reason(
+                PURCHASE_DATE_UNKNOWN, count=len(date_ids[inst_id]), value=None
+            )
+        out[inst_id] = item
+    ledger.memo[key] = out
     return out
 
+
+def _event_reason_breakdown_for_instrument(
+    ledger,
+    instrument_id: int,
+    pan: str | None,
+    bucket: str | None = None,
+    *,
+    rep=None,
+    breakdowns: Mapping[int, Mapping[str, QualityReason]] | None = None,
+) -> Mapping[str, QualityReason]:
+    if breakdowns is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        breakdowns = event_reason_breakdowns(
+            ledger, rep if rep is not None else replay_lots(ledger), pan=pan, bucket=bucket
+        )
+    return breakdowns.get(instrument_id, {})
 
 def _reconcile_mismatches_for(reconcile_rows, instrument_id: int, pan: str | None = None) -> list:
     rows = [
@@ -1067,6 +1126,8 @@ def holding_quality(
     pan_id: str | None = None,
     classification_guessed: bool = False,
     staleness_days: Mapping[str, int] | None = None,
+    left_out=None,
+    event_breakdown_map: Mapping[int, Mapping[str, QualityReason]] | None = None,
 ) -> Quality:
     """Quality of one holding row: every reason its own lots/events/mismatches have."""
     from chavanni.core.ledger.engine import replay_lots
@@ -1192,13 +1253,22 @@ def holding_quality(
     # Event/disposal reasons come from the same rule as returns_left_out(), never a second scan.
     from chavanni.core.analytics.returns import returns_left_out
 
-    left = returns_left_out(ledger, rep, pan=pan, bucket=bucket)
+    left = left_out if left_out is not None else returns_left_out(ledger, rep, pan=pan, bucket=bucket)
     event_codes = set(left.reasons.get(h.instrument_id, ()))
     event_codes.update(getattr(h, "xirr_left_out_reasons", ()))
     if price is not None:
         event_codes.discard(PRICE_MISSING)
     event_details = _event_reason_breakdown_for_instrument(
-        ledger, h.instrument_id, pan, bucket
+        ledger,
+        h.instrument_id,
+        pan,
+        bucket,
+        rep=rep,
+        breakdowns=(
+            event_breakdown_map
+            if event_breakdown_map is not None
+            else event_reason_breakdowns(ledger, rep, pan=pan, bucket=bucket)
+        ),
     )
     covered = {r.code for r in reasons}
     for code in event_codes:

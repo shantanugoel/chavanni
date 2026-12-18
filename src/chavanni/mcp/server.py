@@ -19,6 +19,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import (
@@ -713,6 +714,40 @@ def create_mcp_server(
                 " ".join(h.pending_bonus_note for h in hs if h.pending_bonus_note) or None
             ),
         }
+
+    @mcp.tool()
+    def get_data_health(
+        pan: str | None = None,
+        bucket: BucketFilter = "all",
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        """Return Data Health: completeness, to-do items, statement sources, feeds and last backup."""
+        eff_date = _parse_as_of(as_of)
+        conn = _open_ro()
+        try:
+            ledger = _ledger(conn, eff_date)
+            eff_pan = _resolve_pan(ledger, pan)
+            # A token limited to one PAN sees that PAN's content for a family call too, so its
+            # result matches the same token asking for its own PAN; the displayed scope stays
+            # "Selected PANs" like every other MCP tool.
+            scope_pan = eff_pan
+            if scope_pan is None and ledger.memo.get(_RESTRICTED_KEY):
+                scope_pan = _effective_scope_pan(ledger, None)
+            payload = build_data_health(
+                ledger,
+                conn,
+                cfg,
+                pan=scope_pan,
+                pan_id=_pan_id_for(ledger, scope_pan),
+                bucket=bucket,
+                family_scope=_family_scope(ledger),
+                today=eff_date,
+            )
+            if eff_pan is None and ledger.memo.get(_RESTRICTED_KEY):
+                payload["scope"] = _family_scope(ledger)
+            return payload
+        finally:
+            conn.close()
 
     @mcp.tool()
     def get_holdings(

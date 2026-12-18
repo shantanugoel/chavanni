@@ -10,6 +10,7 @@ import {
 } from "./components/holdings/HoldingsPanels";
 import { AppShell, type NavBadge, type NavTab, type ThemeMode } from "./components/shell/AppShell";
 import { AuthScreen } from "./pages/AuthScreen";
+import { DataHealthPage } from "./pages/DataHealthPage";
 import { HoldingsPage } from "./pages/HoldingsPage";
 import { InboxPage, type InboxSubTab } from "./pages/InboxPage";
 import { OverlapRiskPage } from "./pages/OverlapRiskPage";
@@ -49,11 +50,13 @@ type PasskeyDto = components["schemas"]["PasskeyDto"];
 type SessionDto = components["schemas"]["SessionDto"];
 type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
+type DataHealthResponse = components["schemas"]["DataHealthResponse"];
 
 
 const TAB_LOADING_LABELS: Record<NavTab, string> = {
   overview: "Loading portfolio & computing returns…",
   holdings: "Loading holdings, lots & transactions…",
+  health: "Checking data quality, sources, feeds & backups…",
   tax: "Computing capital gains & income schedules…",
   inbox: "Loading statement imports & sync jobs…",
   reconcile: "Comparing ledger balances against statements…",
@@ -106,6 +109,7 @@ const INITIAL_URL_STATE = (() => {
 const NAV_TABS: readonly NavTab[] = [
   "overview",
   "holdings",
+  "health",
   "tax",
   "inbox",
   "reconcile",
@@ -142,6 +146,9 @@ export const App: React.FC = () => {
     return m ? Number(m[1]) : null;
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
+  const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<
+    "family" | "system" | "security" | "mcp" | null
+  >(null);
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
 
@@ -156,6 +163,7 @@ export const App: React.FC = () => {
 
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [dataHealth, setDataHealth] = useState<DataHealthResponse | null>(null);
   const [holdings, setHoldings] = useState<HoldingDto[]>([]);
   const [holdingsSummary, setHoldingsSummary] = useState<HoldingsSummaryResponse | null>(null);
   const [lots, setLots] = useState<LotDto[]>([]);
@@ -188,6 +196,7 @@ export const App: React.FC = () => {
   const metaRef = useRef<MetaResponse | null>(null);
   const tabKeyRef = useRef<Partial<Record<NavTab, string>>>({});
   const inflightTabPromiseRef = useRef<Map<string, Promise<void>>>(new Map());
+  const healthPromiseRef = useRef<Map<string, Promise<DataHealthResponse>>>(new Map());
   const activeLoadCountRef = useRef(0);
   const gChordRef = useRef<number>(0);
 
@@ -230,7 +239,7 @@ export const App: React.FC = () => {
       if (inst) setSelectedInstrumentId(Number(inst[1]));
       const nextTab = hash.replace("#", "").split("?")[0] as NavTab;
       if (
-        ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(nextTab)
+        ["overview", "holdings", "health", "tax", "inbox", "reconcile", "overlap", "settings"].includes(nextTab)
       ) {
         setTab(nextTab);
       }
@@ -305,6 +314,7 @@ export const App: React.FC = () => {
         const map: Record<string, NavTab> = {
           o: "overview",
           h: "holdings",
+          d: "health",
           t: "tax",
           i: "inbox",
           r: "reconcile",
@@ -347,6 +357,37 @@ export const App: React.FC = () => {
     return p.toString();
   }, [selectedPan, selectedBucket]);
 
+  // One shared fetch per epoch/scope for the nav count and the Data Health page, so a fix that
+  // calls refreshData() updates both without a manual reload.
+  const loadHealth = useCallback(
+    async (epoch: number): Promise<DataHealthResponse> => {
+      const qs = scopeQs();
+      const key = `${epoch}|${qs}`;
+      let p = healthPromiseRef.current.get(key);
+      if (!p) {
+        const res = apiJson<DataHealthResponse>(`/api/data-health${qs ? `?${qs}` : ""}`).then(
+          (data) => {
+            setDataHealth(data);
+            return data;
+          }
+        );
+        p = res.finally(() => {
+          healthPromiseRef.current.delete(key);
+        });
+        healthPromiseRef.current.set(key, p);
+      }
+      return p;
+    },
+    [scopeQs]
+  );
+
+  useEffect(() => {
+    if (!auth?.authenticated || auth.scope !== "full") return;
+    void loadHealth(dataEpoch).catch(() => {
+      // The page shows an inline error when Data Health is the active tab.
+    });
+  }, [auth, dataEpoch, loadHealth]);
+
   const fetchForTab = useCallback(
     async (targetTab: NavTab, epoch: number, signal?: AbortSignal) => {
       if (!auth?.authenticated || auth.scope !== "full") return;
@@ -359,7 +400,7 @@ export const App: React.FC = () => {
         tabKeyRef.current[targetTab] ===
           (targetTab === "overview"
             ? `${epoch}|${qs}|${selectedPeriod}`
-            : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile"
+            : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile" || targetTab === "health"
             ? `${epoch}|${qs}`
             : targetTab === "tax"
             ? `${epoch}|${qs}|${provisionalFy}`
@@ -395,7 +436,7 @@ export const App: React.FC = () => {
           const tabSig =
             targetTab === "overview"
               ? `${epoch}|${qs}|${selectedPeriod}`
-              : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile"
+              : targetTab === "holdings" || targetTab === "overlap" || targetTab === "reconcile" || targetTab === "health"
               ? `${epoch}|${qs}`
               : targetTab === "tax"
               ? `${epoch}|${qs}|${fyToUse}`
@@ -411,6 +452,10 @@ export const App: React.FC = () => {
               );
               if (signal?.aborted) return;
               setOverview(ov);
+            } else if (targetTab === "health") {
+              const healthRes = await loadHealth(epoch);
+              if (signal?.aborted) return;
+              setDataHealth(healthRes);
             } else if (targetTab === "holdings") {
               const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
@@ -536,7 +581,7 @@ export const App: React.FC = () => {
       inflightTabPromiseRef.current.set(provisionalSig, p);
       await p;
     },
-    [auth, scopeQs, selectedPeriod, selectedPan, selectedBucket, selectedFy]
+    [auth, scopeQs, selectedPeriod, selectedPan, selectedBucket, selectedFy, loadHealth]
   );
 
   const refreshData = useCallback(async () => {
@@ -649,10 +694,13 @@ export const App: React.FC = () => {
   );
 
   const navigateQualityPath = useCallback((path: string) => {
-    const clean = path.split(/[?#]/)[0].replace(/^\/+/, "");
+    const [beforeHash, hashPart = ""] = path.split("#", 2);
+    const [pathPart, queryPart = ""] = beforeHash.split("?", 2);
+    const clean = pathPart.replace(/^\/+/, "");
     const map: Record<string, NavTab> = {
       overview: "overview",
       holdings: "holdings",
+      health: "health",
       tax: "tax",
       inbox: "inbox",
       reconcile: "reconcile",
@@ -661,11 +709,35 @@ export const App: React.FC = () => {
     };
     const target = map[clean];
     if (!target) return;
-    setTab(target);
-    if (target !== "holdings") {
+    const params = new URLSearchParams(queryPart || hashPart);
+    const pid = params.get("pan_id");
+    if (pid && metaRef.current?.pans.some((p) => p.pan_id === pid)) setSelectedPan(pid);
+    const tabParam = params.get("tab");
+    if (target === "inbox" && (tabParam === "upload" || tabParam === "history" || tabParam === "jobs")) {
+      setInboxSubTab(tabParam);
+    }
+    if (target === "settings") {
+      if (
+        tabParam === "family" ||
+        tabParam === "system" ||
+        tabParam === "security" ||
+        tabParam === "mcp"
+      ) {
+        setSettingsSubTabRequest(tabParam);
+      } else {
+        setSettingsSubTabRequest(null);
+      }
+    }
+    const instParam = params.get("instrument");
+    const instId = instParam && /^\d+$/.test(instParam) ? Number(instParam) : null;
+    if ((target === "holdings" || target === "tax") && instId !== null) {
+      setSelectedInstrumentId(instId);
+      setManualPanelOpen(false);
+    } else if (target !== "holdings" || instId === null) {
       setSelectedInstrumentId(null);
       setManualPanelOpen(false);
     }
+    setTab(target);
   }, []);
 
   const qualityUi = useMemo(
@@ -687,8 +759,12 @@ export const App: React.FC = () => {
     if (reconcileMismatches > 0) {
       out.reconcile = { count: reconcileMismatches, tone: "warning" };
     }
+    const healthCount = dataHealth?.summary.attention_count || 0;
+    if (healthCount > 0) {
+      out.health = { count: healthCount, tone: "warning" };
+    }
     return out;
-  }, [overview, reconcileRows, loadedTabs.reconcile]);
+  }, [overview, reconcileRows, loadedTabs.reconcile, dataHealth]);
 
   if (auth === null) {
     return (
@@ -768,6 +844,7 @@ export const App: React.FC = () => {
     <AppShell
       activeTab={tab}
       onSelectTab={(t) => {
+        setSettingsSubTabRequest(null);
         setTab(t);
         if (t !== "holdings") {
           setSelectedInstrumentId(null);
@@ -809,6 +886,9 @@ export const App: React.FC = () => {
           setTabLoading(false);
           setMeta(null);
           setOverview(null);
+          setDataHealth(null);
+          healthPromiseRef.current.clear();
+          setSettingsSubTabRequest(null);
           setHoldings([]);
           setHoldingsSummary(null);
           setLots([]);
@@ -914,6 +994,14 @@ export const App: React.FC = () => {
                 }
               }}
               onSyncAll={handleSyncAll}
+            />
+          )}
+
+          {tab === "health" && dataHealth && (
+            <DataHealthPage
+              data={dataHealth}
+              privacy={privacy}
+              onNavigate={navigateQualityPath}
             />
           )}
 
@@ -1080,6 +1168,7 @@ export const App: React.FC = () => {
               pans={pans}
               accounts={meta?.accounts || []}
               privacy={privacy}
+              initialSubTab={settingsSubTabRequest ?? undefined}
               onUpdatePreferences={async (prefs) => {
                 await apiJson("/api/settings/preferences", {
                   method: "PATCH",
