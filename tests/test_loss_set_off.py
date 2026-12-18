@@ -39,6 +39,7 @@ PAN = "AAAPZ6161Q"
 PAN_2 = "AAAPZ6262Q"
 FY = "2025-26"
 LIMIT = Decimal("125000")
+RATE = Decimal("12.5")
 D = Decimal
 
 _dedup = count(1)
@@ -50,6 +51,7 @@ RATES = {
     "112A": (D("10"), D("12.5")),
     "112": (D("20"), D("12.5")),
     "SLAB": (None, None),
+    "50AA": (None, None),
 }
 
 
@@ -160,14 +162,36 @@ def test_loss_goes_to_112a_before_a_taxed_112_gain_but_not_past_it() -> None:
 def test_short_term_loss_is_used_before_long_term_loss_so_the_estimate_never_comes_out_lower() -> None:
     """A short-term loss can use any gain, a long-term loss only long-term gains. Using the
     short-term loss first on the lowest-taxed (long-term) gain can leave the long-term loss
-    nothing to use; doing it the other way round would give less tax (here ₹0)."""
+    nothing to use; doing it the other way round would give less tax (here ₹0). The 112A gain is
+    from before 23 Jul 2024, so it doesn't share the 112 loss's 12.5% group."""
     rows = [
-        _row("112A", "100000"),
+        _row("112A", "100000", "10"),
         _row("111A", "100000"),
         _row("SLAB", "-100000"),  # short-term loss
         _row("112", "-100000"),  # long-term loss
     ]
     assert _tax(rows) == (D("20000.00"), D("0.00"), D("0.00"))
+
+
+def test_gains_and_losses_at_the_same_rate_are_netted_first() -> None:
+    """Schedule CG of Form ITR-2 adds them up before any set-off between rates."""
+    # The 111A loss nets with the 111A gain; only the last 20,000 goes to the 112A gain.
+    rows = [_row("111A", "80000"), _row("111A", "-100000"), _row("112A", "60000")]
+    assert _tax(rows) == (D("0.00"), D("0.00"), D("0.00"))
+    assert ltcg_112a_headroom(rows, LIMIT, RATE) == D("85000.00")
+    # s.50AA and other slab-rate results are one group.
+    rows = [_row("50AA", "-70000"), _row("SLAB", "40000"), _row("111A", "50000"), _row("112A", "50000")]
+    assert _tax(rows) == (D("10000.00"), D("0.00"), D("0.00"))
+    assert ltcg_112a_headroom(rows, LIMIT, RATE) == D("105000.00")
+    # 112 and 112A share the 12.5% group, so the 112 loss can't go to the 10% gain first.
+    rows = [_row("112A", "200000", "10"), _row("112A", "200000", "12.5"), _row("112", "-200000", "12.5")]
+    assert _tax(rows) == (D("0.00"), D("7500.00"), D("0.00"))  # (200,000 - 125,000) * 10%
+
+
+def test_fy_2024_25_results_at_different_rates_are_not_netted_first() -> None:
+    # The 15% loss and the 20% gain are separate groups, so the loss goes to the exempt 112A gain.
+    rows = [_row("111A", "-50000", "15"), _row("111A", "50000", "20"), _row("112A", "50000", "10")]
+    assert _tax(rows) == (D("10000.00"), D("0.00"), D("0.00"))
 
 
 def test_slab_rate_gains_come_last() -> None:
@@ -242,6 +266,10 @@ def _random_rows(rng: random.Random, scale: int) -> list[RealizedGainRow]:
     return [r for r in rows if r.gain != 0]
 
 
+def _slab_left(rows: list[RealizedGainRow], limit: Decimal) -> Decimal:
+    return set_off_losses(rows, limit).slab_left
+
+
 def _total(rows: list[RealizedGainRow], limit: Decimal) -> Decimal:
     """The estimated tax before rounding to paise."""
     so = set_off_losses(rows, limit)
@@ -249,27 +277,59 @@ def _total(rows: list[RealizedGainRow], limit: Decimal) -> Decimal:
 
 
 def test_random_headroom_agrees_with_the_estimate() -> None:
-    """Adding a 112A gain of exactly the headroom leaves the estimate unchanged; ₹1 more raises it."""
+    """Adding a 112A gain of exactly the headroom costs nothing; ₹1 more raises the estimate or
+    leaves more slab-rate gain without a loss against it."""
     rng = random.Random(61)
     raised = unchanged_nonzero = 0
     for _ in range(600):
         limit = rng.choice([D("100000"), D("125000")])
         rows = _random_rows(rng, 25000)
-        headroom = ltcg_112a_headroom(rows, limit)
+        rate = rng.choice(["10", "12.5"])
+        headroom = ltcg_112a_headroom(rows, limit, D(rate))
         assert headroom >= 0
-        base = _total(rows, limit)
-        new = _row("112A", headroom, "12.5")
-        assert _total([*rows, new], limit) == base, (rows, headroom)
-        more = replace(new, gain=headroom + D("1"))
-        assert _total([*rows, more], limit) > base, (rows, headroom)
+        base, slab = _total(rows, limit), _slab_left(rows, limit)
+        new = [*rows, _row("112A", headroom, rate)]
+        assert _total(new, limit) <= base and _slab_left(new, limit) <= slab, (rows, headroom)
+        more = [*rows, _row("112A", headroom + D("1"), rate)]
+        assert _total(more, limit) > base or _slab_left(more, limit) > slab, (rows, headroom)
         raised += 1
         unchanged_nonzero += headroom > 0
     assert raised == 600 and unchanged_nonzero > 100  # the cases are not all trivial
 
 
+def test_headroom_never_falls_back_below_a_larger_gain_that_costs_tax() -> None:
+    """The search assumes that once a new gain costs tax, a larger one does too."""
+    rng = random.Random(109)
+    for _ in range(300):
+        rows = _random_rows(rng, 1)
+        limit, rate = D(rng.randint(0, 5)), rng.choice(["10", "12.5"])
+        base, slab = _total(rows, limit), _slab_left(rows, limit)
+        free = []
+        for gain in range(0, 40):
+            new = [*rows, _row("112A", D(gain), rate)]
+            free.append(_total(new, limit) <= base and _slab_left(new, limit) <= slab)
+        assert free == sorted(free, reverse=True), (rows, limit, rate)
+        headroom = ltcg_112a_headroom(rows, limit, D(rate))
+        assert free[int(headroom)] and not free[int(headroom) + 1], (rows, limit, rate, headroom)
+
+
+def test_headroom_counts_the_slab_rate_gain_a_loss_covers() -> None:
+    # The 111A loss covers the slab gain. A new 112A gain would take the loss away from it.
+    rows = [_row("SLAB", "100000"), _row("111A", "-100000")]
+    assert ltcg_112a_headroom(rows, LIMIT, RATE) == D("0.00")
+    assert ltcg_112a_headroom([_row("SLAB", "100000")], LIMIT, RATE) == LIMIT
+
+
+def test_headroom_before_fy_2024_25_uses_that_years_rate() -> None:
+    # At 10% the new gain nets with the 10% loss, so it leaves the short-term loss alone.
+    rows = [_row("112A", "-50000", "10"), _row("111A", "50000", "15"), _row("50AA", "-50000")]
+    assert rules.ltcg_112a_rate("2023-24") == D("10") and rules.ltcg_112a_rate("2024-25") == RATE
+    assert ltcg_112a_headroom(rows, D("100000"), D("10")) == D("50000.00")
+
+
 def test_headroom_with_paise() -> None:
     rows = [_row("112A", "99999.99"), _row("SLAB", "-0.50")]
-    headroom = ltcg_112a_headroom(rows, LIMIT)
+    headroom = ltcg_112a_headroom(rows, LIMIT, RATE)
     assert headroom == D("25000.51")
     assert _total([*rows, _row("112A", headroom)], LIMIT) == _total(rows, LIMIT)
     assert _total([*rows, _row("112A", headroom + D("0.01"))], LIMIT) > _total(rows, LIMIT)
@@ -319,7 +379,15 @@ def _random_case(rng: random.Random) -> tuple[list[RealizedGainRow], list[tuple[
             rows.append(_row(section, D(amount), rate))
     gains: list[tuple[str, D | None]] = []
     short_loss = long_loss = 0
-    for r in rows:
+    # 112 and 112A results of opposite sign at the same rate are netted before anything else.
+    netted = {(r.section, r.tax_rate_pct): r.gain for r in rows}
+    for rate in (D("20"), D("12.5"), D("10")):
+        a, b = netted.get(("112A", rate), D("0")), netted.get(("112", rate), D("0"))
+        if a * b < 0:
+            netted["112A", rate], netted["112", rate] = (
+                (a + b, D("0")) if abs(a) >= abs(b) else (D("0"), a + b)
+            )
+    for r in (replace(r, gain=netted[r.section, r.tax_rate_pct]) for r in rows):
         if r.gain > 0:
             gains += [(r.section, r.tax_rate_pct)] * int(r.gain)
         elif r.term == "STCG":

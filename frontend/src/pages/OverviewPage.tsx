@@ -615,7 +615,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           <div className="pt-3 sm:pt-0 sm:pl-4 space-y-1">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
               <span>Your Money (XIRR)</span>
-              <InfoTip term="XIRR" align="right" />
+              <InfoTip term="XIRR" />
             </div>
             <div className="pt-0.5">
               <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} />

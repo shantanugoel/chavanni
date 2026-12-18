@@ -1,5 +1,6 @@
 import { HelpCircle } from "lucide-react";
-import React, { useId, useState } from "react";
+import React, { useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export const GLOSSARY = {
   TWR: {
@@ -61,31 +62,47 @@ export interface InfoTipProps {
   label?: string;
   explanation?: string;
   children?: React.ReactNode;
-  align?: "left" | "center" | "right";
 }
+
+const EDGE_GAP = 8;
 
 /**
  * Accessible hover + focus popover explaining Indian finance & tax terminology.
+ *
+ * The popover is drawn on the page body and kept inside the window, so a scrolling table or a
+ * narrow screen never cuts it off.
  */
-export const InfoTip: React.FC<InfoTipProps> = ({
-  term,
-  label,
-  explanation,
-  children,
-  align = "center",
-}) => {
+export const InfoTip: React.FC<InfoTipProps> = ({ term, label, explanation, children }) => {
   const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
   const tipId = useId();
   const entry = term ? GLOSSARY[term] : undefined;
   const title = label || entry?.term || "";
   const body = explanation || entry?.explanation || "";
 
-  const alignClass =
-    align === "left"
-      ? "left-0"
-      : align === "right"
-      ? "right-0"
-      : "left-1/2 -translate-x-1/2";
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const tip = tipRef.current;
+      const button = buttonRef.current;
+      if (!tip || !button) return;
+      const anchor = button.getBoundingClientRect();
+      const { width, height } = tip.getBoundingClientRect();
+      const maxLeft = document.documentElement.clientWidth - width - EDGE_GAP;
+      const left = anchor.left + anchor.width / 2 - width / 2;
+      const above = anchor.top - height - EDGE_GAP;
+      tip.style.left = `${Math.max(EDGE_GAP, Math.min(left, maxLeft))}px`;
+      tip.style.top = `${above >= EDGE_GAP ? above : anchor.bottom + EDGE_GAP}px`;
+    };
+    place();
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      window.removeEventListener("scroll", place, true);
+      window.removeEventListener("resize", place);
+    };
+  }, [open, title, body]);
 
   return (
     <span
@@ -95,6 +112,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
     >
       {children}
       <button
+        ref={buttonRef}
         type="button"
         aria-label={title ? `Explain ${title}` : "More information"}
         aria-describedby={open ? tipId : undefined}
@@ -102,26 +120,29 @@ export const InfoTip: React.FC<InfoTipProps> = ({
         onBlur={() => setOpen(false)}
         onClick={(e) => {
           e.stopPropagation();
-          setOpen((v) => !v);
+          setOpen(true);
         }}
         className="inline-flex items-center justify-center text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] rounded-full p-0.5 transition-colors"
       >
         <HelpCircle className="w-3.5 h-3.5" />
       </button>
-      {open && (
-        <span
-          id={tipId}
-          role="tooltip"
-          className={`absolute bottom-full mb-2 z-50 w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed pointer-events-none ${alignClass}`}
-        >
-          {title && (
-            <span className="block text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
-              {title}
-            </span>
-          )}
-          <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">{body}</span>
-        </span>
-      )}
+      {open &&
+        createPortal(
+          <span
+            ref={tipRef}
+            id={tipId}
+            role="tooltip"
+            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed pointer-events-none"
+          >
+            {title && (
+              <span className="block text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
+                {title}
+              </span>
+            )}
+            <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">{body}</span>
+          </span>,
+          document.body,
+        )}
     </span>
   );
 };

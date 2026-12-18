@@ -78,6 +78,18 @@ def equity_ltcg_exemption(fy: str) -> Decimal:
     return EQUITY_LTCG_EXEMPTION_OLD
 
 
+def ltcg_112a_rate(fy: str) -> Decimal:
+    """Rate on a new Section 112A gain booked in an FY (for FY 2024-25, from 23 Jul 2024)."""
+    # See docs/tax-rules.md#section-112a-exemption
+    if _fy_start_year(fy) >= 2024:
+        return LTCG_112A_RATE_FROM_BUDGET_2024
+    return LTCG_112A_RATE_BEFORE_BUDGET_2024
+
+
+SGB_LISTED_NOTE = (
+    "Not verified: a gold bond held in demat is treated as listed, so it is long-term after 12 "
+    "months (docs/tax-rules.md#holding-periods)."
+)
 SGB_NOT_LISTED_NOTE = (
     "Not verified: a bond that was not bought on the exchange may be held only as an RBI "
     "certificate, which is treated as not listed (docs/tax-rules.md#holding-periods)."
@@ -137,8 +149,9 @@ def classify_disposal(
 
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
     listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
-    unit = kind in ("etf", "mutual_fund")
-    not_verified_note = SGB_NOT_LISTED_NOTE if kind == "sgb" and not listed else None
+    not_verified_note = None
+    if kind == "sgb":
+        not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
 
     # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
     # from 23 Jul 2024: always short-term, slab rate.
@@ -159,7 +172,9 @@ def classify_disposal(
     # Holding period in months: "more than" this many months is long-term.
     # See docs/tax-rules.md#holding-periods
     equity_oriented = scheme_basis == "equity_oriented"
-    if equity_oriented or (listed and (not unit or post_budget_24)):
+    # A listed asset that is neither a share nor a gold bond is a unit (a gold, debt or overseas
+    # ETF), even when it was stored as `equity` and its name doesn't say it is an ETF.
+    if equity_oriented or (listed and (kind == "sgb" or post_budget_24)):
         months = 12
     else:
         months = 24 if post_budget_24 and not listed else 36

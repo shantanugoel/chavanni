@@ -171,15 +171,21 @@ def test_taxable_redemption_of_such_a_bond_before_23_jul_2024_waits_36_months(lo
 @pytest.mark.parametrize("lot", NOT_BOUGHT_ON_EXCHANGE)
 def test_such_a_bond_sold_on_the_exchange_is_listed(lot: str) -> None:
     d = _classify("sgb", "other", date(2019, 1, 10), date(2021, 6, 1), lot=lot)
-    assert (d.term, d.not_verified_note) == ("LTCG", None)
+    assert (d.term, d.not_verified_note) == ("LTCG", rules.SGB_LISTED_NOTE)
 
 
-def test_sgb_sold_or_redeemed_after_buying_on_the_exchange_is_not_labelled_unverified() -> None:
-    assert _classify("sgb", "other", date(2019, 1, 10), date(2021, 6, 1)).not_verified_note is None
-    assert (
-        _classify("sgb", "other", date(2025, 1, 1), date(2026, 8, 1), event="REDEMPTION").not_verified_note
-        is None
-    )
+def test_a_bond_held_in_demat_is_labelled_not_verified_too() -> None:
+    for sell, event in ((date(2021, 6, 1), "SELL"), (date(2026, 8, 1), "REDEMPTION")):
+        d = _classify("sgb", "other", date(2019, 1, 10), sell, event=event)
+        assert (d.term, d.not_verified_note) == ("LTCG", rules.SGB_LISTED_NOTE)
+
+
+@pytest.mark.parametrize("basis", ["specified_mf", "other"])
+def test_a_fund_stored_as_equity_waits_36_months_before_23_jul_2024(basis: str) -> None:
+    """Its name doesn't say it is an ETF, so its effective kind is still `equity`."""
+    acq = date(2022, 6, 1)
+    assert _classify("equity", basis, acq, date(2024, 7, 22)).section == "SLAB"
+    assert _classify("equity", basis, acq, date(2024, 7, 23)).section == "112"
 
 
 def test_redemption_of_a_bond_subscribed_at_issue_stays_exempt() -> None:
@@ -264,7 +270,7 @@ def test_sgb_bought_on_the_exchange_and_redeemed_through_the_tax_calculation(tmp
         _event(conn, acc, inst, "REDEMPTION", date(2026, 8, 1), "130000")
     rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", PAN)
     assert [(r.term, r.section, r.tax_rate_pct, r.rule_note) for r in rep.rows] == [
-        ("LTCG", "112", Decimal("12.5"), None)
+        ("LTCG", "112", Decimal("12.5"), rules.SGB_LISTED_NOTE)
     ]
     assert rep.estimated_ltcg_112_tax == Decimal("3750.00")
 

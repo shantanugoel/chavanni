@@ -11,7 +11,6 @@ export interface QualityBadgeProps {
   note?: string | null;
   /** Short label for tight cells, e.g. "Cost unknown" instead of "Cost and date unknown". */
   compact?: boolean;
-  align?: "left" | "center" | "right";
 }
 
 export function qualityLabel(reasons: readonly string[] | null | undefined): string | null {
@@ -54,12 +53,12 @@ export function qualityExplanation(reasons: readonly string[] | null | undefined
   return `${note ? `${note} ` : `The statement does not say ${missing}. `}${effect} ${fix}`;
 }
 
-export const QualityBadge: React.FC<QualityBadgeProps> = ({ reasons, note, compact = false, align = "center" }) => {
+export const QualityBadge: React.FC<QualityBadgeProps> = ({ reasons, note, compact = false }) => {
   const label = qualityLabel(reasons);
   if (!label) return null;
   const shown = compact && reasons?.includes("cost_unknown") ? "Cost unknown" : label;
   return (
-    <InfoTip label={label} explanation={qualityExplanation(reasons, note)} align={align}>
+    <InfoTip label={label} explanation={qualityExplanation(reasons, note)}>
       <span className="px-1.5 py-0.5 text-[10.5px] font-semibold rounded-[4px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
         {shown}
       </span>

@@ -177,13 +177,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 {r.rule_note && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
                     Not verified
-                    <InfoTip label="Holding period" explanation={r.rule_note} align="left" />
+                    <InfoTip label="Holding period" explanation={r.rule_note} />
                   </span>
                 )}
                 {r.grandfathered && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
                     2018 Grandfathered
-                    <InfoTip term="GRANDFATHERING" align="left" />
+                    <InfoTip term="GRANDFATHERING" />
                   </span>
                 )}
               </div>
@@ -689,7 +689,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           <div className="cv-card p-4 space-y-1.5">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
               <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
-              <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} align="left" />
+              <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
             <div className="text-[19px] font-semibold">
               <Money value={gains.ltcg_112a_gain} privacy={privacy} signed showArrow />
@@ -767,7 +767,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
                 Not verified
               </span>
-              <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} align="left" />
+              <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} />
             </div>
             {gains.excluded_sales_count > 0 && (
               <div className="text-[11px] text-[var(--cv-warning)]">
@@ -847,7 +847,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]">
                 Not verified
               </span>
-              <InfoTip term="INTRADAY_SPECULATIVE" align="left" />
+              <InfoTip term="INTRADAY_SPECULATIVE" />
             </h3>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {rowsFiltered ? "All-assets profit / loss total: " : "Profit / loss total: "}
@@ -1034,7 +1034,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         )}
                       </div>
                     </div>
-                    <QualityBadge reasons={r.quality_reasons} note={r.quality_note} align="right" />
+                    <QualityBadge reasons={r.quality_reasons} note={r.quality_note} />
                     {r.status === "needs_earlier_purchase" ? (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
