@@ -802,7 +802,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 <span>31 Jan 2018 FMV</span>
                 <InfoTip term="GRANDFATHERING" />
               </span>
-              <span className="font-semibold font-mono-code">₹{detail.fmv_2018_01_31}</span>
+              <span className="font-semibold font-mono-code">
+                <Money value={detail.fmv_2018_01_31} privacy={privacy} decimals={2} />
+              </span>
             </div>
           )}
 
@@ -1453,6 +1455,7 @@ export interface ManualEventPanelProps {
   open: boolean;
   pans: PanDto[];
   prefill?: ManualPrefill | null;
+  privacy?: boolean;
   onClose: () => void;
   onAddManualEvent: (payload: Record<string, string | boolean>) => Promise<void>;
 }
@@ -1461,6 +1464,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   open,
   pans,
   prefill = null,
+  privacy = false,
   onClose,
   onAddManualEvent,
 }) => {
@@ -1676,7 +1680,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                   </div>
                   {item.latest_price && (
                     <span className="font-mono-code text-[11px] text-[var(--cv-accent)] shrink-0">
-                      ₹{Number(item.latest_price).toFixed(2)}
+                      {privacy ? "₹ •••••" : `₹${Number(item.latest_price).toFixed(2)}`}
                     </span>
                   )}
                 </button>
@@ -1875,7 +1879,12 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           <div className="text-[11px] text-[var(--cv-ink-muted)]">
             Computed total:{" "}
             <span className="font-semibold font-mono-code text-[var(--cv-ink)]">
-              ₹{computedAmount.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {privacy
+                ? "₹ •••••"
+                : `₹${computedAmount.toLocaleString("en-IN", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}`}
             </span>
           </div>
         )}

@@ -8,10 +8,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { HOLDING, SEED_CSV, TAX_PEOPLE, UNKNOWN_TAX_PERSON } from "./testData";
+
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const E2E_DIR = path.join(REPO_ROOT, "frontend", "e2e");
 const TEMP_PREFIX = "chavanni-e2e-";
 const OWNER_MARKER = ".chavanni-e2e-owner";
+const HOOKS_MARKER = ".python-hooks-ready";
+const OFFLINE_ATTEMPTS = ".offline-attempts";
 const BUILD_INDEX = path.join(REPO_ROOT, "src/chavanni/web/static/index.html");
+const SEED_DATA_SCRIPT = path.join(E2E_DIR, "seed_data.py");
+const SEED_PRICES_SCRIPT = path.join(E2E_DIR, "seed_prices.py");
 const ENV_FOLDERS = {
   CHAVANNI_DATA_DIR: "data",
   CHAVANNI_CONFIG_DIR: "config",
@@ -24,6 +31,14 @@ export interface TempEnvironment {
   root: string;
   marker: string;
   env: NodeJS.ProcessEnv;
+  hooksMarker: string;
+  offlineAttempts: string;
+}
+
+interface OutsideWatcher {
+  url: string;
+  connections: () => number;
+  close: () => Promise<void>;
 }
 
 function assertOwnedTempEnvironment(temp: TempEnvironment): void {
@@ -56,6 +71,8 @@ function createTempEnvironment(): TempEnvironment {
   const realTmp = fs.realpathSync(os.tmpdir());
   const root = fs.realpathSync(fs.mkdtempSync(path.join(realTmp, TEMP_PREFIX)));
   const marker = crypto.randomUUID();
+  const hooksMarker = path.join(root, HOOKS_MARKER);
+  const offlineAttempts = path.join(root, OFFLINE_ATTEMPTS);
   fs.writeFileSync(path.join(root, OWNER_MARKER), marker, { mode: 0o600 });
   const folders = Object.fromEntries(
     Object.entries(ENV_FOLDERS).map(([key, folder]) => [key, path.join(root, folder)])
@@ -69,8 +86,18 @@ function createTempEnvironment(): TempEnvironment {
   const temp: TempEnvironment = {
     root,
     marker,
-    // The local test server speaks http://localhost; a Secure-only cookie is not needed for it.
-    env: { ...baseEnv, ...folders, CHAVANNI_COOKIE_SECURE: "0" },
+    hooksMarker,
+    offlineAttempts,
+    env: {
+      ...baseEnv,
+      ...folders,
+      // The local test server speaks http://localhost; a Secure-only cookie is not needed for it.
+      CHAVANNI_COOKIE_SECURE: "0",
+      // Test-only hooks loaded by every child Python process (see sitecustomize.py in this folder).
+      PYTHONPATH: [E2E_DIR, baseEnv.PYTHONPATH].filter(Boolean).join(path.delimiter),
+      CHAVANNI_TEST_HOOKS_MARKER: hooksMarker,
+      CHAVANNI_OFFLINE_ATTEMPTS: offlineAttempts,
+    },
   };
   assertOwnedTempEnvironment(temp);
   return temp;
@@ -82,20 +109,80 @@ function removeTempEnvironment(temp: TempEnvironment): void {
   fs.rmSync(temp.root, { recursive: true, force: true });
 }
 
+function offlineAttempts(temp: TempEnvironment): string[] {
+  if (!fs.existsSync(temp.offlineAttempts)) return [];
+  return fs
+    .readFileSync(temp.offlineAttempts, "utf8")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+async function startOutsideWatcher(): Promise<OutsideWatcher> {
+  let connections = 0;
+  const server = net.createServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("Could not start the outside-request watcher");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    connections: () => connections,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      }),
+  };
+}
+
+function applyProxyEnv(env: NodeJS.ProcessEnv, watcher: OutsideWatcher): void {
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+  ]) {
+    delete env[key];
+  }
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+    env[key] = watcher.url;
+  }
+  env.NO_PROXY = "localhost,127.0.0.1";
+  env.no_proxy = "localhost,127.0.0.1";
+}
+
 function chavanniCommand(args: string[]): { command: string; args: string[] } {
   const venvBin = path.join(REPO_ROOT, ".venv", "bin", "chavanni");
   if (fs.existsSync(venvBin)) return { command: venvBin, args };
   return { command: "uv", args: ["run", "chavanni", ...args] };
 }
 
+function pythonCommand(args: string[]): { command: string; args: string[] } {
+  const venvPython = path.join(REPO_ROOT, ".venv", "bin", "python");
+  if (fs.existsSync(venvPython)) return { command: venvPython, args };
+  return { command: "uv", args: ["run", "python", ...args] };
+}
+
 export class AppServer {
   readonly url: string;
   readonly temp: TempEnvironment;
+  readonly watcher: OutsideWatcher;
   private process: ChildProcess | null = null;
   private logs = "";
 
-  constructor(temp: TempEnvironment, url: string) {
+  constructor(temp: TempEnvironment, watcher: OutsideWatcher, url: string) {
     this.temp = temp;
+    this.watcher = watcher;
     this.url = url;
   }
 
@@ -107,6 +194,18 @@ export class AppServer {
     };
     proc.stdout?.on("data", collect);
     proc.stderr?.on("data", collect);
+  }
+
+  assertNoOutside(when: string): void {
+    const attempts = offlineAttempts(this.temp);
+    const connections = this.watcher.connections();
+    if (attempts.length > 0 || connections > 0) {
+      throw new Error(
+        `The test setup/server tried to reach an outside site ${when}: ` +
+          `${attempts.length} blocked request(s)${attempts.length ? ` (${attempts[0]})` : ""}, ` +
+          `${connections} connection(s) to the outside-request watcher.`
+      );
+    }
   }
 
   runCli(args: string[]): string {
@@ -123,6 +222,31 @@ export class AppServer {
         `chavanni ${args.join(" ")} failed (${result.status}):\n${result.stdout}\n${result.stderr}`
       );
     }
+    if (!fs.existsSync(this.temp.hooksMarker)) {
+      throw new Error("The Python test hooks did not load in the chavanni child process.");
+    }
+    this.assertNoOutside(`during chavanni ${args[0]}`);
+    return result.stdout.trim();
+  }
+
+  runPython(args: string[]): string {
+    assertOwnedTempEnvironment(this.temp);
+    const { command, args: argv } = pythonCommand(args);
+    const result = spawnSync(command, argv, {
+      cwd: REPO_ROOT,
+      env: this.temp.env,
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    if (result.status !== 0) {
+      throw new Error(
+        `python ${args.join(" ")} failed (${result.status}):\n${result.stdout}\n${result.stderr}`
+      );
+    }
+    if (!fs.existsSync(this.temp.hooksMarker)) {
+      throw new Error("The Python test hooks did not load in the python child process.");
+    }
+    this.assertNoOutside(`during python ${path.basename(args[0] ?? "script")}`);
     return result.stdout.trim();
   }
 
@@ -147,10 +271,6 @@ export class AppServer {
 
   get logText(): string {
     return this.logs;
-  }
-
-  host(): string {
-    return new URL(this.url).host;
   }
 }
 
@@ -187,57 +307,30 @@ async function freePort(): Promise<number> {
   });
 }
 
-async function waitForHealth(server: AppServer, proc: ChildProcess): Promise<void> {
-  const deadline = Date.now() + 30_000;
+async function waitForOwnServer(
+  server: AppServer,
+  proc: ChildProcess,
+  sessionId: string,
+  timeoutMs = 25_000
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (proc.exitCode !== null) {
-      throw new Error(`Chavanni web exited before it was ready:\n${server.logText}`);
-    }
+    if (proc.exitCode !== null) return false;
     try {
-      const res = await fetch(`${server.url}/api/health`);
-      if (res.ok) return;
+      const res = await fetch(`${server.url}/api/auth/status`, {
+        headers: { Cookie: `chavanni_session=${sessionId}` },
+        signal: AbortSignal.timeout(1_000),
+      });
+      if (res.ok) {
+        const body = (await res.json()) as { authenticated?: boolean };
+        if (body.authenticated === true && proc.exitCode === null) return true;
+      }
     } catch {
-      // Server is still starting.
+      // Server is still starting, or another process answered without our session.
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`Chavanni web did not become ready at ${server.url}:\n${server.logText}`);
-}
-
-async function startServer(): Promise<AppServer> {
-  if (!fs.existsSync(BUILD_INDEX)) {
-    throw new Error(
-      "The frontend is not built. Run `pnpm --dir frontend build` (or `pnpm --dir frontend test:e2e`)."
-    );
-  }
-  const temp = createTempEnvironment();
-  const port = await freePort();
-  const url = `http://localhost:${port}`;
-  const server = new AppServer(temp, url);
-  try {
-    server.runCli(["migrate", "--yes"]);
-    server.runCli(["seed-demo"]);
-    assertOwnedTempEnvironment(temp);
-    const { command, args } = chavanniCommand([
-      "web",
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-    ]);
-    const proc = spawn(command, args, {
-      cwd: REPO_ROOT,
-      env: temp.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    server.attach(proc);
-    await waitForHealth(server, proc);
-    return server;
-  } catch (err) {
-    await stopServer(server);
-    removeTempEnvironment(temp);
-    throw err;
-  }
 }
 
 async function waitForExit(proc: ChildProcess, ms: number): Promise<boolean> {
@@ -259,14 +352,105 @@ async function stopServer(server: AppServer): Promise<void> {
   }
 }
 
+async function startServer(): Promise<AppServer> {
+  if (!fs.existsSync(BUILD_INDEX)) {
+    throw new Error(
+      "The frontend is not built. Run `pnpm --dir frontend build` (or `pnpm --dir frontend test:e2e`)."
+    );
+  }
+  const temp = createTempEnvironment();
+  const watcher = await startOutsideWatcher();
+  applyProxyEnv(temp.env, watcher);
+  const probe = new AppServer(temp, watcher, "");
+  try {
+    probe.runCli(["migrate", "--yes"]);
+    probe.runCli(["seed-demo"]);
+    const seedPath = path.join(temp.root, "seed-data.csv");
+    fs.writeFileSync(seedPath, SEED_CSV, { mode: 0o600 });
+    const imported = probe.runPython([SEED_DATA_SCRIPT, seedPath]);
+    if (!imported.includes("Committed import #")) {
+      throw new Error(`The browser-test seed data was not imported:\n${imported}`);
+    }
+    const pricePairs = [
+      `${HOLDING.ticker}=${HOLDING.price}`,
+      ...TAX_PEOPLE.map((person) => `${person.ticker}=${person.buyPrice}`),
+      `${UNKNOWN_TAX_PERSON.ticker}=${UNKNOWN_TAX_PERSON.sellPrice}`,
+    ];
+    probe.runPython([
+      SEED_PRICES_SCRIPT,
+      path.join(temp.env.CHAVANNI_DATA_DIR ?? "", "chavanni.db"),
+      ...pricePairs,
+    ]);
+    const probeSession = probe.createSession();
+    probe.assertNoOutside("during test setup");
+
+    let lastLogs = "";
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      // Choose the port immediately before spawning the server, and retry if another process
+      // takes it in the gap. A CLI-created session proves the auth status answer is our server.
+      const port = await freePort();
+      const url = `http://localhost:${port}`;
+      assertOwnedTempEnvironment(temp);
+      const { command, args } = chavanniCommand([
+        "web",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+      ]);
+      const proc = spawn(command, args, {
+        cwd: REPO_ROOT,
+        env: temp.env,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      const candidate = new AppServer(temp, watcher, url);
+      candidate.attach(proc);
+      if (await waitForOwnServer(candidate, proc, probeSession)) {
+        if (!fs.existsSync(temp.hooksMarker)) {
+          await stopServer(candidate);
+          throw new Error("The Python test hooks did not load in the web server process.");
+        }
+        candidate.assertNoOutside("while starting the web server");
+        return candidate;
+      }
+      lastLogs = candidate.logText;
+      await stopServer(candidate);
+      if (/address already in use|Errno 98|EADDRINUSE/i.test(lastLogs)) {
+        continue;
+      }
+      throw new Error(`Chavanni web failed to start:\n${lastLogs}`);
+    }
+    throw new Error(
+      `Chavanni web could not bind a free port after 5 attempts:\n${lastLogs}`
+    );
+  } catch (err) {
+    await stopServer(probe);
+    await watcher.close();
+    removeTempEnvironment(temp);
+    throw err;
+  }
+}
+
 export const test = base.extend<{ appServer: AppServer }>({
   appServer: async ({}, use) => {
     const server = await startServer();
+    let testError: unknown;
     try {
       await use(server);
+    } catch (err) {
+      testError = err;
+      throw err;
     } finally {
       await stopServer(server);
+      let outsideError: unknown;
+      try {
+        server.assertNoOutside("during the test");
+      } catch (err) {
+        outsideError = err;
+      }
+      await server.watcher.close();
       removeTempEnvironment(server.temp);
+      if (outsideError && !testError) throw outsideError;
     }
   },
 });

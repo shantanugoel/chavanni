@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /**
- * Fail if the first page would download more than 250 KB of gzipped JavaScript.
+ * Fail if the first page would download more than 250 KB of gzipped JavaScript before charts.
  *
- * Counts every script the initial HTML pulls in (entry script plus modulepreload links) and every
- * chunk they statically import (following Vite's build manifest). Dynamically imported pages and
- * ECharts are not part of the first load and are not counted.
+ * Counts every script the initial HTML pulls in (entry script plus modulepreload links), the two
+ * first-page route chunks (AuthScreen signed out, OverviewPage signed in) and every chunk they
+ * statically import (following Vite's build manifest). Dynamically imported other pages and the
+ * lazily imported ECharts chunk are not part of that first load and are not counted.
  */
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
+
+const FIRST_PAGE_SOURCES = ["src/pages/AuthScreen.tsx", "src/pages/OverviewPage.tsx"];
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const STATIC_DIR = path.resolve(process.argv[2] || path.join(ROOT, "src/chavanni/web/static"));
@@ -38,6 +41,16 @@ for (const match of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*>/gi)) {
 for (const match of html.matchAll(/<link\b[^>]*\brel="modulepreload"[^>]*>/gi)) {
   const href = /\bhref="([^"]+)"/i.exec(match[0]);
   if (href) initialFiles.add(href[1].replace(/^\//, ""));
+}
+
+for (const source of FIRST_PAGE_SOURCES) {
+  const entry = Object.values(manifest).find(
+    (value) => value.src === source || value.src?.replace(/\\/g, "/").endsWith(`/${source}`)
+  );
+  if (!entry?.file) {
+    fail(`manifest is missing the first-page chunk for ${source}; run pnpm --dir frontend build first.`);
+  }
+  initialFiles.add(entry.file);
 }
 
 const queue = [...initialFiles];
@@ -87,4 +100,7 @@ if (total > LIMIT_BYTES) {
       LIMIT_BYTES / 1024
     ).toFixed(0)} KB limit`
   );
+}
+if ([...counted.keys()].some((file) => /(^|\/)echarts[-.]/i.test(file))) {
+  fail("ECharts is in the first-page scripts before charts; keep it dynamically imported by charts.");
 }

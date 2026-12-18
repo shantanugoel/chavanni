@@ -1,4 +1,4 @@
-"""The first-page JavaScript size check counts entry, static imports and preloads (issue #35)."""
+"""The first-page JavaScript size check counts both first pages, their static imports and preloads."""
 
 from __future__ import annotations
 
@@ -34,20 +34,34 @@ def _run(root: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_size_check_follows_static_imports_and_preloads_but_not_lazy_chunks(tmp_path: Path) -> None:
+def _incompressible(size: int) -> bytes:
+    chunk = bytearray()
+    seed = b"chavanni-size-check"
+    while len(chunk) < size:
+        seed = hashlib.sha256(seed).digest()
+        chunk.extend(seed)
+    return bytes(chunk[:size])
+
+
+def test_size_check_counts_entry_first_pages_static_imports_and_preloads(tmp_path: Path) -> None:
     files = {
         "assets/index-entry.js": b"console.log('entry');",
         "assets/preload-chunk.js": b"console.log('preload');",
         "assets/nested-chunk.js": b"console.log('nested');",
         "assets/imported-chunk.js": b"console.log('imported');",
+        "assets/AuthScreen-chunk.js": b"console.log('auth');",
+        "assets/auth-import.js": b"console.log('auth imported');",
+        "assets/OverviewPage-chunk.js": b"console.log('overview');",
+        "assets/overview-import.js": b"console.log('overview imported');",
         "assets/lazy-chunk.js": b"console.log('lazy');" * 100_000,
+        "assets/echarts-chunk.js": b"console.log('charts');" * 100_000,
     }
     manifest = {
         "index.html": {
             "file": "assets/index-entry.js",
             "isEntry": True,
             "imports": ["_imported"],
-            "dynamicImports": ["lazy"],
+            "dynamicImports": ["src/pages/AuthScreen.tsx", "src/pages/OverviewPage.tsx", "lazy"],
         },
         "_imported": {"file": "assets/imported-chunk.js"},
         "_preload": {
@@ -55,7 +69,24 @@ def test_size_check_follows_static_imports_and_preloads_but_not_lazy_chunks(tmp_
             "imports": ["_nested"],
         },
         "_nested": {"file": "assets/nested-chunk.js"},
+        "src/pages/AuthScreen.tsx": {
+            "file": "assets/AuthScreen-chunk.js",
+            "src": "src/pages/AuthScreen.tsx",
+            "isDynamicEntry": True,
+            "imports": ["_auth_import"],
+            "dynamicImports": ["lazy"],
+        },
+        "_auth_import": {"file": "assets/auth-import.js"},
+        "src/pages/OverviewPage.tsx": {
+            "file": "assets/OverviewPage-chunk.js",
+            "src": "src/pages/OverviewPage.tsx",
+            "isDynamicEntry": True,
+            "imports": ["_overview_import"],
+            "dynamicImports": ["echarts"],
+        },
+        "_overview_import": {"file": "assets/overview-import.js"},
         "lazy": {"file": "assets/lazy-chunk.js"},
+        "echarts": {"file": "assets/echarts-chunk.js"},
     }
     index = (
         '<!doctype html><script type="module" crossorigin src="/assets/index-entry.js"></script>'
@@ -64,22 +95,73 @@ def test_size_check_follows_static_imports_and_preloads_but_not_lazy_chunks(tmp_
     _write_build(tmp_path, files, manifest, index)
     result = _run(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert "assets/index-entry.js" in result.stdout
-    assert "assets/imported-chunk.js" in result.stdout
-    assert "assets/preload-chunk.js" in result.stdout
-    assert "assets/nested-chunk.js" in result.stdout
+    for expected in (
+        "assets/index-entry.js",
+        "assets/imported-chunk.js",
+        "assets/preload-chunk.js",
+        "assets/nested-chunk.js",
+        "assets/AuthScreen-chunk.js",
+        "assets/auth-import.js",
+        "assets/OverviewPage-chunk.js",
+        "assets/overview-import.js",
+    ):
+        assert expected in result.stdout, result.stdout
     assert "assets/lazy-chunk.js" not in result.stdout
+    assert "assets/echarts-chunk.js" not in result.stdout
+
+
+def test_size_check_fails_when_echarts_is_a_static_import_of_overview(tmp_path: Path) -> None:
+    files = {
+        "assets/index-entry.js": b"console.log('entry');",
+        "assets/AuthScreen-chunk.js": b"console.log('auth');",
+        "assets/OverviewPage-chunk.js": b"console.log('overview');",
+        "assets/echarts-chunk.js": _incompressible(270 * 1024),
+    }
+    manifest = {
+        "index.html": {
+            "file": "assets/index-entry.js",
+            "isEntry": True,
+            "dynamicImports": ["src/pages/AuthScreen.tsx", "src/pages/OverviewPage.tsx"],
+        },
+        "src/pages/AuthScreen.tsx": {
+            "file": "assets/AuthScreen-chunk.js",
+            "src": "src/pages/AuthScreen.tsx",
+            "isDynamicEntry": True,
+        },
+        "src/pages/OverviewPage.tsx": {
+            "file": "assets/OverviewPage-chunk.js",
+            "src": "src/pages/OverviewPage.tsx",
+            "isDynamicEntry": True,
+            "imports": ["echarts"],
+        },
+        "echarts": {"file": "assets/echarts-chunk.js"},
+    }
+    index = '<script type="module" src="/assets/index-entry.js"></script>'
+    _write_build(tmp_path, files, manifest, index)
+    result = _run(tmp_path)
+    assert result.returncode != 0
+    assert "over the 250 KB limit" in result.stderr
 
 
 def test_size_check_fails_over_250_kb_gzipped(tmp_path: Path) -> None:
-    # Deterministic incompressible bytes so the gzipped size stays over the limit.
-    chunk = bytearray()
-    seed = b"chavanni-size-check"
-    while len(chunk) < 270 * 1024:
-        seed = hashlib.sha256(seed).digest()
-        chunk.extend(seed)
-    files = {"assets/index-entry.js": bytes(chunk[: 270 * 1024])}
-    manifest = {"index.html": {"file": "assets/index-entry.js", "isEntry": True}}
+    files = {
+        "assets/index-entry.js": _incompressible(270 * 1024),
+        "assets/AuthScreen-chunk.js": b"console.log('auth');",
+        "assets/OverviewPage-chunk.js": b"console.log('overview');",
+    }
+    manifest = {
+        "index.html": {"file": "assets/index-entry.js", "isEntry": True},
+        "src/pages/AuthScreen.tsx": {
+            "file": "assets/AuthScreen-chunk.js",
+            "src": "src/pages/AuthScreen.tsx",
+            "isDynamicEntry": True,
+        },
+        "src/pages/OverviewPage.tsx": {
+            "file": "assets/OverviewPage-chunk.js",
+            "src": "src/pages/OverviewPage.tsx",
+            "isDynamicEntry": True,
+        },
+    }
     index = '<script type="module" src="/assets/index-entry.js"></script>'
     _write_build(tmp_path, files, manifest, index)
     result = _run(tmp_path)

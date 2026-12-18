@@ -528,6 +528,7 @@ export const App: React.FC = () => {
         open={true}
         pans={pans}
         prefill={manualPrefill}
+        privacy={privacy}
         onClose={() => {
           setManualPanelOpen(false);
           setManualPrefill(null);

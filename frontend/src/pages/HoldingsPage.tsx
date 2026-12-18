@@ -286,7 +286,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <span className="text-[var(--cv-ink-muted)]">—</span>
           ) : (
             <div>
-              <Money value={row.original.latest_price} privacy={false} decimals={2} />
+              <Money value={row.original.latest_price} privacy={privacy} decimals={2} />
               {row.original.price_date && (
                 <div className="text-[10px] text-[var(--cv-ink-muted)]">
                   {row.original.price_date}
@@ -528,7 +528,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "price",
         accessorFn: (r) => Number(r.price),
         header: "Price",
-        cell: ({ row }) => <Money value={row.original.price} privacy={false} decimals={2} />,
+        cell: ({ row }) => <Money value={row.original.price} privacy={privacy} decimals={2} />,
       },
       {
         id: "amount",
