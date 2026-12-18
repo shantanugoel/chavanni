@@ -834,7 +834,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         first = conn.execute(
             """
             SELECT MIN(le.trade_date) AS d FROM ledger_events le
-            WHERE le.event_type != 'REVERSAL'
+            JOIN accounts a ON a.id = le.account_id
+            WHERE le.event_type != 'REVERSAL' AND a.status != 'superseded'
               AND NOT EXISTS (
                   SELECT 1 FROM ledger_events rev
                   WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id

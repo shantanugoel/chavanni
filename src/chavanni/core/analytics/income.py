@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 
 from chavanni.core.ledger.engine import fy_bounds, replay_lots
-from chavanni.core.ledger.models import ZERO, Instrument, Ledger
+from chavanni.core.ledger.models import ZERO, Instrument, Ledger, LedgerEvent
 from chavanni.core.tax.gains import _csv_safe
 
 INCOME_EVENT_TYPES = frozenset({"DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"})
@@ -105,7 +105,7 @@ class IncomeReport:
     events: list[IncomeEventRow]
 
 
-def _dividend_payer(inst: Instrument) -> str:
+def _dividend_payer(inst: Instrument, ev: LedgerEvent) -> str:
     """Who paid a dividend: indian_company | indian_fund | foreign | unknown.
 
     Only dividends of Indian companies (s.10(34)) and Indian mutual funds, including ETFs
@@ -114,7 +114,8 @@ def _dividend_payer(inst: Instrument) -> str:
     See docs/tax-rules.md#dividends-and-interest
     """
     isin = (inst.isin or "").strip().upper()
-    if (inst.currency or "INR").upper() != "INR" or (isin and not isin.startswith("IN")):
+    currencies = {(inst.currency or "INR").upper(), (ev.currency or "INR").upper()}
+    if currencies != {"INR"} or (isin and not isin.startswith("IN")):
         return "foreign"
     if inst.effective_kind == "equity" and isin.startswith(("INE", "IN9")):
         return "indian_company"
@@ -186,12 +187,15 @@ def _compute_income(
         if pan and acc.owner_pan != pan:
             continue
         inst = ledger.instruments[ev.instrument_id]
-        if _dividend_payer(inst) != "indian_company":
+        if _dividend_payer(inst, ev) != "indian_company":
             continue
-        if ev.amount <= ZERO:
+        amt = _q2(ev.amount)
+        if amt <= ZERO:
             continue
-        company_dividend_events.append((ev.trade_date, ev.id, _q2(ev.amount), acc.owner_pan))
-    company_dividend_events.sort(key=lambda item: (item[0], item[1]))
+        company_dividend_events.append((ev.trade_date, ev.id, amt, acc.owner_pan))
+    # Accounts with no PAN go last. They may belong to any owner, so they share the allowance of
+    # the owner who used most of it. Their own allowance could understate tax.
+    company_dividend_events.sort(key=lambda item: (not item[3], item[0], item[1]))
     remaining_115bbda: dict[str, Decimal] = {}
     allocation_115bbda: dict[int, tuple[Decimal, Decimal]] = {}
     threshold_applies = fy_start >= DIVIDEND_115BBDA_FROM
@@ -200,7 +204,10 @@ def _compute_income(
             allocation_115bbda[event_id] = (ZERO, amount)
             continue
         owner_key = owner_pan or ""
-        remaining = remaining_115bbda.get(owner_key, DIVIDEND_115BBDA_THRESHOLD)
+        if owner_key:
+            remaining = remaining_115bbda.get(owner_key, DIVIDEND_115BBDA_THRESHOLD)
+        else:
+            remaining = min(remaining_115bbda.values(), default=DIVIDEND_115BBDA_THRESHOLD)
         exempt_part = min(amount, remaining)
         taxable_part = amount - exempt_part
         remaining_115bbda[owner_key] = remaining - exempt_part
@@ -235,9 +242,9 @@ def _compute_income(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
-        if ev.amount <= ZERO:
-            continue
         amt = _q2(ev.amount)
+        if amt <= ZERO:
+            continue
         rule_section: str | None = None
         rule_status: str | None = None
 
@@ -249,7 +256,7 @@ def _compute_income(
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
                 rule_status = "verified"
-            elif (payer := _dividend_payer(inst)) == "indian_company":
+            elif (payer := _dividend_payer(inst, ev)) == "indian_company":
                 taxable_part, exempt_part = allocation_115bbda.get(ev.id, (ZERO, amt))
                 if taxable_part > ZERO:
                     tax_amt = taxable_part
@@ -431,7 +438,8 @@ def _compute_income(
                 status="not_verified",
                 note=(
                     "Company dividends above ₹10,00,000 for one PAN in a financial year: the "
-                    "excess is treated as taxable at 10% under s.115BBDA. Not verified: later "
+                    "excess is treated as taxable at 10% under s.115BBDA. Accounts with no PAN "
+                    "share the allowance of the person who used most of it. Not verified: later "
                     "amendments to whom s.115BBDA applies were not checked. See "
                     "docs/tax-rules.md#dividends-and-interest."
                 ),

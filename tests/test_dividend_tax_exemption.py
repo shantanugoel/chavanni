@@ -589,6 +589,11 @@ def test_year_picker_reaches_back_to_the_first_active_transaction(
     got = years()
     assert got[-1] == "2019-20"
     assert got == sorted(got, reverse=True) and len(got) == len(set(got))
+    with write_tx(conn):
+        old = _account(conn, PAN_A, "OLD")
+        _event(conn, old, stock, "DIVIDEND", "1999-01-05", "1")
+        conn.execute("UPDATE accounts SET status = 'superseded' WHERE id = ?", (old,))
+    assert years() == got
     conn.close()
 
 
@@ -627,3 +632,57 @@ def test_exemption_needs_an_indian_payer(
         assert (inc.events[0].rule_section, inc.events[0].rule_status) == (section, status)
         assert inc.not_verified is (status == "not_verified")
         assert any(n.status == "not_verified" for n in inc.rule_notes) is inc.not_verified
+
+
+def test_foreign_currency_dividend_event_is_taxable(tmp_path: Path) -> None:
+    cfg, conn = _db(tmp_path)
+    with write_tx(conn):
+        acc = _account(conn, PAN_A)
+        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        eid = _event(conn, acc, inst, "DIVIDEND", "2018-09-12", "10000")
+        row = dict(conn.execute("SELECT * FROM ledger_events WHERE id = ?", (eid,)).fetchone())
+        row.update(id=eid + 1, currency="USD", dedup_key="usd")
+        conn.execute(
+            f"INSERT INTO ledger_events ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+            tuple(row.values()),
+        )
+    inc = compute_income(load_ledger(conn), "2018-19")
+    conn.close()
+    assert {e.event_id: (e.tax_bucket, e.taxable_amount) for e in inc.events} == {
+        eid: ("exempt_s10_34", Decimal("0")),
+        eid + 1: ("taxable_ifos", Decimal("10000.00")),
+    }
+
+
+@pytest.mark.parametrize(
+    ("known", "no_pan", "taxable"),
+    [
+        # No PAN anywhere: one allowance, shared by every account without one.
+        ({}, ["600000", "400000"], "0.00"),
+        ({}, ["600000", "400000.01"], "0.01"),
+        # It may belong to the person who already used the allowance.
+        ({PAN_A: "1000000"}, ["400000"], "400000.00"),
+        ({PAN_A: "700000", PAN_B: "100000"}, ["200000", "200000"], "100000.00"),
+        ({PAN_A: "700000", PAN_B: "100000"}, ["300000"], "0.00"),
+    ],
+)
+def test_accounts_with_no_pan_get_no_extra_allowance(
+    tmp_path: Path, known: dict[str, str], no_pan: list[str], taxable: str
+) -> None:
+    cfg, conn = _db(tmp_path)
+    with write_tx(conn):
+        inst = _instrument(conn, "equity", "Company Ltd", isin="INE111A01011")
+        # The dividends with no PAN come first, so the order of dates must not matter.
+        for i, amount in enumerate(no_pan):
+            acc = _account(conn, PAN_A, f"NOPAN-{i}")
+            conn.execute("UPDATE accounts SET owner_pan = NULL WHERE id = ?", (acc,))
+            _event(conn, acc, inst, "DIVIDEND", f"2019-05-0{i + 1}", amount)
+        for pan, amount in known.items():
+            _event(conn, _account(conn, pan, pan), inst, "DIVIDEND", "2019-08-10", amount)
+    ledger = load_ledger(conn)
+    conn.close()
+    inc = compute_income(ledger, "2019-20")
+    assert inc.taxable_dividend == Decimal(taxable)
+    assert inc.not_verified is (Decimal(taxable) > 0)
+    for pan in known:
+        assert compute_income(ledger, "2019-20", pan=pan).taxable_dividend == Decimal("0")

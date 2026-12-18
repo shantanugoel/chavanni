@@ -303,6 +303,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
               <span>Taxable IFOS</span>
               <InfoTip term="IFOS" />
+              {income.not_verified && (
+                <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] normal-case tracking-normal whitespace-nowrap">
+                  Not verified
+                </span>
+              )}
             </div>
             <div className="text-[20px] font-semibold">
               <Money
