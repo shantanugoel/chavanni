@@ -119,7 +119,9 @@ def _sync_all(conn: sqlite3.Connection, config: Config) -> dict[str, object]:
             """
             SELECT 1 FROM instruments i
             JOIN ledger_events le ON le.instrument_id = i.id
-            WHERE i.kind = 'mutual_fund' LIMIT 1
+            WHERE i.kind IN ('mutual_fund', 'etf')
+               OR (i.kind = 'equity' AND upper(coalesce(i.isin, '')) LIKE 'INF%')
+            LIMIT 1
             """
         ).fetchone()
         is not None
