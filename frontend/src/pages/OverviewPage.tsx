@@ -258,7 +258,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             lineStyle: { color: tokens.accent, width: 2.4 },
             itemStyle: { color: tokens.accent },
             areaStyle: { color: areaGrad },
-            data: series.map((p) => Number(p.twr_pct)),
+            data: series.map((p) => (p.twr_pct !== null ? Number(p.twr_pct) : null)),
           },
           {
             name: "Nifty 50 TRI",
@@ -607,9 +607,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   )}
                 </span>
               ) : (
-                <span>Sync feeds for Nifty 50 TRI</span>
+                <span>
+                  {data.twr_pct === null
+                    ? "No return in this period to compare with Nifty 50"
+                    : "Sync feeds for Nifty 50 TRI"}
+                </span>
               )}
             </div>
+            {data.twr_excluded_count > 0 && (
+              <div className="text-[12px] text-[var(--cv-warning)]">
+                Leaves out {data.twr_excluded_count} instrument{data.twr_excluded_count === 1 ? "" : "s"}:{" "}
+                {(data.returns_left_out ?? [])
+                  .filter((r) => r.twr)
+                  .map((r) => `${r.count} where ${r.label}`)
+                  .join("; ")}
+              </div>
+            )}
           </div>
 
           <div className="pt-3 sm:pt-0 sm:pl-4 space-y-1">
@@ -625,8 +638,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             {data.xirr_excluded_count > 0 && (
               <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
-                unknown cost or date
+                Leaves out {data.xirr_excluded_count} instrument{data.xirr_excluded_count === 1 ? "" : "s"}:{" "}
+                {(data.returns_left_out ?? []).map((r) => `${r.count} where ${r.label}`).join("; ")}
               </div>
             )}
           </div>
@@ -781,7 +794,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               p.as_of,
               privacy ? "₹ •••••" : Number(p.portfolio_value).toLocaleString("en-IN"),
               privacy ? "₹ •••••" : Number(p.invested).toLocaleString("en-IN"),
-              `${p.twr_pct}%`,
+              p.twr_pct !== null ? `${p.twr_pct}%` : "—",
               p.benchmark_pct !== null ? `${p.benchmark_pct}%` : "—",
             ])}
           />

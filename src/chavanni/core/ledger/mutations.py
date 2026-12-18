@@ -730,6 +730,18 @@ def edit_event(
     except json.JSONDecodeError:
         old_detail = {}
 
+    # A depository "Market Sale" debit says the units were sold, only not for how much. Once an
+    # edit gives it a price or an amount it is a sale like any other (issue #84): store it as SELL,
+    # so returns, holdings and capital gains all see a priced sale. Which depository rows are market
+    # sales stays `is_market_sale()`, and the amount is not part of that test.
+    if (
+        ev_type == "TRANSFER_OUT"
+        and is_market_sale(stored_event_type, old_detail)
+        and (amt_d > ZERO or (px_d > ZERO and px_d != stored_px_d))
+    ):
+        ev_type = "SELL"
+        type_changed = True
+
     date_changed = trade_d.isoformat() != str(row["trade_date"])
     qty_changed = qty_d != stored_qty_d
     amt_changed = amt_d != stored_amt_d
