@@ -244,6 +244,7 @@ _VOLATILE_DETAIL_KEYS = frozenset(
         "replaced_by_import_file_id",
         "reversed_event_id",
         "edited_from_event_id",
+        "position",
     }
 )
 

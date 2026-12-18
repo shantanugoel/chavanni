@@ -282,7 +282,7 @@ class ReverseImportResult:
 
     import_file_id: int
     reversed_events: int  # events of this import that the undo removed
-    restored_events: int  # events brought back because another surviving import also holds them
+    restored_events: int  # rows put back: held by another surviving import, or restored after a replacement or an opening balance's supersession
 
 
 def _opt_date(text: object) -> date | None:

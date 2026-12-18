@@ -519,6 +519,15 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   const panIdFor = (pan: string | undefined) =>
     pans.find((p) => p.pan === pan)?.pan_id ?? "";
 
+  const errorBanner = error ? (
+    <div
+      role="alert"
+      className="p-3 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]"
+    >
+      {error}
+    </div>
+  ) : null;
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -534,7 +543,10 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             <button
               key={id}
               type="button"
-              onClick={() => setSubTab(id)}
+              onClick={() => {
+                setError(null);
+                setSubTab(id);
+              }}
               className={`px-3 py-1 rounded-[6px] text-[13px] transition-colors ${
                 subTab === id
                   ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"
@@ -894,11 +906,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             )}
           </div>
 
-          {error && (
-            <div className="p-3 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px]">
-              {error}
-            </div>
-          )}
+          {errorBanner}
 
           {commitResult && (
             <div className="p-3 rounded-[6px] border border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[13px] font-semibold">
@@ -1484,97 +1492,101 @@ export const InboxPage: React.FC<InboxPageProps> = ({
       )}
 
       {subTab === "history" && (
-        <div className="cv-card overflow-x-auto">
-          <table className="cv-ledger-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Filename</th>
-                <th>Source</th>
-                <th>Imported at</th>
-                <th className="num">Events</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {imports.length === 0 ? (
+        <div className="space-y-3">
+          {errorBanner}
+          <div className="cv-card overflow-x-auto">
+            <table className="cv-ledger-table">
+              <thead>
                 <tr>
-                  <td colSpan={7} className="text-center py-6 text-[var(--cv-ink-muted)]">
-                    No statements imported yet. Drop a CAS PDF or Zerodha tradebook above.
-                  </td>
+                  <th>ID</th>
+                  <th>Filename</th>
+                  <th>Source</th>
+                  <th>Imported at</th>
+                  <th className="num">Events</th>
+                  <th>Status</th>
+                  <th>Action</th>
                 </tr>
-              ) : (
-                imports.map((imp) => (
-                  <tr key={imp.id}>
-                    <td className="font-mono-code">#{imp.id}</td>
-                    <td className="font-semibold">{imp.filename}</td>
-                    <td>{imp.source_kind}</td>
-                    <td className="font-mono-code text-[12px]">
-                      {formatIst(imp.imported_at)}
-                    </td>
-                    <td className="num">{imp.event_count}</td>
-                    <td>
-                      <span
-                        className={`px-1.5 py-0.5 text-[11px] rounded-[4px] border font-semibold ${
-                          imp.status === "committed"
-                            ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                            : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
-                        }`}
-                      >
-                        {imp.status}
-                      </span>
-                    </td>
-                    <td>
-                      {imp.status === "committed" &&
-                        (confirmReverseId === imp.id ? (
-                          <span className="inline-flex items-center gap-1.5 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setError(null);
-                                try {
-                                  await onReverseImport(imp.id);
-                                  setConfirmReverseId(null);
-                                } catch (err) {
-                                  setError(
-                                    err instanceof Error ? err.message : "Failed to reverse import"
-                                  );
-                                }
-                              }}
-                              className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
-                            >
-                              Reverse import
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmReverseId(null)}
-                              className="px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
-                            >
-                              Cancel
-                            </button>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmReverseId(imp.id)}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)] text-[12px] hover:border-[var(--cv-loss)] hover:text-[var(--cv-loss)]"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Reverse</span>
-                          </button>
-                        ))}
+              </thead>
+              <tbody>
+                {imports.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="text-center py-6 text-[var(--cv-ink-muted)]">
+                      No statements imported yet. Drop a CAS PDF or Zerodha tradebook above.
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  imports.map((imp) => (
+                    <tr key={imp.id}>
+                      <td className="font-mono-code">#{imp.id}</td>
+                      <td className="font-semibold">{imp.filename}</td>
+                      <td>{imp.source_kind}</td>
+                      <td className="font-mono-code text-[12px]">
+                        {formatIst(imp.imported_at)}
+                      </td>
+                      <td className="num">{imp.event_count}</td>
+                      <td>
+                        <span
+                          className={`px-1.5 py-0.5 text-[11px] rounded-[4px] border font-semibold ${
+                            imp.status === "committed"
+                              ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                              : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
+                          }`}
+                        >
+                          {imp.status}
+                        </span>
+                      </td>
+                      <td>
+                        {imp.status === "committed" &&
+                          (confirmReverseId === imp.id ? (
+                            <span className="inline-flex items-center gap-1.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setError(null);
+                                  try {
+                                    await onReverseImport(imp.id);
+                                    setConfirmReverseId(null);
+                                  } catch (err) {
+                                    setError(
+                                      err instanceof Error ? err.message : "Failed to reverse import"
+                                    );
+                                  }
+                                }}
+                                className="px-2 py-0.5 rounded-[4px] bg-[var(--cv-loss)] text-white font-semibold"
+                              >
+                                Reverse import
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmReverseId(null)}
+                                className="px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)]"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReverseId(imp.id)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule)] text-[12px] hover:border-[var(--cv-loss)] hover:text-[var(--cv-loss)]"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Reverse</span>
+                            </button>
+                          ))}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
       {subTab === "jobs" && (
         <div className="space-y-4">
+          {errorBanner}
           <div className="cv-card p-3 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--cv-ink-muted)]">
             <span>
               Want to pause or customize recurring schedules? Configure cron timers live without

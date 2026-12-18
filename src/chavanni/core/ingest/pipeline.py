@@ -64,6 +64,7 @@ from chavanni.core.ledger.mutations import (
     _save_ignored_instruments,
     list_ignored_instruments,
     match_ignored_instrument,
+    remove_instrument_events,
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
@@ -538,7 +539,7 @@ def preview_statement(
     secondary_joint_keys: set[str] = set()
 
     for acc in parsed.accounts:
-        row = _find_existing_account(conn, acc)
+        row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
@@ -557,20 +558,9 @@ def preview_statement(
         if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
             needs_conf = True
 
-        confirmed_pan = confirmations.get(acc.account_key)
-        if (
-            existing_pan is not None
-            and not (
-                acc.external_id == "ZERODHA-PRIMARY"
-                and confirmed_pan is not None
-                and confirmed_pan != existing_pan
-            )
-        ):
-            effective_pan_by_key[acc.account_key] = existing_pan
-        else:
-            effective_pan_by_key[acc.account_key] = (
-                confirmed_pan or acc.detected_pan or existing_pan
-            )
+        effective_pan_by_key[acc.account_key] = (
+            existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
+        )
         unconfirmed.append(
             UnconfirmedAccount(
                 account_key=acc.account_key,
@@ -1294,22 +1284,27 @@ def _upsert_pan(conn: sqlite3.Connection, pan: str, now: str) -> None:
         )
 
 
-def _upsert_account(
-    conn: sqlite3.Connection,
-    acc: ParsedAccount,
-    confirmed_pan: str | None,
-    now: str,
-) -> int:
+def _resolve_account(
+    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
+) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    """The account a statement account is filed under, and its row if it exists yet.
+
+    The one place that chooses: the preview shows the rows of this account and the commit
+    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
+    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    """
     row = _find_existing_account(conn, acc)
-    if row is not None:
-        if (
-            acc.external_id == "ZERODHA-PRIMARY"
-            and confirmed_pan
-            and row["owner_pan"]
-            and row["owner_pan"] != confirmed_pan
-        ):
-            disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
-            disambig_acc = ParsedAccount(
+    if (
+        row is not None
+        and acc.external_id == "ZERODHA-PRIMARY"
+        and confirmed_pan
+        and row["owner_pan"]
+        and row["owner_pan"] != confirmed_pan
+    ):
+        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
+        return _resolve_account(
+            conn,
+            ParsedAccount(
                 account_key=f"demat:Zerodha:{disambig_ext}",
                 kind=acc.kind,
                 institution=acc.institution,
@@ -1319,9 +1314,20 @@ def _upsert_account(
                 holder_names=acc.holder_names,
                 coverage_start=acc.coverage_start,
                 coverage_end=acc.coverage_end,
-            )
-            return _upsert_account(conn, disambig_acc, confirmed_pan, now)
+            ),
+            confirmed_pan,
+        )
+    return acc, row
 
+
+def _upsert_account(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    confirmed_pan: str | None,
+    now: str,
+) -> int:
+    acc, row = _resolve_account(conn, acc, confirmed_pan)
+    if row is not None:
         acc_id = int(row["id"])
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
@@ -2049,7 +2055,6 @@ def _import_transaction(
             row_group[ridx] = gkey
 
     inserted_event_ids: dict[int, int] = {}
-    answered_skip: list[int] = []  # depository rows a "skip" answer left out
     for diff in preview.diff_events:
         if diff.status == "duplicate":
             continue
@@ -2098,14 +2103,14 @@ def _import_transaction(
             and diff.row_index not in set(current_groups[gkey].kept_row_indices)
         ):
             skipped_dups += 1
-            answered_skip.append(diff.row_index)
             continue
         detail = dict(ev.detail)
         if is_dep and gkey is not None and not dry_run:
             pg = expected_by_current.get(gkey)
             if (
                 pg is not None
-                and (pg.question_kind is not None if asked is None else gkey in asked)
+                and pg.question_kind is not None
+                and (asked is None or gkey in asked)
                 and chosen_answers.get(gkey) == "add"
             ):
                 detail[USER_ADDED_KEY] = True
@@ -2254,7 +2259,6 @@ def _import_transaction(
             preview,
             import_file_id=import_file_id,
             ledger_end=ledger_end,
-            confirmations=confirmations,
             account_ids=account_ids,
             instrument_ids=instrument_ids,
             account_pans=account_pans,
@@ -2265,7 +2269,6 @@ def _import_transaction(
                 if expected_by_current[gkey].question_kind is not None
             },
             force_reparse=force_reparse,
-            answered_skip=answered_skip,
         )
 
     return _RunOutcome(
@@ -2304,45 +2307,49 @@ def _store_commit(
     *,
     import_file_id: int,
     ledger_end: int,
-    confirmations: Mapping[str, str],
     account_ids: Mapping[str, int],
     instrument_ids: Mapping[str, int],
     account_pans: Mapping[str, str | None],
     conflict_actions: Mapping[int, str],
     answers: Mapping[str, str],
     force_reparse: bool,
-    answered_skip: list[int],
 ) -> None:
     """Save the parsed statement and every choice needed to commit it again (`import_commits`).
 
-    `beside` lists, for each row that was a duplicate, the same-day and cross-source rows that
-    were active next to it when the commit finished. A replay in which that row becomes a
-    conflict keeps both when its partner is one of them (it was never in the way), and replaces
-    the partner otherwise.
+    A replay sees what the commit ended with: the account and PAN of every statement account,
+    the answers, the ignore list. `beside` lists, for each row the commit kept without a conflict
+    answer (new or duplicate), the same-day and cross-source rows that were active next to it
+    when the commit finished. A replay in which that row is a conflict (no one was asked then)
+    keeps both when its partner is one of them, since it was never in the way, and replaces the
+    partner otherwise.
     """
     events = [d.event for d in sorted(preview.diff_events, key=lambda d: d.row_index)]
     beside: dict[str, list[list[object]]] = {}
     for d in preview.diff_events:
         ev = d.event
-        if not d.held_duplicate or ev.detail.get("cdsl_depository_txn"):
+        if not (d.held_duplicate or d.status == "new") or ev.detail.get("cdsl_depository_txn"):
             continue
         acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
-        found = _same_day_conflicts(conn, acc_id, inst_id, ev)
         pan = account_pans[ev.account_key]
+        # Every account of the PAN, whichever account a replay's preview looks at.
+        same_pan = [
+            int(r[0])
+            for r in conn.execute("SELECT id FROM accounts WHERE owner_pan = ? AND id != ?", (pan, acc_id))
+        ] if pan else []
+        found = [r for a in (acc_id, *same_pan) for r in _same_day_conflicts(conn, a, inst_id, ev)]
         if pan and not _is_opening_only(ev.detail):
-            found += _cross_source_conflicts(conn, pan, inst_id, acc_id, ev)
+            found += _cross_source_conflicts(conn, pan, inst_id, None, ev)
         if found:
             beside[str(d.row_index)] = [[int(r["account_id"]), r["dedup_key"]] for r in found]
     content = {
         "statement": statement_to_json(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
-        "confirmations": dict(confirmations),
         "account_ids": dict(account_ids),
+        "account_pans": {k: v for k, v in account_pans.items() if v},
         "instrument_ids": dict(instrument_ids),
         "resolutions": {str(i): act for i, act in conflict_actions.items()},
         "answers": dict(answers),
-        "answered_skip": answered_skip,
         "beside": beside,
         "ignored": list_ignored_instruments(conn),
         "force_reparse": force_reparse,
@@ -2443,10 +2450,15 @@ def _kept_rows(rows: Iterable[sqlite3.Row]) -> list[tuple[sqlite3.Row, sqlite3.R
     return kept
 
 
-def _signature(row: sqlite3.Row, user_reversal: sqlite3.Row | None) -> tuple[object, ...]:
+def _signature(
+    row: sqlite3.Row, user_reversal: sqlite3.Row | None, *, ignore: tuple[str, ...] = ()
+) -> tuple[object, ...]:
     """What makes two rows the same row, whatever their ids are."""
     detail = _detail_dict(row["detail"])
     detail.pop("edited_from_event_id", None)  # an id: it differs between two ledgers
+    detail.pop("position", None)
+    for key in ignore:
+        detail.pop(key, None)
     return (
         row["import_file_id"], row["source_kind"], row["account_id"], row["instrument_id"],
         row["dedup_key"], row["event_type"], row["trade_date"], row["settle_date"],
@@ -2456,6 +2468,9 @@ def _signature(row: sqlite3.Row, user_reversal: sqlite3.Row | None) -> tuple[obj
     )
 
 
+_OWN_FILE = object()  # `_insert_row_copy`: keep the file the row has
+
+
 def _insert_row_copy(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -2463,13 +2478,19 @@ def _insert_row_copy(
     related_event_id: int | None,
     detail: Mapping[str, object],
     created_at: str | None = None,
+    import_file_id: int | None | object = _OWN_FILE,
 ) -> int:
     """Append a copy of a ledger row, on the next free `occurrence_index` of its identity."""
+    file_id = row["import_file_id"] if import_file_id is _OWN_FILE else import_file_id
+    dedup_key = row["dedup_key"]
+    if row["event_type"] == "REVERSAL":
+        # A reversal's key is made from the id of the row it reverses, which is another row here.
+        dedup_key = hashlib.sha256(f"REVERSAL|{related_event_id}".encode()).hexdigest()[:32]
     occurrence = int(row["occurrence_index"])
     while conn.execute(
         "SELECT 1 FROM ledger_events WHERE source_kind = ? AND account_id = ? "
         "AND dedup_key = ? AND occurrence_index = ?",
-        (row["source_kind"], row["account_id"], row["dedup_key"], occurrence),
+        (row["source_kind"], row["account_id"], dedup_key, occurrence),
     ).fetchone():
         occurrence += 1
     cur = conn.execute(
@@ -2483,8 +2504,8 @@ def _insert_row_copy(
         (
             row["event_type"], row["account_id"], row["instrument_id"], row["trade_date"],
             row["settle_date"], row["quantity"], row["price"], row["amount"], row["fees"],
-            row["currency"], related_event_id, row["source_kind"], row["import_file_id"],
-            row["dedup_key"], occurrence, json.dumps(detail), created_at or row["created_at"],
+            row["currency"], related_event_id, row["source_kind"], file_id,
+            dedup_key, occurrence, json.dumps(detail), created_at or row["created_at"],
         ),
     )
     return int(cur.lastrowid)
@@ -2499,6 +2520,132 @@ def _is_active(conn: sqlite3.Connection, event_id: int) -> bool:
             (event_id,),
         ).fetchone()
         is not None
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class _StoredCommit:
+    """One row of `import_commits`, read and checked: everything a replay needs to commit it again."""
+
+    seq: int
+    import_file_id: int
+    ledger_after: int
+    instruments: frozenset[int]
+    statement: ParsedStatement
+    instrument_ids: dict[str, int]
+    account_ids: dict[str, int]
+    account_pans: dict[str, str]
+    resolutions: dict[str, str]
+    answers: dict[str, str]
+    beside: dict[str, frozenset[tuple[int, str]]]
+    ignored: list[dict[str, Any]]
+    force_reparse: bool
+
+
+def _damaged(import_file_id: int) -> IngestionError:
+    return IngestionError(
+        f"The saved copy of what import #{import_file_id} contained is damaged, so an undo that "
+        "needs it can't be done safely. Nothing was changed."
+    )
+
+
+def _stored_instruments(row: sqlite3.Row) -> frozenset[int]:
+    """The instruments a stored commit touches (the file whose commit it is has the id)."""
+    try:
+        found = json.loads(row["instruments"])
+        if not isinstance(found, list) or not all(type(i) is int for i in found):
+            raise ValueError("instruments")
+        return frozenset(found)
+    except ValueError:
+        raise _damaged(int(row["import_file_id"])) from None
+
+
+def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
+    """Read the stored content of a commit and check its shape; a damaged one is refused.
+
+    The one place the stored JSON is parsed, so the replay can rely on what it gets.
+    """
+    file_id = int(row["import_file_id"])
+    instruments = _stored_instruments(row)
+    file_row = conn.execute(
+        "SELECT source_kind, parser_version FROM import_files WHERE id = ?", (file_id,)
+    ).fetchone()
+
+    def mapping(value: object, kind: type | tuple[type, ...]) -> dict[str, Any]:
+        if not isinstance(value, dict) or not all(
+            isinstance(k, str) and type(v) in (kind if isinstance(kind, tuple) else (kind,))
+            for k, v in value.items()
+        ):
+            raise ValueError("mapping")
+        return value
+
+    def all_exist(table: str, ids: Iterable[int]) -> None:
+        wanted = set(ids)
+        found = {
+            int(r[0])
+            for part in _chunks(sorted(wanted))
+            for r in conn.execute(
+                f"SELECT id FROM {table} WHERE id IN ({','.join('?' * len(part))})", part
+            )
+        }
+        if found != wanted:
+            raise ValueError(table)
+
+    try:
+        content = json.loads(
+            conn.execute("SELECT content FROM import_commits WHERE seq = ?", (row["seq"],)).fetchone()[0]
+        )
+        if not isinstance(content, dict):
+            raise ValueError("content")
+        statement = statement_from_json(
+            content["statement"],
+            source_kind=file_row["source_kind"],
+            parser_version=file_row["parser_version"],
+        )
+        instrument_ids = mapping(content["instrument_ids"], int)
+        account_ids = mapping(content["account_ids"], int)
+        account_pans = mapping(content["account_pans"], str)
+        resolutions = mapping(content["resolutions"], str)
+        answers = mapping(content["answers"], str)
+        if not (
+            set(statement.instruments) <= set(instrument_ids)
+            and {e.instrument_key for e in statement.events} <= set(statement.instruments)
+            and {s.instrument_key for s in statement.snapshots} <= set(statement.instruments)
+            and {e.account_key for e in statement.events} <= {a.account_key for a in statement.accounts}
+            and set(account_ids) <= {a.account_key for a in statement.accounts}
+            and set(resolutions.values()) <= VALID_CONFLICT_RESOLUTIONS
+            and all(k.isdigit() and int(k) < len(statement.events) for k in resolutions)
+        ):
+            raise ValueError("content")
+        if not isinstance(content["beside"], dict):
+            raise ValueError("beside")
+        beside = {
+            str(k): frozenset((int(a), str(d)) for a, d in v) for k, v in content["beside"].items()
+        }
+        ignored = content["ignored"]
+        if not isinstance(ignored, list) or not all(isinstance(i, dict) for i in ignored):
+            raise ValueError("ignored")
+        force_reparse = content["force_reparse"]
+        if not isinstance(force_reparse, bool):
+            raise ValueError("force_reparse")
+        all_exist("instruments", instrument_ids.values())
+        all_exist("accounts", account_ids.values())
+    except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
+        raise _damaged(file_id) from None
+    return _StoredCommit(
+        seq=int(row["seq"]),
+        import_file_id=file_id,
+        ledger_after=int(row["ledger_after"]),
+        instruments=instruments,
+        statement=statement,
+        instrument_ids=instrument_ids,
+        account_ids=account_ids,
+        account_pans=account_pans,
+        resolutions=resolutions,
+        answers=answers,
+        beside=beside,
+        ignored=ignored,
+        force_reparse=force_reparse,
     )
 
 
@@ -2524,28 +2671,49 @@ class _Replay:
             key=lambda r: r["id"],
         )
         self.by_id = {int(r["id"]): r for r in self.rows}
-        self.floors = {
-            int(r["id"]): int(_detail_dict(r["summary"]).get("ledger_id_floor", 0))
-            for r in conn.execute("SELECT id, summary FROM import_files WHERE status = 'committed'")
-        }
+        self.removals = [
+            r
+            for part in _chunks(scope)
+            for r in conn.execute(
+                "SELECT * FROM instrument_removals "
+                f"WHERE instrument_id IN ({','.join('?' * len(part))}) ORDER BY seq",
+                part,
+            )
+        ]
         self.scratch_id: dict[int, int] = {}  # live row id -> the same row in the scratch ledger
         self.reversed_by_user: set[int] = set()  # live rows whose user reversal was replayed
         self.same_row: dict[int, int] = {}  # a live row put back by an undo -> the first of it
         self.copies: dict[int, list[int]] = defaultdict(list)  # the first of a row -> its put-back copies
         self.edit_of: dict[int, int] = {}  # live row -> scratch row of the edit that replaced it
+        self.edited_at: dict[int, int] = {}  # position of an edit -> its scratch row
+        self.reversed_at: set[int] = set()  # positions of the user's deletes and edits replayed
         self.unasked: list[tuple[int, str]] = []  # (file, row) conflicts nobody ever answered
+        # Rows a later import replaced, by what the row is: the ids of their reversals. A user
+        # change made after that was made on the replacing row, not on this one.
+        self.replaced_at: dict[tuple[object, ...], list[int]] = defaultdict(list)
+        floors = {
+            int(f["id"]): int(f["floor"] or 0)
+            for f in conn.execute(
+                "SELECT id, json_extract(summary, '$.ledger_id_floor') AS floor FROM import_files"
+            )
+        }
+        for r in self.rows:
+            if r["event_type"] != "REVERSAL" or "replaced_by_import_file_id" not in _detail_dict(r["detail"]):
+                continue
+            replaced = self.by_id[int(r["related_event_id"])]
+            if int(replaced["id"]) > floors.get(replaced["import_file_id"], 0):  # its file's current commit
+                self.replaced_at[_signature(replaced, None)].append(int(r["id"]))
 
-    def run(self, commits: list[sqlite3.Row]) -> None:
+    def run(self, commits: list[_StoredCommit]) -> None:
         """Replay the commits and user actions in the order they happened."""
-        timeline: list[tuple[tuple[int, int, int], str, sqlite3.Row]] = [
-            ((int(c["ledger_after"]), 1, int(c["seq"])), "commit", c) for c in commits
+        timeline: list[tuple[tuple[int, int, float], str, Any]] = [
+            ((c.ledger_after, 1, c.seq), "commit", c) for c in commits
         ]
         seeded: dict[tuple, int] = {}
         for r in self.rows:
             if r["event_type"] != "REVERSAL":
                 if r["source_kind"] == "manual_edit":
-                    if self._counts(r):
-                        timeline.append(((int(r["id"]), 0, 0), "edit", r))
+                    timeline.append(((self._position(r), 0, 0), "edit", r))
                 elif r["import_file_id"] is None:  # not from any file
                     # A row an earlier undo put back again is the same row: replay the first.
                     ident = (r["source_kind"], r["account_id"], r["instrument_id"], r["dedup_key"])
@@ -2555,58 +2723,42 @@ class _Replay:
                         continue
                     seeded[ident] = int(r["id"])
                     timeline.append(((int(r["id"]), 0, 0), "add", r))
-            elif _user_flags(r) is not None and self._counts(r):
-                timeline.append(((int(r["id"]), 0, 0), "reverse", r))
+            elif _user_flags(r) is not None:
+                timeline.append(((self._position(r), 0, 0), "reverse", r))
+        # A removal comes after the user actions up to its ledger id and the commits up to its
+        # commit number, whatever rows exist by then.
+        for removal in self.removals:
+            timeline.append(
+                (
+                    (int(removal["ledger_after"]), 1, int(removal["commit_seq"]) + 0.5),
+                    "remove",
+                    removal,
+                )
+            )
         for _, kind, item in sorted(timeline, key=lambda t: t[0]):
             getattr(self, f"_{kind}")(item)
 
-    def _counts(self, action: sqlite3.Row) -> bool:
-        """A user change counts only while the import that owned the row is committed (#89).
-
-        The change carries the file of the row it was made on; it was made on the file's current
-        commit only if it came after that commit began.
-        """
-        if action["related_event_id"] is None or int(action["related_event_id"]) not in self.by_id:
-            return False
-        file_id = action["import_file_id"]
-        return file_id is None or (
-            file_id != self.target and int(action["id"]) > self.floors.get(file_id, 1 << 62)
-        )
-
-    def _commit(self, c: sqlite3.Row) -> None:
-        content = json.loads(
-            self.conn.execute(
-                "SELECT content FROM import_commits WHERE seq = ?", (c["seq"],)
-            ).fetchone()[0]
-        )
-        file_row = self.db.execute(
-            "SELECT sha256, filename, parser_version, source_kind FROM import_files WHERE id = ?",
-            (c["import_file_id"],),
-        ).fetchone()
-        full = statement_from_json(
-            content["statement"],
-            source_kind=file_row["source_kind"],
-            parser_version=file_row["parser_version"],
-        )
-        ids = content["instrument_ids"]
-        # Rows a "skip" answer left out stay out, even if nothing asks about them any more.
-        keep = [
-            i
-            for i, e in enumerate(full.events)
-            if ids[e.instrument_key] in self.scope and i not in content["answered_skip"]
-        ]
+    def _commit(self, c: _StoredCommit) -> None:
+        full = c.statement
+        ids = c.instrument_ids
+        keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
         if not keep and not snapshots:
             return
-        parsed = dataclasses.replace(full, events=[full.events[i] for i in keep], snapshots=snapshots)
-        _save_ignored_instruments(self.db, content["ignored"], now=self.now)
+        parsed = dataclasses.replace(
+            full, events=[full.events[i] for i in keep], snapshots=snapshots
+        )
+        file_row = self.db.execute(
+            "SELECT sha256, filename FROM import_files WHERE id = ?", (c.import_file_id,)
+        ).fetchone()
+        _save_ignored_instruments(self.db, c.ignored, now=self.now)
         preview = preview_statement(
             self.db,
             parsed,
             file_row["sha256"],
             file_row["filename"],
-            force_reparse=content["force_reparse"],
-            pan_confirmations=content["confirmations"],
+            force_reparse=c.force_reparse,
+            pan_confirmations=c.account_pans,
             ask_depository=False,
         )
         resolutions: dict[int, str] = {}
@@ -2614,7 +2766,7 @@ class _Replay:
             if diff.status != "conflict":
                 continue
             original = str(keep[diff.row_index])
-            action = content["resolutions"].get(original)
+            action = c.resolutions.get(original)
             if action is None:
                 # A duplicate then, a conflict now: it only replaces a row that was not beside
                 # it when the import finished.
@@ -2622,31 +2774,42 @@ class _Replay:
                     "SELECT account_id, dedup_key FROM ledger_events WHERE id = ?",
                     (diff.conflicting_event_id,),
                 ).fetchone()
-                was_beside = [partner["account_id"], partner["dedup_key"]] in content["beside"].get(
-                    original, []
+                was_beside = (partner["account_id"], partner["dedup_key"]) in c.beside.get(
+                    original, ()
                 )
                 action = "keep_both" if was_beside else "replace_existing"
-                self.unasked.append((int(c["import_file_id"]), original))
+                self.unasked.append((c.import_file_id, original))
             resolutions[diff.row_index] = action
         # A group that was never asked, or no longer needs an answer, keeps its rows ("add").
-        answers = {
-            g.group_key: content["answers"].get(g.group_key, "add") for g in preview.depository_groups
-        }
-        with write_tx(self.db):
-            _import_transaction(
-                self.db,
-                preview,
-                now=self.now,
-                pan_confirmations=content["confirmations"],
-                include_conflicts=False,
-                resolutions=resolutions,
-                group_answers=answers,
-                account_overrides=content["account_ids"],
-                force_reparse=content["force_reparse"],
-                record=False,
-                capture_live=False,
-                asked=frozenset(content["answers"]),
-            )
+        self.unasked.extend(
+            (c.import_file_id, g.group_key)
+            for g in preview.depository_groups
+            if g.needs_answer and g.group_key not in c.answers
+        )
+        answers = {g.group_key: c.answers.get(g.group_key, "add") for g in preview.depository_groups}
+        try:
+            with write_tx(self.db):
+                _import_transaction(
+                    self.db,
+                    preview,
+                    now=self.now,
+                    pan_confirmations=c.account_pans,
+                    include_conflicts=False,
+                    resolutions=resolutions,
+                    group_answers=answers,
+                    account_overrides=c.account_ids,
+                    force_reparse=c.force_reparse,
+                    record=False,
+                    capture_live=False,
+                    asked=frozenset(c.answers),
+                )
+        except IngestionError as exc:
+            # A file filed to an account chosen after its preview: the preview cannot see that
+            # account, so with the other imports gone it can disagree with the commit.
+            raise IngestionError(
+                f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
+                f"can no longer be imported the way it was ({exc}) Nothing was changed."
+            ) from exc
 
     def _add(self, row: sqlite3.Row) -> None:
         self.scratch_id[int(row["id"])] = _insert_row_copy(
@@ -2661,7 +2824,10 @@ class _Replay:
         if found is not None:
             return found
         taken = set(self.scratch_id.values())
-        wanted = _signature(base, None)
+        # An "add" answer marks the row, and the replay may not ask the question any more: the row
+        # a change was made to is the same row with or without the mark.
+        mark = (USER_ADDED_KEY,)
+        wanted = _signature(base, None, ignore=mark)
         # The same row, whichever file holds it by now: an earlier file may have it at this point.
         for s in self.db.execute(
             "SELECT * FROM ledger_events WHERE account_id = ? AND dedup_key = ? "
@@ -2670,39 +2836,99 @@ class _Replay:
         ):
             if (
                 s["id"] not in taken
-                and _signature(s, None)[1:] == wanted[1:]
+                and _signature(s, None, ignore=mark)[1:] == wanted[1:]
                 and _is_active(self.db, s["id"])
             ):
                 self.scratch_id[int(base["id"])] = int(s["id"])
                 return int(s["id"])
+        if base["source_kind"] == "manual_edit" and base["related_event_id"] is not None:
+            # The edit was not replayed (no surviving file had the row then), so a later change to
+            # it is a change to the row it came from, which a later file may have brought in.
+            found = self._scratch_row(self.by_id[int(base["related_event_id"])])
+            if found is not None:
+                self.scratch_id[int(base["id"])] = found
+            return found
         return None
 
+    @staticmethod
+    def _position(row: sqlite3.Row) -> int:
+        """Where a user change belongs in the timeline: its own id, or the one it was first made at.
+
+        An undo can append a change again (its file's rows come back); the copy has a later id but
+        happened when the first one did.
+        """
+        found = _detail_dict(row["detail"]).get("position")
+        return int(found) if found is not None else int(row["id"])
+
+    def _file_of(self, scratch_row_id: int) -> int | None:
+        """A user change belongs to the file that holds the row it changes, at that point."""
+        return self.db.execute(
+            "SELECT import_file_id FROM ledger_events WHERE id = ?", (scratch_row_id,)
+        ).fetchone()[0]
+
     def _reverse(self, reversal: sqlite3.Row) -> None:
+        if self._position(reversal) in self.reversed_at:  # put back by an undo: done at its first
+            return
         base = self.by_id[int(reversal["related_event_id"])]
         sid = self._scratch_row(base)
         if sid is None or not _is_active(self.db, sid):
             return
-        detail = {**_detail_dict(reversal["detail"]), "reversed_event_id": sid}
-        _insert_row_copy(self.db, reversal, related_event_id=sid, detail=detail)
+        if self._replaced_before(sid, self._position(reversal)):
+            return
+        detail = {
+            **_detail_dict(reversal["detail"]),
+            "reversed_event_id": sid,
+            "position": self._position(reversal),
+        }
+        _insert_row_copy(
+            self.db,
+            reversal,
+            related_event_id=sid,
+            detail=detail,
+            import_file_id=self._file_of(sid),
+        )
+        self.reversed_at.add(self._position(reversal))
         self.reversed_by_user.add(self.same_row.get(int(base["id"]), int(base["id"])))
-        removed = detail.get("removed_instrument")
-        if isinstance(removed, dict) and removed.get("clear_snapshots"):
-            self.db.execute(
-                "DELETE FROM statement_snapshots WHERE instrument_id = ? AND (? IS NULL "
-                "OR account_id IN (SELECT id FROM accounts WHERE owner_pan = ?))",
-                (reversal["instrument_id"], removed.get("pan"), removed.get("pan")),
-            )
+
+    def _replaced_before(self, scratch_row_id: int, position: int) -> bool:
+        """Was the live row this scratch row stands for already replaced by another import then?"""
+        row = self.db.execute("SELECT * FROM ledger_events WHERE id = ?", (scratch_row_id,)).fetchone()
+        return any(rid < position for rid in self.replaced_at.get(_signature(row, None), ()))
+
+    def _remove(self, removal: sqlite3.Row) -> None:
+        # The ignore list is the commits' to set (each carries the list it saw).
+        remove_instrument_events(
+            self.db,
+            int(removal["instrument_id"]),
+            pan=removal["pan"],
+            ignore_future_imports=False,
+            clear_snapshots=bool(removal["clear_snapshots"]),
+        )
 
     def _edit(self, row: sqlite3.Row) -> None:
         base_id = int(row["related_event_id"])
         base_id = self.same_row.get(base_id, base_id)
-        if base_id in self.edit_of:  # an edit an earlier undo put back again
+        if self._position(row) in self.edited_at:  # an edit an earlier undo put back again
+            self.scratch_id[int(row["id"])] = self.edited_at[self._position(row)]
+        elif base_id in self.edit_of:
             self.scratch_id[int(row["id"])] = self.edit_of[base_id]
         elif base_id in self.reversed_by_user:
             sid = self.scratch_id[base_id]
-            detail = {**_detail_dict(row["detail"]), "edited_from_event_id": sid}
-            self.scratch_id[int(row["id"])] = self.edit_of[base_id] = _insert_row_copy(
-                self.db, row, related_event_id=sid, detail=detail
+            detail = {
+                **_detail_dict(row["detail"]),
+                "edited_from_event_id": sid,
+                "position": self._position(row),
+            }
+            held = _detail_dict(
+                self.db.execute("SELECT detail FROM ledger_events WHERE id = ?", (sid,)).fetchone()[0]
+            )
+            detail.pop(USER_ADDED_KEY, None)  # the mark is the row's, as it is in this ledger
+            if USER_ADDED_KEY in held:
+                detail[USER_ADDED_KEY] = held[USER_ADDED_KEY]
+            self.scratch_id[int(row["id"])] = self.edit_of[base_id] = self.edited_at[
+                self._position(row)
+            ] = _insert_row_copy(
+                self.db, row, related_event_id=sid, detail=detail, import_file_id=self._file_of(sid)
             )
 
 
@@ -2717,7 +2943,19 @@ def _apply_replay(
     different order is reversed and appended again from its first row that is out of place.
     """
     target = replay.target
-    live = _kept_rows(replay.rows)
+    # A delete or edit made before its file was last committed no longer suppresses that file's row
+    # (see `_user_suppressed_events_for_dedup`), so it cannot stand in for the replay's own.
+    floors = {
+        int(f["id"]): int(f["floor"] or 0)
+        for f in conn.execute(
+            "SELECT id, json_extract(summary, '$.ledger_id_floor') AS floor FROM import_files"
+        )
+    }
+    live = [
+        (r, rev)
+        for r, rev in _kept_rows(replay.rows)
+        if rev is None or int(r["id"]) > floors.get(r["import_file_id"], 0)
+    ]
     wanted = _kept_rows(replay.db.execute("SELECT * FROM ledger_events ORDER BY id"))
 
     spare: dict[tuple[object, ...], deque[tuple[sqlite3.Row, sqlite3.Row | None]]] = defaultdict(deque)
@@ -2848,7 +3086,8 @@ def reverse_import(conn: sqlite3.Connection, import_file_id: int) -> ReverseImpo
                 "This import was saved before Chavanni kept a copy of what each import contained, "
                 "so it can't be undone safely. Nothing was changed."
             )
-        scope = {i for c in own for i in json.loads(c["instruments"])}
+        touches = {int(c["seq"]): _stored_instruments(c) for c in commits}
+        scope = {i for c in own for i in touches[int(c["seq"])]}
         scope |= {
             int(r[0])
             for q in (
@@ -2877,15 +3116,14 @@ def reverse_import(conn: sqlite3.Connection, import_file_id: int) -> ReverseImpo
                         "Chavanni kept a copy of what each import contained, so this undo can't be "
                         "done safely. Nothing was changed."
                     )
+        others = [
+            _load_commit(conn, c)
+            for c in commits
+            if c["import_file_id"] != import_file_id and scope & touches[int(c["seq"])]
+        ]
         replay = _Replay(conn, import_file_id, ids, now)
         try:
-            replay.run(
-                [
-                    c
-                    for c in commits
-                    if c["import_file_id"] != import_file_id and scope & set(json.loads(c["instruments"]))
-                ]
-            )
+            replay.run(others)
             reversed_count, restored = _apply_replay(conn, replay, ids, now)
         finally:
             replay.db.close()

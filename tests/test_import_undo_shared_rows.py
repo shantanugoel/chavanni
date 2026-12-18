@@ -11,6 +11,7 @@ import itertools
 import random
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -29,7 +30,12 @@ from casparser.types import (
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
-from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ingest.pipeline import (
+    _insert_row_copy,
+    commit_import,
+    preview_import,
+    reverse_import,
+)
 from chavanni.core.ledger.engine import (
     _event_sort_key,
     compute_holdings,
@@ -37,7 +43,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
-from chavanni.core.ledger.mutations import delete_events, edit_event
+from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
 
 PAN = "ABCDE1234F"
 HDFC = "INE040A01034"
@@ -398,45 +404,196 @@ def test_overlapping_cas_statements_keep_holdings_and_reconcile(tmp_path: Path, 
 # --------------------------------------------------------------------------------------
 
 
+def _first_active(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> int:
+    """Id of the first active (not reversed) ledger row among `sql` (a SELECT of ids)."""
+    return int(
+        conn.execute(
+            f"SELECT id FROM ({sql}) t WHERE NOT EXISTS ("
+            "SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = t.id)"
+            " ORDER BY id LIMIT 1",
+            params,
+        ).fetchone()[0]
+    )
+
+
+def _after_the_same_actions(
+    tmp: Path, files: dict[str, bytes], names: list[str], act
+) -> dict[str, object]:
+    """A fresh database: the surviving files imported in order, then the user's action."""
+    fresh = _scenario(tmp, **{n: files[n] for n in names})
+    for n in names:
+        fresh.imp(n)
+    act(fresh.conn)
+    state = _state(fresh.conn)
+    fresh.close()
+    return state
+
+
 @pytest.mark.parametrize("change", ["edit", "delete"])
 @pytest.mark.parametrize("when", ["before_newer", "after_newer"])
 def test_shared_row_changed_by_user_before_undo(tmp_path: Path, change: str, when: str) -> None:
-    sc = _scenario(
-        tmp_path,
-        older=tradebook(R_BUY1, R_INFY),
-        newer=tradebook(R_BUY1, R_INFY, R_REL),
-    )
+    files = {"older": tradebook(R_BUY1, R_INFY), "newer": tradebook(R_BUY1, R_INFY, R_REL)}
+    sc = _scenario(tmp_path / "live", **files)
 
-    def change_row() -> None:
-        event_id = sc.conn.execute(
-            """
-            SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
-            WHERE i.isin = ? AND le.event_type = 'BUY' AND NOT EXISTS (
-                SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
-            """,
-            (INFY,),
-        ).fetchone()[0]
+    def change_row(conn: sqlite3.Connection) -> None:
+        event_id = _first_active(
+            conn,
+            "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = '" + INFY + "' AND le.event_type = 'BUY'",
+        )
         if change == "edit":
-            edit_event(sc.conn, event_id, quantity="5", price="1000", amount="5000")
+            edit_event(conn, event_id, quantity="5", price="1000", amount="5000")
         else:
-            assert delete_events(sc.conn, [event_id]) == 1
+            assert delete_events(conn, [event_id], confirm_shortfall=True) == 1
 
     sc.imp("older")
     if when == "before_newer":
-        change_row()
+        change_row(sc.conn)
     sc.imp("newer")
     if when == "after_newer":
-        change_row()
+        change_row(sc.conn)
 
-    # The newer import still contains the row as the file has it, so undoing the older one keeps it.
     sc.undo("older")
-    sc.check()
+    if when == "before_newer":
+        # The change was made when only the older import held the row: it goes with that import.
+        sc.check()
+    else:
+        # The newer import held the row when the user changed it, so the change stays with it.
+        assert _state(sc.conn) == _after_the_same_actions(
+            tmp_path / "fresh", files, ["newer"], change_row
+        )
 
     # Undoing the newer one leaves nothing, and importing it again brings every row back.
     sc.undo("newer")
     sc.check()
     sc.imp("newer")
     sc.check()
+    sc.close()
+
+
+def test_cost_and_date_entered_on_a_credit_two_cdsl_statements_share_survive_the_older_undo(
+    tmp_path: Path,
+) -> None:
+    files = {
+        "cdsl_a": cdsl([CREDIT_1], [(RELIANCE, "RELIANCE", "7.000")]),
+        "cdsl_b": cdsl([CREDIT_1, CREDIT_2], [(RELIANCE, "RELIANCE", "10.000")]),
+    }
+
+    def enter_cost(conn: sqlite3.Connection) -> None:
+        event_id = _first_active(
+            conn, "SELECT id FROM ledger_events WHERE event_type = 'TRANSFER_IN'"
+        )
+        edit_event(conn, event_id, amount="7000", cost_known=True, acquired_on="2026-10-01")
+
+    sc = _scenario(tmp_path / "live", **files)
+    sc.imp("cdsl_a")
+    sc.imp("cdsl_b")
+    enter_cost(sc.conn)
+    sc.undo("cdsl_a")
+    expected = _after_the_same_actions(tmp_path / "fresh", files, ["cdsl_b"], enter_cost)
+    assert _state(sc.conn) == expected
+    assert any(lot[1] == date(2026, 10, 1) for lot in _state(sc.conn)["lots"] if lot[0] == RELIANCE)
+    sc.close()
+
+
+def test_cost_and_date_entered_on_a_cas_balance_two_statements_share_survive_the_older_undo(
+    tmp_path: Path,
+) -> None:
+    rows = {"a": CAS_ROWS[:2], "b": [CAS_ROWS[0], (INFY, "INFY Ltd", "5", "2000"), CAS_ROWS[2]]}
+
+    def enter_cost(conn: sqlite3.Connection) -> None:
+        event_id = _first_active(
+            conn,
+            "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = '" + HDFC + "' AND le.event_type = 'OPENING_LOT'",
+        )
+        edit_event(conn, event_id, amount="15000", cost_known=True, acquired_on="2025-01-15")
+
+    sc = _cas_scenario(tmp_path / "live", rows)
+    sc.imp("a")
+    sc.imp("b")
+    enter_cost(sc.conn)
+    sc.undo("a")
+    fresh = _cas_scenario(tmp_path / "fresh", {"b": rows["b"]})
+    fresh.imp("b")
+    enter_cost(fresh.conn)
+    assert _state(sc.conn) == _state(fresh.conn)
+    assert any(lot[1] == date(2025, 1, 15) for lot in _state(sc.conn)["lots"] if lot[0] == HDFC)
+    fresh.close()
+    sc.close()
+
+
+def _remove(conn: sqlite3.Connection, isin: str, *, clear_snapshots: bool = True) -> None:
+    iid = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()[0])
+    remove_instrument_events(conn, iid, pan=PAN, clear_snapshots=clear_snapshots)
+
+
+def test_removed_instrument_stays_removed_when_the_file_that_held_its_rows_is_undone(
+    tmp_path: Path,
+) -> None:
+    """Two tradebooks hold the same INFY trade; the user removes INFY; the first file is undone."""
+    files = {"older": tradebook(R_BUY1, R_INFY), "newer": tradebook(R_BUY1, R_INFY, R_REL)}
+    sc = _scenario(tmp_path / "live", **files)
+    sc.imp("older")
+    sc.imp("newer")
+    _remove(sc.conn, INFY)
+    sc.undo("older")
+    fresh = _after_the_same_actions(
+        tmp_path / "fresh", files, ["newer"], lambda c: _remove(c, INFY)
+    )
+    assert _state(sc.conn) == fresh
+    assert all(e[0] != INFY for e in _state(sc.conn)["events"])
+    sc.close()
+
+
+def test_removed_instrument_and_its_snapshots_stay_removed_when_a_superseded_statement_is_undone(
+    tmp_path: Path,
+) -> None:
+    """The newer statement's rows replaced the older one's opening balance; then HDFC is removed."""
+    rows = {"a": CAS_ROWS[:2], "b": [CAS_ROWS[0], (INFY, "INFY Ltd", "5", "2000"), CAS_ROWS[2]]}
+    sc = _cas_scenario(tmp_path / "live", rows)
+    sc.imp("a")
+    sc.imp("b")
+    _remove(sc.conn, HDFC)
+    sc.undo("b")
+    fresh = _cas_scenario(tmp_path / "fresh", {"a": rows["a"]})
+    fresh.imp("a")
+    _remove(fresh.conn, HDFC)
+    assert _state(sc.conn) == _state(fresh.conn)
+    assert not [e for e in _state(sc.conn)["events"] if e[0] == HDFC]
+    assert not [s for s in _state(sc.conn)["snapshots"] if s[1] == HDFC]
+    fresh.close()
+    sc.close()
+
+
+def test_removal_with_no_active_row_still_clears_snapshots_after_a_later_undo(
+    tmp_path: Path,
+) -> None:
+    """The user deleted every HDFC row, then removed HDFC: no row was left for the removal to reverse."""
+    rows = {"a": CAS_ROWS[:2], "b": [CAS_ROWS[0], (INFY, "INFY Ltd", "5", "2000"), CAS_ROWS[2]]}
+
+    def act(conn: sqlite3.Connection) -> None:
+        for (event_id,) in conn.execute(
+            "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+            "WHERE i.isin = ? AND le.event_type = 'OPENING_LOT' AND NOT EXISTS ("
+            "SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)",
+            (HDFC,),
+        ).fetchall():
+            delete_events(conn, [event_id], confirm_shortfall=True)
+        _remove(conn, HDFC)
+
+    sc = _cas_scenario(tmp_path / "live", rows)
+    sc.imp("a")
+    sc.imp("b")
+    act(sc.conn)
+    assert [s for s in _state(sc.conn)["snapshots"] if s[1] == HDFC] == []
+    sc.undo("b")
+    fresh = _cas_scenario(tmp_path / "fresh", {"a": rows["a"]})
+    fresh.imp("a")
+    act(fresh.conn)
+    assert _state(sc.conn) == _state(fresh.conn)
+    assert [s for s in _state(sc.conn)["snapshots"] if s[1] == HDFC] == []
+    fresh.close()
     sc.close()
 
 
@@ -501,6 +658,106 @@ def test_reimport_after_undo_brings_back_a_row_the_user_changed(tmp_path: Path, 
     sc.undo("only")
     sc.imp("only")
     sc.check()
+    sc.close()
+
+
+def _delete_active(conn: sqlite3.Connection, isin: str) -> None:
+    event_id = conn.execute(
+        """
+        SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+        WHERE i.isin = ? AND le.event_type = 'BUY' AND NOT EXISTS (
+            SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+        """,
+        (isin,),
+    ).fetchone()[0]
+    delete_events(conn, [event_id])
+
+
+def test_delete_made_on_the_other_import_still_suppresses_the_row_after_a_second_undo(
+    tmp_path: Path,
+) -> None:
+    """Found by the random search: a file imported again after the user's delete made that delete
+    stop counting, and an undo that matched the old delete to the replayed one kept it that way."""
+    sc = _scenario(tmp_path, s=tradebook(R_INFY), t=tradebook(R_INFY, R_REL))
+    sc.imp("s")
+    _delete_active(sc.conn, INFY)
+    sc.imp("t")  # the deleted row is not brought back
+    sc.undo("s")
+    sc.imp("s")  # held by t again
+    _delete_active(sc.conn, INFY)  # t's copy
+    sc.undo("t")  # s holds the row, deleted by the user
+    sc.imp("t")
+    assert not any(lot[0] == INFY for lot in _state(sc.conn)["lots"])
+    assert any(lot[0] == RELIANCE for lot in _state(sc.conn)["lots"])
+    sc.close()
+
+
+def test_a_copied_reversal_does_not_take_the_key_of_a_later_delete(tmp_path: Path) -> None:
+    """A reversal copied into another ledger is keyed by the row it now reverses, not the old one.
+
+    Found by the random search: the replay copies the user's deletes into its scratch ledger, and a
+    removal of an instrument there then reversed a row whose id the copied key was made from.
+    """
+    raw = tradebook(R_INFY, R_REL)
+    _, first = _setup(tmp_path / "first")
+    _, second = _setup(tmp_path / "second")
+    for conn in (first, second):
+        _import(conn, Config.load(data_dir=tmp_path / "x", config_dir=tmp_path / "y"), raw, "t.csv")
+    _delete_active(first, INFY)  # reversal of row 1, keyed by 1
+    reversal = first.execute("SELECT * FROM ledger_events WHERE event_type = 'REVERSAL'").fetchone()
+    reverses_row_2 = second.execute("SELECT id FROM ledger_events WHERE id = 2").fetchone()[0]
+    _insert_row_copy(second, reversal, related_event_id=reverses_row_2, detail={}, created_at="x")
+    _delete_active(second, INFY)  # row 1 of the second ledger: must not collide with the copy
+    second.close()
+    first.close()
+
+
+def _active_id(conn: sqlite3.Connection, isin: str) -> int:
+    return int(
+        conn.execute(
+            """
+            SELECT le.id FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+            WHERE i.isin = ? AND le.event_type = 'BUY' AND NOT EXISTS (
+                SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+            """,
+            (isin,),
+        ).fetchone()[0]
+    )
+
+
+def _edit_active(conn: sqlite3.Connection, isin: str) -> None:
+    event_id = _active_id(conn, isin)
+    edit_event(conn, event_id, quantity="9", price="1827.50", amount="16447.50")
+
+
+def test_edit_put_back_by_one_undo_and_deleted_stays_deleted_after_the_next(tmp_path: Path) -> None:
+    """Found by the random search: the first undo appends the edit again under new ids; the replay
+    of the second one took that copy for a second edit and lost the delete made after it."""
+    sc = _scenario(tmp_path, a=tradebook(R_BUY1, R_INFY), b=tradebook(R_BUY1, R_REL))
+    sc.imp("a")
+    sc.imp("b")
+    _edit_active(sc.conn, HDFC)
+    sc.undo("a")  # b holds the row now: the edit is put back on it
+    _delete_active(sc.conn, HDFC)
+    sc.imp("a")
+    sc.undo("a")
+    assert not any(lot[0] == HDFC for lot in _state(sc.conn)["lots"])
+    sc.close()
+
+
+def test_edit_of_a_put_back_edit_is_kept_by_the_next_undo(tmp_path: Path) -> None:
+    """Found by the random search: an edit made on an edit that an undo had put back inherited the
+    mark of when that edit was first made, and the next undo took the two for one."""
+    sc = _scenario(tmp_path, a=tradebook(R_BUY1, R_INFY), b=tradebook(R_BUY1, R_REL), c=tradebook(R_SELL2))
+    sc.imp("a")
+    sc.imp("b")
+    _edit_active(sc.conn, HDFC)  # a's row, 9 shares
+    sc.undo("a")  # put back on b's row
+    edit_event(sc.conn, _active_id(sc.conn, HDFC), quantity="2", price="1301.50", amount="2603.00")
+    sc.imp("c")
+    sc.undo("c")
+    held = [lot for lot in _state(sc.conn)["lots"] if lot[0] == HDFC]
+    assert [lot[3] for lot in held] == [Decimal("2")]
     sc.close()
 
 

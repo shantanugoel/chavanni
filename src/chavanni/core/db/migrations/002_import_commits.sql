@@ -16,6 +16,20 @@ CREATE TABLE IF NOT EXISTS import_commits (
 
 CREATE INDEX IF NOT EXISTS idx_import_commits_file ON import_commits(import_file_id);
 
+-- Removing an instrument is an action of its own, not a set of row reversals: it also applies to
+-- rows another import holds, and it can find no row at all. Undo runs it again on the replayed
+-- ledger at the same point: after the user actions up to `ledger_after` and the commits up to
+-- `commit_seq`.
+CREATE TABLE IF NOT EXISTS instrument_removals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Highest ledger id, and highest import_commits.seq, before the removal wrote anything.
+    ledger_after INTEGER NOT NULL,
+    commit_seq INTEGER NOT NULL,
+    instrument_id INTEGER NOT NULL REFERENCES instruments(id),
+    pan TEXT,
+    clear_snapshots INTEGER NOT NULL
+) STRICT;
+
 -- Undo reads every ledger row of the instruments a file touches.
 CREATE INDEX IF NOT EXISTS idx_ledger_events_instrument
     ON ledger_events(instrument_id, trade_date);

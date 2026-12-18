@@ -60,7 +60,6 @@ def _append_user_reversal(
     reason: str,
     user_deleted: bool = False,
     user_edited: bool = False,
-    extra_detail: dict[str, object] | None = None,
 ) -> int:
     """Append a REVERSAL event inside an active write transaction."""
     ev_id = int(row["id"])
@@ -73,7 +72,6 @@ def _append_user_reversal(
         detail["user_deleted"] = True
     if user_edited:
         detail["user_edited"] = True
-    detail.update(extra_detail or {})
 
     cur = conn.execute(
         """
@@ -880,6 +878,7 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    new_detail.pop("position", None)  # when an undo put the edited row back: not this edit's
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.
@@ -1159,16 +1158,16 @@ def remove_instrument_events(
                 (instrument_id,),
             ).fetchall()
 
+        # Undo runs the removal again at this point of the history, whichever rows exist then.
+        conn.execute(
+            "INSERT INTO instrument_removals "
+            "(ledger_after, commit_seq, instrument_id, pan, clear_snapshots) VALUES ("
+            "(SELECT COALESCE(MAX(id), 0) FROM ledger_events), "
+            "(SELECT COALESCE(MAX(seq), 0) FROM import_commits), ?, ?, ?)",
+            (int(inst_row["id"]), clean_pan, int(clear_snapshots)),
+        )
         for r in rows:
-            _append_user_reversal(
-                conn,
-                r,
-                now=now,
-                reason="Removed instrument",
-                user_deleted=True,
-                # Undo replays this removal, snapshots included.
-                extra_detail={"removed_instrument": {"pan": clean_pan, "clear_snapshots": clear_snapshots}},
-            )
+            _append_user_reversal(conn, r, now=now, reason="Removed instrument", user_deleted=True)
             reversed_count += 1
 
         if clear_snapshots:

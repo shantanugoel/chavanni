@@ -1736,8 +1736,11 @@ def test_cli_unmatched_depository_skip_keeps_new_and_settles_rows(env, monkeypat
     assert rows[INFY].status == "match"
     tb_id = conn.execute("SELECT id FROM import_files WHERE filename = 'tb.csv'").fetchone()[0]
     reverse_import(conn, int(tb_id))
-    assert units(conn, REL) == Decimal("10")
+    # The skip answered "these 5 units are already counted", about trades that are gone now. As on a
+    # database that never had the broker file, the statement is imported whole (and asks nothing).
+    assert units(conn, REL) == Decimal("15")
     assert units(conn, INFY) == Decimal("20")
+    assert all(r.status == "match" for r in reconcile(conn))
 
 
 def test_cli_unmatched_depository_skip_keeps_cdsl_only_rows(env, monkeypatch) -> None:
@@ -1754,7 +1757,9 @@ def test_cli_unmatched_depository_skip_keeps_cdsl_only_rows(env, monkeypatch) ->
     assert len(rows) == 1 and rows[0].status == "match"
 
 
-def test_cli_unmatched_depository_skip_keeps_settles_row_after_broker_undo(env, monkeypatch) -> None:
+def test_cli_unmatched_depository_skip_is_dropped_when_its_broker_trades_are_undone(
+    env, monkeypatch
+) -> None:
     cfg, conn = env
     do_import(env, zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")), "tb.csv")
     raw = cdsl(
@@ -1775,8 +1780,9 @@ def test_cli_unmatched_depository_skip_keeps_settles_row_after_broker_undo(env, 
     assert stored == 1
     tb_id = conn.execute("SELECT id FROM import_files WHERE filename = 'tb.csv'").fetchone()[0]
     reverse_import(conn, int(tb_id))
-    assert units(conn, REL) == Decimal("10")
-    assert all(r.status == "match" for r in reconcile(conn))
+    # The skip was an answer about the broker trade that is gone: the 5 units come in, as on a
+    # database that never had the broker file (the statement's own closing balance says 10).
+    assert units(conn, REL) == Decimal("15")
 
 
 @pytest.mark.parametrize("answer", ["skip", "add"])
@@ -1925,6 +1931,40 @@ def test_multi_pan_web_preview_accepts_pan_confirmations(env) -> None:
         assert units(conn, REL, pan=PAN) == Decimal("10")
 
 
+def test_second_pans_zerodha_file_previews_and_commits_on_that_pans_own_account(env) -> None:
+    """A trade both PANs made is new for the second PAN (preview and commit pick the same account)."""
+    cfg, conn = env
+    row = ("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "T1")
+    do_import(env, zerodha(row), "tb1.csv", pan=PAN)
+    raw = zerodha(row, ("RELIANCE", REL, "2025-06-01", "buy", "2", "1100.00", "T9"))
+    hdrs = {"Origin": "https://localhost"}
+    key = "demat:Zerodha:ZERODHA-PRIMARY"
+    with _api_client(cfg, conn) as client:
+        before = client.post(
+            "/api/imports/preview", files={"file": ("tb2.csv", raw, "text/csv")}, headers=hdrs
+        )
+        assert before.status_code == 200, before.text
+        assert [a["account_key"] for a in before.json()["unconfirmed_accounts"]] == [key]
+        after = client.post(
+            "/api/imports/preview",
+            files={"file": ("tb2.csv", raw, "text/csv")},
+            data={"pan_confirmations": json.dumps({key: OTHER_PAN})},
+            headers=hdrs,
+        )
+        assert after.status_code == 200, after.text
+        assert [d["status"] for d in after.json()["diff_events"]] == ["new", "new"]
+        done = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": after.json()["preview_token"],
+                "pan_confirmations": {key: OTHER_PAN},
+                "conflict_resolutions": {},
+            },
+            headers=hdrs,
+        )
+        assert done.status_code == 200, done.text
+    assert units(conn, REL, pan=PAN) == Decimal("10")
+    assert units(conn, REL, pan=OTHER_PAN) == Decimal("12")
 
 
 def _effective_depository_units(conn) -> tuple[Decimal, dict[int, Decimal]]:
