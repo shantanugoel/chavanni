@@ -329,8 +329,9 @@ def test_equity_metadata_sync_and_lookthrough_fallbacks(tmp_path: Path) -> None:
         # Equity ETF -> enriched by classify_etf_metadata
         etf_id = int(
             conn.execute(
-                "INSERT INTO instruments (kind, isin, ticker, exchange, name, currency) "
-                "VALUES ('etf', 'INF740KA1EU7', 'BANKBEES', 'NSE', 'Nippon India ETF Bank BeES', 'INR')"
+                "INSERT INTO instruments (kind, isin, ticker, exchange, name, category, sub_category, currency) "
+                "VALUES ('etf', 'INF740KA1EU7', 'BANKBEES', 'NSE', 'Nippon India ETF Bank BeES', "
+                "'Exchange Traded Funds (ETFs)', 'Equity ETF', 'INR')"
             ).lastrowid
         )
         # Mutual Fund holding TCS (with no market_cap on mf_portfolio_holdings row) + NICHECO (with sector)

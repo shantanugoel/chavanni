@@ -454,7 +454,10 @@ def _upsert_latest(conn: sqlite3.Connection, rows: list[BhavcopyRow]) -> int:
                 # Store EQ/ETF/SGB catalog items only for EQ/BE series to keep DB lean
                 if r.series not in ("EQ", "BE"):
                     continue
-                kind = "etf" if is_etf_instrument(kind="equity", name=r.symbol, ticker=r.symbol) else "equity"
+                is_etf = is_etf_instrument(
+                    kind="equity", name=r.symbol, ticker=r.symbol, isin=r.isin
+                )
+                kind = "etf" if is_etf else "equity"
                 cur = conn.execute(
                     """
                     INSERT INTO instruments (kind, isin, ticker, exchange, name, currency)

@@ -235,7 +235,7 @@ def test_an_etf_stored_as_equity_gets_the_listed_unit_period(tmp_path: Path) -> 
         )
         conn.execute(
             "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
-            " VALUES (?, '1990-01-01', 'other', 'test')",
+            " VALUES (?, '1990-01-01', 'other', 'user')",
             (inst,),
         )
         _event(conn, acc, inst, "BUY", date(2022, 3, 1), "100000")

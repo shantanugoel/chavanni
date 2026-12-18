@@ -12,6 +12,7 @@ import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
+import { TaxClassPanel } from "./TaxClassPanel";
 import { CorporateActions } from "./CorporateActions";
 import {
   changedEventFields,
@@ -192,6 +193,9 @@ export interface HoldingDetailPanelProps {
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
+  /** Reload every figure after the fund's tax class is saved or removed. */
+  onTaxClassChanged: () => Promise<void>;
+  pans?: PanDto[];
 }
 
 export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
@@ -206,6 +210,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onEditEvent,
   onDeleteEvent,
   onRemoveInstrument,
+  onTaxClassChanged,
+  pans,
 }) => {
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
   const [evDraft, setEvDraft] = useState<EventFormValues>({
@@ -256,7 +262,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const isSoldOut =
     detail !== null &&
     Number(detail.holding.units) === 0 &&
-    unmatchedSales.length > 0 &&
     Number(detail.holding.pending_bonus_units || 0) === 0;
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
@@ -417,6 +422,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 reflects the bonus. The units are added on the allotment date.
               </p>
             </div>
+          )}
+
+          {(detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf") && (
+            <TaxClassPanel
+              instrumentId={detail.holding.instrument_id}
+              privacy={privacy}
+              pans={pans}
+              selectedPan={selectedPan}
+              onChanged={onTaxClassChanged}
+            />
           )}
 
           {unmatchedSales.length > 0 && (

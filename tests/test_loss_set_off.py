@@ -454,7 +454,7 @@ def _round_trip(
     inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, f"Test {next(_dedup)}")).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
-        " VALUES (?, '1990-01-01', ?, 'test')",
+        " VALUES (?, '1990-01-01', ?, 'user')",
         (inst, basis),
     )
     for etype, d, amount in (("BUY", buy, "200000"), ("SELL", sell, str(D("200000") + D(gain)))):

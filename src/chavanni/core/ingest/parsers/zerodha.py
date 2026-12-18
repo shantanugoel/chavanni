@@ -428,7 +428,7 @@ def parse_zerodha_tradebook(
                     if symbol.startswith("SGB")
                     else (
                         "etf"
-                        if is_etf_instrument(kind="equity", name=symbol, ticker=symbol)
+                        if is_etf_instrument(kind="equity", name=symbol, ticker=symbol, isin=isin)
                         else "equity"
                     )
                 )
