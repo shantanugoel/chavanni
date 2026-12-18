@@ -20,7 +20,16 @@ from ca_world import PAN_A, World
 from chavanni.core import clock
 from chavanni.core.analytics.returns import day_change_summary, portfolio_totals, twr_and_series
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.pipeline import reverse_import
+from chavanni.core.ledger.corporate_actions import (
+    ActionDraft,
+    create_action,
+    delete_action,
+    edit_action,
+    parse_draft,
+)
 from chavanni.core.ledger.engine import compute_holdings, load_ledger
+from test_import_undo_shared_rows import HDFC, R_BUY1, R_BUY2, _import, _setup, tradebook
 
 TODAY = date(2026, 12, 10)
 ORIGIN = {"Origin": "https://localhost"}
@@ -814,3 +823,31 @@ def test_the_units_limit_never_stops_a_wrong_action_from_being_taken_back(world:
         gone = client.delete(f"/api/corporate-actions/{ids[1]}", headers=ORIGIN)
         assert gone.status_code == 200, gone.text
         assert client.get("/api/holdings").status_code == 200
+
+
+def test_undo_of_an_import_keeps_every_version_of_a_corporate_action(tmp_path: Path) -> None:
+    """The undo replays the imports on a copy that also holds the edited and deleted actions."""
+    cfg, conn = _setup(tmp_path)
+    _import(conn, cfg, tradebook(R_BUY1), "first.csv")
+    _, second = _import(conn, cfg, tradebook(R_BUY2), "second.csv")
+    inst = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+    with write_tx(conn):  # one that did not come from the user, which the user then edits
+        saved = conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, "
+            "source, created_at) VALUES (?, 'SPLIT', '2026-05-01', '2', '1', 'feed', '2026-01-01')",
+            (inst,),
+        ).lastrowid
+
+    def draft(kind: str, day: str, num: str) -> ActionDraft:
+        return parse_draft(instrument_id=inst, action_kind=kind, ex_date=day, ratio_num=num, ratio_den="1")
+
+    edit_action(conn, int(saved), draft("SPLIT", "2026-05-01", "5"))
+    delete_action(conn, create_action(conn, draft("BONUS", "2026-06-01", "1")))
+    history = [tuple(r) for r in conn.execute("SELECT * FROM corporate_actions ORDER BY id")]
+    assert len(history) == 3
+
+    reverse_import(conn, second.import_file_id)
+    assert [tuple(r) for r in conn.execute("SELECT * FROM corporate_actions ORDER BY id")] == history
+    (held,) = compute_holdings(load_ledger(conn, as_of=TODAY))
+    assert held.units == D("50")  # 10 bought by the import that is left, split 1:5
+    conn.close()
