@@ -9,7 +9,7 @@ import itertools
 import json
 import random
 import sqlite3
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
@@ -23,6 +23,7 @@ from casparser.types import (
     Equity,
     Folio,
     InvestorInfo,
+    MutualFund,
     NSDLCASData,
     Scheme,
     SchemeValuation,
@@ -42,6 +43,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.ledger.settlement import classify_narration, is_market_sale
 from chavanni.core.seed_demo import seed_demo_data
 
@@ -336,60 +338,30 @@ def test_reconcile_compares_each_account_at_its_own_statement_date(tmp_path: Pat
     inst = _direct_instrument(conn, "equity", HDFC, "HDFC Bank Ltd")
     acc_a = _direct_account(conn, "demat", "CDSL", "1208160011111111")
     acc_b = _direct_account(conn, "demat", "CDSL", "1208160022222222")
-    _direct_event(
-        conn,
-        event_type="BUY",
-        account_id=acc_a,
-        instrument_id=inst,
-        trade_date="2025-01-10",
-        quantity="10",
-        price="100",
-    )
-    _direct_event(
-        conn,
-        event_type="SELL",
-        account_id=acc_a,
-        instrument_id=inst,
-        trade_date="2025-02-10",
-        quantity="5",
-        price="110",
-    )
-    _direct_event(
-        conn,
-        event_type="BUY",
-        account_id=acc_b,
-        instrument_id=inst,
-        trade_date="2025-02-15",
-        quantity="5",
-        price="120",
-    )
-    _direct_snapshot(
-        conn,
-        account_id=acc_a,
-        instrument_id=inst,
-        as_of="2025-01-31",
-        reported_units="10",
-        source_kind="cas_cdsl",
-    )
-    _direct_snapshot(
-        conn,
-        account_id=acc_b,
-        instrument_id=inst,
-        as_of="2025-02-28",
-        reported_units="5",
-        source_kind="cas_cdsl",
-    )
+    _direct_event(conn, event_type="BUY", account_id=acc_a, instrument_id=inst,
+                  trade_date="2025-01-10", quantity="10", price="100")
+    _direct_event(conn, event_type="SELL", account_id=acc_a, instrument_id=inst,
+                  trade_date="2025-02-10", quantity="5", price="110")
+    _direct_event(conn, event_type="BUY", account_id=acc_b, instrument_id=inst,
+                  trade_date="2025-02-15", quantity="5", price="120")
+    _direct_snapshot(conn, account_id=acc_a, instrument_id=inst, as_of="2025-01-31",
+                     reported_units="10", source_kind="cas_cdsl")
+    _direct_snapshot(conn, account_id=acc_b, instrument_id=inst, as_of="2025-02-28",
+                     reported_units="5", source_kind="cas_cdsl")
     rows = compute_reconcile(load_ledger(conn), pan=PAN)
-    assert len(rows) == 2
-    by_account = {r.account_id: r for r in rows}
-    assert by_account[acc_a].as_of == date(2025, 1, 31)
-    assert by_account[acc_a].reported_units == Decimal("10")
-    assert by_account[acc_a].computed_units == Decimal("10")
-    assert by_account[acc_a].status == "match"
-    assert by_account[acc_b].as_of == date(2025, 2, 28)
-    assert by_account[acc_b].reported_units == Decimal("5")
-    assert by_account[acc_b].computed_units == Decimal("5")
-    assert by_account[acc_b].status == "match"
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "match"
+    assert row.reported_units == Decimal("15")
+    assert row.computed_units == Decimal("15")
+    parts = {p.account_label.rsplit("· ", 1)[-1]: p for p in row.breakdown}
+    assert parts["1208160011111111"].as_of == date(2025, 1, 31)
+    assert parts["1208160011111111"].computed_units == Decimal("10")
+    assert parts["1208160011111111"].reported_units == Decimal("10")
+    assert parts["1208160022222222"].as_of == date(2025, 2, 28)
+    assert parts["1208160022222222"].computed_units == Decimal("5")
+    assert parts["1208160022222222"].reported_units == Decimal("5")
+    assert "2025-01-31" in row.note and "2025-02-28" in row.note
     conn.close()
 
 
@@ -403,51 +375,116 @@ def test_reconcile_mixed_dates_does_not_hide_a_mismatch(tmp_path: Path) -> None:
     inst = _direct_instrument(conn, "equity", HDFC, "HDFC Bank Ltd")
     acc_a = _direct_account(conn, "demat", "CDSL", "1208160011111111")
     acc_b = _direct_account(conn, "demat", "CDSL", "1208160022222222")
-    _direct_event(
-        conn,
-        event_type="BUY",
-        account_id=acc_a,
-        instrument_id=inst,
-        trade_date="2025-01-10",
-        quantity="10",
-        price="100",
-    )
-    _direct_event(
-        conn,
-        event_type="SELL",
-        account_id=acc_a,
-        instrument_id=inst,
-        trade_date="2025-02-10",
-        quantity="5",
-        price="110",
-    )
-    _direct_event(
-        conn,
-        event_type="BUY",
-        account_id=acc_b,
-        instrument_id=inst,
-        trade_date="2025-02-15",
-        quantity="5",
-        price="120",
-    )
-    _direct_snapshot(
-        conn,
-        account_id=acc_a,
-        instrument_id=inst,
-        as_of="2025-01-31",
-        reported_units="10",
-    )
-    _direct_snapshot(
-        conn,
-        account_id=acc_b,
-        instrument_id=inst,
-        as_of="2025-02-28",
-        reported_units="7",
-    )
-    rows = {r.account_id: r for r in compute_reconcile(load_ledger(conn), pan=PAN)}
-    assert rows[acc_a].status == "match"
-    assert rows[acc_b].status == "mismatch"
-    assert rows[acc_b].diff_units == Decimal("-2")
+    _direct_event(conn, event_type="BUY", account_id=acc_a, instrument_id=inst,
+                  trade_date="2025-01-10", quantity="10", price="100")
+    _direct_event(conn, event_type="SELL", account_id=acc_a, instrument_id=inst,
+                  trade_date="2025-02-10", quantity="5", price="110")
+    _direct_event(conn, event_type="BUY", account_id=acc_b, instrument_id=inst,
+                  trade_date="2025-02-15", quantity="5", price="120")
+    _direct_snapshot(conn, account_id=acc_a, instrument_id=inst, as_of="2025-01-31",
+                     reported_units="10")
+    _direct_snapshot(conn, account_id=acc_b, instrument_id=inst, as_of="2025-02-28",
+                     reported_units="7")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "mismatch"
+    assert row.reported_units == Decimal("17")
+    assert row.computed_units == Decimal("15")
+    assert row.diff_units == Decimal("-2")
+    conn.close()
+
+
+def test_reconcile_mixed_dates_with_unchanged_broker_units_matches(tmp_path: Path) -> None:
+    """Review B finding 5: units bought through the broker are in the non-statement account."""
+    cfg, conn = _setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, ?)",
+            (PAN, clock.today_ist().isoformat()),
+        )
+    inst = _direct_instrument(conn, "equity", HDFC, "HDFC Bank Ltd")
+    acc_a = _direct_account(conn, "demat", "CDSL", "1208160011111111")
+    acc_b = _direct_account(conn, "demat", "CDSL", "1208160022222222")
+    broker = _direct_account(conn, "broker", "Zerodha", "Z1")
+    _direct_event(conn, event_type="BUY", account_id=broker, instrument_id=inst,
+                  trade_date="2025-01-05", quantity="15", price="100")
+    _direct_snapshot(conn, account_id=acc_a, instrument_id=inst, as_of="2025-03-31",
+                     reported_units="10")
+    _direct_snapshot(conn, account_id=acc_b, instrument_id=inst, as_of="2025-04-30",
+                     reported_units="5")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert len(rows) == 1 and rows[0].status == "match"
+    assert rows[0].reported_units == Decimal("15")
+    assert rows[0].computed_units == Decimal("15")
+    conn.close()
+
+
+def test_reconcile_mixed_dates_that_cannot_be_decided_are_not_match_or_mismatch(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, ?)",
+            (PAN, clock.today_ist().isoformat()),
+        )
+    inst = _direct_instrument(conn, "equity", HDFC, "HDFC Bank Ltd")
+    acc_a = _direct_account(conn, "demat", "CDSL", "1208160011111111")
+    acc_b = _direct_account(conn, "demat", "CDSL", "1208160022222222")
+    broker = _direct_account(conn, "broker", "Zerodha", "Z1")
+    _direct_event(conn, event_type="BUY", account_id=broker, instrument_id=inst,
+                  trade_date="2025-01-05", quantity="10", price="100")
+    _direct_event(conn, event_type="SELL", account_id=broker, instrument_id=inst,
+                  trade_date="2025-02-05", quantity="10", price="110")
+    _direct_event(conn, event_type="BUY", account_id=broker, instrument_id=inst,
+                  trade_date="2025-02-10", quantity="5", price="120")
+    _direct_snapshot(conn, account_id=acc_a, instrument_id=inst, as_of="2025-01-31",
+                     reported_units="10")
+    _direct_snapshot(conn, account_id=acc_b, instrument_id=inst, as_of="2025-02-28",
+                     reported_units="5")
+    ledger = load_ledger(conn)
+    rows = compute_reconcile(ledger, pan=PAN)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.status == "can't compare"
+    assert row.status not in ("match", "mismatch")
+    assert "statements of the same date would settle it" in row.note
+    assert {p.as_of for p in row.breakdown} == {date(2025, 1, 31), date(2025, 2, 28)}
+    from chavanni.core.analytics.risk_notes import compute_risk_notes
+    from chavanni.core.pans import pan_ids
+    notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn))
+    assert not any(n.note_key.startswith("reconcile:mismatches") for n in notes)
+    conn.close()
+
+
+def test_reconcile_mixed_dates_keeps_a_broker_double_count_visible(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Primary', 1, ?)",
+            (PAN, clock.today_ist().isoformat()),
+        )
+    inst = _direct_instrument(conn, "equity", HDFC, "HDFC Bank Ltd")
+    acc_a = _direct_account(conn, "demat", "CDSL", "1208160011111111")
+    acc_b = _direct_account(conn, "demat", "CDSL", "1208160022222222")
+    broker = _direct_account(conn, "broker", "Zerodha", "Z1")
+    # Z buys 10 before both dates; A and B each also add a credit (double count).
+    _direct_event(conn, event_type="BUY", account_id=broker, instrument_id=inst,
+                  trade_date="2025-04-10", quantity="10", price="100")
+    _direct_event(conn, event_type="BUY", account_id=acc_a, instrument_id=inst,
+                  trade_date="2025-04-13", quantity="10", price="100")
+    _direct_event(conn, event_type="BUY", account_id=acc_b, instrument_id=inst,
+                  trade_date="2025-05-20", quantity="5", price="100")
+    _direct_snapshot(conn, account_id=acc_a, instrument_id=inst, as_of="2025-04-30",
+                     reported_units="10")
+    _direct_snapshot(conn, account_id=acc_b, instrument_id=inst, as_of="2025-05-31",
+                     reported_units="5")
+    rows = compute_reconcile(load_ledger(conn), pan=PAN)
+    assert len(rows) == 1
+    assert rows[0].status == "mismatch"
+    assert rows[0].reported_units == Decimal("15")
+    assert rows[0].computed_units == Decimal("25")
     conn.close()
 
 
@@ -456,7 +493,7 @@ def test_reconcile_mixed_dates_does_not_hide_a_mismatch(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------------------
 
 
-def test_settled_group_that_replaces_opening_balance_states_the_change(tmp_path: Path) -> None:
+def test_depository_group_states_actual_change_without_a_question(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     with write_tx(conn):
         conn.execute(
@@ -465,22 +502,13 @@ def test_settled_group_that_replaces_opening_balance_states_the_change(tmp_path:
         )
     inst = _direct_instrument(conn, "equity", INFY, "Infosys Ltd")
     acc = _direct_account(conn, "demat", "CDSL", "1208160012345678")
-    _import(
-        conn,
-        cfg,
-        ZERODHA_HEADER.encode()
-        + f"INFY,{INFY},2025-02-01,NSE,EQ,buy,10,1000.00,B1\n".encode(),
-        "tb.csv",
-    )
-    # An opening balance already in the ledger beside the broker account's trades (for example
-    # from an earlier import before broker history existed) must be accounted for.
     _direct_event(
         conn,
         event_type="OPENING_LOT",
         account_id=acc,
         instrument_id=inst,
         trade_date="2025-01-01",
-        quantity="10",
+        quantity="100",
         detail={
             "demat_opening_balance": True,
             "cost_known": False,
@@ -494,19 +522,22 @@ def test_settled_group_that_replaces_opening_balance_states_the_change(tmp_path:
         '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit",'
         '"Quantity","Current Balance","Counter Party BO ID","Description"\n'
         f'"02-02-2025","S1","{INFY}","INFOSYS LTD EQ","CR","10.000",'
-        '"10.000","1208160000000000","Market Purchase"\n'
+        '"110.000","1208160000000000","Market Purchase"\n'
         '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
         '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
-        f'"{INFY}","INFOSYS LTD EQ","10.000","0.000","0.000","0.000","10.000","10000.00"\n'
+        f'"{INFY}","INFOSYS LTD EQ","110.000","0.000","0.000","0.000","110.000","110000.00"\n'
     ).encode()
+    before = _holdings(conn)
     prev = preview_import(conn, cdsl, "c.csv")
     group = next(g for g in prev.depository_groups if g.isin == INFY)
-    assert group.add_units == group.skip_units == Decimal("-10")
+    assert group.add_units == group.skip_units == Decimal("10")
     assert not group.needs_answer
-    assert "10" in group.reason and ("remov" in group.reason.lower() or "-10" in group.reason)
+    assert "adds 10 units" in group.reason
     row = next(d for d in prev.diff_events if d.isin == INFY)
-    assert "No units are added" not in row.reason
-    assert "10" in row.reason and ("remov" in row.reason.lower() or "-10" in row.reason)
+    assert "adds 10 units" in row.reason
+    commit_import(conn, cfg, prev, cdsl)
+    after = _holdings(conn)
+    assert after[0][1] - before[0][1] == group.add_units == Decimal("10")
     conn.close()
 
 
@@ -761,3 +792,753 @@ def test_importing_the_same_files_in_every_order_gives_the_same_holdings_and_wea
     by_isin = {isin: units for isin, units, _cost, _known in outcomes[0][0]}
     assert by_isin[HDFC] == Decimal(qty_a + qty_b)
     assert by_isin[INFY] == Decimal("5")
+
+
+# --------------------------------------------------------------------------------------
+# Review fixes: statement balances are facts for a date; replay works out what is new
+# --------------------------------------------------------------------------------------
+
+
+def _demat_cas_model_at(
+    statement_date: str,
+    accounts: list[tuple[str, list[tuple[str, str, int, str]]]],
+) -> NSDLCASData:
+    demat_accounts = []
+    for client_id, holdings in accounts:
+        equities = [
+            Equity(
+                name=name,
+                isin=isin,
+                num_shares=Decimal(str(qty)),
+                price=Decimal(price),
+                value=Decimal(qty) * Decimal(price),
+                symbol=name.split()[0],
+                exchange="NSE",
+            )
+            for isin, name, qty, price in holdings
+        ]
+        demat_accounts.append(
+            DematAccount(
+                name="Zerodha Broking",
+                type="CDSL Demat Account",
+                dp_id="12081600",
+                client_id=client_id,
+                folios=1,
+                balance=sum((e.value for e in equities), Decimal("0")),
+                owners=[DematOwner(name="Aarav Sharma", PAN=PAN)],
+                equities=equities,
+                mutual_funds=[],
+                bonds=[],
+            )
+        )
+    return NSDLCASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": statement_date}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma",
+            email="aarav@example.com",
+            address="Bengaluru",
+            mobile="9999999999",
+        ),
+        file_type=FileType.CDSL,
+        accounts=demat_accounts,
+    )
+
+
+def _demat_cas_mf_no_folio(statement_date: str, units: int = 100, folio: str = "") -> NSDLCASData:
+    return NSDLCASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": statement_date}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma",
+            email="aarav@example.com",
+            address="Bengaluru",
+            mobile="9999999999",
+        ),
+        file_type=FileType.CDSL,
+        accounts=[
+            DematAccount(
+                name="Mutual Fund Folio",
+                type="MUTUAL FUND FOLIO",
+                dp_id="",
+                client_id="",
+                folios=1,
+                balance=Decimal(units) * Decimal("88"),
+                owners=[DematOwner(name="Aarav Sharma", PAN=PAN)],
+                equities=[],
+                mutual_funds=[
+                    MutualFund(
+                        name="Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                        isin=SUMMARY_ISIN,
+                        amfi="122639",
+                        type="Equity Scheme",
+                        balance=Decimal(units),
+                        nav=Decimal("88"),
+                        value=Decimal(units) * Decimal("88"),
+                        folio=folio or None,
+                    )
+                ],
+                bonds=[],
+            )
+        ],
+    )
+
+
+def _summary_cas_model_args(
+    folio: str, close: int = 100, valuation_date: str = "31-Mar-2026", cost: int = 8000
+) -> CASData:
+    return CASData(
+        statement_period=StatementPeriod(**{"from": "01-Apr-2025", "to": "31-Mar-2026"}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma",
+            email="aarav@example.com",
+            address="Bengaluru",
+            mobile="9999999999",
+        ),
+        cas_type=CASFileType.SUMMARY,
+        file_type=FileType.CAMS,
+        folios=[
+            Folio(
+                folio=folio,
+                amc="PPFAS Mutual Fund",
+                name="Aarav Sharma",
+                schemes=[
+                    Scheme(
+                        scheme="Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+                        rta_code="PP001",
+                        rta="CAMS",
+                        isin=SUMMARY_ISIN,
+                        amfi="122639",
+                        open=Decimal("0"),
+                        close=Decimal(close),
+                        close_calculated=Decimal(close),
+                        valuation=SchemeValuation(
+                            date=valuation_date,
+                            nav=Decimal("88"),
+                            cost=Decimal(cost),
+                            value=Decimal(close) * Decimal("88"),
+                        ),
+                        transactions=[],
+                    )
+                ],
+            )
+        ],
+    )
+
+
+def _cdsl_credit_file(
+    bo: str, day: str, qty: int, narration: str, *, isin: str = HDFC, name: str = "HDFC BANK LTD"
+) -> bytes:
+    return (
+        f'"BO ID","{bo}"\n'
+        f'"PAN","{PAN}"\n'
+        '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit",'
+        '"Quantity","Current Balance","Counter Party BO ID","Description"\n'
+        f'"{day}","S1","{isin}","{name} EQ","CR","{qty}.000","{qty}.000",'
+        f'"1208160000000000","{narration}"\n'
+        '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
+        '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
+        f'"{isin}","{name} EQ","{qty}.000","0.000","0.000","0.000","{qty}.000","1000.00"\n'
+    ).encode()
+
+
+def _zerodha_file(rows: list[tuple[str, str, str, str, str, str]]) -> bytes:
+    return ZERODHA_HEADER.encode() + b"".join(
+        f"{sym},{isin},{day},NSE,EQ,{side},{qty},{price},{tid}\n".encode()
+        for sym, isin, day, side, qty, price, tid in rows
+    )
+
+
+def _dividend_file() -> bytes:
+    return (
+        CHAV_HEADER
+        + f"TESTBROKER,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,DIVIDEND,2025-04-10,"
+        "0,5,500,0\n"
+    ).encode()
+
+
+def _units_of(conn, isin: str = HDFC, *, as_of: date | None = None) -> Decimal:
+    ledger = load_ledger(conn, as_of=as_of)
+    holdings = compute_holdings(ledger, replay_lots(ledger), pan=PAN)
+    return next((h.units for h in holdings if h.isin == isin), Decimal("0"))
+
+
+def _import_specs(cfg, conn, specs, tmp_path: Path) -> None:
+    for idx, spec in enumerate(specs):
+        _import(
+            conn,
+            cfg,
+            spec["raw"],
+            spec.get("name", f"file{idx}"),
+            cas_model=spec.get("cas"),
+            resolutions=spec.get("resolutions"),
+        )
+
+
+def test_statement_balance_units_are_the_same_in_every_import_order(tmp_path: Path) -> None:
+    """Review A and B expected table, hand-worked first: units after importing in every order."""
+    cas_31_100 = _demat_cas_model_at("2025-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 100, "100")])])
+    cas_31_a10_b20 = _demat_cas_model_at(
+        "2025-03-31",
+        [
+            ("AAAA1111", [(HDFC, "HDFC Bank Ltd", 10, "100")]),
+            ("BBBB2222", [(HDFC, "HDFC Bank Ltd", 20, "100")]),
+        ],
+    )
+    cas_a10 = _demat_cas_model_at("2025-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 10, "100")])])
+    cas_b20 = _demat_cas_model_at("2025-03-31", [("BBBB2222", [(HDFC, "HDFC Bank Ltd", 20, "100")])])
+    cas_mar = _demat_cas_model_at("2025-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 100, "100")])])
+    cas_jun = _demat_cas_model_at("2025-06-30", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 120, "100")])])
+
+    def spec(raw: bytes, name: str, cas=None) -> dict:
+        return {"raw": raw, "name": name, "cas": cas}
+
+    cases: list[tuple[str, list[dict], Decimal, dict[date, Decimal] | None]] = [
+        (
+            "opening 100 then off-market credit 5 on 10 Apr",
+            [
+                spec(b"%PDF-1.4 cas-a", "cas-a.pdf", cas_31_100),
+                spec(_cdsl_credit_file("1208160022222222", "10-04-2025", 5, "Off-Market Transfer"), "b.csv"),
+            ],
+            Decimal("105"),
+            None,
+        ),
+        (
+            "opening 10 then broker buys 5 on 10 Apr",
+            [
+                spec(b"%PDF-1.4 cas-a10", "cas-a10.pdf", cas_a10),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-04-10", "buy", "5", "100.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("15"),
+            None,
+        ),
+        (
+            "A10 B20 in one CAS and Z buys 10 before D (unlinked)",
+            [
+                spec(b"%PDF-1.4 cas-ab", "cas-ab.pdf", cas_31_a10_b20),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("30"),
+            None,
+        ),
+        (
+            "opening 100 at 31 Mar and Z buys 5 on 10 Mar",
+            [
+                spec(b"%PDF-1.4 cas-mar", "cas-mar.pdf", cas_mar),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "5", "100.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "opening 100 at 31 Mar and Z buys 5 on 31 Mar",
+            [
+                spec(b"%PDF-1.4 cas-mar2", "cas-mar2.pdf", cas_mar),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-03-31", "buy", "5", "100.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "A10 and B20 in separate CAS files same date",
+            [
+                spec(b"%PDF-1.4 cas-a10x", "cas-a10x.pdf", cas_a10),
+                spec(b"%PDF-1.4 cas-b20", "cas-b20.pdf", cas_b20),
+            ],
+            Decimal("30"),
+            None,
+        ),
+        (
+            "opening 100 at 31 Mar and Z sells 10 on 10 May",
+            [
+                spec(b"%PDF-1.4 cas-mar3", "cas-mar3.pdf", cas_mar),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-05-10", "sell", "10", "120.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("90"),
+            None,
+        ),
+        (
+            "opening 100 at 31 Mar and a dividend",
+            [
+                spec(b"%PDF-1.4 cas-mar4", "cas-mar4.pdf", cas_mar),
+                spec(_dividend_file(), "div.csv"),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "opening 100 at 31 Mar and Z buys and sells 10 in January",
+            [
+                spec(b"%PDF-1.4 cas-mar5", "cas-mar5.pdf", cas_mar),
+                spec(
+                    _zerodha_file(
+                        [
+                            ("HDFCBANK", HDFC, "2025-01-10", "buy", "10", "100.00", "Z1"),
+                            ("HDFCBANK", HDFC, "2025-01-20", "sell", "10", "110.00", "Z2"),
+                        ]
+                    ),
+                    "z.csv",
+                ),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "folio 12345678/90 with 100 and demat CAS 100 with no folio number",
+            [
+                spec(b"%PDF-1.4 folio-num", "folio-num.pdf", _summary_cas_model_args("12345678/90")),
+                spec(
+                    b"%PDF-1.4 demat-mf-no-folio",
+                    "demat-mf.pdf",
+                    _demat_cas_mf_no_folio("2026-03-31", 100),
+                ),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "folio 12345678/90 with 100 and demat CAS 100 with folio 1234567890",
+            [
+                spec(b"%PDF-1.4 folio-num2", "folio-num2.pdf", _summary_cas_model_args("12345678/90")),
+                spec(
+                    b"%PDF-1.4 demat-mf-folio",
+                    "demat-mf2.pdf",
+                    _demat_cas_mf_no_folio("2026-03-31", 100, folio="1234567890"),
+                ),
+            ],
+            Decimal("100"),
+            None,
+        ),
+        (
+            "same account balance 100 at 31 Mar then 120 at 30 Jun",
+            [
+                spec(b"%PDF-1.4 cas-mar6", "cas-mar6.pdf", cas_mar),
+                spec(b"%PDF-1.4 cas-jun", "cas-jun.pdf", cas_jun),
+            ],
+            Decimal("120"),
+            {date(2025, 3, 31): Decimal("100"), date(2025, 6, 30): Decimal("120")},
+        ),
+        (
+            "two demat balances 30 and 40 at 31 Mar with a shared broker buy of 50",
+            [
+                spec(b"%PDF-1.4 cas-a30", "cas-a30.pdf", _demat_cas_model_at("2025-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 30, "100")])])),
+                spec(b"%PDF-1.4 cas-b40", "cas-b40.pdf", _demat_cas_model_at("2025-03-31", [("BBBB2222", [(HDFC, "HDFC Bank Ltd", 40, "100")])])),
+                spec(_zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "50", "100.00", "Z1")]), "z.csv"),
+            ],
+            Decimal("70"),
+            None,
+        ),
+    ]
+
+    for case_idx, (label, specs, expected, by_date) in enumerate(cases):
+        for order_idx, order in enumerate(itertools.permutations(specs)):
+            cfg, conn = _setup(tmp_path / f"case_{case_idx}_{order_idx}")
+            _import_specs(cfg, conn, order, tmp_path)
+            isin = SUMMARY_ISIN if "folio" in label else HDFC
+            assert _units_of(conn, isin) == expected, (label, [s["name"] for s in order])
+            if by_date:
+                for day, units in by_date.items():
+                    assert _units_of(conn, isin, as_of=day) == units, (label, day)
+            conn.close()
+
+
+def test_linked_broker_trades_explain_only_their_own_demat_balance(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    cas = _demat_cas_model_at(
+        "2025-03-31",
+        [
+            ("AAAA1111", [(HDFC, "HDFC Bank Ltd", 10, "100")]),
+            ("BBBB2222", [(HDFC, "HDFC Bank Ltd", 20, "100")]),
+        ],
+    )
+    _import(conn, cfg, b"%PDF-1.4 linked-cas", "cas.pdf", cas_model=cas)
+    acc_a = conn.execute(
+        "SELECT id FROM accounts WHERE external_id = '12081600-AAAA1111'"
+    ).fetchone()[0]
+    broker = _zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "Z1")])
+    prev = preview_import(conn, broker, "z.csv")
+    key = prev.unconfirmed_accounts[0].account_key
+    commit_import(conn, cfg, prev, broker, account_overrides={key: int(acc_a)})
+    assert _units_of(conn, HDFC) == Decimal("30")
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Review fixes: DPC9 layout, damaged 02, counterparty ID, unclear narration
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "remark", "kind"),
+    [
+        ("INFOSYS LTD", "Off-Market Transfer", "off_market"),
+        ("TCS LTD", "Market Sale", "market"),
+        ("HDFC BANK LTD", "Inter Depository Transfer In", "off_market"),
+    ],
+)
+def test_dpc9_short_name_longer_remark_is_not_swapped(
+    name: str, remark: str, kind: str
+) -> None:
+    isin = INFY
+    raw = (
+        "01~1208160012345678~ABCDE1234F~30112026\n"
+        f"04~TXN9001~1208160012345678~{isin}~{name}~CR~24112026~5.000~2950.50~{remark}\n"
+    ).encode()
+    parsed = parse_cdsl_dpc9(raw)
+    assert len(parsed.events) == 1
+    ev = parsed.events[0]
+    assert parsed.instruments[isin].name == name
+    assert ev.detail.get("narration") == remark
+    assert classify_narration(ev.detail) == kind
+
+
+def test_dpc9_short_name_bonus_remark_is_classified_as_bonus() -> None:
+    raw = (
+        "01~1208160012345678~ABCDE1234F~30112026\n"
+        f"04~TXN9002~1208160012345678~{INFY}~INFOSYS LTD~CR~24112026~5.000~0.00~Bonus Issue 1:1\n"
+    ).encode()
+    parsed = parse_cdsl_dpc9(raw)
+    assert len(parsed.events) == 1
+    ev = parsed.events[0]
+    assert parsed.instruments[INFY].name == "INFOSYS LTD"
+    assert ev.detail.get("narration") == "Bonus Issue 1:1"
+    assert is_bonus_credit(ev.detail)
+    assert ev.detail.get("cost_known") is True and ev.detail.get("acquired_known") is True
+    assert classify_narration(ev.detail) == "off_market"
+
+
+def test_dpc9_short_name_off_market_credit_asks_instead_of_settling(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _import(
+        conn,
+        cfg,
+        _zerodha_file([("HDFCBANK", HDFC, "2025-11-20", "buy", "10", "100.00", "B1")]),
+        "tb.csv",
+    )
+    dpc9 = (
+        "01~1208160012345678~ABCDE1234F~30112025\n"
+        f"04~TXN9001~1208160012345678~{HDFC}~HDFC BANK LTD~CR~23112025~10.000~100.00~Off-Market Transfer\n"
+    ).encode()
+    prev = preview_import(conn, dpc9, "u.dpc9")
+    row = prev.diff_events[0]
+    assert row.status == "question"
+    assert row.question_kind == "credit"
+    group = next(g for g in prev.depository_groups if g.isin == HDFC)
+    assert group.needs_answer
+    before = _units_of(conn, HDFC)
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        dpc9,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        depository_answers={group.group_key: "add"},
+    )
+    assert _units_of(conn, HDFC) == before + Decimal("10")
+    conn.close()
+
+
+def test_later_broker_trade_before_statement_shows_opening_balance_removal(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    cas = _demat_cas_model_at(
+        "2025-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 100, "100")])]
+    )
+    _import(conn, cfg, b"%PDF-1.4 cas-before", "cas.pdf", cas_model=cas)
+    assert _units_of(conn, HDFC) == Decimal("100")
+    z = _zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "5", "100.00", "Z1")])
+    prev = preview_import(conn, z, "z.csv")
+    assert any(
+        "Opening balance" in w and "removes 5 units" in w for w in prev.warnings
+    ), prev.warnings
+    assert any("Total holdings change: changes holdings by 0 units." in w for w in prev.warnings)
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        z,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    assert _units_of(conn, HDFC) == Decimal("100")
+    ledger = load_ledger(conn)
+    opening = next(e for e in ledger.events if e.event_type == "OPENING_LOT")
+    assert (opening.quantity, opening.statement_units, opening.statement_explained) == (
+        Decimal("95"), Decimal("100"), Decimal("5")
+    )
+    conn.close()
+
+
+def test_dpc9_unreadable_02_line_skips_rows_under_it(tmp_path: Path) -> None:
+    raw = (
+        b"01~1208160012345678~ABCDE1234F~30112026\n"
+        b"02~INE040A01034~HDFC BANK LTD~S1~0~EQ\n"
+        b"04~24112026~Market Purchase~C~20.000~20.000~S1~CS1~12345678~DIS1\n"
+        b"02~INE009A0102~INFOSYS LTD~S2~0~EQ\n"
+        b"04~25112026~Market Purchase~C~7.000~7.000~S2~CS2~12345678~DIS2\n"
+    )
+    parsed = parse_cdsl_dpc9(raw)
+    assert [ev.instrument_key for ev in parsed.events] == [HDFC]
+    assert parsed.events[0].quantity == Decimal("20.000")
+    assert any("can't be read" in w for w in parsed.warnings)
+    assert "INFY" not in parsed.instruments
+
+
+def test_dpc9_counterparty_bo_id_in_04_never_changes_account() -> None:
+    raw = (
+        b"01~1208160012345678~ABCDE1234F~30112026\n"
+        b"02~INE009A01021~INFOSYS LTD~S1~0~EQ\n"
+        b"04~24112026~Market Purchase~C~5.000~5.000~S1~1208160099999999~12345678~DIS1\n"
+    )
+    parsed = parse_cdsl_dpc9(raw)
+    assert len(parsed.events) == 1
+    assert [a.external_id for a in parsed.accounts] == ["1208160012345678"]
+    assert parsed.events[0].account_key == "demat:CDSL:1208160012345678"
+
+
+def test_dpc9_unclear_text_asks_instead_of_settling_silently(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _import(
+        conn,
+        cfg,
+        _zerodha_file([("INFY", INFY, "2025-04-10", "buy", "5", "100.00", "B1")]),
+        "tb.csv",
+    )
+    dpc9 = (
+        "01~1208160012345678~ABCDE1234F~30112026\n"
+        f"04~TXN9001~1208160012345678~{INFY}~INFOSYS LTD~CR~11042025~5.000~100.00~Some note\n"
+    ).encode()
+    prev = preview_import(conn, dpc9, "u.dpc9")
+    row = prev.diff_events[0]
+    assert row.status == "question"
+    assert row.question_kind == "credit"
+    conn.close()
+
+
+def test_fallback_price_ignores_dividends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 10, 6, 0, tzinfo=UTC))
+    from chavanni.core.analytics.returns import _portfolio_values_on_dates
+
+    outcomes = []
+    for idx, order in enumerate(
+        [
+            [
+                _zerodha_file([("HDFCBANK", HDFC, "2025-04-10", "buy", "10", "100.00", "B1")]),
+                _dividend_file(),
+            ],
+            [
+                _dividend_file(),
+                _zerodha_file([("HDFCBANK", HDFC, "2025-04-10", "buy", "10", "100.00", "B1")]),
+            ],
+        ]
+    ):
+        cfg, conn = _setup(tmp_path / f"div_{idx}")
+        _import_specs(cfg, conn, [{"raw": b, "name": f"f{i}.csv"} for i, b in enumerate(order)], tmp_path)
+        ledger = load_ledger(conn)
+        values = _portfolio_values_on_dates(ledger, [date(2025, 5, 1)])
+        outcomes.append(values[0][0])
+        conn.close()
+    assert outcomes == [Decimal("1000.00"), Decimal("1000.00")]
+
+
+def test_preview_stated_change_equals_actual_holdings_change_random(tmp_path: Path) -> None:
+    """Review A/B: every add and skip states the real holdings change for random cases."""
+    import random
+
+    from chavanni.core.ingest.depository import qty_text
+
+    def delta_words(change: Decimal) -> str:
+        if change > 0:
+            return f"adds {qty_text(change)} units (change +{qty_text(change)} units)"
+        if change < 0:
+            return f"removes {qty_text(abs(change))} units (change {qty_text(change)} units)"
+        return "changes holdings by 0 units"
+
+    rng = random.Random(79086)
+    for case in range(18):
+        opening_day = rng.choice(["2025-03-31", "2025-04-30"])
+        a_units = rng.choice([0, 10, 25, 100])
+        b_units = rng.choice([0, 0, 20])
+        cas_holdings_a: list[tuple[str, str, int, str]] = []
+        if a_units:
+            cas_holdings_a.append((HDFC, "HDFC Bank Ltd", a_units, "100"))
+        accounts = [("AAAA1111", cas_holdings_a)]
+        if b_units:
+            accounts.append(("BBBB2222", [(HDFC, "HDFC Bank Ltd", b_units, "100")]))
+        broker_rows: list[tuple[str, str, str, str, str, str, str]] = []
+        broker_days: list[tuple[str, int, str]] = []
+        pattern = rng.choice(["none", "buy_before", "buy_after", "buy_sell"])
+        if pattern == "buy_before":
+            q = rng.choice([5, 10, 15])
+            broker_rows.append(("HDFCBANK", HDFC, "2025-03-10", "buy", str(q), "100.00", "B1"))
+            broker_days.append(("2025-03-10", q, "buy"))
+        elif pattern == "buy_after":
+            q = rng.choice([5, 10])
+            broker_rows.append(("HDFCBANK", HDFC, "2025-04-10", "buy", str(q), "100.00", "B1"))
+            broker_days.append(("2025-04-10", q, "buy"))
+        elif pattern == "buy_sell":
+            broker_rows.append(("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "B1"))
+            broker_rows.append(("HDFCBANK", HDFC, "2025-04-10", "sell", "4", "110.00", "S1"))
+            broker_days.append(("2025-03-10", 10, "buy"))
+            broker_days.append(("2025-04-10", 4, "sell"))
+
+        txn_rows: list[tuple[str, str, str, str, str]] = []
+        settle_ids: list[str] = []
+        # Market purchase/sale rows settle broker days when present.
+        for bday, bqty, side in broker_days:
+            if rng.random() < 0.5:
+                # find a date within 5 days after bday
+                base = date.fromisoformat(bday)
+                sday = (base + timedelta(days=rng.choice([1, 2, 4]))).strftime("%d-%m-%Y")
+                if side == "buy":
+                    txn_rows.append((sday, HDFC, "CR", str(bqty), "Market Purchase"))
+                else:
+                    txn_rows.append((sday, HDFC, "DR", str(bqty), "Market Sale"))
+                settle_ids.append(f"ST{len(txn_rows)}")
+        # Add random off-market credit/debit or bonus.
+        extra_kind = rng.choice(["none", "credit", "debit", "bonus"])
+        if extra_kind != "none":
+            q = rng.choice([2, 3, 5])
+            day = rng.choice(["2025-04-15", "2025-05-02", "2025-03-20"])
+            if extra_kind == "credit":
+                txn_rows.append((day, HDFC, "CR", str(q), "Off-Market Transfer"))
+            elif extra_kind == "debit":
+                txn_rows.append((day, HDFC, "DR", str(q), "Off-Market Transfer"))
+            else:
+                txn_rows.append((day, HDFC, "CR", str(q), "Bonus Issue 1:1"))
+            settle_ids.append("")
+        if not txn_rows:
+            txn_rows.append(("2025-04-15", HDFC, "CR", "1", "Off-Market Transfer"))
+            settle_ids.append("")
+
+        def make_cdsl(rows: list[tuple[str, str, str, str, str]], sids: list[str]) -> bytes:
+            lines = [
+                f'"BO ID","1208160012345678"\n"PAN","{PAN}"\n',
+                '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit",'
+                '"Quantity","Current Balance","Counter Party BO ID","Description"\n',
+            ]
+            for i, (day, isin, side, qty, narration) in enumerate(rows):
+                lines.append(
+                    f'"{day}","{sids[i]}","{isin}","HDFC BANK LTD EQ","{side}","{qty}.000",'
+                    f'"0","1208160000000000","{narration}"\n'
+                )
+            return "".join(lines).encode()
+
+        cdsl_raw = make_cdsl(txn_rows, settle_ids)
+        cas = (
+            _demat_cas_model_at(opening_day, accounts)
+            if accounts[0][1]
+            else None
+        )
+        # If A has 0 units but B has units, still use a CAS with both accounts.
+        if cas is None and b_units:
+            cas = _demat_cas_model_at(opening_day, accounts)
+        zerodha_raw = (
+            ZERODHA_HEADER.encode()
+            + b"".join(
+                f"{sym},{isin},{day},NSE,EQ,{side},{qty},{price},{tid}\n".encode()
+                for sym, isin, day, side, qty, price, tid in broker_rows
+            )
+            if broker_rows
+            else None
+        )
+
+        previews = []
+        changes: dict[str, Decimal] = {}
+        for ans in ("add", "skip"):
+            run_dir = tmp_path / f"rand_{case}_{ans}"
+            cfg, conn = _setup(run_dir)
+            if cas is not None:
+                _import(conn, cfg, b"%PDF-1.4 cas-rand", "cas.pdf", cas_model=cas)
+            if zerodha_raw is not None:
+                _import(conn, cfg, zerodha_raw, "z.csv")
+            before = _units_of(conn, HDFC)
+            prev = preview_import(conn, cdsl_raw, "c.csv")
+            group = next(g for g in prev.depository_groups if g.isin == HDFC)
+            expected = group.add_units if ans == "add" else group.skip_units
+            previews.append((ans, group, prev, expected))
+            answers = {group.group_key: ans} if group.needs_answer else {}
+            commit_import(
+                conn,
+                cfg,
+                prev,
+                cdsl_raw,
+                pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+                depository_answers=answers,
+            )
+            after = _units_of(conn, HDFC)
+            changes[ans] = after - before
+            assert changes[ans] == expected, (
+                case, ans, pattern, extra_kind, opening_day, a_units, b_units, broker_rows, txn_rows
+            )
+            phrase = delta_words(expected)
+            assert phrase in group.reason, (case, ans, phrase, group.reason)
+            hdfc_rows = [d for d in prev.diff_events if d.isin == HDFC and d.status != "duplicate"]
+            if hdfc_rows:
+                assert any(phrase in d.reason for d in hdfc_rows), (
+                    case, ans, phrase, [d.reason for d in hdfc_rows]
+                )
+            conn.close()
+
+
+def test_partial_statement_balance_shows_added_units_and_note_in_api_and_mcp(tmp_path: Path) -> None:
+    import asyncio
+    from typing import Any
+
+    from fastapi.testclient import TestClient
+
+    from chavanni.mcp.server import create_mcp_server
+    from chavanni.web.app import create_app
+    from chavanni.web.auth import create_session, session_cookie_name
+
+    cfg, conn = _setup(tmp_path)
+    _import(
+        conn,
+        cfg,
+        ZERODHA_HEADER.encode()
+        + f"HDFCBANK,{HDFC},2026-03-01,NSE,EQ,buy,60,100.00,B1\n".encode(),
+        "z.csv",
+    )
+    cas = _demat_cas_model_at(
+        "2026-03-31", [("AAAA1111", [(HDFC, "HDFC Bank Ltd", 100, "100")])]
+    )
+    _import(conn, cfg, b"%PDF-1.4 demat-partial", "demat.pdf", cas_model=cas)
+    ledger = load_ledger(conn)
+    ev = next(
+        e for e in ledger.events
+        if e.event_type == "OPENING_LOT" and e.statement_units is not None
+    )
+    assert ev.statement_units == Decimal("100")
+    assert ev.statement_explained == Decimal("60")
+    assert ev.quantity == Decimal("40")
+    holding = next(h for h in compute_holdings(ledger, replay_lots(ledger), pan=PAN) if h.isin == HDFC)
+    assert holding.units == Decimal("100")
+    assert holding.cost_known is False and holding.cost_basis is None
+
+    sess = create_session(conn, scope="full")
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    events = client.get("/api/events?limit=5000").json()
+    api_ev = next(e for e in events if e["id"] == ev.id)
+    assert Decimal(api_ev["quantity"]) == Decimal("40")
+    assert api_ev["statement_units"] == "100"
+    assert api_ev["statement_explained"] == "60"
+    assert api_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
+    assert api_ev["cost_known"] is False
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0]
+    detail = client.get(f"/api/holdings/{inst_id}?pan_id={conn.execute('SELECT pan_id FROM pans WHERE pan=?',(PAN,)).fetchone()[0]}").json()
+    detail_ev = next(e for e in detail["events"] if e["id"] == ev.id)
+    assert Decimal(detail_ev["quantity"]) == Decimal("40")
+    assert detail_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
+
+    async def call_tool() -> list[dict[str, Any]]:
+        res = await create_mcp_server(cfg).call_tool("list_events", {"limit": 100})
+        sc = getattr(res, "structured_content", None)
+        assert isinstance(sc, dict)
+        return sc.get("result", sc)
+
+    mcp_events = asyncio.run(call_tool())
+    mcp_ev = next(e for e in mcp_events if e["id"] == ev.id)
+    assert Decimal(mcp_ev["quantity"]) == Decimal("40")
+    assert mcp_ev["statement_units"] == "100"
+    assert mcp_ev["statement_explained"] == "60"
+    assert mcp_ev["statement_note"] == "Statement says 100 units, 60 already in your records."
+    conn.close()

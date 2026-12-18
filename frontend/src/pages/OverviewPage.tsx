@@ -1471,7 +1471,16 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       <td className="text-[var(--cv-ink-muted)] text-[12px] whitespace-nowrap">
                         {ev.account_label}
                       </td>
-                      <td className="num">{Number(ev.quantity).toFixed(3)}</td>
+                      <td className="num">
+                        <span className="inline-flex flex-col items-end">
+                          <span>{Number(ev.quantity).toFixed(3)}</span>
+                          {ev.statement_note && (
+                            <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+                              {ev.statement_note}
+                            </span>
+                          )}
+                        </span>
+                      </td>
                       <td className="num">
                         <Money value={ev.amount} privacy={privacy} />
                       </td>

@@ -1690,6 +1690,16 @@ export interface components {
              * @description The (PAN, instrument) depository group this row belongs to, if any.
              */
             group_key?: string | null;
+            /**
+             * Statement Units
+             * @description For a statement opening balance: units the statement says.
+             */
+            statement_units?: string | null;
+            /**
+             * Statement Explained
+             * @description Units of a statement balance already in the records at its date.
+             */
+            statement_explained?: string | null;
         };
         /**
          * EventUpdateRequest
@@ -3162,6 +3172,21 @@ export interface components {
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            /**
+             * Statement Units
+             * @description For a statement opening balance: the units the statement says, when adjusted.
+             */
+            statement_units?: string | null;
+            /**
+             * Statement Explained
+             * @description Units of the statement balance already in the records at its date.
+             */
+            statement_explained?: string | null;
+            /**
+             * Statement Note
+             * @description For a partly/fully explained statement balance: 'Statement says Q units, N already in your records.'
+             */
+            statement_note?: string | null;
         };
         /** ReconcileAccountPartDto */
         ReconcileAccountPartDto: {
@@ -3174,6 +3199,11 @@ export interface components {
              * @description None when this account has no statement of its own.
              */
             reported_units: string | null;
+            /**
+             * As Of
+             * @description This account's own statement date, when it has a statement.
+             */
+            as_of?: string | null;
         };
         /** ReconcileRowDto */
         ReconcileRowDto: {
@@ -3201,7 +3231,10 @@ export interface components {
             diff_units: string;
             /** Reported Value */
             reported_value: string | null;
-            /** Status */
+            /**
+             * Status
+             * @description match, mismatch, or can't compare when statements of a PAN have different dates and the other accounts' units changed between them.
+             */
             status: string;
             /**
              * Scope
@@ -3211,6 +3244,12 @@ export interface components {
             scope: string;
             /** Breakdown */
             breakdown?: components["schemas"]["ReconcileAccountPartDto"][];
+            /**
+             * Note
+             * @description Why a row can't be compared, or how mixed dates were compared.
+             * @default
+             */
+            note: string;
         };
         /** RecoveryKeyCreatedResponse */
         RecoveryKeyCreatedResponse: {

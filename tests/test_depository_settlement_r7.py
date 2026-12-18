@@ -335,7 +335,7 @@ def test_a1_b2_split_between_stored_events_and_incoming_credit(env, credit_day: 
 
 
 @pytest.mark.parametrize("answer", ["add", "skip"])
-def test_b3_superseded_demat_opening_balance_is_in_snapshot(env, answer: str) -> None:
+def test_b3_demat_opening_balance_stays_in_snapshot(env, answer: str) -> None:
     cfg, conn = env
     do_import(env, zerodha(("INFY", INFY, "2025-01-01", "buy", "5", "1000.00", "B1")), "tb.csv")
     add_demat_opening(conn, bo=BO, isin=INFY, qty="10", day="2024-12-31")
@@ -351,9 +351,9 @@ def test_b3_superseded_demat_opening_balance_is_in_snapshot(env, answer: str) ->
     prev = preview(conn, raw, "c.csv")
     g = groups(prev, INFY)
     assert g.needs_answer
-    assert g.add_units == Decimal("-8") and g.skip_units == Decimal("-10")
+    assert g.add_units == Decimal("2") and g.skip_units == Decimal("0")
     commit(env, prev, raw, {g.group_key: answer})
-    expected = Decimal("7") if answer == "add" else Decimal("5")
+    expected = Decimal("17") if answer == "add" else Decimal("15")
     assert units(conn, INFY) == expected
     assert units(conn, INFY) - before == (g.add_units if answer == "add" else g.skip_units)
 

@@ -40,6 +40,42 @@ ACQUIRED_ON_KEY = "original_acq_date"
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
 )
+OPENING_PARTIAL_NOTE = (
+    "Only the units not already in your records were added from this statement balance; "
+    "their cost and purchase date are unknown."
+)
+
+_FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
+_UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})
+
+
+def normalize_folio_key(folio: str) -> str:
+    """Compare folio numbers without spaces, slashes or dashes."""
+    return _FOLIO_SEPARATOR_RE.sub("", str(folio or "")).upper()
+
+
+def is_unnumbered_folio(folio: str) -> bool:
+    """True for a balance/folder with no folio number (the parser uses SOA-MF)."""
+    return normalize_folio_key(folio) in _UNNUMBERED_FOLIO_KEYS
+
+
+def plain_units(value: Decimal) -> str:
+    if value == Decimal("0"):
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str | None:
+    """The note shown where a statement balance event is listed (only when some was already known)."""
+    if explained <= Decimal("0"):
+        return None
+    return (
+        f"Statement says {plain_units(statement_units)} units, "
+        f"{plain_units(explained)} already in your records."
+    )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
 USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (

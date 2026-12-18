@@ -450,7 +450,9 @@ def test_undo_restores_superseded_demat_opening_balance(tmp_path: Path) -> None:
 
     undo = reverse_import(conn, res_b.import_file_id)
     assert undo.reversed_events == 3
-    assert undo.restored_events == 3
+    # Opening balances are facts for their date and are never rewritten: removing B is enough
+    # for the replay to count A's balances again.
+    assert undo.restored_events == 0
     assert _state(conn) == after_a
     assert all(r[-1] == "match" for r in _state(conn)["reconcile"])
 
@@ -462,7 +464,7 @@ def test_undo_restores_superseded_demat_opening_balance(tmp_path: Path) -> None:
         prev = preview_import(conn, DEMAT_A_RAW, "demat_a.pdf", force_reparse=True)
     assert prev.new_count == 0 and prev.conflict_count == 0
 
-    # B can be linked and imported again and supersedes the restored balances.
+    # B can be linked and imported again: its trades explain the balances again.
     res_b2 = _import_linked_zerodha(conn, cfg, ZERODHA_B, "z_b.csv", demat_acc)
     assert res_b2.inserted_events == 3
     assert _units(conn, HDFC) == Decimal("10")
@@ -470,7 +472,7 @@ def test_undo_restores_superseded_demat_opening_balance(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_undo_demat_supersession_keeps_user_edits_and_deletions(tmp_path: Path) -> None:
+def test_undo_demat_import_keeps_user_edits_and_deletions(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     _, demat_acc = _import_demat_a(conn, cfg)
 
@@ -491,7 +493,7 @@ def test_undo_demat_supersession_keeps_user_edits_and_deletions(tmp_path: Path) 
     res_b = _import_linked_zerodha(conn, cfg, ZERODHA_B, "z_b.csv", demat_acc)
     undo = reverse_import(conn, res_b.import_file_id)
     assert undo.reversed_events == 3
-    assert undo.restored_events == 2  # HDFCBANK and the edited INFY; RELIANCE stays deleted
+    assert undo.restored_events == 0  # stored rows are never rewritten; B's rows leave
     assert _state(conn) == before_b
     assert _cost(conn, INFY) == Decimal("6000.00")
     assert _units(conn, RELIANCE) == Decimal("0")
@@ -502,7 +504,7 @@ def test_undo_demat_supersession_keeps_user_edits_and_deletions(tmp_path: Path) 
     conn.close()
 
 
-def test_undo_keeps_opening_balance_superseded_by_another_import(tmp_path: Path) -> None:
+def test_undo_keeps_opening_balance_when_another_import_stays(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     _, demat_acc = _import_demat_a(conn, cfg)
     res_b = _import_linked_zerodha(conn, cfg, ZERODHA_B, "z_b.csv", demat_acc)
@@ -510,14 +512,15 @@ def test_undo_keeps_opening_balance_superseded_by_another_import(tmp_path: Path)
     assert res_c.inserted_events == 1
     assert _units(conn, HDFC) == Decimal("12")
 
-    # C's HDFCBANK trade still supersedes the opening balance, so it must not come back.
+    # C's HDFCBANK trade explains 2 units of the opening balance; the balance adds the other 8.
     reverse_import(conn, res_b.import_file_id)
-    assert _units(conn, HDFC) == Decimal("2")
+    assert _units(conn, HDFC) == Decimal("10")
     assert _units(conn, INFY) == Decimal("5")
+    assert _units(conn, RELIANCE) == Decimal("4")
 
-    # Once C is undone too, the opening balance returns.
+    # Once C is undone too, the opening balance explains all 10 units itself.
     undo_c = reverse_import(conn, res_c.import_file_id)
-    assert undo_c.restored_events == 1
+    assert undo_c.restored_events == 0
     assert _units(conn, HDFC) == Decimal("10")
     assert _cost(conn, HDFC) == Decimal("17800")
     conn.close()
@@ -667,7 +670,7 @@ def test_deleting_b_row_then_undoing_b_restores_a_version(tmp_path: Path) -> Non
     conn.close()
 
 
-def test_restored_trade_supersedes_opening_balance_on_same_account(tmp_path: Path) -> None:
+def test_restored_trade_explains_statement_balance_on_same_account(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     _, res_a = _import(conn, cfg, CSV_A, "a.csv")
     _, res_b = _import(conn, cfg, CSV_B, "b.csv", resolution="replace_existing")
@@ -696,13 +699,14 @@ def test_restored_trade_supersedes_opening_balance_on_same_account(tmp_path: Pat
 
     undo = reverse_import(conn, res_b.import_file_id)
     assert undo.restored_events == 1
-    # A's real trade is back and supersedes the opening balance, as a fresh import would.
-    assert _units(conn, HDFC) == Decimal("10")
-    assert _cost(conn, HDFC) == Decimal("16000.00")
+    # A's real trade is back, but it is after the statement date (31 Mar 2026): the opening
+    # balance stays at 10 and the April trade is added on top.
+    assert _units(conn, HDFC) == Decimal("20")
+    assert _cost(conn, HDFC) == Decimal("33800.00")
 
-    # Undoing A brings the opening balance back.
+    # Undoing A leaves only the opening balance, which still adds all 10 units itself.
     undo_a = reverse_import(conn, res_a.import_file_id)
-    assert undo_a.restored_events == 1
+    assert undo_a.restored_events == 0
     assert _units(conn, HDFC) == Decimal("10")
     assert _cost(conn, HDFC) == Decimal("17800")
     conn.close()

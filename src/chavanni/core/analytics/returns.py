@@ -429,7 +429,7 @@ def _portfolio_values_on_dates(
     # (issue #79, from #110).
     trade_px_totals: dict[int, dict[date, tuple[Decimal, Decimal]]] = defaultdict(dict)
     for ev in ledger.events:
-        if ev.price > ZERO:
+        if ev.event_type in ("BUY", "SELL") and ev.price > ZERO:
             acc = ledger.accounts.get(ev.account_id)
             if acc is None or acc.status == "superseded":
                 continue

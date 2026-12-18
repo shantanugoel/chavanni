@@ -14,7 +14,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
-from chavanni.core.ledger.engine import indian_fy, load_ledger
+from chavanni.core.ledger.engine import compute_holdings, indian_fy, load_ledger, replay_lots
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.settings import create_mcp_token
 from chavanni.web.app import create_app
@@ -243,14 +243,23 @@ def test_nsdl_cdsl_demat_cas_parser_and_no_double_count(tmp_path: Path) -> None:
         res = commit_import(conn, cfg, prev, b"%PDF-1.4 dummy")
         assert res.inserted_events == 3
 
-        # Re-parsing with updated closing balance must NOT double-count existing demat history
+        # Re-parsing with updated closing balance records the new statement balance fact and
+        # adds no units: the replay sees all of it already in the records.
         fake_nsdl2 = dict(fake_nsdl)
         fake_nsdl2["statement_period"] = {"from": "2026-12-01", "to": "2026-12-15"}
         with patch("chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=fake_nsdl2):
             prev2 = preview_import(conn, b"%PDF-1.4 dummy2", "nsdl_cas_dec.pdf")
-            assert prev2.new_count == 0
-            assert prev2.duplicate_count == 3
+            assert prev2.new_count == 3
+            assert prev2.duplicate_count == 0
+            assert all(d.quantity == Decimal("0") for d in prev2.diff_events)
             assert len(prev2.snapshots) == 3
+            res2 = commit_import(conn, cfg, prev2, b"%PDF-1.4 dummy2")
+            assert res2.inserted_events == 3
+        ledger2 = load_ledger(conn)
+        held = compute_holdings(ledger2, replay_lots(ledger2), pan="ABCDE1234F")
+        assert sorted((h.isin, h.units) for h in held) == sorted(
+            [("INE040A01034", Decimal("50")), ("INF204KB14I2", Decimal("100")), ("IN0020200153", Decimal("10"))]
+        )
 
     # Verify auto-unlock helper finds stored cas_password* secret
     with write_tx(conn):

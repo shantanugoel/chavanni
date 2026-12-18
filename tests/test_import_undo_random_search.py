@@ -1034,7 +1034,7 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
 # applied to whichever row it now clashes with (888000024, 888000400, 888000760) and when a deleted
 # row of a file that stays keeps suppressing it after an undo (888000368, 887000425). 3300113 and
 # 3300116 fail at 05d3dd9 when an answer is dropped although the row it was about is still there.
-SEEDS = [1653, 2218, 2255, 2281, 2326, 2521, 2717, 2877, 7561, 41309, *range(40), 888000024, 888000400, 888000760, 888000368, 887000425, 3300113, 3300116]
+SEEDS = [1653, 2218, 2255, 2281, 2326, 2521, 2717, 2877, 7561, 41309, *range(40), 888000024, 888000400, 888000760, 888000368, 887000425, 1038, 3300113, 3300116]
 
 
 @pytest.mark.parametrize("seed", SEEDS)

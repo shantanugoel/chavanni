@@ -41,7 +41,12 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
-from chavanni.core.ledger.quality import RETURN_LEFT_OUT_LABELS, TWR_LEFT_OUT_REASONS
+from chavanni.core.ledger.quality import (
+    RETURN_LEFT_OUT_LABELS,
+    TWR_LEFT_OUT_REASONS,
+    plain_units,
+    statement_balance_note,
+)
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
 from chavanni.core.secrets import mask_pan
 from chavanni.core.settings import (
@@ -788,6 +793,19 @@ def create_mcp_server(
                     "fees": f"{ev.fees:.2f}",
                     "source_kind": ev.source_kind,
                     "quality_reasons": list(event_facts(ledger, ev).reasons),
+                    "statement_units": (
+                        plain_units(ev.statement_units) if ev.statement_units is not None else None
+                    ),
+                    "statement_explained": (
+                        plain_units(ev.statement_explained)
+                        if ev.statement_explained is not None
+                        else None
+                    ),
+                    "statement_note": (
+                        statement_balance_note(ev.statement_units, ev.statement_explained)
+                        if ev.statement_units is not None and ev.statement_explained is not None
+                        else None
+                    ),
                 }
             )
             if len(out) >= safe_limit:
@@ -820,9 +838,11 @@ def create_mcp_server(
                         "account_label": pt.account_label,
                         "computed_units": f"{pt.computed_units:.4f}",
                         "reported_units": f"{pt.reported_units:.4f}" if pt.reported_units is not None else None,
+                        "as_of": pt.as_of.isoformat() if pt.as_of is not None else None,
                     }
                     for pt in r.breakdown
                 ],
+                "note": r.note,
             }
             for r in compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         ]
