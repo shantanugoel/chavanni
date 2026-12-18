@@ -2908,7 +2908,7 @@ def _append_duplicate_row(
 
 
 def _keep_shared_rows(conn: sqlite3.Connection, undone_id: int, now: str) -> int:
-    """Give each shared occurrence to the first surviving import that contains it."""
+    """Give each shared occurrence to the surviving import that committed first."""
     candidates = conn.execute(
         """
         SELECT d.*, f.source_kind, json_extract(f.summary, '$.commit_seq') AS commit_seq,
