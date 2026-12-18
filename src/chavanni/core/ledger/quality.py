@@ -351,7 +351,9 @@ _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
-_INVESTED_CODES = frozenset({COST_UNKNOWN})
+_COST_CODES = frozenset({COST_UNKNOWN})
+# Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
+_INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset({COST_UNKNOWN, PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH})
 _REALIZED_CODES = frozenset(
     {SALE_PRICE_UNKNOWN, UNMATCHED_DISPOSAL, COST_UNKNOWN, PURCHASE_DATE_UNKNOWN}
@@ -369,8 +371,8 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "day_change": _NET_VALUE_CODES,
     "allocation": _NET_VALUE_CODES,
     "invested": _INVESTED_CODES,
-    "cost": _INVESTED_CODES,
-    "average_cost": _INVESTED_CODES,
+    "cost": _COST_CODES,
+    "average_cost": _COST_CODES,
     "unrealized_gain": _GAIN_CODES,
     "xirr": _XIRR_CODES,
     "twr": _TWR_CODES,
@@ -387,7 +389,7 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "market_value": "Market value includes every holding that has a price; the affected units are left out or valued from a doubtful input.",
     "day_change": "Day change covers every holding with a current and previous price; the affected units are left out.",
     "allocation": "Allocation follows net worth and leaves the affected units out or values them from a doubtful input.",
-    "invested": "Invested and average cost cover units whose cost is known; the affected units are left out.",
+    "invested": "Invested covers holdings that have a price and a known cost; the affected units are left out.",
     "cost": "Cost covers units whose cost is known; the affected units are left out.",
     "average_cost": "Average cost covers units whose cost is known; the affected units are left out.",
     "unrealized_gain": "Unrealized gain covers priced units with a known cost; the affected units are left out.",
@@ -563,7 +565,8 @@ def _figure_note(
         return "All inputs are known."
     parts = [_reason_sentence(r) for r in reasons]
     body = " ".join(parts)
-    if figure and figure in _FIGURE_LEFTOUT_SENTENCE and (state != EXACT or reasons):
+    # An estimated figure counts everything, so it has no "left out" sentence.
+    if figure and figure in _FIGURE_LEFTOUT_SENTENCE and state in (INCOMPLETE, UNKNOWN):
         sentence = _FIGURE_LEFTOUT_SENTENCE[figure]
         body = f"{body} {sentence}" if body else sentence
     if state == UNKNOWN:
@@ -661,17 +664,20 @@ def mismatch_reasons(
     *,
     instrument_id: int | None = None,
     pan: str | None = None,
+    only: Collection[int] | None = None,
 ) -> list[QualityReason]:
     """One units_mismatch reason from the statement-vs-ledger rows in scope.
 
     The affected value is the difference in units at the instrument's latest price for that
-    person (decision 4); statement-only and sold-out holdings count too (decision 5).
+    person (decision 4); statement-only and sold-out holdings count too (decision 5). `only` keeps
+    the rows of these instruments.
     """
     rows = [
         r
         for r in (reconcile_rows or ())
         if getattr(r, "status", None) == "mismatch"
         and (instrument_id is None or getattr(r, "instrument_id", None) == instrument_id)
+        and (only is None or r.instrument_id in only)
         and (pan is None or getattr(r, "owner_pan", None) in (pan, None))
     ]
     if not rows:
@@ -679,12 +685,11 @@ def mismatch_reasons(
     total = _ZERO
     unknown = False
     for r in rows:
-        price = _latest_stored_price(ledger, int(r.instrument_id))
-        diff = getattr(r, "diff_units", None)
-        if price is None or diff is None:
+        value = _mismatch_value(ledger, r)
+        if value is None:
             unknown = True
         else:
-            total += abs(diff) * price
+            total += value
     return [
         make_reason(
             UNITS_MISMATCH,
@@ -974,11 +979,16 @@ def _guess_only_note(note: str | None) -> bool:
     return "tax class is a guess" in low and "split" not in low
 
 
-def _latest_stored_price(ledger, instrument_id: int) -> Decimal | None:
-    from chavanni.core.ledger.engine import latest_price
+def _mismatch_value(ledger, row) -> Decimal | None:
+    """Today's value of a row's difference in units, which is counted on the statement's date."""
+    from chavanni.core.ledger.engine import latest_price, per_unit_factor
 
-    pt = latest_price(ledger, instrument_id, ledger.as_of, max_step_back_days=None)
-    return pt.price if pt is not None else None
+    diff = getattr(row, "diff_units", None)
+    inst_id = int(row.instrument_id)
+    pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
+    if pt is None or diff is None:
+        return None
+    return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)
 
 
 def lot_quality(
@@ -1114,17 +1124,11 @@ def _reconcile_mismatches_for(reconcile_rows, instrument_id: int, pan: str | Non
 
 
 def reconcile_row_quality(
-    row, *, ledger=None, price: Decimal | None = None, pan_id: str | None = None
+    row, *, ledger, pan_id: str | None = None
 ) -> Quality:
     """Quality of one statement-vs-ledger row: value is the unit difference at the latest price."""
     if getattr(row, "status", None) == "mismatch":
-        diff = getattr(row, "diff_units", None)
-        if price is None and ledger is not None:
-            price = _latest_stored_price(ledger, int(row.instrument_id))
-        if diff is not None:
-            value = abs(diff) * price if price is not None else None
-        else:
-            value = getattr(row, "reported_value", None)
+        value = _mismatch_value(ledger, row)
         reasons = [make_reason(UNITS_MISMATCH, value=value)]
         return build_quality(reasons, pan_id=pan_id)
     return exact_quality(note="Statement units match the ledger.")
@@ -1499,6 +1503,9 @@ def returns_quality(
     holdings: Collection,
     holding_qualities: Mapping[int, Quality],
     *,
+    ledger,
+    reconcile_rows,
+    pan: str | None = None,
     mode: str = "xirr",
     figure_known: bool = True,
     empty: bool = False,
@@ -1508,7 +1515,7 @@ def returns_quality(
     """Quality of XIRR or TWR from the one `returns_left_out` rule (#17 decision 2).
 
     XIRR/TWR carry what `returns_left_out` gives for that figure, plus price_stale and
-    units_mismatch for the holdings that are counted. Nothing tax-only or cost-only spreads here.
+    units_mismatch for what is counted, sold-out holdings included. Nothing tax-only or cost-only spreads here.
     """
     if empty:
         return empty_quality("No holdings yet — there is nothing to judge.")
@@ -1533,8 +1540,10 @@ def returns_quality(
         if inst_id in excluded_ids:
             continue
         for r in q.reasons:
-            if r.code in (PRICE_STALE, UNITS_MISMATCH):
+            if r.code == PRICE_STALE:
                 raw.append(r)
+    counted = {ev.instrument_id for ev in ledger.events} - excluded_ids
+    raw.extend(mismatch_reasons(ledger, reconcile_rows, pan=pan, only=counted))
     filtered = merge_reasons(reasons_for_figure(figure, raw))
     state = _state_of(filtered, figure_known=figure_known, cap_unknown=figure_known)
     link_path = link_label = None
@@ -1552,6 +1561,12 @@ def returns_quality(
         empty_note=None,
         figure_known=figure_known,
     )
+    if figure_known and filtered and all(r.code in (PRICE_STALE, UNITS_MISMATCH) for r in filtered):
+        # Nothing is left out: these instruments count with the units and price the app has.
+        note = " ".join(
+            [f"{figure.upper()} counts every instrument, but not every input is certain."]
+            + [_reason_sentence(r) for r in filtered]
+        )
     if not figure_known and not filtered:
         note = "No return can be worked out for these flows."
     return Quality(

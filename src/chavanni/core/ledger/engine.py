@@ -174,6 +174,20 @@ DISPOSAL_EVENTS = frozenset(
         "TRANSFER_OUT",
     }
 )
+# Events whose price is what the market (or the fund house) asked that day. A dividend's price is the
+# amount per share, and an opening balance or transfer carries a cost, so neither values a holding.
+MARKET_PRICE_EVENTS = frozenset(
+    {
+        "BUY",
+        "SELL",
+        "SWITCH_IN",
+        "SWITCH_OUT",
+        "REDEMPTION",
+        "DIVIDEND_REINVEST",
+        "SGB_ISSUE",
+        "RSU_VEST",
+    }
+)
 CASH_LEDGER_KINDS = frozenset({"epf", "ppf", "custom"})
 FY_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
@@ -1661,7 +1675,10 @@ def latest_price(
     *,
     max_step_back_days: int | None = 30,
 ) -> PricePoint | None:
-    """Deterministic step-back price lookup. Returns None if no price within window (None = any age)."""
+    """Deterministic step-back price lookup. Returns None if no price within window (None = any age).
+
+    A price from before a split, consolidation or bonus is given per unit as they are on the date asked for.
+    """
     target = on_date or ledger.as_of
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
@@ -1673,7 +1690,35 @@ def latest_price(
     pt = series[idx]
     if max_step_back_days is not None and target - pt.as_of > timedelta(days=max_step_back_days):
         return None
-    return pt
+    return _per_unit_on(ledger, pt, target)
+
+
+def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
+    """Turns a price per unit on `start` into one per unit on `target`, after splits and bonuses.
+
+    A number of units goes the other way: divide it by this. A demerger leaves the price as it is:
+    how the value was divided isn't in the price.
+    """
+    factor = ONE
+    for ca in ledger.corporate_actions.get(instrument_id, []):
+        if ca.ex_date <= start or ca.ex_date > target or ca.ratio_den <= ZERO:
+            continue
+        if ca.action_kind == "SPLIT" and ca.ratio_num > ZERO:
+            factor = factor * ca.ratio_den / ca.ratio_num
+        elif ca.action_kind == "BONUS" and ca.ratio_den + ca.ratio_num > ZERO:
+            factor = factor * ca.ratio_den / (ca.ratio_den + ca.ratio_num)
+    return factor
+
+
+def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
+    factor = per_unit_factor(ledger, pt.instrument_id, pt.as_of, target)
+    if factor == ONE:
+        return pt
+    return replace(
+        pt,
+        price=pt.price * factor,
+        prev_close=pt.prev_close * factor if pt.prev_close is not None else None,
+    )
 
 
 def _trade_price_on(
@@ -1685,7 +1730,11 @@ def _trade_price_on(
     if pairs is None:
         built: list[tuple[date, Decimal]] = []
         for ev in ledger.events:
-            if ev.instrument_id != instrument_id or ev.price <= ZERO:
+            if (
+                ev.instrument_id != instrument_id
+                or ev.event_type not in MARKET_PRICE_EVENTS
+                or ev.price <= ZERO
+            ):
                 continue
             acc = ledger.accounts.get(ev.account_id)
             if acc is None or acc.status == "superseded":
@@ -1747,20 +1796,12 @@ def price_on(
         chosen = None
     if chosen is None:
         return None
-    price = chosen.price
-    for ca in ledger.corporate_actions.get(instrument_id, []):
-        if ca.ex_date <= chosen.as_of or ca.ex_date > target:
-            continue
-        if ca.action_kind == "SPLIT":
-            if ca.ratio_den > ZERO and ca.ratio_num > ZERO:
-                price = price * ca.ratio_den / ca.ratio_num
-        elif ca.action_kind == "BONUS":
-            if ca.ratio_den > ZERO and ca.ratio_den + ca.ratio_num > ZERO:
-                price = price * ca.ratio_den / (ca.ratio_den + ca.ratio_num)
-        elif ca.action_kind == "DEMERGER":
-            if is_trade:
-                return None
-    return replace(chosen, price=price)
+    if is_trade and any(
+        ca.action_kind == "DEMERGER" and chosen.as_of < ca.ex_date <= target
+        for ca in ledger.corporate_actions.get(instrument_id, [])
+    ):
+        return None
+    return _per_unit_on(ledger, chosen, target)
 
 
 def previous_distinct_price(
@@ -1783,7 +1824,7 @@ def previous_distinct_price(
     prev = series[pos - 1]
     if (latest.as_of - prev.as_of).days > DAY_CHANGE_MAX_PREVIOUS_DAYS:
         return None
-    return prev
+    return _per_unit_on(ledger, prev, ledger.as_of)
 
 
 @dataclass(frozen=True, slots=True)
