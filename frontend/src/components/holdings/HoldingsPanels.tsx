@@ -370,6 +370,9 @@ export interface HoldingDetailPanelProps {
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   /** Reload every figure after the fund's tax class is saved or removed. */
   onTaxClassChanged: () => Promise<void>;
+  /** Open the bonus form prefilled from a statement bonus credit with this date (#125). */
+  openBonusCreditDate?: string | null;
+  onOpenedBonusCredit?: () => void;
   /** Save user-entered issue details for an SGB whose ISIN is not in the built-in table. */
   onSgbDetailsChanged: (instrumentId: number, payload: Record<string, string>) => Promise<void>;
   /** Open this transaction's edit form (a quality fix link from another screen). */
@@ -396,6 +399,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onDeleteEvent,
   onRemoveInstrument,
   onTaxClassChanged,
+  openBonusCreditDate = null,
+  onOpenedBonusCredit,
   onSgbDetailsChanged,
   editEventId = null,
   onEditEventHandled,
@@ -433,6 +438,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     message: string;
     eventId: number;
   } | null>(null);
+  const [panelBonusCreditDate, setPanelBonusCreditDate] = useState<string | null>(null);
   const taxClassRef = useRef<HTMLDivElement | null>(null);
   const fmvRef = useRef<HTMLDivElement | null>(null);
   const [fmvEditSignal, setFmvEditSignal] = useState(0);
@@ -443,6 +449,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setCostEntryEvId(null);
     setDangerOpen(false);
     setRemoveConfirmOpen(false);
+    setPanelBonusCreditDate(null);
     setIgnoreOnImport(true);
     setMutErr(null);
     setEditShortfall(null);
@@ -506,6 +513,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
         (e) => e.event_type === "TRANSFER_OUT" && Number(e.amount) === 0
       );
     }
+    if (codes.has("bonus_stripping")) {
+      return (detail.bonus_credit_prefills ?? []).length > 0;
+    }
     if (codes.has("epf_employee_amount_missing")) {
       const reason = (q.reasons ?? []).find((r) => r.code === "epf_employee_amount_missing");
       const match = reason?.link_path?.match(/[?&]edit_event=(\d+)/);
@@ -550,6 +560,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       setCostEntryEvId(null);
       setEditingEvId(ev.id);
       setEvDraft(eventFormValues(ev));
+      return true;
+    }
+    if (codes.has("bonus_stripping")) {
+      if ((detail.bonus_credit_prefills ?? []).length === 0) return false;
+      const match = /[?&]bonus_credit=([^&]+)/.exec(q.link_path ?? "");
+      setPanelBonusCreditDate(match ? decodeURIComponent(match[1]) : null);
       return true;
     }
     if (codes.has("epf_employee_amount_missing")) {
@@ -868,6 +884,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             allotmentLeadDays={allotmentLeadDays}
             selectedPan={selectedPan}
             privacy={privacy}
+            bonusCreditPrefills={detail.bonus_credit_prefills ?? []}
+            bonusCreditNotes={detail.bonus_credit_notes ?? []}
+            openBonusCreditDate={openBonusCreditDate ?? panelBonusCreditDate}
+            onOpenedBonusCredit={() => {
+              setPanelBonusCreditDate(null);
+              onOpenedBonusCredit?.();
+            }}
             onChanged={onCorporateActionsChanged}
           />
 

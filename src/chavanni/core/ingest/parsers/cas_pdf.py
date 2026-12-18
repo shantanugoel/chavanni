@@ -956,6 +956,8 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
 
                     fees = stamp_alloc.get(idx, Decimal("0"))
                     detail: dict[str, Any] = {"description": str(txn.get("description") or "")}
+                    if raw_type_str == "BONUS":
+                        detail["bonus_credit"] = True
                     if raw_type_str == "SWITCH_OUT_MERGER":
                         detail["merger"] = True
                     if raw_type_str == "SWITCH_IN_MERGER":

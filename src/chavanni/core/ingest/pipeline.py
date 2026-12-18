@@ -111,6 +111,7 @@ from chavanni.core.ledger_export import (
 )
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
+from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 PAN_FORMAT_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -1637,6 +1638,15 @@ def _preview_depository_groups(
                         f"{_counts([a for _, a, _ in affected])}; if skipped, "
                         f"{_counts([s for _, _, s in affected])}."
                     )
+            before_messages = (
+                set(statement_bonus_preview_messages(before_ledger))
+                if before_ledger is not None
+                else set()
+            )
+            if add_ledger is not None:
+                for text in statement_bonus_preview_messages(add_ledger):
+                    if text not in before_messages:
+                        warnings.append(text)
 
         settled_stored = [
             SettledDepositoryRow(

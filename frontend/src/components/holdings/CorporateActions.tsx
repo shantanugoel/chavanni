@@ -9,11 +9,13 @@ import {
   EARLIEST_ACTION_DATE,
   emptyCorporateActionForm,
   formatUnits,
+  formFromBonusCreditPrefill,
   formFromSaved,
   isEditableActionKind,
   maxAllotmentDate,
   readyForPreview,
   unitWord,
+  type BonusCreditPrefill,
   type CorporateActionFormValues,
 } from "../../lib/corporateAction";
 import { formatDayMonth, formatIstDate, todayIst } from "../../lib/istDate";
@@ -38,6 +40,13 @@ interface CorporateActionsProps {
   /** Opaque PAN id of the scope bar, or undefined for the whole family. */
   selectedPan?: string;
   privacy: boolean;
+  /** Statement bonus credits with no saved bonus action (#125). */
+  bonusCreditPrefills?: BonusCreditPrefill[];
+  /** Shared notes where the saved bonus and statement credits differ by 1 unit or more. */
+  bonusCreditNotes?: string[];
+  /** When set, open the bonus form prefilled from the credit with this date. */
+  openBonusCreditDate?: string | null;
+  onOpenedBonusCredit?: () => void;
   /** Reload holdings after a change. */
   onChanged: () => Promise<void>;
 }
@@ -148,6 +157,7 @@ export const PreviewTable: React.FC<{
 interface FormProps {
   instrumentId: number;
   editing: CorporateActionDto | null;
+  prefill?: BonusCreditPrefill | null;
   selectedPan?: string;
   privacy: boolean;
   wholeUnits: boolean;
@@ -159,6 +169,7 @@ interface FormProps {
 const ActionForm: React.FC<FormProps> = ({
   instrumentId,
   editing,
+  prefill,
   selectedPan,
   privacy,
   wholeUnits,
@@ -169,8 +180,13 @@ const ActionForm: React.FC<FormProps> = ({
   const today = todayIst();
   const maxAllotment = maxAllotmentDate(today, allotmentLeadDays);
   const [form, setForm] = useState<CorporateActionFormValues>(() =>
-    editing ? formFromSaved(editing) : emptyCorporateActionForm(today)
+    editing
+      ? formFromSaved(editing)
+      : prefill
+      ? formFromBonusCreditPrefill(prefill)
+      : emptyCorporateActionForm(today)
   );
+  const requireRecordDate = prefill !== null && form.kind === "BONUS";
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -191,7 +207,7 @@ const ActionForm: React.FC<FormProps> = ({
   };
 
   useEffect(() => {
-    if (!readyForPreview(form)) {
+    if (!readyForPreview(form, requireRecordDate)) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -221,7 +237,7 @@ const ActionForm: React.FC<FormProps> = ({
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [form, instrumentId, editing?.id, selectedPan]);
+  }, [form, instrumentId, editing?.id, selectedPan, requireRecordDate]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -343,10 +359,13 @@ const ActionForm: React.FC<FormProps> = ({
 
       <div className={`grid gap-2 grid-cols-1 ${bonus ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Ex-date</span>
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+            Ex-date{requireRecordDate ? " (required)" : ""}
+          </span>
           <input
             type="date"
             value={form.exDate}
+            required={requireRecordDate}
             min={EARLIEST_ACTION_DATE}
             max={today}
             onChange={(e) => set({ exDate: e.target.value })}
@@ -355,10 +374,13 @@ const ActionForm: React.FC<FormProps> = ({
         </label>
         {bonus && (
           <label className="space-y-0.5">
-            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Record date (optional)</span>
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+              {requireRecordDate ? "Record date (required)" : "Record date (optional)"}
+            </span>
             <input
               type="date"
               value={form.recordDate}
+              required={requireRecordDate}
               min={EARLIEST_ACTION_DATE}
               max={maxAllotment}
               onChange={(e) => set({ recordDate: e.target.value })}
@@ -580,9 +602,14 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   allotmentLeadDays,
   selectedPan,
   privacy,
+  bonusCreditPrefills = [],
+  bonusCreditNotes = [],
+  openBonusCreditDate = null,
+  onOpenedBonusCredit,
   onChanged,
 }) => {
   const [formFor, setFormFor] = useState<"new" | number | null>(null);
+  const [prefill, setPrefill] = useState<BonusCreditPrefill | null>(null);
   const [deleting, setDeleting] = useState<CorporateActionDto | null>(null);
   const [deletePreview, setDeletePreview] = useState<PreviewResponse | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -592,9 +619,22 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
 
   useEffect(() => {
     setFormFor(null);
+    setPrefill(null);
     setDeleting(null);
     setHistoryOpen(false);
   }, [instrumentId]);
+
+  useEffect(() => {
+    if (!openBonusCreditDate) return;
+    const target =
+      bonusCreditPrefills.find((p) => p.credit_date === openBonusCreditDate) ??
+      bonusCreditPrefills[0];
+    if (!target) return;
+    setDeleting(null);
+    setPrefill(target);
+    setFormFor("new");
+    onOpenedBonusCredit?.();
+  }, [openBonusCreditDate, bonusCreditPrefills, onOpenedBonusCredit]);
 
   const startDelete = async (action: CorporateActionDto) => {
     setFormFor(null);
@@ -638,6 +678,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
             type="button"
             onClick={() => {
               setDeleting(null);
+              setPrefill(null);
               setFormFor("new");
             }}
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
@@ -648,21 +689,75 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
         )}
       </div>
 
+      {(bonusCreditPrefills.length > 0 || bonusCreditNotes.length > 0) && formFor === null && (
+        <div
+          role="note"
+          className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] space-y-1.5"
+        >
+          <div className="font-semibold text-[var(--cv-warning)]">
+            Statement bonus credit
+          </div>
+          {bonusCreditPrefills.length > 0 && (
+            <p className="text-[var(--cv-ink-muted)] leading-snug">
+              A bonus credit from a statement has no saved bonus action, so bonus stripping may apply
+              to a loss around it. Save the bonus with its record date; matching statement credits
+              are counted with the saved bonus, never added on top.
+            </p>
+          )}
+          {bonusCreditNotes.map((note) => (
+            <p key={note} className="text-[var(--cv-ink-muted)] leading-snug">
+              {note}
+            </p>
+          ))}
+          <ul className="space-y-1">
+            {bonusCreditPrefills.map((p) => (
+              <li key={`${p.credit_date}-${p.account_labels?.join(",") ?? ""}`} className="flex flex-wrap items-center gap-2">
+                <span>
+                  {formatUnits(p.units)} {unitWord(p.units, wholeUnits)} credited on{" "}
+                  <span className="font-mono-code">{p.credit_date}</span>
+                  {(p.account_labels?.length ?? 0) > 0 && (
+                    <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                      {p.account_labels?.join(", ")}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleting(null);
+                    setPrefill(p);
+                    setFormFor("new");
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[11.5px] font-semibold"
+                >
+                  Save bonus with record date
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {formFor !== null && (editing !== null || formFor === "new") && (
         <ActionForm
-          key={formFor === "new" ? "new" : formFor}
+          key={formFor === "new" ? `new-${prefill?.credit_date ?? "empty"}` : formFor}
           instrumentId={instrumentId}
           editing={editing}
+          prefill={prefill}
           selectedPan={selectedPan}
           privacy={privacy}
           wholeUnits={wholeUnits}
           allotmentLeadDays={allotmentLeadDays}
           onSaved={async () => {
             setFormFor(null);
+            setPrefill(null);
             setVersion((v) => v + 1);
             await onChanged();
           }}
-          onCancel={() => setFormFor(null)}
+          onCancel={() => {
+            setFormFor(null);
+            setPrefill(null);
+          }}
         />
       )}
 
@@ -678,6 +773,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
               wholeUnits={wholeUnits}
               onEdit={() => {
                 setDeleting(null);
+                setPrefill(null);
                 setFormFor(a.id);
               }}
               onDelete={() => void startDelete(a)}

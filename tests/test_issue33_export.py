@@ -124,7 +124,7 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
         json={
             "instrument_id": inst_id,
             "action_kind": "BONUS",
-            "ex_date": "2025-05-01",
+            "ex_date": "2025-04-17",
             "record_date": "2025-04-20",
             "allotment_date": "2025-05-10",
             "ratio_num": "1",

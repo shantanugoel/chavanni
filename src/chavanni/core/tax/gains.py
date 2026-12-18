@@ -48,6 +48,7 @@ from chavanni.core.tax.bonus_stripping import (
     bonus_stripping_applies,
     effective_record_date,
     harvest_loss_ignored_note,
+    unlinked_statement_bonus_credits,
 )
 from chavanni.core.tax.fund_class import (
     GUESSED_NOTE,
@@ -129,6 +130,9 @@ class RealizedGainRow:
     bonus_stripping_cost_adjustment: Decimal = ZERO
     bonus_stripping_unallocated_loss: Decimal = ZERO
     bonus_stripping_note: str | None = None
+    # True when a statement bonus credit makes the rule possibly apply and the loss is not settled (#125).
+    bonus_stripping_pending: bool = False
+    bonus_stripping_credit_date: date | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
     # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
@@ -238,6 +242,8 @@ class IncompleteGainRow:
     note: str | None
     basis_source: str = SOURCE_AMFI
     bonus_stripping_note: str | None = None
+    bonus_stripping_pending: bool = False
+    bonus_stripping_credit_date: date | None = None
     split_date: date | None = None
     rule_ids: tuple[str, ...] = ()
     section_label: str | None = None
@@ -471,6 +477,7 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
 
     flagged: list[tuple[RealizedGainRow, str]] = []
     bonus_sales: set[int] = set()
+    pending_bonus_sales: set[int] = set()
     for r in rows:
         if r.term == "EXEMPT":
             continue
@@ -483,7 +490,10 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             or r.bonus_stripping_cost_adjustment != ZERO
             or r.bonus_stripping_unallocated_loss != ZERO
         ):
-            bonus_sales.add(r.sell_event_id)
+            if getattr(r, "bonus_stripping_pending", False):
+                pending_bonus_sales.add(r.sell_event_id)
+            else:
+                bonus_sales.add(r.sell_event_id)
 
     parts: list[str] = []
     if flagged:
@@ -558,6 +568,14 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
         parts.append(
             f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
             "bonus stripping, whose spreading or transfer treatment no official source settles "
+            "(docs/tax-rules.md#bonus-stripping)."
+        )
+    if pending_bonus_sales:
+        m = len(pending_bonus_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} where the "
+            "bonus-stripping rule may apply to a bonus credit from a statement with no saved bonus "
+            "action; the loss shown is not settled until the bonus is saved with its record date "
             "(docs/tax-rules.md#bonus-stripping)."
         )
     unsupported_sales = {r.sell_event_id for r in rows if getattr(r, "unsupported", False)}
@@ -1057,6 +1075,8 @@ def realized_gains(
                         m.bonus_stripping_note,
                     ),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    bonus_stripping_pending=m.bonus_stripping_pending,
+                    bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                     rule_ids=sp_rule_ids,
                     cost_source=_cost_source_for_match(m, event=_origin_event(m, events_by_id)),
                     assumptions=_assumptions_for(
@@ -1161,6 +1181,8 @@ def realized_gains(
                         m.bonus_stripping_note,
                     ),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    bonus_stripping_pending=m.bonus_stripping_pending,
+                    bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                     rule_ids=incomplete_rule_ids,
                     section_label=(
                         section_label(decision_terminal.section, fy) if decision_terminal else None
@@ -1382,6 +1404,8 @@ def realized_gains(
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
                 bonus_stripping_note=m.bonus_stripping_note,
+                bonus_stripping_pending=m.bonus_stripping_pending,
+                bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                 fmv_2018_source=fmv_source if fmv_total is not None else None,
                 fmv_2018_per_unit=getattr(m, "fmv_2018_per_unit", None),
                 fmv_2018_carried=getattr(m, "fmv_2018_carried", False),
@@ -1845,17 +1869,6 @@ def _money_text(value: Decimal) -> str:
     return f"₹{value:,.2f}"
 
 
-def _has_saved_bonus_action(bonus_actions: list, credit_event) -> bool:
-    """Whether a saved BONUS action corresponds to this statement bonus credit."""
-    for ca in bonus_actions:
-        refs = [d for d in (ca.ex_date, ca.record_date, ca.allotment_date) if d is not None]
-        if any(abs((d - credit_event.trade_date).days) <= 60 for d in refs):
-            return True
-        if ca.ex_date <= credit_event.trade_date <= add_months(ca.ex_date, 12):
-            return True
-    return False
-
-
 def _statement_bonus_credit_risk(
     ledger: Ledger,
     rep: ReplayResult,
@@ -1863,19 +1876,21 @@ def _statement_bonus_credit_risk(
     instrument_id: int,
     eval_date: date,
 ) -> bool:
-    """A statement bonus credit in the last 9 months, no saved bonus action, units still held."""
+    """A statement bonus credit in the last 9 months, not linked to a saved action, still held."""
     inst = ledger.instruments.get(instrument_id)
     if inst is None or not bonus_stripping_applies(inst.effective_kind, eval_date):
         return False
     account_ids = {aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan}
     if not account_ids:
         return False
-    events_by_id = {ev.id: ev for ev in ledger.events}
-    bonus_actions = [
-        ca
-        for ca in ledger.corporate_actions.get(instrument_id, ())
-        if ca.action_kind == "BONUS"
-    ]
+    unlinked = {
+        c.event_id: c
+        for c in unlinked_statement_bonus_credits(
+            ledger, rep, instrument_id=instrument_id, pan=pan
+        )
+    }
+    if not unlinked:
+        return False
     window_start = add_months(eval_date, -9)
     for lot in rep.open_lots:
         if (
@@ -1884,16 +1899,11 @@ def _statement_bonus_credit_risk(
             or lot.remaining_units <= ZERO
         ):
             continue
-        src = events_by_id.get(lot.lot_id)
-        if src is None or src.event_type not in ("TRANSFER_IN", "BONUS"):
+        credit = unlinked.get(getattr(lot, "statement_bonus_credit_id", None))
+        if credit is None:
             continue
-        if not is_bonus_credit(src.detail):
-            continue
-        if not (window_start <= src.trade_date <= eval_date):
-            continue
-        if _has_saved_bonus_action(bonus_actions, src):
-            continue
-        return True
+        if window_start <= credit.credit_date <= eval_date:
+            return True
     return False
 
 
