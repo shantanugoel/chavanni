@@ -37,9 +37,13 @@ function overlapCellStyle(pct: number, isSelf: boolean): string {
 }
 
 function statusClass(status: string): string {
-  return status === "covered"
-    ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-    : "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+  if (status === "covered") {
+    return "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]";
+  }
+  if (status === "partial") {
+    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
+  }
+  return "border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
 }
 
 export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
@@ -347,9 +351,13 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 row.original.status
               )}`}
             >
-              {row.original.status === "covered" ? "Covered" : "Uncovered"}
+              {row.original.status === "covered"
+                ? "Covered"
+                : row.original.status === "partial"
+                ? "Partial"
+                : "Uncovered"}
             </span>
-            {row.original.status === "uncovered" && row.original.reason_label && (
+            {row.original.status !== "covered" && row.original.reason_label && (
               <div className="text-[11px] text-[var(--cv-ink-muted)] max-w-[240px] leading-snug">
                 {row.original.reason_label}
                 {row.original.reason_detail ? ` — ${row.original.reason_detail}` : ""}
@@ -368,18 +376,26 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
         ),
       },
       {
-        id: "equity_weight_pct",
-        accessorFn: (r) => (r.equity_weight_pct === null ? -1 : Number(r.equity_weight_pct)),
-        header: "Equity weight %",
+        id: "listed_weight_pct",
+        accessorFn: (r) => (r.listed_weight_pct === null ? -1 : Number(r.listed_weight_pct)),
+        header: "Listed %",
         cell: ({ row }) => (
-          <span>{row.original.equity_weight_pct !== null ? `${row.original.equity_weight_pct}%` : "—"}</span>
+          <span>{row.original.listed_weight_pct !== null ? `${row.original.listed_weight_pct}%` : "—"}</span>
+        ),
+      },
+      {
+        id: "share_weight_pct",
+        accessorFn: (r) => (r.share_weight_pct === null ? -1 : Number(r.share_weight_pct)),
+        header: "Shares %",
+        cell: ({ row }) => (
+          <span>{row.original.share_weight_pct !== null ? `${row.original.share_weight_pct}%` : "—"}</span>
         ),
       },
       {
         id: "not_in_shares",
         accessorFn: (r) =>
           r.not_in_shares_value === null ? -1 : Number(r.not_in_shares_value),
-        header: "Not in shares",
+        header: "Not in shares (listed)",
         cell: ({ row }) => (
           <div className="text-right">
             {row.original.not_in_shares_value !== null ? (
@@ -388,6 +404,18 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
                 <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
                   {row.original.not_in_shares_weight_pct}% of the fund
                 </div>
+                {row.original.trust_units_value !== null &&
+                  Number(row.original.trust_units_value) > 0 && (
+                    <div className="text-[10.5px] text-[var(--cv-ink-muted)]">
+                      incl. trust units{" "}
+                      <Money
+                        value={row.original.trust_units_value}
+                        privacy={privacy}
+                        decimals={2}
+                      />{" "}
+                      ({row.original.trust_units_weight_pct}%)
+                    </div>
+                  )}
               </>
             ) : (
               "—"
@@ -612,7 +640,8 @@ export const OverlapRiskPage: React.FC<OverlapRiskPageProps> = ({
             searchPlaceholder="Search fund, class, disclosure month or reason…"
             numericColumnIds={[
               "market_value",
-              "equity_weight_pct",
+              "listed_weight_pct",
+              "share_weight_pct",
               "not_in_shares",
             ]}
           />

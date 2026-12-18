@@ -11,10 +11,11 @@ from decimal import Decimal, localcontext
 from chavanni.core.analytics.lookthrough import LookThroughReport, compute_look_through
 from chavanni.core.config import Config
 from chavanni.core.ledger.engine import compute_holdings, compute_reconcile, indian_fy, replay_lots
-from chavanni.core.ledger.models import ZERO, HoldingSummary, Ledger, ReplayResult
+from chavanni.core.ledger.models import HUNDRED, ZERO, HoldingSummary, Ledger, ReplayResult
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains
+from chavanni.core.tax.rules import format_inr
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,10 +149,14 @@ def compute_risk_notes(
             prev = counts.get(code)
             counts[code] = (label, (prev[1] if prev else 0) + 1)
         reason_parts = [f"{label}: {count}" for label, count in sorted(counts.values())]
-        if total_val is not None and cov_pct is not None:
+        display_pct = cov_pct
+        if display_pct is not None and display_pct >= HUNDRED:
+            display_pct = Decimal("99.9")
+        if total_val is not None and display_pct is not None:
             lead = (
-                f"Covers ₹{covered_val:,.2f} of ₹{total_val:,.2f} ({cov_pct:.1f}%) for shares, ETFs "
-                f"and mutual funds; ₹{uncovered_val:,.2f} in {len(uncovered_rows)} uncovered "
+                f"Covers {format_inr(covered_val, 2)} of {format_inr(total_val, 2)} "
+                f"({display_pct:.1f}%) for shares, ETFs and mutual funds; "
+                f"{format_inr(uncovered_val, 2)} in {len(uncovered_rows)} uncovered "
                 f"holding{'s' if len(uncovered_rows) != 1 else ''}"
             )
             if any(getattr(u, "value", None) is None for u in uncovered_rows):
@@ -184,7 +189,7 @@ def compute_risk_notes(
                 note_key=f"coverage:{scope_key}:{len(cov_parts)}:{band}:{_fingerprint(cov_parts)}",
                 severity="warning",
                 title=(
-                    f"Look-through covers {cov_pct:.1f}%"
+                    f"Look-through covers {min(cov_pct, Decimal('99.9')):.1f}%"
                     if cov_pct is not None
                     else "Look-through coverage incomplete"
                 ),
@@ -367,7 +372,8 @@ def compute_risk_notes(
         ]
         if covered_val is not None and total_val is not None:
             base_note = (
-                f"Covered value is ₹{covered_val:,.2f} of the ₹{total_val:,.2f} look-through base."
+                f"Covered value is {format_inr(covered_val, 2)} of the "
+                f"{format_inr(total_val, 2)} look-through base."
             )
         else:
             base_note = ""
@@ -379,7 +385,7 @@ def compute_risk_notes(
                 body=(
                     f"Direct and looked-through exposure to {top_s.name} is {pct_text}% of "
                     "look-through company exposure (all real companies held directly or through "
-                    "funds/ETFs; each covered fund's not-in-shares cash/debt is excluded)"
+                    "funds/ETFs; listed non-share rows are excluded)"
                     + (f". {base_note}" if base_note else ".")
                 ),
                 link_path="/overlap",

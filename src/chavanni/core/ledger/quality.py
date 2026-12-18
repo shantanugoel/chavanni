@@ -190,6 +190,7 @@ DISCLOSURE_STALE = "disclosure_stale"
 DISCLOSURE_INVALID = "disclosure_invalid"
 NOT_EQUITY = "not_equity"
 UNKNOWN_CLASS = "unknown_class"
+PARTIAL_DISCLOSURE = "partial_disclosure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -338,12 +339,22 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     NOT_EQUITY: ReasonSpec(
         NOT_EQUITY,
         "Not equity",
-        "This holding is not a real company share or an equity fund (for example gold, debt, a "
-        "hybrid fund, a REIT/InvIT unit or a bond), so its value is not counted as company "
-        "equity. It stays in the look-through base as uncovered.",
+        "This holding is not a real company share or a look-through equity fund (for example a "
+        "pure gold or debt fund, a REIT/InvIT unit or a bond), so its value is not counted as "
+        "company equity. It stays in the look-through base as uncovered.",
         INCOMPLETE,
         None,
         None,
+    ),
+    PARTIAL_DISCLOSURE: ReasonSpec(
+        PARTIAL_DISCLOSURE,
+        "Partial disclosure",
+        "The disclosure lists only part of this fund. The listed part is covered; the unlisted "
+        "part is left out of covered value rather than called cash or debt. Sync MF monthly "
+        "holdings or check the feed file.",
+        INCOMPLETE,
+        "/inbox",
+        "Sync MF holdings",
     ),
     UNKNOWN_CLASS: ReasonSpec(
         UNKNOWN_CLASS,
@@ -373,6 +384,7 @@ REASON_ORDER: tuple[str, ...] = (
     DISCLOSURE_INVALID,
     NOT_EQUITY,
     UNKNOWN_CLASS,
+    PARTIAL_DISCLOSURE,
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
@@ -411,7 +423,16 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "harvesting": _TAX_CODES,
     "ltcg_112a_room": _TAX_CODES,
     "look_through": frozenset(
-        {PRICE_MISSING, NO_DISCLOSURE, DISCLOSURE_STALE, DISCLOSURE_INVALID, NOT_EQUITY, UNKNOWN_CLASS}
+        {
+            PRICE_MISSING,
+            PRICE_STALE,
+            NO_DISCLOSURE,
+            DISCLOSURE_STALE,
+            DISCLOSURE_INVALID,
+            NOT_EQUITY,
+            UNKNOWN_CLASS,
+            PARTIAL_DISCLOSURE,
+        }
     ),
     "row": frozenset(REASON_ORDER),
 }
@@ -1616,7 +1637,20 @@ def provenance_dates(ledger, holdings_list, *, pan: str | None = None) -> dict[s
         rows = ledger.mf_holdings.get(inst_id) or []
         if not rows:
             continue
-        months = sorted({r.month for r in rows})
+        limit_month = ledger.as_of.strftime("%Y-%m")
+        months: list[str] = []
+        for r in rows:
+            m = str(r.month or "").strip()
+            match = re.fullmatch(r"(\d{4})-(\d{2})", m)
+            if not match:
+                continue
+            year, mon = int(match.group(1)), int(match.group(2))
+            if year < 1900 or year > 9999 or not 1 <= mon <= 12:
+                continue
+            key = f"{year:04d}-{mon:02d}"
+            if key <= limit_month:
+                months.append(key)
+        months = sorted(set(months))
         sources = sorted({r.source for r in rows})
         look_through_dates.append(
             {

@@ -1836,7 +1836,7 @@ export interface components {
             market_value: string | null;
             /**
              * Status
-             * @description covered | uncovered
+             * @description covered | partial | uncovered
              */
             status: string;
             /** Reason Code */
@@ -1849,12 +1849,37 @@ export interface components {
             disclosure_month: string | null;
             /** Disclosure Source */
             disclosure_source: string | null;
-            /** Equity Weight Pct */
-            equity_weight_pct: string | null;
+            /**
+             * Listed Weight Pct
+             * @description Weight of the fund the disclosure actually lists (100.0 when within 0.5 rounding).
+             */
+            listed_weight_pct: string | null;
+            /**
+             * Covered Value
+             * @description Listed weight of the fund value that is covered.
+             */
+            covered_value: string | null;
+            /**
+             * Uncovered Value
+             * @description Unlisted part of the fund; uncovered partial disclosure.
+             */
+            uncovered_value: string | null;
+            /**
+             * Share Weight Pct
+             * @description Listed weight that is company shares, not trust units or other non-shares.
+             */
+            share_weight_pct: string | null;
             /** Not In Shares Weight Pct */
             not_in_shares_weight_pct: string | null;
             /** Not In Shares Value */
             not_in_shares_value: string | null;
+            /**
+             * Trust Units Weight Pct
+             * @description Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.
+             */
+            trust_units_weight_pct: string | null;
+            /** Trust Units Value */
+            trust_units_value: string | null;
             /** Stocks Count */
             stocks_count: number;
         };

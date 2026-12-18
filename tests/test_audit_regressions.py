@@ -417,9 +417,9 @@ def test_analytics_twr_crash_xirr_bounds_and_lookthrough(tmp_path: Path) -> None
 
     # Lookthrough single-source selection in same month & additive ISIN weights
     rows = [
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("5"), "equity", None, None, False, "src_a"),
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("3"), "equity", None, None, False, "src_a"),
-        MfHoldingRow(1, "2026-05", "INE1", "Co1", Decimal("8"), "equity", None, None, False, "src_b"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("5"), "equity", None, None, False, "src_a"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("3"), "equity", None, None, False, "src_a"),
+        MfHoldingRow(1, "2026-05", "INE000A01001", "Co1", Decimal("8"), "equity", None, None, False, "src_b"),
     ]
     chosen = _latest_month_rows(rows)
     assert len({r.source for r in chosen}) == 1

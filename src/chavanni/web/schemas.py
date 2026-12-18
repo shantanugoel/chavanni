@@ -1024,15 +1024,22 @@ class FundLookThroughDto(BaseModel):
     )
     asset_class_source: str
     market_value: str | None
-    status: str = Field(description="covered | uncovered")
+    status: str = Field(description="covered | partial | uncovered")
     reason_code: str | None
     reason_label: str | None
     reason_detail: str | None
     disclosure_month: str | None
     disclosure_source: str | None
-    equity_weight_pct: str | None
+    listed_weight_pct: str | None = Field(
+        description="Weight of the fund the disclosure actually lists (100.0 when within 0.5 rounding)."
+    )
+    covered_value: str | None = Field(description="Listed weight of the fund value that is covered.")
+    uncovered_value: str | None = Field(description="Unlisted part of the fund; uncovered partial disclosure.")
+    share_weight_pct: str | None = Field(description="Listed weight that is company shares, not trust units or other non-shares.")
     not_in_shares_weight_pct: str | None
     not_in_shares_value: str | None
+    trust_units_weight_pct: str | None = Field(description="Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.")
+    trust_units_value: str | None
     stocks_count: int
 
 

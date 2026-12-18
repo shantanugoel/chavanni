@@ -13,7 +13,9 @@ from typing import BinaryIO
 import httpx
 import zstandard as zstd
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ledger.models import is_etf_instrument
 
 PORTFOLIO_DB_RELEASE_API = (
     "https://api.github.com/repos/captn3m0/india-mutual-funds-info/releases/latest"
@@ -103,8 +105,12 @@ def _normalize_month(raw_val: object) -> str | None:
     s = str(raw_val or "").strip()
     if not s:
         return None
-    if re.match(r"^\d{4}-\d{2}", s):
-        return s[:7]
+    m_dash = re.match(r"^(\d{4})-(\d{2})(?:-\d{2})?$", s)
+    if m_dash:
+        yr, mo = int(m_dash.group(1)), int(m_dash.group(2))
+        if 1990 <= yr <= 2100 and 1 <= mo <= 12:
+            return f"{yr:04d}-{mo:02d}"
+        return None
     m6 = re.match(r"^(\d{4})(\d{2})(?:\d{2})?$", s)
     if m6:
         yr, mo = int(m6.group(1)), int(m6.group(2))
@@ -320,6 +326,23 @@ class _CappedWriter:
         self._out.flush()
 
 
+def _is_lookthrough_fund(row: sqlite3.Row) -> bool:
+    """Held mutual funds and equity ETFs whose monthly portfolio can be opened up."""
+    kind = str(row["kind"] or "").strip().lower()
+    if kind in ("mutual_fund", "etf"):
+        return True
+    if kind == "equity":
+        return is_etf_instrument(
+            kind="equity",
+            name=row["name"],
+            ticker=row["ticker"],
+            category=row["category"],
+            sub_category=row["sub_category"],
+            isin=row["isin"],
+        )
+    return False
+
+
 def sync_mf_portfolios(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
@@ -328,14 +351,16 @@ def sync_mf_portfolios(
     max_decompressed_bytes: int = MAX_DECOMPRESSED_BYTES,
 ) -> dict[str, int]:
     """Import latest-month underlying stock holdings for held MFs from portfolio.db.zst."""
-    held = conn.execute(
+    held_rows = conn.execute(
         """
-        SELECT DISTINCT i.id, i.isin, i.amfi_code, i.name, i.amc
+        SELECT DISTINCT i.id, i.isin, i.amfi_code, i.name, i.amc, i.kind,
+               i.ticker, i.category, i.sub_category
         FROM instruments i
         JOIN ledger_events le ON le.instrument_id = i.id
-        WHERE i.kind = 'mutual_fund'
+        WHERE i.kind IN ('mutual_fund', 'etf', 'equity')
         """
     ).fetchall()
+    held = [r for r in held_rows if _is_lookthrough_fund(r)]
     if not held:
         return {"held_schemes": 0, "matched_schemes": 0, "holdings_upserted": 0, "equity_sectors_backfilled": 0}
 
@@ -450,18 +475,31 @@ def sync_mf_portfolios(
                 if inst_to_ext:
                     ext_sids = sorted(set(inst_to_ext.values()))
                     ph = ",".join("?" for _ in ext_sids)
-                    latest_rows = ext.execute(
-                        f"SELECT scheme_id, MAX({period_col}) AS latest_p FROM holdings WHERE scheme_id IN ({ph}) GROUP BY scheme_id",
+                    # Pick the newest valid month that is not after today (a damaged 2099-12 row
+                    # never wins over a real month, and an unreadable month is ignored).
+                    period_pairs = ext.execute(
+                        f"SELECT scheme_id, {period_col} AS p_val, {as_on_expr} FROM holdings "
+                        f"WHERE scheme_id IN ({ph}) GROUP BY scheme_id, {period_col}, "
+                        f"{'as_on' if 'as_on' in cols else period_col}",
                         ext_sids,
                     ).fetchall()
-                    latest_by_ext = {str(r["scheme_id"]): r["latest_p"] for r in latest_rows if r["latest_p"]}
+                    current_month = today_ist().strftime("%Y-%m")
+                    best_by_ext: dict[str, tuple[str, object]] = {}
+                    for pr in period_pairs:
+                        month_candidate = _normalize_month(pr["p_val"]) or _normalize_month(pr["as_on"])
+                        if not month_candidate or month_candidate > current_month:
+                            continue
+                        sid = str(pr["scheme_id"])
+                        prev = best_by_ext.get(sid)
+                        if prev is None or month_candidate > prev[0]:
+                            best_by_ext[sid] = (month_candidate, pr["p_val"])
 
                     ext_to_insts: dict[str, list[int]] = defaultdict(list)
                     for inst_id, ext_sid in inst_to_ext.items():
                         ext_to_insts[ext_sid].append(inst_id)
 
                     with write_tx(conn):
-                        for ext_sid, latest_p in latest_by_ext.items():
+                        for ext_sid, (_best_month, latest_p) in best_by_ext.items():
                             hrows = ext.execute(
                                 f"""
                                 SELECT isin, name, pct_nav, {period_col} AS p_val, {as_on_expr},
@@ -475,18 +513,19 @@ def sync_mf_portfolios(
                             weight_sum = Decimal("0")
                             for r in hrows:
                                 h_isin = str(r["isin"] or "").strip().upper()
-                                if not h_isin:
-                                    continue
                                 month_str = _normalize_month(r["p_val"]) or _normalize_month(r["as_on"])
-                                if not month_str:
+                                if not month_str or month_str > current_month:
+                                    continue
+                                raw_weight = r["pct_nav"]
+                                if raw_weight is None or str(raw_weight).strip() == "":
                                     continue
                                 try:
-                                    w = Decimal(str(r["pct_nav"] or "0"))
+                                    w = Decimal(str(raw_weight))
                                 except InvalidOperation:
                                     continue
                                 if not w.is_finite() or w <= Decimal("0"):
                                     continue
-                                h_name = str(r["name"] or h_isin).strip()
+                                h_name = str(r["name"] or "").strip() or (h_isin or "Unnamed holding")
                                 norm_asset, is_hedged = _classify_holding_row(
                                     r["section"], r["subsection"], h_name, h_isin
                                 )
@@ -498,7 +537,15 @@ def sync_mf_portfolios(
 
                             scale = Decimal("100") if (Decimal("0") < weight_sum <= Decimal("1.5")) else Decimal("1")
                             for inst_id in ext_to_insts[ext_sid]:
+                                seen_blank_months: set[str] = set()
                                 for month_str, h_isin, h_name, w, norm_asset, sector_val, is_hedged in parsed_batch:
+                                    if h_isin == "":
+                                        # The table allows one blank-ISIN row per scheme/month/source.
+                                        # Any further no-ISIN row of the same month falls into the
+                                        # uncovered part instead of overwriting the first.
+                                        if month_str in seen_blank_months:
+                                            continue
+                                        seen_blank_months.add(month_str)
                                     scaled_w = (w * scale).quantize(Decimal("0.0001"))
                                     conn.execute(
                                         """

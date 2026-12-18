@@ -154,7 +154,7 @@ def _price(conn: sqlite3.Connection, inst: int, px: str, on: date = TODAY) -> No
 def _disclosure(
     conn: sqlite3.Connection,
     scheme_id: int,
-    rows: list[tuple[str, str, str]],
+    rows: list[tuple[str, str, str] | tuple[str, str, str, str]],
     *,
     month: str = "2026-12",
     source: str = "test",
@@ -162,13 +162,38 @@ def _disclosure(
     hedged: bool = False,
 ) -> None:
     with write_tx(conn):
-        for isin, name, weight in rows:
+        for item in rows:
+            if len(item) == 4:
+                isin, name, weight, row_asset_type = item
+            else:
+                isin, name, weight = item
+                row_asset_type = asset_type
             conn.execute(
                 "INSERT OR REPLACE INTO mf_portfolio_holdings "
                 "(scheme_id, month, holding_isin, holding_name, weight, asset_type, sector, market_cap, is_hedged, source) "
                 "VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
-                (scheme_id, month, isin, name, weight, asset_type, 1 if hedged else 0, source),
+                (scheme_id, month, isin, name, weight, row_asset_type, 1 if hedged else 0, source),
             )
+
+
+def _sync_feed(tmp_path: Path, schemes: list[tuple[str, str, str, str]], rows: list[tuple[object, ...]]) -> Path:
+    """Write a captn3m0-schema portfolio db.zst and return its path (local feed for sync tests)."""
+    import zstandard as zstd
+
+    db_path = tmp_path / "ext_port.db"
+    zst_path = tmp_path / "portfolio.db.zst"
+    ext = sqlite3.connect(str(db_path))
+    ext.execute("CREATE TABLE schemes (scheme_id TEXT PRIMARY KEY, amc TEXT, name TEXT, isin TEXT)")
+    ext.execute(
+        "CREATE TABLE holdings (scheme_id TEXT, period TEXT, as_on TEXT, section TEXT, subsection TEXT, "
+        "name TEXT, isin TEXT, industry_rating TEXT, quantity REAL, market_value_lakh REAL, pct_nav, ytm REAL)"
+    )
+    ext.executemany("INSERT INTO schemes VALUES (?, ?, ?, ?)", schemes)
+    ext.executemany("INSERT INTO holdings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    ext.commit()
+    ext.close()
+    zst_path.write_bytes(zstd.ZstdCompressor().compress(db_path.read_bytes()))
+    return zst_path
 
 
 def _report(conn: sqlite3.Connection, pan: str | None = PAN_A, bucket: str | None = None):
@@ -206,8 +231,12 @@ def test_coverage_adds_up_with_every_uncovered_reason_and_pan_scope(tmp_path: Pa
         category="Equity Scheme", sub_category="Flexi Cap Fund",
     )
     _event(conn, mf_acc, fund, "10")
-    _price(conn, fund, "100")  # 1000 covered: 60% HDFC, 30% INFY, 10% not in shares
-    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "60"), (INFY, "Infosys Ltd", "30")])
+    _price(conn, fund, "100")  # 1000 covered: 60% HDFC, 30% INFY, 10% listed debt
+    _disclosure(
+        conn,
+        fund,
+        [(HDFC, "HDFC Bank Ltd", "60"), (INFY, "Infosys Ltd", "30"), ("", "Listed Cash", "10", "debt")],
+    )
 
     gold = _inst(
         conn, kind="etf", isin="INF000A01002", name="Sample Gold ETF", ticker="GOLDBEES",
@@ -385,7 +414,8 @@ def test_niftybees_alone_never_triggers_single_stock_warning(tmp_path: Path) -> 
     assert not any(n.note_key.startswith("concentration:") for n in notes)
 
     # With a disclosure that spreads across many companies, each is a real company below 10%.
-    many = [(f"INE000A1{i:04d}", f"Sample Company {i}", "5") for i in range(12)]
+    many = [(f"INE000A01{i:03d}", f"Sample Company {i}", "5") for i in range(12)]
+    many.append(("", "Listed Cash", "40", "debt"))
     _disclosure(conn, etf, many)
     lt2 = _report(conn)
     assert lt2.covered_value == Decimal("250000.00")
@@ -422,16 +452,16 @@ def test_stock_direct_through_etf_and_fund_added_by_isin_and_no_isin_not_merged(
         category="Exchange Traded Funds (ETFs)", sub_category="Equity ETF",
     )
     _event(conn, stock_acc, etf, "10")
-    _price(conn, etf, "100")  # 1000; 50% HDFC, 50% not in shares
-    _disclosure(conn, etf, [(HDFC, "HDFC Bank Ltd", "50")])
+    _price(conn, etf, "100")  # 1000; 50% HDFC, 50% listed debt
+    _disclosure(conn, etf, [(HDFC, "HDFC Bank Ltd", "50"), ("", "Listed Cash", "50", "debt")])
 
     fund = _inst(
         conn, kind="mutual_fund", isin="INF000A02002", name="Sample Flexi Cap Fund - Direct Growth",
         category="Equity Scheme", sub_category="Flexi Cap Fund",
     )
     _event(conn, mf_acc, fund, "10")
-    _price(conn, fund, "100")  # 1000; 40% HDFC, 60% not in shares
-    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "40")])
+    _price(conn, fund, "100")  # 1000; 40% HDFC, 60% listed debt
+    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "40"), ("", "Listed Debt", "60", "debt")])
 
     lt = _report(conn)
     assert lt.covered_value == Decimal("4100.00")
@@ -490,30 +520,49 @@ def test_gold_debt_and_hybrid_funds_not_counted_as_equity(tmp_path: Path) -> Non
     specs = [
         ("Sample Gold ETF", "INF000A03001", "etf", "Exchange Traded Funds (ETFs)", "Gold ETF", "gold", "not_equity"),
         ("Sample Debt ETF", "INF000A03002", "etf", "Exchange Traded Funds (ETFs)", "Debt ETF", "debt", "not_equity"),
-        ("Sample Balanced Advantage", "INF000A03003", "mutual_fund", "Hybrid Scheme", "Dynamic Asset Allocation or Balanced Advantage", "hybrid", "not_equity"),
         ("Sample Mystery Fund", "INF000A03004", "mutual_fund", None, None, "unknown", "unknown_class"),
     ]
     for name, isin, kind, cat, sub, _, _ in specs:
         inst = _inst(conn, kind=kind, isin=isin, name=name, category=cat, sub_category=sub)
         _event(conn, acc, inst, "100")
         _price(conn, inst, "100")
-        # Even if a disclosure row exists, a non-equity or unknown fund is not opened into stocks.
+        # Pure gold/debt and unknown class are not opened into stocks even with rows present.
         _disclosure(conn, inst, [(HDFC, "HDFC Bank Ltd", "60")])
+    hybrid = _inst(
+        conn, kind="mutual_fund", isin="INF000A03003", name="Sample Balanced Advantage",
+        category="Hybrid Scheme", sub_category="Dynamic Asset Allocation or Balanced Advantage",
+    )
+    _event(conn, acc, hybrid, "100")
+    _price(conn, hybrid, "100")
+    _disclosure(
+        conn,
+        hybrid,
+        [(HDFC, "HDFC Bank Ltd", "60"), ("", "Listed Debt", "40", "debt")],
+    )
 
     lt = _report(conn)
-    assert lt.underlying_stocks == []
-    assert lt.covered_value == Decimal("0.00")
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert set(by_isin) == {HDFC}
+    assert by_isin[HDFC].fund_value == Decimal("6000.00")
+    assert lt.covered_value == Decimal("10000.00")
     assert lt.total_value == Decimal("40000.00")
-    assert lt.uncovered_value == Decimal("40000.00")
+    assert lt.uncovered_value == Decimal("30000.00")
     unc = _uncovered_by_name(lt)
     for name, _, _, _, _, asset_class, reason in specs:
         assert unc[name].asset_class == asset_class, name
         assert unc[name].reason_code == reason, name
+    frow = next(f for f in lt.funds if f.instrument_id == hybrid)
+    assert frow.status == "covered" and frow.asset_class == "hybrid"
+    assert frow.not_in_shares_value == Decimal("4000.00")
 
     notes = compute_risk_notes(
         load_ledger(conn, as_of=TODAY), cfg, dismissed={}, pan_ids=pan_ids(conn), pan=PAN_A
     )
-    assert not any(n.note_key.startswith("concentration:") for n in notes)
+    # Only the real HDFC company can be in the warning, never the gold/debt/hybrid funds.
+    for n in notes:
+        if n.note_key.startswith("concentration:"):
+            assert "HDFC Bank" in n.body
+            assert "Sample Gold ETF" not in n.body and "Sample Debt ETF" not in n.body
     conn.close()
 
 
@@ -533,7 +582,11 @@ def test_disclosure_weights_remainder_and_over_100_rounding(tmp_path: Path) -> N
     )
     _event(conn, mf_acc, good, "10")
     _price(conn, good, "100")  # 1000
-    _disclosure(conn, good, [(HDFC, "HDFC Bank Ltd", "60"), (INFY, "Infosys Ltd", "30")])
+    _disclosure(
+        conn,
+        good,
+        [(HDFC, "HDFC Bank Ltd", "60"), (INFY, "Infosys Ltd", "30"), ("", "Listed Debt", "10", "debt")],
+    )
 
     rounding = _inst(
         conn, kind="mutual_fund", isin="INF000A04002", name="Rounding Fund",
@@ -555,10 +608,12 @@ def test_disclosure_weights_remainder_and_over_100_rounding(tmp_path: Path) -> N
     funds = {f.name: f for f in lt.funds}
     assert funds["Good Weights Fund"].status == "covered"
     assert funds["Good Weights Fund"].disclosure_month == "2026-12"
-    assert funds["Good Weights Fund"].equity_weight_pct == Decimal("90.0")
+    assert funds["Good Weights Fund"].listed_weight_pct == Decimal("100.0")
+    assert funds["Good Weights Fund"].share_weight_pct == Decimal("90.0")
     assert funds["Good Weights Fund"].not_in_shares_weight_pct == Decimal("10.0")
     assert funds["Good Weights Fund"].not_in_shares_value == Decimal("100.00")
     assert funds["Rounding Fund"].status == "covered"
+    assert funds["Rounding Fund"].listed_weight_pct == Decimal("100.0")
     assert funds["Over 100 Fund"].status == "uncovered"
     assert funds["Over 100 Fund"].reason_code == "disclosure_invalid"
     unc = _uncovered_by_name(lt)
@@ -646,7 +701,7 @@ def test_seeded_random_portfolios_keep_invariants_and_pan_sums(tmp_path: Path) -
         # One instrument per made-up company for this iteration, shared by both PANs so the
         # PAN views and the household view split the same position.
         companies = [
-            (f"INE{iteration:02d}{idx:02d}A010{idx:03d}", f"Company {iteration}-{idx}")
+            (f"INE{iteration:02d}{idx:02d}01{idx:02d}0", f"Company {iteration}-{idx}")
             for idx in range(7)
         ]
         company_inst = {
@@ -740,6 +795,9 @@ def test_seeded_random_portfolios_keep_invariants_and_pan_sums(tmp_path: Path) -
             for f in lt.funds:
                 if f.not_in_shares_weight_pct is not None:
                     assert Decimal("0") <= f.not_in_shares_weight_pct <= Decimal("100")
+                    assert Decimal("0") <= (f.share_weight_pct or Decimal("0")) <= Decimal("100")
+            if lt.uncovered_holdings:
+                assert lt.coverage_quality.state != "exact", label
             for u in lt.uncovered_holdings:
                 assert u.value is None or u.value >= Decimal("0")
 
@@ -755,4 +813,464 @@ def test_seeded_random_portfolios_keep_invariants_and_pan_sums(tmp_path: Path) -
         for key in set(a_rows) | set(b_rows):
             assert all_rows.get(key, Decimal("0")) == a_rows.get(key, Decimal("0")) + b_rows.get(key, Decimal("0")), key
         assert set(all_rows) == set(a_rows) | set(b_rows)
+    conn.close()
+
+
+# ----------------------------------------------------------------------------------------------
+# Fix round for PR #126: ISIN security type, partial disclosure, real ETF sync, as_of,
+# trusts, stale prices, hybrids, Overview title, Indian grouping
+# ----------------------------------------------------------------------------------------------
+
+
+def test_isin_security_type_rule_and_foreign_and_in9_shares(tmp_path: Path) -> None:
+    from chavanni.core.analytics.lookthrough import isin_security_kind
+
+    # Indian security type is characters 8-9 (1-based): 01 share (INE and IN9), 23/25 trust,
+    # anything else (debenture 02, government 00, fund units B1) is not a share.
+    assert isin_security_kind("INE040A01034") == "share"
+    assert isin_security_kind("IN9397D01014") == "share"  # partly paid
+    assert isin_security_kind("IN9155A01020") == "share"  # DVR
+    assert isin_security_kind("INE219X23014") == "trust"  # InvIT
+    assert isin_security_kind("INE000A25010") == "trust"  # REIT
+    assert isin_security_kind("INE000A02010") == "not_share"  # debenture
+    assert isin_security_kind("IN0020200153") == "not_share"  # government security
+    assert isin_security_kind("INF204KB17I5") == "not_share"  # fund units
+    assert isin_security_kind("US02079K3059") == "foreign"
+    assert isin_security_kind("") == "missing"
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    f = _inst(
+        conn, kind="mutual_fund", isin="INF000A90001", name="Global Flexi Cap Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    g = _inst(
+        conn, kind="mutual_fund", isin="INF000A90002", name="Second Global Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    for inst in (f, g):
+        _event(conn, mf_acc, inst, "100")
+        _price(conn, inst, "1000")  # 1,00,000 each
+    _disclosure(
+        conn,
+        f,
+        [
+            (HDFC, "HDFC Bank Ltd", "60"),
+            ("US02079K3059", "Alphabet Inc", "20"),
+            ("IN9397D01014", "Bharti Airtel partly paid", "10"),
+            ("", "Company With No Isin", "7"),
+            ("IN0020200153", "Government of India 2030", "3", "debt"),
+        ],
+    )
+    _disclosure(
+        conn,
+        g,
+        [
+            (INFY, "Infosys Ltd", "75"),
+            ("US02079K3059", "Alphabet Inc", "25"),
+        ],
+    )
+    lt = _report(conn)
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert by_isin["US02079K3059"].total_value == Decimal("45000.00")
+    assert by_isin["IN9397D01014"].total_value == Decimal("10000.00")
+    no_isin_row = next(u for u in lt.underlying_stocks if u.no_isin)
+    assert no_isin_row.total_value == Decimal("7000.00")
+    assert by_isin["INE040A01034"].total_value == Decimal("60000.00")
+    assert by_isin["INE009A01021"].total_value == Decimal("75000.00")
+    assert "IN0020200153" not in by_isin
+    # F and G share Alphabet only: 20% overlap.
+    pair = next(c for c in lt.overlap_matrix if {c.scheme_a_id, c.scheme_b_id} == {f, g})
+    assert pair.overlap_pct == Decimal("20.0")
+    assert pair.common_stocks == 1
+    # Not in shares is only the listed government/debt row (3%), not the 7% no-ISIN company.
+    ff = next(x for x in lt.funds if x.instrument_id == f)
+    assert ff.listed_weight_pct == Decimal("100.0")
+    assert ff.not_in_shares_weight_pct == Decimal("3.0")
+    assert ff.not_in_shares_value == Decimal("3000.00")
+    assert ff.share_weight_pct == Decimal("97.0")
+    assert ff.status == "covered"
+    conn.close()
+
+
+def test_real_sync_opens_etf_and_adds_direct_etf_fund_by_isin(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    stock_acc = _account(conn, external_id="STK-1", kind="demat")
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    direct = _inst(conn, isin=HDFC, name="HDFC Bank Ltd")
+    _event(conn, stock_acc, direct, "10")
+    _price(conn, direct, "100")  # 1000 direct
+    etf = _inst(
+        conn, kind="etf", isin="INF000A91001", name="Sample Equity ETF", ticker="SMPETF",
+        category="Exchange Traded Funds (ETFs)", sub_category="Equity ETF",
+    )
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A91002", name="Sample Flexi Cap Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    for inst in (etf, fund):
+        _event(conn, mf_acc, inst, "10")
+        _price(conn, inst, "100")  # 1000 each
+    zst = _sync_feed(
+        tmp_path,
+        [
+            ("ETF1", "Sample AMC", "Sample Equity ETF", "INF000A91001"),
+            ("MF1", "Sample AMC", "Sample Flexi Cap Fund", "INF000A91002"),
+        ],
+        [
+            ("ETF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "HDFC Bank Ltd", HDFC, "Banks", 1, 1, 50, None),
+            ("ETF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "Infosys Ltd", INFY, "IT", 1, 1, 50, None),
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "HDFC Bank Ltd", HDFC, "Banks", 1, 1, 40, None),
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "Infosys Ltd", INFY, "IT", 1, 1, 40, None),
+            ("MF1", "2026-12", "2026-12-31", "Debt", "TREPS", "Cash & equivalents", "TREPS0001", "Sovereign", 1, 1, 20, None),
+        ],
+    )
+    res = sync_mf_portfolios(conn, local_zst_path=zst)
+    assert res["held_schemes"] == 2 and res["matched_schemes"] == 2
+    lt = _report(conn)
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert by_isin[HDFC].direct_value == Decimal("1000.00")
+    assert by_isin[HDFC].fund_value == Decimal("900.00")
+    assert by_isin[HDFC].total_value == Decimal("1900.00")
+    assert by_isin[INFY].fund_value == Decimal("900.00")
+    assert lt.covered_value == Decimal("3000.00")
+    assert lt.not_in_shares_value == Decimal("200.00")
+    assert sum(u.total_value for u in lt.underlying_stocks) + lt.not_in_shares_value == lt.covered_value
+    eth = next(f for f in lt.funds if f.instrument_id == etf)
+    assert eth.status == "covered" and eth.disclosure_month == "2026-12"
+    conn.close()
+
+
+def test_sync_stores_no_isin_rows_and_unreadable_weights_fall_uncovered(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A92001", name="Damaged Feed Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "10")
+    _price(conn, fund, "100")
+    zst = _sync_feed(
+        tmp_path,
+        [("MF1", "Sample AMC", "Damaged Feed Fund", "INF000A92001")],
+        [
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "HDFC Bank Ltd", HDFC, "Banks", 1, 1, 40, None),
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "Infosys Ltd", INFY, "IT", 1, 1, "n/a", None),
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "TCS Ltd", "", "IT", 1, 1, 30, None),
+            ("MF1", "2026-12", "2026-12-31", "Equity & Equity Related", "Listed", "ITC Ltd", ITC, "FMCG", 1, 1, "n/a", None),
+        ],
+    )
+    res = sync_mf_portfolios(conn, local_zst_path=zst)
+    assert res["holdings_upserted"] == 2  # HDFC 40 + the no-ISIN TCS row 30
+    stored = conn.execute(
+        "SELECT holding_isin, weight FROM mf_portfolio_holdings WHERE scheme_id = ?", (fund,)
+    ).fetchall()
+    assert {r["holding_isin"] for r in stored} == {HDFC, ""}
+    lt = _report(conn)
+    by_name = {u.name: u for u in lt.underlying_stocks}
+    assert by_name["HDFC Bank Ltd"].total_value == Decimal("400.00")
+    assert by_name["TCS Ltd"].total_value == Decimal("300.00")
+    assert by_name["TCS Ltd"].no_isin is True
+    assert "Infosys Ltd" not in by_name and "ITC Ltd" not in by_name
+    # The 40 + 30 stored rows are listed; the unreadable weights make 30% uncovered partial.
+    assert lt.covered_value == Decimal("700.00")
+    assert lt.uncovered_value == Decimal("300.00")
+    assert lt.not_in_shares_value == Decimal("0.00")
+    unc = _uncovered_by_name(lt)
+    assert unc["Damaged Feed Fund"].reason_code == "partial_disclosure"
+    assert unc["Damaged Feed Fund"].value == Decimal("300.00")
+    assert lt.coverage_quality.state == "incomplete"
+    frow = next(f for f in lt.funds if f.instrument_id == fund)
+    assert frow.status == "partial" and frow.reason_code == "partial_disclosure"
+    assert frow.covered_value == Decimal("700.00") and frow.uncovered_value == Decimal("300.00")
+    conn.close()
+
+
+def test_partial_disclosure_is_uncovered_and_not_in_shares_only_listed_nonshares(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A93001", name="Partly Listed Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "100")
+    _price(conn, fund, "100")  # 10,000
+    _disclosure(
+        conn,
+        fund,
+        [
+            (HDFC, "HDFC Bank Ltd", "60"),
+            ("INE219X23014", "India Grid Trust", "15"),
+            ("", "Listed Cash Row", "5", "debt"),
+        ],
+    )
+    lt = _report(conn)
+    frow = next(f for f in lt.funds if f.instrument_id == fund)
+    assert frow.status == "partial"
+    assert frow.reason_code == "partial_disclosure"
+    assert frow.listed_weight_pct == Decimal("80.0")
+    assert frow.share_weight_pct == Decimal("60.0")
+    assert frow.not_in_shares_weight_pct == Decimal("20.0")
+    assert frow.trust_units_weight_pct == Decimal("15.0")
+    assert frow.trust_units_value == Decimal("1500.00")
+    assert frow.not_in_shares_value == Decimal("2000.00")
+    assert frow.covered_value == Decimal("8000.00")
+    assert frow.uncovered_value == Decimal("2000.00")
+    assert frow.market_value == Decimal("10000.00")
+    assert lt.covered_value == Decimal("8000.00")
+    assert lt.uncovered_value == Decimal("2000.00")
+    assert lt.total_value == Decimal("10000.00")
+    assert lt.not_in_shares_value == Decimal("2000.00")
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert set(by_isin) == {HDFC}  # trust units are not a company
+    assert by_isin[HDFC].total_value == Decimal("6000.00")
+    assert sum(u.total_value for u in lt.underlying_stocks) + lt.not_in_shares_value == lt.covered_value
+    unc = _uncovered_by_name(lt)
+    assert unc["Partly Listed Fund"].reason_code == "partial_disclosure"
+    assert unc["Partly Listed Fund"].value == Decimal("2000.00")
+    assert "80.0%" in (unc["Partly Listed Fund"].reason_detail or "")
+    assert lt.coverage_quality.state == "incomplete"
+    assert any(r.code == "partial_disclosure" for r in lt.coverage_quality.reasons)
+
+    # A fully listed fund with listed debt/cash is covered and not in shares, exact.
+    full = _inst(
+        conn, kind="mutual_fund", isin="INF000A93002", name="Fully Listed Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, full, "100")
+    _price(conn, full, "100")
+    _disclosure(
+        conn,
+        full,
+        [
+            (INFY, "Infosys Ltd", "60"),
+            ("", "Listed Debt Row", "40", "debt"),
+        ],
+    )
+    lt2 = _report(conn)
+    full_row = next(f for f in lt2.funds if f.instrument_id == full)
+    assert full_row.status == "covered" and full_row.reason_code is None
+    assert full_row.listed_weight_pct == Decimal("100.0")
+    assert full_row.share_weight_pct == Decimal("60.0")
+    assert full_row.not_in_shares_weight_pct == Decimal("40.0")
+    assert full_row.not_in_shares_value == Decimal("4000.00")
+    assert full_row.uncovered_value == Decimal("0.00")
+    assert full_row.trust_units_value == Decimal("0.00")
+    # A fresh portfolio with only the fully listed fund is exact.
+    cfg2, conn2 = _setup(tmp_path / "exact")
+    _pan(conn2)
+    mf_acc2 = _account(conn2, external_id="MF-1", kind="mf_folio")
+    only = _inst(
+        conn2, kind="mutual_fund", isin="INF000A93003", name="Only Full Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn2, mf_acc2, only, "100")
+    _price(conn2, only, "100")
+    _disclosure(conn2, only, [(INFY, "Infosys Ltd", "60"), ("", "Listed Debt", "40", "debt")])
+    lt3 = _report(conn2)
+    assert lt3.covered_value == Decimal("10000.00")
+    assert lt3.uncovered_value == Decimal("0.00")
+    assert lt3.not_in_shares_value == Decimal("4000.00")
+    assert lt3.coverage_quality.state == "exact"
+    conn2.close()
+    conn.close()
+
+
+def test_as_of_uses_latest_month_not_after_date_and_ignores_damaged_month(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import _normalize_month
+
+    assert _normalize_month("2026-12") == "2026-12"
+    assert _normalize_month("2026-12-31") == "2026-12"
+    assert _normalize_month("2026-13") is None
+    assert _normalize_month("2026-00") is None
+    assert _normalize_month("not-a-month") is None
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A94001", name="Two Month Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "10")
+    _price(conn, fund, "100", on=date(2026, 6, 14))
+    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "90")], month="2026-05")
+    _disclosure(conn, fund, [(RELIANCE, "Reliance Industries Ltd", "90")], month="2026-11")
+    _disclosure(conn, fund, [(INFY, "Infosys Ltd", "90")], month="2099-12")
+
+    ledger_may = load_ledger(conn, as_of=date(2026, 6, 15))
+    lt_may = compute_look_through(ledger_may, pan=PAN_A)
+    by_isin = {u.isin: u for u in lt_may.underlying_stocks}
+    assert set(by_isin) == {HDFC}
+    assert by_isin[HDFC].total_value == Decimal("900.00")
+    frow = next(f for f in lt_may.funds if f.instrument_id == fund)
+    assert frow.disclosure_month == "2026-05"
+    assert frow.status == "partial"  # 90% listed, 10% uncovered
+    assert lt_may.uncovered_value == Decimal("100.00")
+    assert any(r.code == "partial_disclosure" for r in lt_may.coverage_quality.reasons)
+
+    # With only a later disclosure stored, the fund has no disclosure for 2026-06-15.
+    conn.execute("DELETE FROM mf_portfolio_holdings WHERE month = '2026-05'")
+    lt_later_only = compute_look_through(load_ledger(conn, as_of=date(2026, 6, 15)), pan=PAN_A)
+    assert lt_later_only.underlying_stocks == []
+    unc = _uncovered_by_name(lt_later_only)
+    assert unc["Two Month Fund"].reason_code == "no_disclosure"
+    assert lt_later_only.covered_value == Decimal("0.00")
+    # A damaged future month (2099-12) never wins either.
+    conn.execute("DELETE FROM mf_portfolio_holdings WHERE month = '2026-11'")
+    lt_future = compute_look_through(load_ledger(conn, as_of=date(2026, 6, 15)), pan=PAN_A)
+    assert lt_future.underlying_stocks == []
+    assert _uncovered_by_name(lt_future)["Two Month Fund"].reason_code == "no_disclosure"
+    conn.close()
+
+
+def test_direct_reit_invit_by_isin_never_company_and_trust_units_in_disclosure(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    stock_acc = _account(conn, external_id="STK-1", kind="demat")
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    trusts = [
+        ("INE219X23014", "India Grid Trust"),
+        ("INE000A25010", "Nexus Select Trust"),
+        ("INE000A25011", "Brookfield India Real Estate Trust"),
+        ("INE000A25012", "Embassy Office Parks REIT"),
+    ]
+    for isin, name in trusts:
+        inst = _inst(conn, isin=isin, name=name)
+        _event(conn, stock_acc, inst, "1000")
+        _price(conn, inst, "1000")  # 10 lakh each, would dominate if counted
+    company = _inst(conn, isin=HDFC, name="HDFC Bank Ltd")
+    _event(conn, stock_acc, company, "10")
+    _price(conn, company, "100")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A95001", name="Trust Holder Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "100")
+    _price(conn, fund, "100")
+    _disclosure(
+        conn,
+        fund,
+        [
+            (HDFC, "HDFC Bank Ltd", "60"),
+            ("INE219X23014", "India Grid Trust", "40"),
+        ],
+    )
+    lt = _report(conn)
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert set(by_isin) == {HDFC}
+    assert by_isin[HDFC].total_value == Decimal("7000.00")  # direct 1000 + fund 6000
+    # Direct trust units are uncovered not-equity, never companies.
+    unc = _uncovered_by_name(lt)
+    for _, name in trusts:
+        assert unc[name].reason_code == "not_equity"
+        assert "trust" in unc[name].asset_class.lower()
+    frow = next(f for f in lt.funds if f.instrument_id == fund)
+    assert frow.trust_units_weight_pct == Decimal("40.0")
+    assert frow.trust_units_value == Decimal("4000.00")
+    assert frow.not_in_shares_value == Decimal("4000.00")
+    notes = compute_risk_notes(
+        load_ledger(conn, as_of=TODAY), cfg, dismissed={}, pan_ids=pan_ids(conn), pan=PAN_A
+    )
+    for note in notes:
+        if note.note_key.startswith("concentration:"):
+            assert "HDFC Bank" in note.body
+            for _, trust_name in trusts:
+                assert trust_name not in note.body
+    conn.close()
+
+
+def test_price_stale_in_lookthrough_quality(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, external_id="ACC-1")
+    inst = _inst(conn, isin=HDFC, name="HDFC Bank Ltd")
+    _event(conn, acc, inst, "10")
+    _price(conn, inst, "100", on=date(2025, 1, 1))  # 18+ months old
+    lt = _report(conn)
+    assert lt.covered_value == Decimal("1000.00")
+    assert lt.coverage_quality.state == "estimated"
+    stale = next(r for r in lt.coverage_quality.reasons if r.code == "price_stale")
+    assert stale.value == Decimal("1000.00")
+    conn.close()
+
+
+def test_hybrid_funds_open_and_pure_gold_debt_stay_uncovered(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, external_id="ACC-1")
+    specs = [
+        ("Aggressive Hybrid", "INF000A96001", "Hybrid Scheme", "Aggressive Hybrid Fund", "covered"),
+        ("Balanced Advantage", "INF000A96002", "Hybrid Scheme", "Dynamic Asset Allocation or Balanced Advantage", "covered"),
+        ("Pure Debt", "INF000A96003", "Debt Scheme", "Liquid Fund", "uncovered"),
+        ("Pure Gold", "INF000A96004", "Equity Scheme", "Gold ETF", "uncovered"),
+    ]
+    ids = {}
+    for name, isin, cat, sub, _ in specs:
+        inst = _inst(conn, kind="mutual_fund", isin=isin, name=name, category=cat, sub_category=sub)
+        ids[name] = inst
+        _event(conn, acc, inst, "100")
+        _price(conn, inst, "100")  # 10,000 each
+        if cat == "Hybrid Scheme":
+            _disclosure(
+                conn,
+                inst,
+                [
+                    (HDFC, "HDFC Bank Ltd", "60"),
+                    ("", "Listed Debt Part", "40", "debt"),
+                ],
+            )
+        else:
+            _disclosure(conn, inst, [(HDFC, "HDFC Bank Ltd", "100")])
+    lt = _report(conn)
+    funds = {f.name: f for f in lt.funds}
+    for name in ("Aggressive Hybrid", "Balanced Advantage"):
+        assert funds[name].status == "covered", name
+        assert funds[name].not_in_shares_value == Decimal("4000.00"), name
+    assert lt.covered_value == Decimal("20000.00")
+    assert lt.uncovered_value == Decimal("20000.00")
+    assert lt.total_value == Decimal("40000.00")
+    assert lt.not_in_shares_value == Decimal("8000.00")
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert by_isin[HDFC].fund_value == Decimal("12000.00")  # 6000 each hybrid
+    unc = _uncovered_by_name(lt)
+    assert unc["Pure Debt"].reason_code == "not_equity"
+    assert unc["Pure Gold"].reason_code == "not_equity"
+    assert "Aggressive Hybrid" not in unc and "Balanced Advantage" not in unc
+    conn.close()
+
+
+def test_overview_title_caps_at_99_9_when_something_is_uncovered_and_indian_grouping(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn, external_id="ACC-1")
+    big = _inst(conn, isin=HDFC, name="HDFC Bank Ltd")
+    _event(conn, acc, big, "10000", "4939.81152")  # 4,93,98,115.20
+    _price(conn, big, "4939.81152")
+    unpriced = _inst(conn, isin=TCS, name="TCS Ltd")
+    _event(conn, acc, unpriced, "5", amount="250.00")
+    lt = _report(conn)
+    assert lt.covered_value + lt.uncovered_value == lt.total_value
+    # The unpriced holding is left out, so coverage is shown as at most 99.9%, never 100.0.
+    assert lt.coverage_pct is not None and lt.coverage_pct <= Decimal("99.9")
+    ledger = load_ledger(conn, as_of=TODAY)
+    notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn), pan=PAN_A)
+    cov = next(n for n in notes if n.note_key.startswith("coverage:"))
+    assert "99.9%" in cov.title and "100.0%" not in cov.title
+    # Indian digit grouping, not Western grouping.
+    assert "₹4,93,98,115.20" in cov.body
+    assert "₹49,398,115.20" not in cov.body
+    conc = next(n for n in notes if n.note_key.startswith("concentration:"))
+    assert "₹4,93,98,115.20" in conc.body
+    assert "₹49,398,115.20" not in conc.body
     conn.close()

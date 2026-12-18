@@ -3,9 +3,13 @@
 Issue #19 adds one look-through coverage base:
 - the base is every share, ETF and mutual fund holding in scope at market value (SGB, EPF, PPF,
   bonds and other assets are outside it);
-- direct company shares are covered; an equity ETF/fund with a current, trusted disclosure is
-  covered at full market value and split into its disclosed company shares plus its "not in
-  shares" part (cash/debt); anything else stays in the base as uncovered with a reason;
+- coverage is only what a disclosure actually lists: for a fund worth V with listed rows adding
+  up to w%, V x w% is covered (shares plus listed non-share rows such as debt/cash/trust units),
+  and V x (100-w)% is uncovered `partial_disclosure` unless 100-w is within 0.5 rounding;
+- an Indian ISIN's security type (characters 8-9) decides shares (01, including IN9 partly paid
+  and DVR), trust units (23 InvIT / 25 REIT) and other non-shares; foreign ISINs use the feed
+  asset type/section and fall back to share only for an equity fund; name checks apply only when
+  there is no ISIN;
 - companies are combined by ISIN across direct holdings, ETFs and funds; a disclosure row without
   an ISIN stays on its own row and is never merged by name;
 - an unpriced holding is listed as uncovered with `price_missing` (value unknown, never zero) and
@@ -42,12 +46,15 @@ from chavanni.core.ledger.quality import (
     DISCLOSURE_STALE,
     NO_DISCLOSURE,
     NOT_EQUITY,
+    PARTIAL_DISCLOSURE,
     PRICE_MISSING,
+    PRICE_STALE,
     UNKNOWN_CLASS,
     Quality,
     QualityReason,
     figure_quality,
     make_reason,
+    price_is_stale,
     quality_payload,
     reason_label,
 )
@@ -63,14 +70,17 @@ BASE_DESCRIPTION = (
     "SGB, EPF, PPF, bonds and other assets are not in this base."
 )
 COVERAGE_DESCRIPTION = (
-    "Covered = direct company shares plus ETFs/funds classed as equity with a current, trusted "
-    "disclosure; a covered fund counts at full market value, split into its disclosed company "
-    "shares and its 'not in shares' part (cash, debt or other). Uncovered = no disclosure, "
-    "disclosure too old, untrustworthy weights, unknown class, not equity, or no price."
+    "Covered = direct company shares plus the listed weight of each ETF or mutual fund whose "
+    "disclosure is current and trusted (shares, and listed non-share rows such as debt, cash or "
+    "trust units). The unlisted part of a fund is uncovered (partial disclosure), never called "
+    "cash or debt. Uncovered also includes no disclosure, disclosure too old, untrustworthy "
+    "weights, unknown class, pure gold/debt or other non-equity, and holdings with no price. "
+    "Hybrid funds with a disclosure are opened: share rows count as shares and debt rows as not "
+    "in shares."
 )
 STOCK_PCT_BASE = (
     "look-through company exposure (all real companies held directly or through funds/ETFs; "
-    "each covered fund's not-in-shares cash/debt is excluded)"
+    "listed non-share rows are excluded)"
 )
 
 _BASE_KINDS = frozenset({"equity", "etf", "mutual_fund"})
@@ -144,15 +154,20 @@ class FundLookThrough:
     asset_class: str
     asset_class_source: str
     market_value: Decimal | None
-    status: str  # covered | uncovered
+    status: str  # covered | partial | uncovered
     reason_code: str | None = None
     reason_label: str | None = None
     reason_detail: str | None = None
     disclosure_month: str | None = None
     disclosure_source: str | None = None
-    equity_weight_pct: Decimal | None = None
+    listed_weight_pct: Decimal | None = None
+    covered_value: Decimal | None = None
+    uncovered_value: Decimal | None = None
+    share_weight_pct: Decimal | None = None
     not_in_shares_weight_pct: Decimal | None = None
     not_in_shares_value: Decimal | None = None
+    trust_units_weight_pct: Decimal | None = None
+    trust_units_value: Decimal | None = None
     stocks_count: int = 0
 
 
@@ -233,30 +248,31 @@ class _BaseAnalysis:
     funds: list[FundLookThrough]
     uncovered: list[UncoveredHolding]
     exposures: dict[tuple[object, ...], _ExposureAcc]
+    stale_reasons: list[QualityReason] = field(default_factory=list)
 
 
-def overlap(a: list[MfHoldingRow], b: list[MfHoldingRow]) -> tuple[Decimal, int]:
-    """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), excluding hedged equity."""
+def overlap(
+    a: list[MfHoldingRow],
+    b: list[MfHoldingRow],
+    *,
+    a_is_equity: bool = True,
+    b_is_equity: bool = True,
+) -> tuple[Decimal, int]:
+    """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), company shares only."""
     with localcontext() as ctx:
         ctx.prec = 120
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
         wa: dict[str, Decimal] = defaultdict(Decimal)
         for r in a:
-            isin = (r.holding_isin or "").strip().upper()
-            # A row without an ISIN is never matched by name, and a non-company position is not
-            # part of the SEBI company-overlap formula.
-            if not isin or r.is_hedged or r.asset_type != "equity":
-                continue
-            if not _disclosure_row_is_company(r):
+            isin = _valid_isin(r.holding_isin)
+            if not isin or _classify_disclosure_row(r, fund_is_equity=a_is_equity) != "share":
                 continue
             wa[isin] += r.weight
         wb: dict[str, Decimal] = defaultdict(Decimal)
         for r in b:
-            isin = (r.holding_isin or "").strip().upper()
-            if not isin or r.is_hedged or r.asset_type != "equity":
-                continue
-            if not _disclosure_row_is_company(r):
+            isin = _valid_isin(r.holding_isin)
+            if not isin or _classify_disclosure_row(r, fund_is_equity=b_is_equity) != "share":
                 continue
             wb[isin] += r.weight
         common = set(wa.keys()) & set(wb.keys())
@@ -283,11 +299,65 @@ def effective_stocks(weights_fraction: list[Decimal]) -> Decimal | None:
         return (Decimal("1") / denom).quantize(Decimal("0.1"))
 
 
-def _latest_month_rows(rows: list[MfHoldingRow]) -> list[MfHoldingRow]:
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
+
+
+def _valid_isin(isin: str | None) -> str | None:
+    code = (isin or "").strip().upper()
+    return code if _ISIN_RE.fullmatch(code) else None
+
+
+def isin_security_kind(isin: str | None) -> str:
+    """Classify an ISIN: share | trust | not_share | foreign | missing.
+
+    Indian ISIN characters 8-9 are the security type: 01 is a share (both INE... and IN9... partly
+    paid / DVR), 23 is an InvIT unit and 25 a REIT unit. Anything else (debentures, commercial
+    paper, government securities, fund units) is not a share. Non-IN country codes are foreign.
+    """
+    code = _valid_isin(isin)
+    if code is None:
+        return "missing"
+    if not code.startswith("IN"):
+        return "foreign"
+    security_type = code[7:9]
+    if security_type == "01":
+        return "share"
+    if security_type in ("23", "25"):
+        return "trust"
+    return "not_share"
+
+
+def _month_key(month: str | None) -> str | None:
+    """A stored YYYY-MM month, or None when its own format can't be read."""
+    text = str(month or "").strip()
+    match = re.fullmatch(r"(\d{4})-(\d{2})", text)
+    if not match:
+        return None
+    year, mon = int(match.group(1)), int(match.group(2))
+    if year < 1900 or year > 9999 or not 1 <= mon <= 12:
+        return None
+    return f"{year:04d}-{mon:02d}"
+
+
+def _latest_month_rows(
+    rows: list[MfHoldingRow], as_of: date | None = None
+) -> list[MfHoldingRow]:
+    """Rows of the newest valid disclosure month not after `as_of` (all if no date)."""
     if not rows:
         return []
-    latest_month = max(r.month for r in rows)
-    in_month = [r for r in rows if r.month == latest_month]
+    limit_key = as_of.strftime("%Y-%m") if as_of is not None else None
+    valid: list[tuple[str, MfHoldingRow]] = []
+    for row in rows:
+        key = _month_key(row.month)
+        if key is None:
+            continue  # an unreadable month is ignored
+        if limit_key is not None and key > limit_key:
+            continue  # a month after the as-of date never wins
+        valid.append((key, row))
+    if not valid:
+        return []
+    latest_month = max(key for key, _row in valid)
+    in_month = [row for key, row in valid if key == latest_month]
     sources = sorted({r.source for r in in_month})
     if len(sources) <= 1:
         return in_month
@@ -323,19 +393,31 @@ def _is_bond_like(name: str | None, ticker: str | None = None) -> bool:
 
 
 def _is_company_share(h: HoldingSummary) -> bool:
+    """A direct holding is a company share from its ISIN type; name checks only without ISIN."""
     if h.kind != "equity":
         return False
-    if _is_reit_or_invit(h.name, h.ticker) or _is_bond_like(h.name, h.ticker):
+    kind = isin_security_kind(h.isin)
+    if kind == "share":
+        return True
+    if kind in ("trust", "not_share"):
         return False
-    if h.isin and h.isin.strip().upper().startswith("IN002"):
+    if kind == "foreign":
+        return True  # direct kind equity: the feed says this is an equity holding
+    # No readable ISIN: keep the name check only for these holdings.
+    if _is_reit_or_invit(h.name, h.ticker) or _is_bond_like(h.name, h.ticker):
         return False
     return True
 
 
 def _direct_non_company_class(h: HoldingSummary) -> str:
-    if _is_reit_or_invit(h.name, h.ticker):
-        return "reit / invit"
-    if _is_bond_like(h.name, h.ticker) or (h.isin and h.isin.strip().upper().startswith("IN002")):
+    kind = isin_security_kind(h.isin)
+    if kind == "trust":
+        return "trust units"
+    if kind == "not_share":
+        return "not a share"
+    if kind == "missing" and _is_reit_or_invit(h.name, h.ticker):
+        return "trust units"
+    if _is_bond_like(h.name, h.ticker):
         return "bond"
     return "other"
 
@@ -394,23 +476,53 @@ def _fund_asset_class(ledger: Ledger, h: HoldingSummary) -> tuple[str, str, str 
     )
 
 
-def _disclosure_row_is_company(row: MfHoldingRow) -> bool:
-    if _is_reit_or_invit(row.holding_name) or _is_bond_like(row.holding_name):
-        return False
-    isin = (row.holding_isin or "").strip().upper()
-    if isin and not isin.startswith("INE"):
-        return False
-    return True
+def _fund_opens_lookthrough(asset_class: str) -> bool:
+    """Open any fund/ETF with a disclosure except pure gold, pure debt and unknown class."""
+    return asset_class not in ("gold", "debt", "unknown")
+
+
+def _classify_disclosure_row(row: MfHoldingRow, *, fund_is_equity: bool) -> str:
+    """Return 'share', 'trust' or 'not_share' for one listed disclosure row."""
+    if row.is_hedged:
+        return "not_share"
+    isin_kind = isin_security_kind(row.holding_isin)
+    if isin_kind == "share":
+        return "share"
+    if isin_kind == "trust":
+        return "trust"
+    if isin_kind == "not_share":
+        return "not_share"
+    if isin_kind == "foreign":
+        asset = (row.asset_type or "").strip().lower()
+        if asset == "equity":
+            return "share"
+        if asset in ("", "other", "unknown"):
+            return "share" if fund_is_equity else "not_share"
+        return "not_share"
+    # No readable ISIN: name checks only here, then the feed asset type if it says non-equity.
+    if _is_reit_or_invit(row.holding_name):
+        return "trust"
+    if _is_bond_like(row.holding_name):
+        return "not_share"
+    asset = (row.asset_type or "").strip().lower()
+    if asset and asset not in ("equity", "other", "unknown"):
+        return "not_share"
+    return "share"
+
+
+def _disclosure_row_kind(row: MfHoldingRow, *, fund_is_equity: bool = True) -> str:
+    return _classify_disclosure_row(row, fund_is_equity=fund_is_equity)
 
 
 def _month_end(month: str) -> date | None:
+    key = _month_key(month)
+    if key is None:
+        return None
+    year_s, month_s = key.split("-")
+    year, mon = int(year_s), int(month_s)
     try:
-        year_s, month_s = str(month).strip().split("-")[:2]
-        year, mon = int(year_s), int(month_s)
-        if year < 1900 or mon < 1 or mon > 12:
-            return None
         return date(year, mon, calendar.monthrange(year, mon)[1])
-    except (ValueError, TypeError):
+    except ValueError:
         return None
 
 
@@ -421,15 +533,18 @@ def _disclosure_stale_limit(staleness_days: Mapping[str, int] | None) -> int:
 
 
 def _allocate_cents(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
-    """Split a cent-quantized fund value across weights summing to 100; last slice keeps the remainder."""
+    """Split a cent amount across weights; last slice keeps the rounding remainder."""
     if not weights:
         return []
     if len(weights) == 1:
         return [value]
+    total_weight = sum(weights, ZERO)
+    if total_weight <= ZERO:
+        return [ZERO] * (len(weights) - 1) + [value]
     out: list[Decimal] = []
     allocated = ZERO
     for w in weights[:-1]:
-        part = (value * w / HUNDRED).quantize(CENT, rounding=ROUND_HALF_UP)
+        part = (value * w / total_weight).quantize(CENT, rounding=ROUND_HALF_UP)
         out.append(part)
         allocated += part
     out.append(value - allocated)
@@ -470,9 +585,14 @@ def _make_fund(
     reason_detail: str | None = None,
     disclosure_month: str | None = None,
     disclosure_source: str | None = None,
-    equity_weight_pct: Decimal | None = None,
+    listed_weight_pct: Decimal | None = None,
+    covered_value: Decimal | None = None,
+    uncovered_value: Decimal | None = None,
+    share_weight_pct: Decimal | None = None,
     not_in_shares_weight_pct: Decimal | None = None,
     not_in_shares_value: Decimal | None = None,
+    trust_units_weight_pct: Decimal | None = None,
+    trust_units_value: Decimal | None = None,
     stocks_count: int = 0,
 ) -> FundLookThrough:
     return FundLookThrough(
@@ -489,9 +609,14 @@ def _make_fund(
         reason_detail=reason_detail,
         disclosure_month=disclosure_month,
         disclosure_source=disclosure_source,
-        equity_weight_pct=equity_weight_pct,
+        listed_weight_pct=listed_weight_pct,
+        covered_value=covered_value,
+        uncovered_value=uncovered_value,
+        share_weight_pct=share_weight_pct,
         not_in_shares_weight_pct=not_in_shares_weight_pct,
         not_in_shares_value=not_in_shares_value,
+        trust_units_weight_pct=trust_units_weight_pct,
+        trust_units_value=trust_units_value,
         stocks_count=stocks_count,
     )
 
@@ -505,6 +630,7 @@ def _analyze_base(
     funds: list[FundLookThrough] = []
     uncovered: list[UncoveredHolding] = []
     exposures: dict[tuple[object, ...], _ExposureAcc] = {}
+    stale_reasons: list[QualityReason] = []
     base_count = 0
     priced_total = ZERO
     has_priced = False
@@ -546,13 +672,53 @@ def _analyze_base(
             acc.via_names.add(via)
         return acc
 
+    def _uncovered_full_fund(
+        h: HoldingSummary,
+        value: Decimal | None,
+        *,
+        asset_class: str,
+        source: str,
+        code: str,
+        detail: str | None,
+        disclosure_month: str | None = None,
+        disclosure_source: str | None = None,
+    ) -> None:
+        nonlocal uncovered_value
+        funds.append(
+            _make_fund(
+                h,
+                asset_class=asset_class,
+                source=source,
+                value=value,
+                status="uncovered",
+                reason_code=code,
+                reason_detail=detail,
+                disclosure_month=disclosure_month,
+                disclosure_source=disclosure_source,
+                covered_value=ZERO if value is not None else None,
+                uncovered_value=value,
+            )
+        )
+        if value is not None:
+            uncovered_value += value
+        uncovered.append(
+            _make_uncovered(
+                h,
+                value,
+                code,
+                asset_class=asset_class,
+                detail=detail,
+                disclosure_month=disclosure_month,
+            )
+        )
+
     for h in holdings_list:
         if h.kind not in _BASE_KINDS:
             continue
         base_count += 1
         if h.market_value is None:
             if h.kind in ("etf", "mutual_fund"):
-                asset_class, source, detail = _fund_asset_class(ledger, h)
+                asset_class, source, _detail = _fund_asset_class(ledger, h)
                 funds.append(
                     _make_fund(
                         h,
@@ -561,7 +727,8 @@ def _analyze_base(
                         value=None,
                         status="uncovered",
                         reason_code=PRICE_MISSING,
-                        reason_detail=None,
+                        covered_value=None,
+                        uncovered_value=None,
                     )
                 )
             else:
@@ -583,21 +750,30 @@ def _analyze_base(
         value = _money(h.market_value)
         priced_total += value
         has_priced = True
+        if (
+            h.price_source != "ledger"
+            and h.price_date is not None
+            and price_is_stale(
+                h.kind, h.price_date, ledger.as_of, staleness_days=staleness_days
+            )
+        ):
+            stale_reasons.append(make_reason(PRICE_STALE, count=1, value=value))
 
         if h.kind == "equity":
             if _is_company_share(h):
                 covered_value += value
-                isin_clean = h.isin.strip().upper() if h.isin and h.isin.strip() else None
-                if isin_clean:
-                    key: tuple[object, ...] = ("isin", isin_clean)
-                    label_isin = isin_clean
+                raw_isin = h.isin.strip().upper() if h.isin and h.isin.strip() else None
+                valid_isin = _valid_isin(h.isin)
+                if valid_isin:
+                    key: tuple[object, ...] = ("isin", valid_isin)
+                    label_isin = valid_isin
                     no_isin = False
                     note = None
                 else:
                     key = ("noisin", "direct", h.instrument_id)
-                    label_isin = None
+                    label_isin = raw_isin
                     no_isin = True
-                    note = "No ISIN; shown on its own row and not merged by name."
+                    note = "No readable ISIN; shown on its own row and not merged by name."
                 acc = _exposure(
                     key,
                     isin=label_isin,
@@ -613,10 +789,8 @@ def _analyze_base(
             uncovered_value += value
             asset_class = _direct_non_company_class(h)
             detail = (
-                "A REIT/InvIT unit or bond is not a company share for the single-stock warning or "
-                "look-through equity."
-                if asset_class != "other"
-                else "This direct holding is not a company share."
+                "A REIT/InvIT unit, bond or other non-share is not a company share for the "
+                "single-stock warning or look-through companies."
             )
             uncovered.append(
                 _make_uncovered(h, value, NOT_EQUITY, asset_class=asset_class, detail=detail)
@@ -625,48 +799,33 @@ def _analyze_base(
 
         # ETF or mutual fund.
         asset_class, source, cls_detail = _fund_asset_class(ledger, h)
-        if asset_class != "equity":
+        if not _fund_opens_lookthrough(asset_class):
             code = UNKNOWN_CLASS if asset_class == "unknown" else NOT_EQUITY
-            detail = cls_detail
-            funds.append(
-                _make_fund(
-                    h,
-                    asset_class=asset_class,
-                    source=source,
-                    value=value,
-                    status="uncovered",
-                    reason_code=code,
-                    reason_detail=detail,
-                )
-            )
-            uncovered_value += value
-            uncovered.append(
-                _make_uncovered(h, value, code, asset_class=asset_class, detail=detail)
+            _uncovered_full_fund(
+                h,
+                value,
+                asset_class=asset_class,
+                source=source,
+                code=code,
+                detail=cls_detail,
             )
             continue
 
-        rows = _latest_month_rows(ledger.mf_holdings.get(h.instrument_id, []))
+        rows = _latest_month_rows(
+            ledger.mf_holdings.get(h.instrument_id, []), as_of=ledger.as_of
+        )
         if not rows:
             detail = (
-                "No monthly portfolio disclosure is loaded for this fund or ETF, so its holdings "
-                "cannot be looked through."
+                "No monthly portfolio disclosure is loaded for this fund or ETF for this date, "
+                "so its holdings cannot be looked through."
             )
-            funds.append(
-                _make_fund(
-                    h,
-                    asset_class=asset_class,
-                    source=source,
-                    value=value,
-                    status="uncovered",
-                    reason_code=NO_DISCLOSURE,
-                    reason_detail=detail,
-                )
-            )
-            uncovered_value += value
-            uncovered.append(
-                _make_uncovered(
-                    h, value, NO_DISCLOSURE, asset_class=asset_class, detail=detail
-                )
+            _uncovered_full_fund(
+                h,
+                value,
+                asset_class=asset_class,
+                source=source,
+                code=NO_DISCLOSURE,
+                detail=detail,
             )
             continue
 
@@ -676,29 +835,15 @@ def _analyze_base(
         limit = _disclosure_stale_limit(staleness_days)
         if month_end is None:
             detail = f"The disclosure month '{month}' is not valid, so it cannot be trusted."
-            funds.append(
-                _make_fund(
-                    h,
-                    asset_class=asset_class,
-                    source=source,
-                    value=value,
-                    status="uncovered",
-                    reason_code=DISCLOSURE_INVALID,
-                    reason_detail=detail,
-                    disclosure_month=month,
-                    disclosure_source=disclosure_source,
-                )
-            )
-            uncovered_value += value
-            uncovered.append(
-                _make_uncovered(
-                    h,
-                    value,
-                    DISCLOSURE_INVALID,
-                    asset_class=asset_class,
-                    detail=detail,
-                    disclosure_month=month,
-                )
+            _uncovered_full_fund(
+                h,
+                value,
+                asset_class=asset_class,
+                source=source,
+                code=DISCLOSURE_INVALID,
+                detail=detail,
+                disclosure_month=month,
+                disclosure_source=disclosure_source,
             )
             continue
         age_days = max(0, (ledger.as_of - month_end).days)
@@ -707,78 +852,66 @@ def _analyze_base(
                 f"The latest disclosure is for {month}, older than the {limit}-day limit "
                 f"({age_days} days old)."
             )
-            funds.append(
-                _make_fund(
-                    h,
-                    asset_class=asset_class,
-                    source=source,
-                    value=value,
-                    status="uncovered",
-                    reason_code=DISCLOSURE_STALE,
-                    reason_detail=detail,
-                    disclosure_month=month,
-                    disclosure_source=disclosure_source,
-                )
-            )
-            uncovered_value += value
-            uncovered.append(
-                _make_uncovered(
-                    h,
-                    value,
-                    DISCLOSURE_STALE,
-                    asset_class=asset_class,
-                    detail=detail,
-                    disclosure_month=month,
-                )
+            _uncovered_full_fund(
+                h,
+                value,
+                asset_class=asset_class,
+                source=source,
+                code=DISCLOSURE_STALE,
+                detail=detail,
+                disclosure_month=month,
+                disclosure_source=disclosure_source,
             )
             continue
 
         bad_weight = False
-        weight_sum = ZERO
+        listed_weight = ZERO
         for r in rows:
             w = r.weight
             if not w.is_finite() or w < ZERO:
                 bad_weight = True
                 break
-            weight_sum += w
-        if bad_weight or weight_sum <= ZERO or weight_sum > HUNDRED + WEIGHT_ROUNDING_TOLERANCE:
+            listed_weight += w
+        if (
+            bad_weight
+            or listed_weight <= ZERO
+            or listed_weight > HUNDRED + WEIGHT_ROUNDING_TOLERANCE
+        ):
             detail = (
-                f"The disclosure weights add up to {weight_sum:.2f}%"
+                f"The disclosure weights add up to {listed_weight:.2f}%"
                 if not bad_weight
                 else "The disclosure has a negative or invalid weight."
             )
-            if not bad_weight and weight_sum > HUNDRED + WEIGHT_ROUNDING_TOLERANCE:
+            if not bad_weight and listed_weight > HUNDRED + WEIGHT_ROUNDING_TOLERANCE:
                 detail += ", above 100% beyond rounding, so it cannot be trusted."
-            elif weight_sum <= ZERO:
+            elif listed_weight <= ZERO:
                 detail = "The disclosure weights add up to zero, so it cannot be trusted."
-            funds.append(
-                _make_fund(
-                    h,
-                    asset_class=asset_class,
-                    source=source,
-                    value=value,
-                    status="uncovered",
-                    reason_code=DISCLOSURE_INVALID,
-                    reason_detail=detail,
-                    disclosure_month=month,
-                    disclosure_source=disclosure_source,
-                )
-            )
-            uncovered_value += value
-            uncovered.append(
-                _make_uncovered(
-                    h,
-                    value,
-                    DISCLOSURE_INVALID,
-                    asset_class=asset_class,
-                    detail=detail,
-                    disclosure_month=month,
-                )
+            _uncovered_full_fund(
+                h,
+                value,
+                asset_class=asset_class,
+                source=source,
+                code=DISCLOSURE_INVALID,
+                detail=detail,
+                disclosure_month=month,
+                disclosure_source=disclosure_source,
             )
             continue
 
-        # Equity rows that are real company holdings; hedged, debt, REIT/InvIT and fund units
-        # stay in the fund's "not in shares" part instead of being spread over stocks.
+        fully_listed = (HUNDRED - listed_weight) <= WEIGHT_ROUNDING_TOLERANCE
+        if fully_listed:
+            covered_fund_value = value
+            uncovered_fund_value = ZERO
+            displayed_listed_weight = HUNDRED
+            weight_scale = HUNDRED / listed_weight
+        else:
+            uncovered_fund_value = _money(value * (HUNDRED - listed_weight) / HUNDRED)
+            if uncovered_fund_value > value:
+                uncovered_fund_value = value
+            covered_fund_value = value - uncovered_fund_value
+            displayed_listed_weight = listed_weight
+            weight_scale = Decimal("1")
+
         ordered_rows = sorted(
             rows,
             key=lambda r: (
@@ -790,94 +923,135 @@ def _analyze_base(
                 r.source,
             ),
         )
-        grouped_rows: dict[tuple[object, ...], dict[str, object]] = {}
+        share_groups: dict[tuple[object, ...], dict[str, object]] = {}
+        trust_weight = ZERO
+        other_not_share_weight = ZERO
         for idx, row in enumerate(ordered_rows):
-            if row.is_hedged or row.asset_type != "equity" or row.weight <= ZERO:
+            if row.weight <= ZERO:
                 continue
-            if not _disclosure_row_is_company(row):
-                continue
-            isin_clean = (row.holding_isin or "").strip().upper()
-            if isin_clean:
-                key = ("isin", isin_clean)
-                no_isin = False
-                note = None
-            else:
-                key = ("noisin", "fund", h.instrument_id, idx, row.holding_name)
-                no_isin = True
-                note = (
-                    "No ISIN on the fund/ETF disclosure; shown on its own row and not merged by name."
-                )
-            slot = grouped_rows.get(key)
-            if slot is None:
-                grouped_rows[key] = {
-                    "weight": row.weight,
-                    "row": row,
-                    "no_isin": no_isin,
-                    "note": note,
-                }
-            else:
-                slot["weight"] = Decimal(slot["weight"]) + row.weight
-
-        equity_weight_sum = sum(
-            (Decimal(slot["weight"]) for slot in grouped_rows.values()), ZERO
-        )
-        if equity_weight_sum > HUNDRED:
-            if equity_weight_sum > HUNDRED + WEIGHT_ROUNDING_TOLERANCE:
-                # Unreachable because weight_sum above already validated, but keep the rule here.
-                scale = Decimal("1")
-            else:
-                scale = HUNDRED / equity_weight_sum
-            remainder_weight = ZERO
-        else:
-            scale = Decimal("1")
-            remainder_weight = HUNDRED - equity_weight_sum
-
-        sorted_keys = sorted(grouped_rows.keys(), key=repr)
-        weights: list[Decimal] = []
-        for key in sorted_keys:
-            weights.append(Decimal(grouped_rows[key]["weight"]) * scale)
-        include_not_in_shares = remainder_weight > ZERO or not sorted_keys
-        if include_not_in_shares:
-            weights.append(remainder_weight if sorted_keys else HUNDRED)
-        allocated = _allocate_cents(value, weights)
-
-        stock_keys = list(sorted_keys)
-        for key, contrib in zip(stock_keys, allocated[: len(stock_keys)], strict=True):
-            slot = grouped_rows[key]
-            row = slot["row"]
-            assert isinstance(row, MfHoldingRow)
-            isin_clean = (row.holding_isin or "").strip().upper() or None
-            name = row.holding_name or isin_clean or "Unnamed holding"
-            acc = _exposure(
-                key,
-                isin=isin_clean,
-                name=name,
-                sector=row.sector,
-                market_cap=row.market_cap,
-                no_isin=bool(slot["no_isin"]),
-                note=slot["note"] if isinstance(slot["note"], str) else None,
-                via=h.name,
+            row_kind = _classify_disclosure_row(
+                row, fund_is_equity=(asset_class == "equity")
             )
-            acc.fund_value += contrib
+            if row_kind == "share":
+                valid_isin = _valid_isin(row.holding_isin)
+                raw_isin = (row.holding_isin or "").strip().upper() or None
+                if valid_isin:
+                    key: tuple[object, ...] = ("isin", valid_isin)
+                    label_isin = valid_isin
+                    no_isin = False
+                    note = None
+                else:
+                    key = ("noisin", "fund", h.instrument_id, idx, row.holding_name)
+                    label_isin = raw_isin
+                    no_isin = True
+                    note = (
+                        "No ISIN on the fund/ETF disclosure; shown on its own row and not merged by name."
+                    )
+                slot = share_groups.get(key)
+                if slot is None:
+                    share_groups[key] = {
+                        "weight": row.weight,
+                        "row": row,
+                        "isin": label_isin,
+                        "no_isin": no_isin,
+                        "note": note,
+                    }
+                else:
+                    slot["weight"] = Decimal(slot["weight"]) + row.weight
+            elif row_kind == "trust":
+                trust_weight += row.weight
+            else:
+                other_not_share_weight += row.weight
 
-        not_in_shares_value = allocated[-1] if include_not_in_shares and allocated else ZERO
-        not_in_shares_total += not_in_shares_value
-        covered_value += value
-        equity_weight_display = _pct(min(equity_weight_sum, HUNDRED))
-        not_weight_display = _pct(max(ZERO, HUNDRED - equity_weight_sum))
+        sorted_share_keys = sorted(share_groups.keys(), key=repr)
+        slice_weights: list[Decimal] = []
+        slice_kinds: list[tuple[str, tuple[object, ...] | None]] = []
+        for key in sorted_share_keys:
+            slice_weights.append(Decimal(share_groups[key]["weight"]))
+            slice_kinds.append(("share", key))
+        if trust_weight > ZERO:
+            slice_weights.append(trust_weight)
+            slice_kinds.append(("trust", None))
+        if other_not_share_weight > ZERO:
+            slice_weights.append(other_not_share_weight)
+            slice_kinds.append(("not_share", None))
+        allocated = _allocate_cents(covered_fund_value, slice_weights)
+        trust_value_total = ZERO
+        other_not_share_value_total = ZERO
+        for (kind_name, key_opt), contrib in zip(slice_kinds, allocated, strict=True):
+            if kind_name == "share":
+                assert key_opt is not None
+                slot = share_groups[key_opt]
+                row_obj = slot["row"]
+                assert isinstance(row_obj, MfHoldingRow)
+                acc = _exposure(
+                    key_opt,
+                    isin=slot["isin"] if isinstance(slot["isin"], str) else None,
+                    name=row_obj.holding_name or str(slot["isin"] or "Unnamed holding"),
+                    sector=row_obj.sector,
+                    market_cap=row_obj.market_cap,
+                    no_isin=bool(slot["no_isin"]),
+                    note=slot["note"] if isinstance(slot["note"], str) else None,
+                    via=h.name,
+                )
+                acc.fund_value += contrib
+            elif kind_name == "trust":
+                trust_value_total += contrib
+            else:
+                other_not_share_value_total += contrib
+
+        listed_not_in_shares_value = trust_value_total + other_not_share_value_total
+        not_in_shares_total += listed_not_in_shares_value
+        covered_value += covered_fund_value
+
+        share_weight_raw = sum(
+            (Decimal(slot["weight"]) for slot in share_groups.values()), ZERO
+        )
+        listed_not_in_shares_weight = trust_weight + other_not_share_weight
+        share_weight_pct = _pct(share_weight_raw * weight_scale)
+        trust_weight_pct = _pct(trust_weight * weight_scale)
+        not_in_shares_weight_pct = _pct(listed_not_in_shares_weight * weight_scale)
+        if fully_listed:
+            status = "covered"
+            reason_code: str | None = None
+            reason_detail: str | None = None
+        else:
+            status = "partial"
+            reason_code = PARTIAL_DISCLOSURE
+            reason_detail = (
+                f"The disclosure lists only {_pct(listed_weight):.1f}% of this fund."
+            )
+            uncovered_value += uncovered_fund_value
+            uncovered.append(
+                _make_uncovered(
+                    h,
+                    uncovered_fund_value,
+                    PARTIAL_DISCLOSURE,
+                    asset_class=asset_class,
+                    detail=reason_detail,
+                    disclosure_month=month,
+                )
+            )
         funds.append(
             _make_fund(
                 h,
                 asset_class=asset_class,
                 source=source,
                 value=value,
-                status="covered",
+                status=status,
+                reason_code=reason_code,
+                reason_detail=reason_detail,
                 disclosure_month=month,
                 disclosure_source=disclosure_source,
-                equity_weight_pct=equity_weight_display,
-                not_in_shares_weight_pct=not_weight_display,
-                not_in_shares_value=not_in_shares_value,
-                stocks_count=len(stock_keys),
+                listed_weight_pct=_pct(displayed_listed_weight),
+                covered_value=covered_fund_value,
+                uncovered_value=uncovered_fund_value,
+                share_weight_pct=share_weight_pct,
+                not_in_shares_weight_pct=not_in_shares_weight_pct,
+                not_in_shares_value=listed_not_in_shares_value,
+                trust_units_weight_pct=trust_weight_pct,
+                trust_units_value=trust_value_total,
+                stocks_count=len(sorted_share_keys),
             )
         )
 
@@ -891,6 +1065,7 @@ def _analyze_base(
         funds=funds,
         uncovered=uncovered,
         exposures=exposures,
+        stale_reasons=stale_reasons,
     )
 
 
@@ -940,18 +1115,11 @@ def _merge_funds(rows: list[FundLookThrough]) -> list[FundLookThrough]:
         if prev is None:
             grouped[row.instrument_id] = row
             continue
-        value = (
-            None
-            if prev.market_value is None or row.market_value is None
-            else prev.market_value + row.market_value
-        )
-        ni = (
-            None
-            if prev.not_in_shares_value is None or row.not_in_shares_value is None
-            else prev.not_in_shares_value + row.not_in_shares_value
-            if prev.status == "covered" and row.status == "covered"
-            else prev.not_in_shares_value
-        )
+        def _sum(a: Decimal | None, b: Decimal | None) -> Decimal | None:
+            if a is None or b is None:
+                return None
+            return a + b
+
         grouped[row.instrument_id] = FundLookThrough(
             instrument_id=prev.instrument_id,
             name=prev.name,
@@ -959,20 +1127,31 @@ def _merge_funds(rows: list[FundLookThrough]) -> list[FundLookThrough]:
             kind=prev.kind,
             asset_class=prev.asset_class,
             asset_class_source=prev.asset_class_source,
-            market_value=value,
-            status=prev.status,
-            reason_code=prev.reason_code,
-            reason_label=prev.reason_label,
+            market_value=_sum(prev.market_value, row.market_value),
+            status=prev.status if prev.status == row.status else (
+                "partial" if "partial" in (prev.status, row.status) else prev.status
+            ),
+            reason_code=prev.reason_code or row.reason_code,
+            reason_label=prev.reason_label or row.reason_label,
             reason_detail=prev.reason_detail or row.reason_detail,
             disclosure_month=prev.disclosure_month or row.disclosure_month,
             disclosure_source=prev.disclosure_source or row.disclosure_source,
-            equity_weight_pct=prev.equity_weight_pct
-            if prev.equity_weight_pct is not None
-            else row.equity_weight_pct,
+            listed_weight_pct=prev.listed_weight_pct
+            if prev.listed_weight_pct is not None
+            else row.listed_weight_pct,
+            covered_value=_sum(prev.covered_value, row.covered_value),
+            uncovered_value=_sum(prev.uncovered_value, row.uncovered_value),
+            share_weight_pct=prev.share_weight_pct
+            if prev.share_weight_pct is not None
+            else row.share_weight_pct,
             not_in_shares_weight_pct=prev.not_in_shares_weight_pct
             if prev.not_in_shares_weight_pct is not None
             else row.not_in_shares_weight_pct,
-            not_in_shares_value=ni,
+            not_in_shares_value=_sum(prev.not_in_shares_value, row.not_in_shares_value),
+            trust_units_weight_pct=prev.trust_units_weight_pct
+            if prev.trust_units_weight_pct is not None
+            else row.trust_units_weight_pct,
+            trust_units_value=_sum(prev.trust_units_value, row.trust_units_value),
             stocks_count=max(prev.stocks_count, row.stocks_count),
         )
     return sorted(grouped.values(), key=lambda f: (-(f.market_value or ZERO), f.name, f.instrument_id))
@@ -1020,6 +1199,7 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
         funds=funds,
         uncovered=uncovered,
         exposures=exposures,
+        stale_reasons=[r for a in analyses for r in a.stale_reasons],
     )
 
 
@@ -1034,6 +1214,7 @@ def _coverage_quality(base: _BaseAnalysis) -> Quality:
                 detail=u.reason_detail,
             )
         )
+    reasons.extend(base.stale_reasons)
     if base.base_holding_count == 0:
         return figure_quality(
             "look_through",
@@ -1112,6 +1293,9 @@ def _compute_look_through(
         if total_value is not None and total_value > ZERO
         else (Decimal("0.0") if total_value == ZERO else None)
     )
+    if base.uncovered and coverage_pct is not None and coverage_pct >= HUNDRED:
+        # Something is left out (for example a holding with no price): never show 100.0%.
+        coverage_pct = Decimal("99.9")
 
     # 1. Asset allocation across the whole portfolio (unchanged overview mix; all priced holdings).
     total_portfolio = sum(
@@ -1242,20 +1426,19 @@ def _compute_look_through(
             )
         )
 
-    # 4. Pairwise MF overlap matrix (covered equity mutual funds with unhedged equity rows).
+    # 4. Pairwise MF overlap matrix (opened mutual funds with listed company shares).
     covered_mf = [
         f
         for f in base.funds
         if f.kind == "mutual_fund"
-        and f.status == "covered"
+        and f.status in ("covered", "partial")
         and f.disclosure_month is not None
-        and any(
-            not r.is_hedged and r.asset_type == "equity" and r.weight > ZERO
-            for r in _latest_month_rows(ledger.mf_holdings.get(f.instrument_id, []))
-        )
+        and (f.share_weight_pct or ZERO) > ZERO
     ]
     mf_latest_rows = {
-        f.instrument_id: _latest_month_rows(ledger.mf_holdings.get(f.instrument_id, []))
+        f.instrument_id: _latest_month_rows(
+            ledger.mf_holdings.get(f.instrument_id, []), as_of=ledger.as_of
+        )
         for f in covered_mf
     }
     overlap_matrix: list[OverlapCell] = []
@@ -1263,7 +1446,12 @@ def _compute_look_through(
         a = covered_mf[i]
         for j in range(len(covered_mf)):
             b = covered_mf[j]
-            pct, cnt = overlap(mf_latest_rows[a.instrument_id], mf_latest_rows[b.instrument_id])
+            pct, cnt = overlap(
+                mf_latest_rows[a.instrument_id],
+                mf_latest_rows[b.instrument_id],
+                a_is_equity=(a.asset_class == "equity"),
+                b_is_equity=(b.asset_class == "equity"),
+            )
             overlap_matrix.append(
                 OverlapCell(
                     scheme_a_id=a.instrument_id,
@@ -1360,9 +1548,14 @@ def lookthrough_payload(
                 "reason_detail": f.reason_detail,
                 "disclosure_month": f.disclosure_month,
                 "disclosure_source": f.disclosure_source,
-                "equity_weight_pct": _pct_text(f.equity_weight_pct),
+                "listed_weight_pct": _pct_text(f.listed_weight_pct),
+                "covered_value": _money_text(f.covered_value),
+                "uncovered_value": _money_text(f.uncovered_value),
+                "share_weight_pct": _pct_text(f.share_weight_pct),
                 "not_in_shares_weight_pct": _pct_text(f.not_in_shares_weight_pct),
                 "not_in_shares_value": _money_text(f.not_in_shares_value),
+                "trust_units_weight_pct": _pct_text(f.trust_units_weight_pct),
+                "trust_units_value": _money_text(f.trust_units_value),
                 "stocks_count": f.stocks_count,
             }
             for f in lt.funds

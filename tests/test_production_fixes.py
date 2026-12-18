@@ -224,7 +224,7 @@ def test_mf_portfolios_captn3m0_schema_overlap_and_error_on_unknown(tmp_path: Pa
 
     ledger = load_ledger(conn, as_of=date(2026, 12, 16))
     lt = compute_look_through(ledger)
-    assert len([f for f in lt.funds if f.status == "covered"]) == 2
+    assert len([f for f in lt.funds if f.status in ("covered", "partial")]) == 2
     assert lt.effective_stocks is not None and lt.effective_stocks > Decimal("1")
     assert lt.top_10_concentration_pct is not None and lt.top_10_concentration_pct > Decimal("0")
     pair = next(
