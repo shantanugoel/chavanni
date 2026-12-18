@@ -741,6 +741,12 @@ def apply_bonus_stripping_day(
         [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
         key=_effective_sort_key,
     )
+    linked_credits = linked_bonus_credits or {}
+    unlinked_credits = [
+        c for c in statement_credits if c.event_id not in linked_credits
+    ]
+    if not bonus_actions and not unlinked_credits:
+        return []
 
     # Account order (from the replay's deterministic account order key) so spreading a loss over
     # several accounts/lots cannot depend on database ids or import order.
@@ -855,6 +861,8 @@ def apply_bonus_stripping_day(
     seen_transfer_gone: set[tuple[int, int]] = set()
 
     for idx in day_match_indices:
+        if not bonus_actions:
+            break
         m = closed_matches[idx]
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
@@ -1016,10 +1024,6 @@ def apply_bonus_stripping_day(
 
     # Statement bonus credits with no saved bonus action (#125): the loss figure stays as it is,
     # but the sale is marked "not settled" with the fix to save the bonus with its record date.
-    linked_credits = linked_bonus_credits or {}
-    unlinked_credits = [
-        c for c in statement_credits if c.event_id not in linked_credits
-    ]
     if unlinked_credits:
         ordered_credits = sorted(
             unlinked_credits, key=lambda c: (c.credit_date, c.event_id)

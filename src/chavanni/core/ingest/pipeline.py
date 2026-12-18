@@ -1620,9 +1620,10 @@ def _preview_depository_groups(
                 if before_ledger is not None
                 else set()
             )
-            for key, text in statement_bonus_credit_warning_lines(add_ledger):
-                if key not in before_warning_keys:
-                    warnings.append(text)
+            if add_ledger is not None:
+                for key, text in statement_bonus_credit_warning_lines(add_ledger):
+                    if key not in before_warning_keys:
+                        warnings.append(text)
 
         settled_stored = [
             SettledDepositoryRow(
