@@ -64,7 +64,11 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import open_lot_term, split_term_unknown_note
+from chavanni.core.tax.rules import (
+    guessed_term_unknown_note,
+    open_lot_term,
+    split_term_unknown_note,
+)
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -636,6 +640,7 @@ def create_mcp_server(
                     split_date=lot.split_date,
                     market_value=mv,
                     cost=lot.cost_with_fees if lot.cost_known else None,
+                    guessed=basis_now.guessed,
                 )
                 if lot.acquired_known
                 else None
@@ -668,12 +673,19 @@ def create_mcp_server(
                     "holding_days": decision.holding_days if decision else None,
                     "holding_from": decision.holding_from.isoformat() if decision else None,
                     "rule_note": (
-                        decision.not_verified_note
+                        (
+                            decision.not_verified_note
+                            or (GUESSED_NOTE if basis_now.guessed else None)
+                        )
                         if decision
                         else (
                             split_term_unknown_note(lot.split_date)
                             if lot.split_date is not None and lot.acquired_known
-                            else None
+                            else (
+                                guessed_term_unknown_note()
+                                if basis_now.guessed and lot.acquired_known
+                                else None
+                            )
                         )
                     ),
                     "tax_term": decision.term if decision else None,

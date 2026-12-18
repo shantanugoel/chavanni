@@ -45,6 +45,7 @@
 - **Decision:** **`guess` | `fy2023_25: specified_mf`, `fy2025_on: equity_oriented`** (agreeing with Agent B).
   - **FY 2023-25:** Provisional `specified_mf` (**Unverified** — not verified). **How the app should label it:** Show FY 2023-24 and FY 2024-25 sales of post-1-Apr-2023 units of a domestic equity ETF FoF as **`not verified`** (guessed), with a note explaining that old s.50AA and s.112A(a)(i) overlap literally, blocking s.112A LTCG and leaving the rate unsettled between s.111A STCG (15%/20% if STT paid), slab-rate STCG, and ordinary equity-oriented taxation.
   - **FY 2025-26 onward:** **Settled (`Verified`) `equity_oriented`** — under new s.50AA(b) / ITA 2025 s.76(5)(b), the underlying ETF is not a > 65% debt fund, so s.50AA no longer applies and s.112A Expl. (a)(i) / ITA 2025 s.198(8) cleanly governs.
+  - **Review fix:** the classifier now keeps a source for each period (`before_source` / `from_fy2025_source`), so a sale from 1 Apr 2025 is `amfi` / settled and is not labelled or excluded as a guess.
   - *(Note on `143904 | ICICI Prudential BHARAT 22 FOF`: SEBI-filed SID confirms 95–100% in BHARAT 22 ETF of domestic listed equities, so it follows this exact rule; because `"ETF"` is omitted from its AMFI name, a classifier needs either a `BHARAT 22` rule or AMC disclosure.)*
 
 - **Correction (issue #21 review):** scheme `153394 | ICICI Prudential Nifty EV & New Age Automotive ETF FOF` was entered as `settled | equity_oriented / equity_oriented`. It is a domestic fund of funds holding one Indian equity ETF, so the entry was corrected to match this decision: `guess | specified_mf / equity_oriented`, like the twelve schemes above.
@@ -56,7 +57,21 @@
   - **SEBI26 Annexure C** (Applicability & Options, p. Annexure C): `"The captioned framework is applicable for all Fund of Fund Schemes having more than one underlying funds"` and `"b) Passive option- FOFs investing in multiple passive funds."` "Passive funds" covers both **non-ETF Index Funds** and **ETFs**.
   - In practice, `Mirae Asset Multi Factor Passive FOF` holds a basket of domestic equity ETFs (and Mirae treats it as equity-oriented, relying on singular-includes-plural under the General Clauses Act), whereas `Tata Multi Sector Passive FOF` and `Motilal Oswal Diversified Equity Flexicap Passive FoF` hold non-ETF Index Funds alongside ETFs.
   - Under **s.112A Explanation (a)(i)** (`"units of another fund which is traded on a recognised stock exchange"`), category + name (`Passive FOF` without `ETF`) neither proves >= 90% ETFs nor settles whether multiple ETFs qualify under `"another fund"`.
-- **Decision:** **`guess` | `specified_mf` / `other`** (agreeing with Agent A). Evidence level: **Unverified** (whether the scheme holds >= 90% ETFs and whether multiple ETFs satisfy s.112A(a)(i)). Never assume `equity_oriented`; underlying domestic equity passive schemes cannot exceed 65% debt, so `other` from FY 2025-26.
+- **Decision (review fix):** Keep `guess` for all three, but do not give `other` from 1 Apr 2025 to a passive FoF whose name says neither domestic equity nor debt: such a name can be a debt-heavy passive FoF and must stay provisionally `specified_mf` in both periods. So:
+  - `153816 | Mirae Asset Multi Factor Passive FOF` and `154409 | Tata Multi Sector Passive FOF` (no equity word in the name) are **`guess` | `specified_mf` / `specified_mf`**.
+  - `154112 | Motilal Oswal Diversified Equity Flexicap Passive Fund of Funds` names domestic equity (`Equity`, `Flexicap`), so it stays **`guess` | `specified_mf` / `other`**.
+  - Evidence level: **Unverified**. Never assume `equity_oriented`; a passive FoF naming domestic equity cannot exceed 65% debt, so `other` from FY 2025-26, while an unnamed one may hold 65% or more in debt funds and is provisionally specified.
+
+### 1c. Conservative Hybrid Fund of Funds
+
+- **Affected entries:** live schemes under `Other Scheme - FoF Domestic`, such as `118486–118487`, `112327–112328 | Bandhan Conservative Hybrid Passive FOF` and `132178`, `132179`, `132183`, `132184 | Aditya Birla Sun Life Conservative Hybrid Active FOF`.
+- **Evidence:** SEBI26 Annexure C (`Hybrid FoF Domestic — Conservative Hybrid FoF`) sets 75%–90% in underlying debt-oriented schemes, which would satisfy new s.50AA Explanation (ii)(b) / ITA 2025 s.76(5)(b) (`>= 65%` in units of debt funds) in both periods. This file mentions SEBI26's 75–90% Conservative Hybrid FoF band in spot-check #39, but does not quote the Annexure C entry itself.
+- **Decision (review fix):** **`guess` | `specified_mf` / `specified_mf`** for a Conservative Hybrid FoF. The class is specified in both periods (not understating tax); because the Annexure C text is not quoted in this evidence file, it stays a guess rather than settled `amfi`. The active FoF (`132179` etc.) already had `specified_mf / specified_mf` as a guess; the passive Bandhan FoF changes from `other` from 1 Apr 2025 to `specified_mf` in both periods.
+
+#### Live schemes whose class changes with the review fixes (item 1)
+
+All 26 live AMFI scheme codes that change class (all from `specified_mf / other` to `specified_mf / specified_mf`, source `guess`):
+`102133`, `102134`, `112327`, `112328`, `118486`, `118487`, `120242`, `120243` (ICICI Prudential Multi Sector Passive FOF; Bandhan Conservative Hybrid Passive FOF), `149844–149847` (Axis Multi Factor Passive FoF), `153816–153819` (Mirae Asset Multi Factor Passive FOF), `154238–154239` (Motilal Oswal Multi Factor Passive Fund of Funds), `154275–154276` (Kotak Multi Factor Passive FOF), `154405–154410` (Tata Multi Sector Passive FOF). The 13 single-ETF domestic equity FoF families keep the same classes but their source from 1 Apr 2025 changes from `guess` to `amfi` (Decision 1 review fix).
 
 ---
 

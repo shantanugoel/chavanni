@@ -71,6 +71,7 @@ from chavanni.core.ledger.engine import (
     fy_bounds,
     held_instrument_ids,
     indian_fy,
+    load_ledger,
     replay_lots,
     scheme_class_on,
 )
@@ -126,7 +127,7 @@ from chavanni.core.tax.class_override import (
     set_user_override,
     user_override,
 )
-from chavanni.core.tax.fund_class import BASES
+from chavanni.core.tax.fund_class import BASES, GUESSED_NOTE
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
@@ -142,6 +143,7 @@ from chavanni.core.tax.gains import (
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     fy_tax_labels,
+    guessed_term_unknown_note,
     open_lot_term,
     split_term_unknown_note,
 )
@@ -390,13 +392,18 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     )
 
 
-def _lot_rule_note(lot: OpenLot, decision: TaxRuleDecision | None) -> str | None:
-    """The "not verified" line of a lot: the decision's, or, for a split lot whose term is unknown,
-    the reason it is unknown."""
+def _lot_rule_note(
+    lot: OpenLot, decision: TaxRuleDecision | None, *, guessed: bool = False
+) -> str | None:
+    """The "not verified" line of a lot: the decision's, or why a split/guessed lot has no term."""
     if decision is not None:
+        if decision.not_verified_note is None and guessed:
+            return GUESSED_NOTE
         return decision.not_verified_note
     if lot.split_date is not None and lot.acquired_known:
         return split_term_unknown_note(lot.split_date)
+    if guessed and lot.acquired_known:
+        return guessed_term_unknown_note()
     return None
 
 
@@ -408,8 +415,9 @@ def _lot_figures(
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     mv = (lot.remaining_units * price) if price is not None else None
-    # The term of a lot that went through a split depends on whether it is at a gain: with no price
-    # or an unknown cost it is unknown, never one of the two readings (#68).
+    cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
+    # The term of a split lot or a guessed fund depends on whether it is at a gain: with no price
+    # or an unknown cost it is unknown, never one of the readings (#68, #21).
     decision = (
         open_lot_term(
             kind=ledger.instruments[lot.instrument_id].effective_kind,
@@ -419,6 +427,7 @@ def _lot_figures(
             split_date=lot.split_date,
             market_value=mv,
             cost=lot.cost_with_fees if lot.cost_known else None,
+            guessed=cls.guessed,
         )
         if lot.acquired_known
         else None
@@ -432,7 +441,7 @@ def _lot_figures(
         "holding_days": decision.holding_days if decision else None,
         "holding_from": decision.holding_from.isoformat() if decision else None,
         "term_status": decision.term if decision else None,
-        "rule_note": _lot_rule_note(lot, decision),
+        "rule_note": _lot_rule_note(lot, decision, guessed=cls.guessed),
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -1639,20 +1648,33 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             instrument_id=instrument_id,
             can_override=inst.effective_kind in ("mutual_fund", "etf"),
             automatic=TaxClassPeriodDto(before_fy2025_26=auto.before, from_fy2025_26=auto.from_fy2025),
-            automatic_source=auto.source,
+            automatic_sources=TaxClassPeriodDto(
+                before_fy2025_26=auto.before_source,
+                from_fy2025_26=auto.from_fy2025_source,
+            ),
             automatic_note=auto.note,
             user_override=(
                 TaxClassPeriodDto(before_fy2025_26=chosen[0], from_fy2025_26=chosen[1]) if chosen else None
             ),
             effective=TaxClassPeriodDto(before_fy2025_26=effective[0], from_fy2025_26=effective[1]),
-            effective_source="user" if chosen else auto.source,
+            effective_sources=TaxClassPeriodDto(
+                before_fy2025_26="user" if chosen else auto.before_source,
+                from_fy2025_26="user" if chosen else auto.from_fy2025_source,
+            ),
             classes=list(BASES),
         )
 
-    def _classification_ledger(instrument_id: int) -> Ledger:
+    def _classification_ledger(conn: sqlite3.Connection, instrument_id: int) -> Ledger:
         ledger = ledger_cache.get()
         if instrument_id not in ledger.instruments:
-            raise HTTPException(status_code=404, detail="Instrument not found.")
+            exists = conn.execute(
+                "SELECT 1 FROM instruments WHERE id = ?", (instrument_id,)
+            ).fetchone()
+            if exists is None:
+                raise HTTPException(status_code=404, detail="Instrument not found.")
+            # #29 keeps only instruments that matter out of the cached ledger; a class can still be
+            # read or set for an unheld instrument the catalogue knows.
+            return load_ledger(conn, as_of=ledger.as_of, instrument_ids=[instrument_id])
         return ledger
 
     @app.get(
@@ -1664,7 +1686,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         instrument_id: int, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         require_full_session(request, conn, cfg)
-        return _classification_response(_classification_ledger(instrument_id), instrument_id)
+        return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
 
     @app.post(
         "/api/instruments/{instrument_id}/classification/preview",
@@ -1679,7 +1701,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> ClassPreviewResponse:
         """Which sales change, and by how much, if this choice were saved (no body: back to automatic)."""
         require_full_session(request, conn, cfg)
-        ledger = _classification_ledger(instrument_id)
+        ledger = _classification_ledger(conn, instrument_id)
         try:
             preview = preview_override(
                 ledger, instrument_id, (body.before_fy2025_26, body.from_fy2025_26) if body else None
@@ -1735,13 +1757,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> InstrumentClassificationResponse:
         """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
         require_full_session(request, conn, cfg)
-        ledger = _classification_ledger(instrument_id)
+        ledger = _classification_ledger(conn, instrument_id)
         try:
             check_overridable(ledger, instrument_id)
             set_user_override(conn, instrument_id, body.before_fy2025_26, body.from_fy2025_26)
         except ClassOverrideError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return _classification_response(ledger_cache.get(), instrument_id)
+        return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
 
     @app.delete(
         "/api/instruments/{instrument_id}/classification",
@@ -1753,13 +1775,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> InstrumentClassificationResponse:
         """Go back to the automatic class."""
         require_full_session(request, conn, cfg)
-        ledger = _classification_ledger(instrument_id)
+        ledger = _classification_ledger(conn, instrument_id)
         try:
             check_overridable(ledger, instrument_id)
         except ClassOverrideError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         clear_user_override(conn, instrument_id)
-        return _classification_response(ledger_cache.get(), instrument_id)
+        return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
 
     @app.get("/api/reconcile", response_model=list[ReconcileRowDto], tags=["reconcile"])
     def get_reconcile(

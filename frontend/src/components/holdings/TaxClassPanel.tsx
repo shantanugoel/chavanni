@@ -116,7 +116,9 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
   if (!info) return err ? <div role="alert" className="text-[12px] text-[var(--cv-loss)]">{err}</div> : null;
   if (!info.can_override) return null;
 
-  const guessed = info.effective_source === "guess";
+  const guessed =
+    info.effective_sources.before_fy2025_26 === "guess" ||
+    info.effective_sources.from_fy2025_26 === "guess";
   const shown = draft ?? info.effective;
   const panLabel = (panId: string) => {
     const p = pans?.find((x) => x.pan_id === panId);
@@ -153,7 +155,16 @@ export const TaxClassPanel: React.FC<TaxClassPanelProps> = ({ instrumentId, priv
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="font-semibold">Tax class</div>
         <div className={guessed ? "font-semibold text-[var(--cv-warning)]" : "text-[var(--cv-ink-muted)]"}>
-          {SOURCE_LABELS[info.effective_source] ?? info.effective_source}
+          {info.effective_sources.before_fy2025_26 === info.effective_sources.from_fy2025_26
+            ? SOURCE_LABELS[info.effective_sources.before_fy2025_26] ??
+              info.effective_sources.before_fy2025_26
+            : `before 1 Apr 2025: ${
+                SOURCE_LABELS[info.effective_sources.before_fy2025_26] ??
+                info.effective_sources.before_fy2025_26
+              }; from then: ${
+                SOURCE_LABELS[info.effective_sources.from_fy2025_26] ??
+                info.effective_sources.from_fy2025_26
+              }`}
         </div>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">

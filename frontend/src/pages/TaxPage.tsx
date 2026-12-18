@@ -693,16 +693,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </div>
       )}
 
-      {selectedPan && tab !== "income" && gains && gains.guessed_class_count > 0 && (
+      {selectedPan && tab !== "income" && gains && gains.estimate_note && gains.guessed_class_count > 0 && (
         <div
           role="status"
           className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
         >
-          <strong className="text-[var(--cv-warning)]">
-            {gains.guessed_class_count === 1
-              ? "1 sale rests on a guessed fund class — not verified."
-              : `${gains.guessed_class_count} sales rest on a guessed fund class — not verified.`}
-          </strong>{" "}
+          <strong className="text-[var(--cv-warning)]">{gains.estimate_note}</strong>{" "}
           Chavanni doesn&apos;t have an AMFI category for the fund, or the category doesn&apos;t settle
           the class, so it used the class with more tax. A missing category is filled in the next time
           the fund list is fetched, and the section, rate and totals below may change then. If you

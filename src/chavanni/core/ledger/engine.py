@@ -1358,7 +1358,7 @@ def scheme_class_on(ledger: Ledger, instrument_id: int, on_date: date) -> ClassD
         if row.effective_from <= on_date and (row.effective_to is None or on_date <= row.effective_to):
             return ClassDecision(row.basis, SOURCE_USER)
     auto = automatic_fund_class(ledger, instrument_id)
-    return ClassDecision(auto.basis_on(on_date), auto.source)
+    return ClassDecision(auto.basis_on(on_date), auto.source_on(on_date))
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:

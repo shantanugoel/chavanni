@@ -100,7 +100,8 @@ def test_every_heading_gets_the_fixture_class() -> None:
         row = next(r for r in parse_nav_all(_nav_text(entries)) if r.amfi_code == str(900000 + i))
         if (row.category, row.sub_category) in shared:
             continue
-        assert got[str(900000 + i)].source == _expected_source(h["certainty"]), h["heading"]
+        assert got[str(900000 + i)].before_source == _expected_source(h["certainty"]), h["heading"]
+        assert got[str(900000 + i)].from_fy2025_source == _expected_source(h["certainty"]), h["heading"]
 
 
 def test_every_sample_scheme_gets_the_fixture_class_and_certainty() -> None:
@@ -110,9 +111,17 @@ def test_every_sample_scheme_gets_the_fixture_class_and_certainty() -> None:
     wrong: list[str] = []
     for s in FIXTURE["schemes"]:
         cls = got[s["amfi_code"]]
-        want = (s["fy2023_25"], s["fy2025_on"], _expected_source(s["certainty"]))
-        if (cls.before, cls.from_fy2025, cls.source) != want:
-            wrong.append(f"{s['amfi_code']} {s['name']}: {(cls.before, cls.from_fy2025, cls.source)} != {want}")
+        want = (
+            s["fy2023_25"],
+            s["fy2025_on"],
+            _expected_source(s["fy2023_25_certainty"]),
+            _expected_source(s["fy2025_on_certainty"]),
+        )
+        if (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) != want:
+            wrong.append(
+                f"{s['amfi_code']} {s['name']}: "
+                f"{(cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source)} != {want}"
+            )
     assert not wrong, f"{len(wrong)} differ from the fixture:\n" + "\n".join(wrong)
 
 
@@ -122,7 +131,8 @@ def test_single_etf_fund_of_funds_all_follow_decision_1() -> None:
     twelve = "152459 152718 153192 153453 153908 154187 154200 154474 154505 143904 148822 150390".split()
     for code in [*twelve, "153394"]:
         s = schemes[code]
-        assert (s["fy2023_25"], s["fy2025_on"], s["certainty"]) == (SPECIFIED_MF, EQUITY_ORIENTED, "guess"), code
+        assert (s["fy2023_25"], s["fy2025_on"]) == (SPECIFIED_MF, EQUITY_ORIENTED), code
+        assert (s["fy2023_25_certainty"], s["fy2025_on_certainty"]) == ("guess", "settled"), code
 
 
 def test_same_scheme_name_gets_the_same_class_whatever_the_instrument_kind() -> None:
@@ -198,14 +208,18 @@ def test_nasdaq_gold_and_overseas_etfs_are_never_equity_oriented(name: str) -> N
 def test_arbitrage_and_aggressive_hybrid_are_equity_oriented() -> None:
     for sub in ("Arbitrage Fund", "Aggressive Hybrid Fund"):
         cls = automatic_class(kind="mutual_fund", name="Sample Fund", category="Hybrid Scheme", sub_category=sub)
-        assert (cls.before, cls.from_fy2025, cls.source) == (EQUITY_ORIENTED, EQUITY_ORIENTED, SOURCE_AMFI)
+        assert (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) == (
+            EQUITY_ORIENTED, EQUITY_ORIENTED, SOURCE_AMFI, SOURCE_AMFI
+        )
 
 
 def test_balanced_advantage_and_multi_asset_are_a_guess_that_does_not_understate_tax() -> None:
     for sub in ("Dynamic Asset Allocation or Balanced Advantage", "Multi Asset Allocation"):
         cls = automatic_class(kind="mutual_fund", name="Sample Fund", category="Hybrid Scheme", sub_category=sub)
-        assert (cls.before, cls.from_fy2025, cls.source) == (SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS)
-        assert cls.guessed
+        assert (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) == (
+            SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS, SOURCE_GUESS
+        )
+        assert cls.guessed_on(date(2025, 1, 1)) and cls.guessed_on(date(2025, 4, 1))
 
 
 # --- Instruments that are not funds, and funds with no AMFI heading ----------------------------
@@ -213,10 +227,14 @@ def test_balanced_advantage_and_multi_asset_are_a_guess_that_does_not_understate
 
 def test_a_company_share_and_a_gold_bond_are_decided_by_what_they_are() -> None:
     share = automatic_class(kind="equity", name="Sample Industries Ltd")
-    assert (share.before, share.from_fy2025, share.source) == (EQUITY_ORIENTED, EQUITY_ORIENTED, SOURCE_KIND)
+    assert (share.before, share.from_fy2025, share.before_source, share.from_fy2025_source) == (
+        EQUITY_ORIENTED, EQUITY_ORIENTED, SOURCE_KIND, SOURCE_KIND
+    )
     bond = automatic_class(kind="sgb", name="SGB 2031 Series I")
-    assert (bond.before, bond.from_fy2025, bond.source) == (OTHER, OTHER, SOURCE_KIND)
-    assert not share.guessed and not bond.guessed
+    assert (bond.before, bond.from_fy2025, bond.before_source, bond.from_fy2025_source) == (
+        OTHER, OTHER, SOURCE_KIND, SOURCE_KIND
+    )
+    assert not share.guessed_on(date(2025, 1, 1)) and not bond.guessed_on(date(2025, 1, 1))
 
 
 @pytest.mark.parametrize(
@@ -242,11 +260,118 @@ def test_no_amfi_category_is_a_specified_fund_guess_whatever_the_name_says(
     """Without an AMFI category the class is the one with most tax in both periods; the name never makes it milder."""
     kind = "etf" if "ETF" in name or ticker else "mutual_fund"
     cls = automatic_class(kind=kind, name=name, ticker=ticker, category=category)
-    assert (cls.before, cls.from_fy2025, cls.source) == (SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS)
+    assert (cls.before, cls.from_fy2025, cls.before_source, cls.from_fy2025_source) == (
+        SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS, SOURCE_GUESS
+    )
     assert "next time the fund list is fetched" in cls.note
 
 
 def test_an_unknown_name_gets_the_class_with_most_tax() -> None:
     cls = automatic_class(kind="mutual_fund", name="Quantum Mystery Opportunities", category="NEW CATEGORY")
-    assert cls.guessed
+    assert cls.guessed_on(date(2025, 1, 1)) and cls.guessed_on(date(2025, 4, 1))
     assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF)
+
+
+# --- Review A fixes ----------------------------------------------------------------------------
+
+
+def test_conservative_hybrid_fof_is_specified_in_both_periods() -> None:
+    """A Conservative Hybrid FoF invests 75-90% in debt-oriented schemes (SEBI26 Annexure C).
+
+    The decisions file mentions that band but does not quote the Annexure C entry, so this is kept
+    as a guess with the class that does not understate tax.
+    """
+    for name in (
+        "Bandhan Conservative Hybrid Passive FOF - Direct Plan - Growth",
+        "Aditya Birla Sun Life Conservative Hybrid Active FOF - Direct Plan - GROWTH",
+    ):
+        cls = automatic_class(
+            kind="mutual_fund", name=name, category="Other Scheme", sub_category="FoF Domestic"
+        )
+        assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF), name
+        assert (cls.before_source, cls.from_fy2025_source) == (SOURCE_GUESS, SOURCE_GUESS), name
+        assert "conservative hybrid" in cls.note.lower(), name
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Mirae Asset Multi Factor Passive FOF",
+        "Tata Multi Sector Passive FOF",
+        "Sample Multi Factor Passive FOF",
+        "Sample Multi Sector Passive FOF",
+    ],
+)
+def test_passive_fof_without_equity_or_debt_is_specified_in_both_periods(name: str) -> None:
+    """The last passive FoF fallback, where the name says neither equity nor debt, must not give other."""
+    cls = automatic_class(
+        kind="mutual_fund", name=name, category="Fund of Funds Scheme (Domestic)",
+        sub_category="Fund of Funds Scheme (Domestic)",
+    )
+    assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF), name
+    assert (cls.before_source, cls.from_fy2025_source) == (SOURCE_GUESS, SOURCE_GUESS), name
+
+
+def test_passive_fof_that_names_equity_keeps_other_from_april_2025() -> None:
+    cls = automatic_class(
+        kind="mutual_fund",
+        name="Motilal Oswal Diversified Equity Flexicap Passive Fund of Funds",
+        category="Other Scheme",
+        sub_category="FoF Domestic",
+    )
+    assert (cls.before, cls.from_fy2025) == (SPECIFIED_MF, OTHER)
+    assert (cls.before_source, cls.from_fy2025_source) == (SOURCE_GUESS, SOURCE_GUESS)
+
+
+def test_single_etf_fof_has_a_source_for_each_period() -> None:
+    """Decision 1: guessed specified before 1 Apr 2025, settled equity-oriented from then on."""
+    cls = automatic_class(
+        kind="mutual_fund", name="Quantum Nifty 50 ETF FOF", category="Other Scheme",
+        sub_category="FoF Domestic",
+    )
+    assert (cls.before, cls.before_source) == (SPECIFIED_MF, SOURCE_GUESS)
+    assert (cls.from_fy2025, cls.from_fy2025_source) == (EQUITY_ORIENTED, SOURCE_AMFI)
+
+
+def test_ratio_class_note_matches_the_classes_it_gives(monkeypatch: pytest.MonkeyPatch) -> None:
+    low = automatic_class(
+        kind="etf",
+        name="Sample Nifty 50 Plus 8-13 Yr G-Sec 30:70 Index Fund",
+        category="Index Funds",
+        sub_category="Hybrid Fund",
+    )
+    assert (low.before, low.from_fy2025) == (SPECIFIED_MF, SPECIFIED_MF)
+    assert "neither equity-oriented nor mostly debt" not in low.note
+    assert "specified" in low.note.lower() and "both periods" in low.note.lower()
+
+    mid = automatic_class(
+        kind="etf",
+        name="Sample Nifty 50 Plus 8-13 Yr G-Sec 50:50 Index Fund",
+        category="Index Funds",
+        sub_category="Hybrid Fund",
+    )
+    assert (mid.before, mid.from_fy2025) == (OTHER, OTHER)
+    assert "neither equity-oriented nor specified" in mid.note.lower()
+
+
+def test_equity_metadata_uses_the_ist_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 20:00 UTC on 31 Mar it is already 1 Apr in IST, so the new period's class applies."""
+    from datetime import UTC, datetime
+
+    from chavanni.core import clock
+    from chavanni.core.feeds import equity_metadata
+
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2025, 3, 31, 20, 0, tzinfo=UTC))
+
+    class FakeDate:
+        @staticmethod
+        def today():
+            return date(2025, 3, 31)
+
+    monkeypatch.setattr(equity_metadata, "date", FakeDate, raising=False)
+    assert (
+        equity_metadata._is_equity_oriented_etf(
+            "Quantum Nifty 50 ETF FOF", None, "Other Scheme", "FoF Domestic"
+        )
+        is True
+    )

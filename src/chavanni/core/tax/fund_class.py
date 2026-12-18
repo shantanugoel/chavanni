@@ -57,27 +57,34 @@ GUESSED_NOTE = (
 
 @dataclass(frozen=True, slots=True)
 class FundClass:
-    """A fund's class for sales before and from `SPECIFIED_FUND_NEW_DEFINITION_FROM`, and who decided."""
+    """A fund's class for sales before and from `SPECIFIED_FUND_NEW_DEFINITION_FROM`, and who decided each.
+
+    The source is kept for each period: a domestic fund of funds holding one equity ETF is a guess
+    before 1 Apr 2025 and settled `amfi` equity-oriented from then on.
+    """
 
     before: str  # sold before 1 Apr 2025
     from_fy2025: str  # sold on or after 1 Apr 2025
-    source: str  # amfi | guess | kind
+    before_source: str  # amfi | guess | kind
+    from_fy2025_source: str  # amfi | guess | kind
     note: str
 
     def basis_on(self, sale_date: date) -> str:
         return self.from_fy2025 if sale_date >= SPECIFIED_FUND_NEW_DEFINITION_FROM else self.before
 
-    @property
-    def guessed(self) -> bool:
-        return self.source == SOURCE_GUESS
+    def source_on(self, sale_date: date) -> str:
+        return self.from_fy2025_source if sale_date >= SPECIFIED_FUND_NEW_DEFINITION_FROM else self.before_source
+
+    def guessed_on(self, sale_date: date) -> bool:
+        return self.source_on(sale_date) == SOURCE_GUESS
 
 
 def _amfi(before: str, after: str, note: str) -> FundClass:
-    return FundClass(before, after, SOURCE_AMFI, note)
+    return FundClass(before, after, SOURCE_AMFI, SOURCE_AMFI, note)
 
 
 def _guess(before: str, after: str, note: str) -> FundClass:
-    return FundClass(before, after, SOURCE_GUESS, note)
+    return FundClass(before, after, SOURCE_GUESS, SOURCE_GUESS, note)
 
 
 _EQ = EQUITY_ORIENTED
@@ -250,6 +257,7 @@ _RATIO = re.compile(r"(?<!\d)(\d{2}) ?: ?(\d{2})(?!\d)")
 _REIT = _w("reits?")
 _PURE_DEBT = _w("pure debt")
 _PASSIVE = _w("passive")
+_CONSERVATIVE_HYBRID_NAME = _w("conservative hybrid")
 _FOF_AGGRESSIVE = _w("aggressive hybrid")
 _MULTI_ASSET = _w("multi[- ]?asset", "asset allocation", "dynamic asset allocation", "income plus arbitrage")
 _LEGACY_HYBRID = _w("blended", "mip", "monthly income", "capital protection", "dual advantage", "multiple yield", "balanced")
@@ -316,7 +324,16 @@ def _ratio_class(name: _Name) -> FundClass:
         return _amfi(_EQ, _EQ, f"{equity}% in a domestic share index: equity-oriented.")
     before = _SP if equity * 95 <= 35 * 100 else _OT
     after = _SP if equity < 35 else _OT
-    return _amfi(before, after, f"{equity}% shares and the rest bonds: neither equity-oriented nor mostly debt.")
+    if before == _SP and after == _SP:
+        note = f"{equity}% shares and the rest bonds: mostly debt, so specified in both periods."
+    elif before == _SP:
+        note = (
+            f"{equity}% shares and the rest bonds: under 35% shares, so specified before 1 Apr 2025; "
+            "from then on not more than 65% debt, so not specified."
+        )
+    else:
+        note = f"{equity}% shares and the rest bonds: neither equity-oriented nor specified in either period."
+    return _amfi(before, after, note)
 
 
 def _overseas(name: _Name) -> FundClass:
@@ -368,15 +385,27 @@ def _domestic_fof(name: _Name) -> FundClass:
         )
     if name.has(_FOF_AGGRESSIVE):
         return _amfi(_SP, _OT, "Equity and debt schemes with debt capped at 35%: not mostly debt.")
+    if name.has(_CONSERVATIVE_HYBRID_NAME):
+        return _guess(
+            _SP,
+            _SP,
+            "A Conservative Hybrid fund of funds: SEBI's category puts 75-90% in debt-oriented "
+            "schemes, which is specified in both periods. The decisions file mentions that band but "
+            "does not quote the Annexure C entry, so this stays a guess with the class that does not "
+            "understate tax.",
+        )
     if name.debt:
         return _amfi(_SP, _SP, _DEBT_NOTE)
     if name.has(_EQUITY_CATEGORY) or name.equity_index:
         if name.etf or name.has(_w("bharat 22")):
-            return _guess(
+            return FundClass(
                 _SP,
                 _EQ,
+                SOURCE_GUESS,
+                SOURCE_AMFI,
                 "Holds one Indian equity ETF. Both the old s.50AA and the 90%-in-an-ETF rule fit it "
-                "for a sale before 1 Apr 2025, so it is provisionally specified for those years.",
+                "for a sale before 1 Apr 2025, so it is provisionally specified for those years; from "
+                "1 Apr 2025 new s.50AA does not apply, so it is settled equity-oriented.",
             )
         if name.has(_PASSIVE):
             return _guess(
@@ -390,9 +419,10 @@ def _domestic_fof(name: _Name) -> FundClass:
     if name.has(_PASSIVE):
         return _guess(
             _SP,
-            _OT,
-            "A passive fund of funds with several underlying funds, which its name does not call debt: "
-            "provisionally specified for a sale before 1 Apr 2025.",
+            _SP,
+            "A passive fund of funds with several underlying funds, which its name does not call "
+            "domestic equity or debt: provisionally specified in both periods, because it may hold "
+            "65% or more in debt funds.",
         )
     return _guess(_SP, _SP, "The name does not say what the fund of funds holds.")
 
@@ -693,9 +723,9 @@ def automatic_class(
     A user's own choice is not handled here; it is stored and wins over this (see `scheme_class_on`).
     """
     if kind == "equity":
-        return FundClass(_EQ, _EQ, SOURCE_KIND, _SHARE_NOTE)
+        return FundClass(_EQ, _EQ, SOURCE_KIND, SOURCE_KIND, _SHARE_NOTE)
     if kind not in ("mutual_fund", "etf"):
-        return FundClass(_OT, _OT, SOURCE_KIND, _NOT_A_FUND_NOTE)
+        return FundClass(_OT, _OT, SOURCE_KIND, SOURCE_KIND, _NOT_A_FUND_NOTE)
     parsed = _Name(name, ticker)
     resolver = _HEADINGS.get(heading_key(category, sub_category))
     if resolver is None:

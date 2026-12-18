@@ -149,7 +149,7 @@ def test_override_preview_save_and_back_to_automatic(env: Env) -> None:
 
     info = env.client.get(url).json()
     assert info["can_override"] is True and info["user_override"] is None
-    assert info["effective_source"] == "amfi"
+    assert info["effective_sources"] == {"before_fy2025_26": "amfi", "from_fy2025_26": "amfi"}
     assert info["effective"] == {"before_fy2025_26": "specified_mf", "from_fy2025_26": "specified_mf"}
 
     # A preview names the sale and the year, and saves nothing.
@@ -171,7 +171,7 @@ def test_override_preview_save_and_back_to_automatic(env: Env) -> None:
     # Saving it changes the very next Tax page request (the cached ledger is rebuilt).
     saved = env.client.put(url, json=choice)
     assert saved.status_code == 200
-    assert saved.json()["effective_source"] == "user"
+    assert saved.json()["effective_sources"] == {"before_fy2025_26": "user", "from_fy2025_26": "user"}
     assert saved.json()["user_override"] == choice
     row = env.gains()["rows"][0]
     assert (row["scheme_basis"], row["scheme_basis_source"], row["section"]) == ("equity_oriented", "user", "112A")
@@ -211,9 +211,13 @@ def test_override_survives_an_amfi_sync_and_automatic_class_does_not(env: Env) -
     env.round_trip(PAN, inst, "2023-06-01", "2025-08-01")
     url = f"/api/instruments/{inst}/classification"
     # Before any category is known the class is a guess, and a sync corrects it.
-    assert env.client.get(url).json()["automatic_source"] == SOURCE_GUESS
+    assert env.client.get(url).json()["automatic_sources"] == {
+        "before_fy2025_26": SOURCE_GUESS, "from_fy2025_26": SOURCE_GUESS
+    }
     sync_amfi_nav(env.conn, raw_text=_nav(BOND_DEBT_HEADING, "900001", BOND_ISIN, BOND_NAME))
-    assert env.client.get(url).json()["automatic_source"] == "amfi"
+    assert env.client.get(url).json()["automatic_sources"] == {
+        "before_fy2025_26": "amfi", "from_fy2025_26": "amfi"
+    }
     # The user disagrees. A later sync, even one that moves the fund to another category, leaves it alone.
     choice = {"before_fy2025_26": "other", "from_fy2025_26": "other"}
     assert env.client.put(url, json=choice).status_code == 200
@@ -221,7 +225,9 @@ def test_override_survives_an_amfi_sync_and_automatic_class_does_not(env: Env) -
     sync_amfi_nav(env.conn, raw_text=_nav(BOND_EQUITY_HEADING, "900001", BOND_ISIN, BOND_NAME))
     assert env.classification_rows() == rows
     info = env.client.get(url).json()
-    assert info["user_override"] == choice and info["effective_source"] == "user"
+    assert info["user_override"] == choice and info["effective_sources"] == {
+        "before_fy2025_26": "user", "from_fy2025_26": "user"
+    }
     assert info["automatic"]["from_fy2025_26"] == "equity_oriented"  # the automatic class did follow AMFI
     assert env.gains()["rows"][0]["scheme_basis"] == "other"
     env.client.delete(url)
@@ -316,11 +322,12 @@ def _manual_buy(env: Env, name: str, isin: str | None) -> None:
     assert res.status_code == 200, res.text
 
 
-def _class_of_isin(env: Env, isin: str) -> tuple[str, str, str]:
-    ledger = env.ledger()
+def _class_of_isin(env: Env, isin: str) -> tuple[str, str, str, str]:
+    ids = [int(r[0]) for r in env.conn.execute("SELECT id FROM instruments")]
+    ledger = load_ledger(env.conn, as_of=date(2026, 12, 18), instrument_ids=ids)
     inst = next(i for i in ledger.instruments.values() if i.isin == isin)
     found = automatic_fund_class(ledger, inst.id)
-    return found.before, found.from_fy2025, found.source
+    return found.before, found.from_fy2025, found.before_source, found.from_fy2025_source
 
 
 @pytest.mark.parametrize("amfi_first", [True, False])
@@ -340,14 +347,19 @@ def test_same_fund_same_class_from_cas_amfi_feed_and_manual_entry(env: Env, amfi
         if not amfi_first:
             # Before the fund list is read: no category, so the same guess for both, with most tax.
             for route in ("cas", "manual"):
-                assert _class_of_isin(env, isins[route]) == ("specified_mf", "specified_mf", SOURCE_GUESS), route
+                assert _class_of_isin(env, isins[route]) == (
+                    "specified_mf", "specified_mf", SOURCE_GUESS, SOURCE_GUESS
+                ), route
             sync_amfi_nav(env.conn, raw_text=feed)
         for route, isin_of_route in isins.items():
-            assert _class_of_isin(env, isin_of_route) == (before, after, "amfi"), (name, route)
+            assert _class_of_isin(env, isin_of_route) == (before, after, "amfi", "amfi"), (name, route)
     # A manual entry that gives no ISIN stays a guess (it has no category to be settled by).
     _manual_buy(env, "Test Flexi Cap Fund - Direct Growth no isin", None)
-    inst = next(i for i in env.ledger().instruments.values() if i.name.endswith("no isin"))
-    assert automatic_fund_class(env.ledger(), inst.id).source == SOURCE_GUESS
+    ids = [int(r[0]) for r in env.conn.execute("SELECT id FROM instruments")]
+    ledger = load_ledger(env.conn, as_of=date(2026, 12, 18), instrument_ids=ids)
+    inst = next(i for i in ledger.instruments.values() if i.name.endswith("no isin"))
+    found = automatic_fund_class(ledger, inst.id)
+    assert (found.before_source, found.from_fy2025_source) == (SOURCE_GUESS, SOURCE_GUESS)
 
 
 def test_sync_corrects_the_automatic_category_of_a_cas_fund(env: Env) -> None:
@@ -428,8 +440,8 @@ def test_a_guess_is_labelled_in_api_holdings_csv_and_mcp(env: Env) -> None:
     header = csv_text.splitlines()[0]
     assert header.endswith(",Status")
     assert csv_text.splitlines()[1].endswith(",Complete")
-    # A guessed class that lands in Schedule 112A (a domestic fund of funds holding one equity ETF is
-    # specified before 1 Apr 2025 and equity-oriented from then, a guess either way) says so in Status.
+    # A domestic fund of funds holding one equity ETF is settled from 1 Apr 2025, so a sale after
+    # that date is an ordinary Complete 112A row, not a guessed one.
     fof = env.instrument(
         kind="mutual_fund", isin="INF000C00003", name="Test Nifty 50 ETF Fund of Fund - Direct Growth",
         category="Other Scheme", sub_category="FoF Domestic",
@@ -438,7 +450,9 @@ def test_a_guess_is_labelled_in_api_holdings_csv_and_mcp(env: Env) -> None:
     rep = realized_gains(env.ledger(), "2025-26", PAN)
     csv_lines = export_schedule_112a_csv(rep).splitlines()
     mine = [line for line in csv_lines if "Test Nifty 50 ETF Fund of Fund" in line][0]
-    assert mine.endswith('"Complete - tax class guessed, not verified"')
+    assert mine.endswith(",Complete")
+    fof_row = next(r for r in rep.rows if r.instrument_id == fof)
+    assert (fof_row.basis_source, fof_row.rule_note) == ("amfi", None)
 
     mcp = create_mcp_server(env.cfg)
 
@@ -509,10 +523,179 @@ def test_demo_data_funds_all_have_a_real_amfi_category(env: Env, tmp_path: Path)
         and i.name not in (BOND_NAME,)
     }
     assert classes, "the demo has funds"
-    assert {c.source for c in classes.values()} == {"amfi"}, {n: c.source for n, c in classes.items()}
+    assert {c.before_source for c in classes.values()} == {"amfi"}, {
+        n: c.before_source for n, c in classes.items()
+    }
+    assert {c.from_fy2025_source for c in classes.values()} == {"amfi"}, {
+        n: c.from_fy2025_source for n, c in classes.items()
+    }
     assert (classes["Nippon India ETF Gold BeES"].before, classes["Nippon India ETF Gold BeES"].from_fy2025) == (
         "specified_mf",
         "other",
     )
     assert classes["HDFC Liquid Fund - Direct Growth"].before == "specified_mf"
     assert classes["UTI Nifty 50 Index Fund - Direct Growth"].from_fy2025 == "equity_oriented"
+
+
+# --- Review A fixes: guessed-class losses and per-period sources (issue #21) --------------------
+
+
+def _guessed_fund(env: Env, isin: str = "INF000C00010") -> int:
+    return env.instrument(
+        kind="mutual_fund",
+        isin=isin,
+        name="Test Balanced Advantage Fund - Direct Growth",
+        category="Hybrid Scheme",
+        sub_category="Dynamic Asset Allocation or Balanced Advantage",
+    )
+
+
+def _price(env: Env, inst: int, day: str, price: str) -> None:
+    with write_tx(env.conn):
+        env.conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, ?, 'manual', ?)",
+            (inst, day, price),
+        )
+
+
+def test_guessed_loss_held_over_a_year_is_long_term_and_cannot_offset_stcg(env: Env) -> None:
+    """Review A finding 2: a guessed class sold at a loss must not lower the tax because of the guess."""
+    stock = env.instrument(kind="equity", isin="INE000A01021", name="Test Gains Ltd")
+    env.trade(PAN, stock, "BUY", "2026-05-01", "100000")
+    env.trade(PAN, stock, "SELL", "2026-08-15", "200000")  # +1,00,000 111A STCG at 20% = 20,000
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2023-05-01", "200000")
+    env.trade(PAN, guess, "SELL", "2026-08-15", "100000")  # -1,00,000 after 39 months
+    g = env.gains("2026-27")
+    row = next(r for r in g["rows"] if r["instrument_id"] == guess)
+    assert (row["gain"], row["term"], row["section"], row["tax_rate_pct"]) == (
+        "-100000.00",
+        "LTCG",
+        "112",
+        "12.5",
+    )
+    assert row["scheme_basis_source"] == "guess"
+    note = (row["rule_note"] or "").lower()
+    assert "guess" in note and "long-term" in note and "112" in note
+    # It cannot be set off against the 111A STCG, so the 111A tax stays 20,000.
+    assert g["stcg_111a_gain"] == "100000.00"
+    assert g["estimated_stcg_111a_tax"] == "20000.00"
+    assert g["ltcg_112_gain"] == "-100000.00"
+    assert g["guessed_class_count"] == 1
+    assert g["estimate_note"] and g["estimate_note"].startswith("Not verified")
+    assert "guess" in g["estimate_note"].lower()
+
+
+def test_guessed_loss_held_twelve_months_or_less_stays_short_term(env: Env) -> None:
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2025-04-01", "100000")
+    env.trade(PAN, guess, "SELL", "2025-09-01", "90000")
+    row = env.gains("2025-26")["rows"][0]
+    assert (row["term"], row["section"]) == ("STCG", "50AA")
+    assert row["gain"] == "-10000.00"
+    note = (row["rule_note"] or "").lower()
+    assert "guess" in note and "12 months" in note and "short-term" in note
+
+
+def test_guessed_break_even_held_over_a_year_is_counted_long_term_and_says_so(env: Env) -> None:
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2023-06-01", "100000")
+    env.trade(PAN, guess, "SELL", "2025-08-01", "100000")
+    row = env.gains("2025-26")["rows"][0]
+    assert (row["gain"], row["term"], row["section"]) == ("0.00", "LTCG", "112")
+    note = (row["rule_note"] or "").lower()
+    assert "guess" in note and "break-even" in note and "long-term" in note
+
+
+def test_guessed_gain_keeps_the_provisional_class(env: Env) -> None:
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2023-06-01", "100000")
+    env.trade(PAN, guess, "SELL", "2025-08-01", "130000")
+    row = env.gains("2025-26")["rows"][0]
+    assert (row["term"], row["section"], row["gain"]) == ("STCG", "50AA", "30000.00")
+    assert row["scheme_basis_source"] == "guess"
+    assert "guess" in (row["rule_note"] or "").lower()
+
+
+@pytest.mark.parametrize(
+    ("price", "term", "section", "note_bits"),
+    [
+        pytest.param("600", "LTCG", "112", ("guess", "long-term", "112"), id="at-a-loss"),
+        pytest.param("1500", "STCG", "50AA", ("guess",), id="at-a-gain"),
+    ],
+)
+def test_guessed_open_lot_shows_the_same_term_a_sale_would_get(
+    env: Env, monkeypatch: pytest.MonkeyPatch, price: str, term: str, section: str, note_bits: tuple[str, ...]
+) -> None:
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2023-06-01", "100000")
+    _price(env, guess, "2026-12-01", price)
+    shown = env.client.get("/api/lots").json()
+    lot = next(x for x in shown if x["instrument_id"] == guess)
+    detail_lot = next(
+        x for x in env.client.get(f"/api/holdings/{guess}").json()["lots"] if x["instrument_id"] == guess
+    )
+    for x in (lot, detail_lot):
+        assert x["term_status"] == term
+        assert x["holding_days"] is not None
+        assert x["holding_from"] == "2023-06-01"
+        if term == "LTCG" or "guess" in note_bits:
+            assert x["rule_note"] and x["rule_note"].startswith("Not verified")
+        for bit in note_bits:
+            assert bit in x["rule_note"].lower()
+    mcp = create_mcp_server(env.cfg)
+    res = asyncio.run(mcp.call_tool("get_lots", {"instrument_id": guess}))
+    mcp_lot = res.structured_content["result"][0]
+    assert (mcp_lot["tax_term"], mcp_lot["tax_section"]) == (term, section)
+    assert mcp_lot["holding_from"] == "2023-06-01"
+    for bit in note_bits:
+        assert bit in (mcp_lot["rule_note"] or "").lower()
+    # Selling at that price gives the open lot's term.
+    env.trade(PAN, guess, "SELL", "2026-12-18", str(Decimal(price) * 100))
+    rows = [r for r in env.client.get(
+        f"/api/gains?fy=2026-27&pan_id={env.pan_id()}"
+    ).json()["rows"] if r["instrument_id"] == guess]
+    assert (rows[0]["term"], rows[0]["section"]) == (term, section)
+
+
+def test_guessed_open_lot_without_a_price_has_an_unknown_term(env: Env) -> None:
+    guess = _guessed_fund(env)
+    env.trade(PAN, guess, "BUY", "2023-06-01", "100000")
+    lot = next(x for x in env.client.get("/api/lots").json() if x["instrument_id"] == guess)
+    assert lot["term_status"] is None and lot["holding_days"] is None
+    assert lot["rule_note"] and lot["rule_note"].startswith("Not verified")
+    assert "price" in lot["rule_note"].lower()
+    mcp = create_mcp_server(env.cfg)
+    res = asyncio.run(mcp.call_tool("get_lots", {"instrument_id": guess}))
+    mcp_lot = res.structured_content["result"][0]
+    assert mcp_lot["tax_term"] is None and mcp_lot["holding_days"] is None
+    assert mcp_lot["rule_note"] and mcp_lot["rule_note"].startswith("Not verified")
+
+
+def test_single_etf_fof_sale_from_april_2025_is_settled_and_not_guessed(env: Env) -> None:
+    fof = env.instrument(
+        kind="mutual_fund",
+        isin="INF000C00020",
+        name="Test Nifty 50 ETF Fund of Fund - Direct Growth",
+        category="Other Scheme",
+        sub_category="FoF Domestic",
+    )
+    env.trade(PAN, fof, "BUY", "2023-06-01", "100000")
+    env.trade(PAN, fof, "SELL", "2025-08-01", "130000")
+    env.trade(PAN, fof, "BUY", "2024-01-01", "100000")
+    _price(env, fof, "2026-03-20", "1500")
+    g = env.gains("2025-26")
+    row = next(r for r in g["rows"] if r["instrument_id"] == fof)
+    assert (row["scheme_basis"], row["scheme_basis_source"], row["section"]) == (
+        "equity_oriented",
+        "amfi",
+        "112A",
+    )
+    assert row["rule_note"] is None and row["term"] == "LTCG"
+    assert g["guessed_class_count"] == 0
+    assert g["estimate_note"] is None
+    csv_text = export_schedule_112a_csv(realized_gains(env.ledger(), "2025-26", PAN))
+    mine = next(line for line in csv_text.splitlines() if "Test Nifty 50 ETF Fund of Fund" in line)
+    assert mine.endswith(",Complete")
+    harvest = env.client.get(f"/api/gains/harvest?fy=2025-26&pan_id={env.pan_id()}").json()
+    assert any(c["instrument_id"] == fof for c in harvest["gain_harvest_candidates"])

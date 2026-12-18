@@ -6,10 +6,10 @@ import csv
 import io
 import re
 import sqlite3
-from datetime import date
 
 import httpx
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.tax.fund_class import EQUITY_ORIENTED, automatic_class
 
@@ -121,7 +121,7 @@ def _is_equity_oriented_etf(name: str, ticker: str | None, category: str | None,
     found = automatic_class(
         kind="etf", name=name, category=category, sub_category=sub_category, ticker=ticker
     )
-    return found.basis_on(date.today()) == EQUITY_ORIENTED
+    return found.basis_on(today_ist()) == EQUITY_ORIENTED
 
 
 def sync_equity_metadata(

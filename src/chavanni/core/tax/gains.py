@@ -14,7 +14,6 @@ from chavanni.core.ledger.engine import (
     fy_bounds,
     latest_price,
     replay_lots,
-    scheme_basis_on,
     scheme_class_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
@@ -28,12 +27,13 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
+    add_months,
     classify_disposal,
     equity_ltcg_exemption,
     grandfathering_applies,
+    lot_is_gain,
     ltcg_112a_rate,
     open_lot_term,
-    split_lot_is_gain,
 )
 
 
@@ -76,6 +76,8 @@ class RealizedGainRow:
 def _note_with_guess(note: str | None, source: str) -> str | None:
     """Add the "class is a guess" note to a row's own note when its tax class is a guess."""
     if source != SOURCE_GUESS:
+        return note
+    if note and "class is a guess" in note.lower():
         return note
     return f"{note} {GUESSED_NOTE}" if note else GUESSED_NOTE
 
@@ -276,15 +278,32 @@ class TaxHarvestReport:
 
 
 def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
-    """Say so when the totals count a sale whose term is not verified (split shares)."""
-    n = len({r.sell_event_id for r in rows if r.rule_note})
-    if not n:
+    """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
+
+    One line covers every reason a counted sale is marked not verified: a guessed fund class, split
+    shares, or a gold bond treated as not listed.
+    """
+    flagged = [r for r in rows if r.rule_note]
+    if not flagged:
         return None
+    sales = {r.sell_event_id for r in flagged}
+    guessed = {r.sell_event_id for r in flagged if r.basis_source == SOURCE_GUESS}
+    other = sales - guessed
+    parts: list[str] = []
+    if guessed:
+        parts.append(f"{len(guessed)} whose fund class is a guess")
+    if other:
+        parts.append(
+            f"{len(other)} whose holding period rests on a reading no official source settles "
+            "(split shares or a gold bond treated as not listed)"
+        )
+    count = f"{len(sales)} sale{'' if len(sales) == 1 else 's'}"
+    what = " and ".join(parts)
     return (
-        f"Not verified: the estimated tax and the tax-free room count {n} sale{'' if n == 1 else 's'} of "
-        "split shares, and no official source says which holding period applies. With the other reading "
-        "the tax could be higher and the room smaller. "
-        "(docs/tax-rules.md#corporate-actions-and-transfers)"
+        f"Not verified: the estimated tax and the tax-free room count {count} ({what}). "
+        "A guessed class uses the class with more tax at a gain, and a loss after 12 months is "
+        "counted under section 112; another reading could give more tax or less room. "
+        "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
     )
 
 
@@ -601,6 +620,9 @@ def realized_gains(
             # cost or date. The sale stays visible and out of the totals.
             # A split lot's term depends on whether the sale is a gain or a loss. With the cost or the
             # date unknown that is not known, so no term is shown (docs/tax-rules.md, decision 1, #68).
+            needs_gain = m.split_date is not None or (
+                cls.guessed and m.acquired_known and m.sell_date > add_months(m.acq_date, 12)
+            )
             known_decision = (
                 classify_disposal(
                     kind=inst.effective_kind,
@@ -609,8 +631,9 @@ def realized_gains(
                     sell_date=m.sell_date,
                     sell_event_type=m.sell_event_type,
                     lot_event_type=m.lot_event_type,
+                    guessed=cls.guessed,
                 )
-                if m.acquired_known and m.split_date is None
+                if m.acquired_known and not needs_gain
                 else None
             )
             reasons = tuple(
@@ -664,10 +687,8 @@ def realized_gains(
         # split before it counts as acquired before it either way. A gain counts from the split
         # date, anything else from the original date.
         is_gain = (
-            split_lot_is_gain(
-                sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost
-            )
-            if m.split_date is not None
+            lot_is_gain(sale=m.sale_amount, sell_costs=m.allocated_sell_fees, cost=actual_cost)
+            if m.split_date is not None or cls.guessed
             else None
         )
         decision = classify_disposal(
@@ -679,6 +700,7 @@ def realized_gains(
             lot_event_type=m.lot_event_type,
             split_date=m.split_date,
             gain=is_gain,
+            guessed=cls.guessed,
         )
 
         # 31-Jan-2018 grandfathering applies to LTCG under 112A for acquisitions <= 31 Jan 2018.
@@ -1016,6 +1038,7 @@ def tax_harvesting(
             split_date=lot.split_date,
             market_value=mkt_val,
             cost=cost,
+            guessed=cls.guessed,
         )
         assert decision is not None  # the price and the cost are both known here
         # Shares split after 31 Jan 2018 get no value, at a gain or a loss.
@@ -1091,18 +1114,19 @@ def has_approaching_ltcg_lot(
         if lot.remaining_units <= ZERO or not lot.acquired_known:
             continue
         inst = ledger.instruments[lot.instrument_id]
-        basis = scheme_basis_on(ledger, lot.instrument_id, ledger.as_of)
-        if basis != "equity_oriented":
+        cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
+        if cls.basis != "equity_oriented" or cls.guessed:
             continue
         pt = latest_price(ledger, lot.instrument_id) if lot.split_date is not None else None
         decision = open_lot_term(
             kind=inst.effective_kind,
-            scheme_basis=basis,
+            scheme_basis=cls.basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
             split_date=lot.split_date,
             market_value=lot.remaining_units * pt.price if pt is not None else None,
             cost=lot.cost_with_fees if lot.cost_known else None,
+            guessed=cls.guessed,
         )
         if decision is None:
             continue
