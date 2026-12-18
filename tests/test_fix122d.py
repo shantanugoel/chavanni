@@ -438,7 +438,8 @@ def test_monday_holiday_friday_trade_statement_uses_earlier_cut(tmp_path: Path) 
     ]
     sell = assert_all_same(run_every_order(tmp_path / "sell", sell_specs))
     assert _units(sell, HDFC) == 0
-    assert all(r[6] == "match" for r in sell["reconcile"])
+    # The units are right, but 50 older shares in no file would give the same statement.
+    assert [r[6] for r in sell["reconcile"]] == ["can't compare"]
 
     buy_specs = [
         {

@@ -61,6 +61,15 @@ def _book(rows: list[tuple[str, str, int]]) -> dict:
     }
 
 
+def _ledger_of(folder: Path, specs: list[dict]):
+    cfg, conn = setup(folder)
+    for spec in specs:
+        import_file(conn, cfg, spec)
+    ledger = load_ledger(conn)
+    conn.close()
+    return ledger
+
+
 def _cas(day: str, *accounts: tuple[str, int]) -> dict:
     return cas_spec(
         f"cas-{day}",
@@ -107,6 +116,13 @@ def test_fund_purchase_in_tradebook_and_detailed_cas_is_counted_once(tmp_path: P
         assert holdings_units(conn, SUMMARY_ISIN) == 100, order
         (holding,) = snapshot(conn)["holdings"]
         assert Decimal(holding[2]) == 1000, order
+        (row,) = compute_reconcile(load_ledger(conn))
+        if order == (1, 0):
+            assert row.status == "match"
+        else:
+            # The folio's purchase was skipped as a copy: it is counted in the broker account.
+            assert row.status == "can't compare"
+            assert "100 units less here" in row.note and "(100 units)" in row.note
         conn.close()
 
 
@@ -230,3 +246,93 @@ def test_cut_point_search_that_goes_back_and_forth_still_settles(tmp_path: Path)
     }
     assert holdings_units(conn) == 32
     conn.close()
+
+
+# --- A sale counts as unsettled only if holidays alone can explain it -------------------------
+
+
+@pytest.mark.parametrize(
+    ("trades", "cdsl", "statement", "units"),
+    [
+        # Tuesday's sale and a Saturday statement: three weekdays would have to be holidays.
+        ([("2025-09-01", "buy", 10), ("2025-09-16", "sell", 10)], [], ("2025-09-20", 10), 10),
+        # Monday's sale and a Friday statement: four.
+        ([("2025-09-01", "buy", 100), ("2025-09-15", "sell", 10)], [], ("2025-09-19", 100), 100),
+        # One weekday, but the depository's own debit shows that Thursday's sale settled on Friday.
+        (
+            [("2025-09-01", "buy", 15), ("2025-09-18", "sell", 10)],
+            [("19-09-2025", 10, "DR")],
+            ("2025-09-20", 15),
+            15,
+        ),
+    ],
+)
+def test_a_settled_sale_leaves_the_older_shares_in_holdings(
+    tmp_path: Path, trades: list, cdsl: list, statement: tuple[str, int], units: int
+) -> None:
+    specs = [_book(trades), _cas(statement[0], ("12345678", statement[1]))]
+    if cdsl:
+        specs.append({"raw": _cdsl(cdsl), "name": "cdsl.csv"})
+    first = assert_all_same(run_every_order(tmp_path, specs))
+    assert _units(first, HDFC) == units
+    ledger = _ledger_of(tmp_path / "again", specs)
+    assert [r.status for r in compute_reconcile(ledger)] == ["match"]
+
+
+def test_a_sale_that_may_not_have_settled_is_not_called_a_match(tmp_path: Path) -> None:
+    """Sold on Thursday, statement of Saturday: either Friday was a holiday or 10 older shares are
+    in no file. No file tells which, so Reconcile says what it assumed."""
+    book = _book([("2025-09-01", "buy", 15), ("2025-09-18", "sell", 10)])
+    specs = [book, _cas("2025-09-20", ("12345678", 15))]
+    (row,) = compute_reconcile(_ledger_of(tmp_path / "one", specs))
+    assert row.status == "can't compare"
+    assert "2025-09-18" in row.note and "10 older units" in row.note
+
+    # The next statement settles it, in both directions.
+    holiday = _ledger_of(tmp_path / "two", [*specs, _cas("2025-10-20", ("12345678", 5))])
+    assert [(r.status, r.computed_units) for r in compute_reconcile(holiday)] == [("match", 5)]
+    older = _ledger_of(tmp_path / "three", [*specs, _cas("2025-10-20", ("12345678", 15))])
+    assert [(r.status, r.computed_units) for r in compute_reconcile(older)] == [("match", 15)]
+
+
+def test_a_purchase_held_back_by_a_holiday_is_still_a_match(tmp_path: Path) -> None:
+    """A statement with fewer shares can't hide older ones, so nothing is left open."""
+    book = _book([("2025-09-01", "buy", 15), ("2025-09-18", "buy", 10)])
+    (row,) = compute_reconcile(
+        _ledger_of(tmp_path, [book, _cas("2025-09-20", ("12345678", 15))])
+    )
+    assert (row.status, row.note) == ("match", "")
+
+
+# --- Statements of two demats on different dates ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("trades", "statements", "units"),
+    [
+        # Both demats' shares come from the tradebook. The sale came out of the first demat, so
+        # its older statement no longer keeps those units from the second one.
+        (
+            [("2025-04-07", "buy", 8), ("2025-04-18", "buy", 16), ("2025-05-05", "sell", 4)],
+            [("2025-04-13", "11111111", 8), ("2025-05-13", "22222222", 16)],
+            20,
+        ),
+        # The second statement is only compared after the first one has taken its units.
+        (
+            [
+                ("2025-05-08", "buy", 23),
+                ("2025-05-21", "buy", 18),
+                ("2025-05-22", "buy", 2),
+                ("2025-05-23", "buy", 15),
+            ],
+            [("2025-05-21", "22222222", 2), ("2025-05-23", "11111111", 23)],
+            58,
+        ),
+    ],
+)
+def test_statements_of_two_demats_add_nothing_the_tradebook_has(
+    tmp_path: Path, trades: list, statements: list, units: int
+) -> None:
+    specs = [_book(trades), *(_cas(day, (client, qty)) for day, client, qty in statements)]
+    first = assert_all_same(run_every_order(tmp_path, specs))
+    assert _units(first, HDFC) == units

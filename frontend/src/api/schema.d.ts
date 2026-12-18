@@ -4279,7 +4279,7 @@ export interface components {
             reported_value: string | null;
             /**
              * Status
-             * @description match, mismatch, or can't compare when statements of a PAN have different dates and the other accounts' units changed between them.
+             * @description match, mismatch, or can't compare when the files leave more than one answer open; note says why.
              */
             status: string;
             /**
