@@ -488,8 +488,8 @@ def merge_reasons(reasons: Collection[QualityReason]) -> tuple[QualityReason, ..
         value = None if any(v is None for v in values) else sum(values, _ZERO)  # type: ignore[arg-type]
         details = {r.detail.strip() for r in rs if r.detail and r.detail.strip()}
         detail = next(iter(details)) if len(details) == 1 else None
-        links = {(r.link_path, r.link_label) for r in rs if r.link_path}
-        link_path, link_label = next(iter(links)) if len(links) == 1 else (None, None)
+        links = [(r.link_path, r.link_label) for r in rs if r.link_path]
+        link_path, link_label = links[0] if links else (None, None)
         out.append(
             QualityReason(
                 code=code,

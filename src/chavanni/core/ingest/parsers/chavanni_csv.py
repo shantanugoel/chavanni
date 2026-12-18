@@ -25,7 +25,7 @@ from chavanni.core.ledger.mutations import (
     validate_event_values,
 )
 
-PARSER_VERSION = "chavanni-csv-v3"
+PARSER_VERSION = "chavanni-csv-v4"
 
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 ALLOWED_KINDS = frozenset({"equity", "etf", "mutual_fund", "sgb", "epf", "ppf", "custom"})
