@@ -88,9 +88,10 @@ def _sync_from_mfapi(
     amfi_to_id: dict[str, int],
     cutoff_by_id: dict[int, str],
     existing_amfi_dates: set[tuple[int, str]],
-) -> tuple[int, dict[str, int]]:
+) -> tuple[int, dict[str, int], list[int]]:
     upserted = 0
     remaining: dict[str, int] = {}
+    errored_ids: list[int] = []
 
     for code, inst_id in amfi_to_id.items():
         scheme_cutoff = cutoff_by_id.get(inst_id, "")
@@ -138,8 +139,9 @@ def _sync_from_mfapi(
             upserted += len(batch)
         except Exception:
             remaining[code] = inst_id
+            errored_ids.append(inst_id)
 
-    return upserted, remaining
+    return upserted, remaining, errored_ids
 
 
 def sync_historical_mf_navs(
@@ -230,6 +232,7 @@ def sync_historical_mf_navs(
 
     prices_upserted = 0
     remaining_amfi = dict(amfi_to_id)
+    errored_instruments: set[int] = set()
 
     own_client = http is None and local_zst_path is None
     client = http or (httpx.Client(timeout=60.0, follow_redirects=True) if local_zst_path is None else None)
@@ -241,10 +244,11 @@ def sync_historical_mf_navs(
             and remaining_amfi
             and per_holding_lookups_enabled(conn)
         ):
-            mfapi_count, remaining_amfi = _sync_from_mfapi(
+            mfapi_count, remaining_amfi, mfapi_errored = _sync_from_mfapi(
                 conn, client, remaining_amfi, cutoff_by_id, existing_amfi_dates
             )
             prices_upserted += mfapi_count
+            errored_instruments.update(mfapi_errored)
 
         if local_zst_path is not None or (remaining_amfi and client is not None):
             if local_zst_path is not None:
@@ -347,4 +351,5 @@ def sync_historical_mf_navs(
         "fmv_2018_seeded": fmv_seeded,
         "held_schemes": len(isin_to_id) or len(amfi_to_id),
         "prices_upserted": prices_upserted,
+        "errored_instruments": sorted(errored_instruments),
     }

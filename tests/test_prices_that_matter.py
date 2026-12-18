@@ -238,7 +238,7 @@ def test_benchmark_prices_are_always_kept(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_import_fetches_price_and_history_without_blocking_or_failing_on_network_down(tmp_path: Path) -> None:
+def test_import_fetches_price_and_history_without_blocking_or_failing_on_network_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     now = "2026-01-01T00:00:00+00:00"
@@ -292,6 +292,7 @@ def test_import_fetches_price_and_history_without_blocking_or_failing_on_network
 
     with write_tx(conn):
         conn.execute("DELETE FROM prices WHERE instrument_id = ?", (inst,))
+    monkeypatch.setattr(immediate, "today_ist", lambda: today_ist() + timedelta(days=1))
 
     # Network failure is recorded, never raised into the import path.
     def down(request: httpx.Request) -> httpx.Response:

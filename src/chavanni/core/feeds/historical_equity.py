@@ -141,6 +141,7 @@ def sync_historical_equity_prices(
     synced_instruments = 0
     prices_upserted = 0
     failed_tickers: list[str] = []
+    errored_instruments: list[int] = []
 
     period2 = int(datetime.combine(today + timedelta(days=1), datetime.min.time(), tzinfo=UTC).timestamp())
 
@@ -161,6 +162,7 @@ def sync_historical_equity_prices(
             suffixes = (".BO", ".NS") if exch == "BSE" else (".NS", ".BO")
 
             parsed: list[tuple[str, Decimal]] = []
+            had_network_error = False
             for suf in suffixes:
                 sym = ticker if ("." in ticker) else f"{ticker}{suf}"
                 url = YAHOO_CHART_URL.format(symbol=sym, period1=period1, period2=period2)
@@ -172,10 +174,13 @@ def sync_historical_equity_prices(
                     if parsed:
                         break
                 except Exception:
+                    had_network_error = True
                     continue
 
             if not parsed:
                 failed_tickers.append(ticker)
+                if had_network_error:
+                    errored_instruments.append(inst_id)
                 continue
 
             batch = [
@@ -204,4 +209,5 @@ def sync_historical_equity_prices(
         "synced_instruments": synced_instruments,
         "prices_upserted": prices_upserted,
         "failed_tickers": failed_tickers,
+        "errored_instruments": errored_instruments,
     }

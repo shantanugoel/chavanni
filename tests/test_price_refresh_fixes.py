@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -224,7 +225,7 @@ NEWCO,INENEW00029,2026-10-05,NSE,buy,5,100.00,Z29B
 
 
 def test_refresh_missing_prices_fetches_latest_and_history_and_records_network_failure(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
@@ -271,6 +272,7 @@ def test_refresh_missing_prices_fetches_latest_and_history_and_records_network_f
 
     with write_tx(conn):
         conn.execute("DELETE FROM prices WHERE instrument_id = ?", (inst,))
+    monkeypatch.setattr(immediate, "today_ist", lambda: today + timedelta(days=1))
     assert immediate.instruments_needing_prices(conn) == [inst]
 
     def down(request: httpx.Request) -> httpx.Response:
@@ -336,6 +338,16 @@ def test_refresh_scheduler_is_single_flight_and_reruns_once_for_new_work(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _cfg(tmp_path)
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        _seed_base(conn)
+        acc = conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"]
+        inst = conn.execute(
+            "INSERT INTO instruments (kind, isin, ticker, name) "
+            "VALUES ('equity', 'INESCHED0001', 'SCHED', 'Scheduled')"
+        ).lastrowid
+        _event(conn, acc, inst, "sched")
+    conn.close()
     calls: list[int] = []
     active = 0
     max_active = 0
