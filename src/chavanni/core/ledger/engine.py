@@ -8,7 +8,7 @@ import sqlite3
 from bisect import bisect_right
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -489,9 +489,67 @@ def _action_steps(actions: Sequence[CorporateAction], cutoff: date) -> list[_Act
         steps.append(_ActionStep(ca.ex_date, "entitle" if deferred else "apply", ca))
         if deferred and ca.allotment_date is not None and ca.allotment_date <= cutoff:
             steps.append(_ActionStep(ca.allotment_date, "credit", ca))
-    # Stable: steps of one date keep the order of `actions` (splits, demergers, then the rest).
-    steps.sort(key=lambda step: step.on)
+    # Stable: steps of one date keep the order of `actions` (splits, demergers, then the rest), except
+    # that a credit comes last: shares entitled before a split's ex-date are scaled by it even when
+    # they arrive on that very day (`_rescale_pending`), and arriving shares are not split twice.
+    steps.sort(key=lambda step: (step.on, step.phase == "credit"))
     return steps
+
+
+def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple[Decimal, Decimal]:
+    """(credited, dropped) units for `scaled / den` new units: whole shares for shares and ETFs.
+
+    `scaled` and `den` stay separate so the rounding is exact (3 x 1/3 is 1, not 0.999...).
+    """
+    if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
+        return scaled // den, (scaled % den) / den
+    return scaled / den, ZERO
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingBonus:
+    """A bonus entitled at its ex-date and not yet credited: its exact numerator and denominator.
+
+    A split before the allotment multiplies them (`_rescale_pending`), so the whole shares are worked
+    out again from exact numbers rather than from an already rounded result.
+    """
+
+    effect: BonusEffect
+    scaled: Decimal
+    den: Decimal
+
+
+def _rescale_pending(
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
+    account_id: int,
+    split: CorporateAction,
+    instrument_kind: str,
+    effects: list[BonusEffect],
+) -> None:
+    """A split (or consolidation) scales the bonus still waiting to be credited to one account.
+
+    Entitlement was fixed before the split's ex-date and the new shares do not exist yet, so they
+    are issued on the split basis: both the credited and the dropped units scale, and shares and
+    ETFs round down again on the account's total. A bonus whose ex-date is the split's ex-date is
+    not here (the split runs first, so its entitlement already counts the split shares), and one
+    credited on the split's ex-date still is (a split runs before a credit of the same day).
+    """
+    if split.ratio_den <= ZERO or split.ratio_num <= ZERO:
+        return
+    for key, pending in list(awaiting_credit.items()):
+        if key[1] != account_id:
+            continue
+        scaled = pending.scaled * split.ratio_num
+        den = pending.den * split.ratio_den
+        credited, dropped = _bonus_amounts(scaled, den, instrument_kind)
+        effect = replace(
+            pending.effect,
+            exact_units=credited + dropped,
+            credited_units=credited,
+            dropped_units=dropped,
+        )
+        effects[effects.index(pending.effect)] = effect
+        awaiting_credit[key] = _PendingBonus(effect, scaled, den)
 
 
 def _bonus_effect(
@@ -507,13 +565,7 @@ def _bonus_effect(
     held = sum((lot.remaining_units for lot in lots if lot.acq_date < ca.ex_date), ZERO)
     if held <= ZERO:
         return None
-    scaled = held * ca.ratio_num
-    if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
-        credited = scaled // ca.ratio_den
-        dropped = (scaled % ca.ratio_den) / ca.ratio_den
-    else:
-        credited = scaled / ca.ratio_den
-        dropped = ZERO
+    credited, dropped = _bonus_amounts(held * ca.ratio_num, ca.ratio_den, instrument_kind)
     has_allotment = ca.allotment_date is not None
     return BonusEffect(
         action_id=ca.id,
@@ -557,7 +609,7 @@ def _run_action_step(
     lots_by_acc: dict[int, deque[OpenLot]],
     owner_pan: str | None,
     instrument_kind: str,
-    awaiting_credit: dict[tuple[int, int], BonusEffect],
+    awaiting_credit: dict[tuple[int, int], _PendingBonus],
     effects: list[BonusEffect],
 ) -> None:
     """Run one step of a corporate action on every account of the instrument."""
@@ -565,17 +617,22 @@ def _run_action_step(
     for aid in account_ids:
         if ca.action_kind != "BONUS":
             _apply_corporate_action(lots_by_acc[aid], ca, owner_pan, aid)
+            if ca.action_kind == "SPLIT":
+                _rescale_pending(awaiting_credit, aid, ca, instrument_kind, effects)
         elif step.phase == "credit":
-            effect = awaiting_credit.pop((ca.id, aid), None)
-            if effect is not None:
-                _credit_bonus(lots_by_acc[aid], effect, owner_pan)
+            pending = awaiting_credit.pop((ca.id, aid), None)
+            if pending is not None:
+                _credit_bonus(lots_by_acc[aid], pending.effect, owner_pan)
         else:
             effect = _bonus_effect(lots_by_acc[aid], ca, aid, instrument_kind)
             if effect is None:
                 continue
             effects.append(effect)
             if step.phase == "entitle":
-                awaiting_credit[(ca.id, aid)] = effect
+                held = effect.units_held
+                awaiting_credit[(ca.id, aid)] = _PendingBonus(
+                    effect, held * ca.ratio_num, ca.ratio_den
+                )
             else:
                 _credit_bonus(lots_by_acc[aid], effect, owner_pan)
 
@@ -992,6 +1049,7 @@ def _replay(
     closed_matches: list[ClosedLotMatch] = []
     speculative_matches: list[SpeculativeMatch] = []
     corporate_action_effects: list[BonusEffect] = []
+    pending_bonus_credits: list[BonusEffect] = []
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
@@ -1151,7 +1209,7 @@ def _replay(
         ]
         action_steps = _action_steps(actions, cutoff)
         # What each account was entitled to at the ex-date of a bonus not credited yet.
-        awaiting_credit: dict[tuple[int, int], BonusEffect] = {}
+        awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         instrument_kind = ledger.instruments[instrument_id].effective_kind
 
         ca_idx = 0
@@ -1378,6 +1436,10 @@ def _replay(
                 corporate_action_effects,
             )
             ca_idx += 1
+        # Entitled at an ex-date on or before the cutoff, allotted after it: not in any lot yet.
+        pending_bonus_credits.extend(
+            p.effect for p in awaiting_credit.values() if p.effect.credited_units > ZERO
+        )
 
         for aid in account_ids:
             lots = lots_by_acc[aid]
@@ -1396,6 +1458,7 @@ def _replay(
             unmatched_disposals=unmatched_disposals,
             speculative_matches=speculative_matches,
             corporate_action_effects=corporate_action_effects,
+            pending_bonus_credits=pending_bonus_credits,
         ),
         cp_out,
     )

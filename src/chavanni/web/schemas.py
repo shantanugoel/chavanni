@@ -354,6 +354,19 @@ class CorporateActionEffectDto(BaseModel):
     )
 
 
+class PendingBonusDto(BaseModel):
+    """Bonus shares an account is entitled to but that are not credited on the date shown."""
+
+    account_label: str
+    action_id: int
+    units: str
+    due_on: str
+    note: str = Field(
+        description="For example '100 bonus shares are due on 10 Jan 2026.' The price has already "
+        "fallen for them, so the holding can look worse than it is; the valuation is not changed."
+    )
+
+
 class CorporateActionDto(BaseModel):
     id: int
     instrument_id: int
@@ -385,6 +398,7 @@ class HoldingDetailResponse(BaseModel):
     events: list[RecentEventDto]
     price_history: list[PricePointDto]
     corporate_actions: list[CorporateActionDto]
+    pending_bonus: list[PendingBonusDto]
     fmv_2018_01_31: str | None
 
 

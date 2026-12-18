@@ -211,6 +211,7 @@ from chavanni.web.schemas import (
     PanRenameRequest,
     PanUpsertRequest,
     PasskeyDto,
+    PendingBonusDto,
     PlanAuditRowDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
@@ -1513,6 +1514,23 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             include_history=False,
             effects=rep.corporate_action_effects,
         )
+        pending: list[PendingBonusDto] = []
+        whole = corp_actions.is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+        for due in rep.pending_bonus_credits:
+            acc = ledger.accounts.get(due.account_id)
+            if due.instrument_id != instrument_id or acc is None:
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            pending.append(
+                PendingBonusDto(
+                    account_label=f"{acc.institution} · {acc.external_id}",
+                    action_id=due.action_id,
+                    units=_units_text(due.credited_units),
+                    due_on=due.credited_on.isoformat(),
+                    note=corp_actions.pending_bonus_note(due, whole_units=whole),
+                )
+            )
         fmv18 = ledger.nav_2018.get(instrument_id)
 
         return HoldingDetailResponse(
@@ -1521,6 +1539,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             events=evs_out,
             price_history=px_hist,
             corporate_actions=cas,
+            pending_bonus=pending,
             fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
         )
 

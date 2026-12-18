@@ -1799,6 +1799,8 @@ export interface components {
             price_history: components["schemas"]["PricePointDto"][];
             /** Corporate Actions */
             corporate_actions: components["schemas"]["CorporateActionDto"][];
+            /** Pending Bonus */
+            pending_bonus: components["schemas"]["PendingBonusDto"][];
             /** Fmv 2018 01 31 */
             fmv_2018_01_31: string | null;
         };
@@ -2652,6 +2654,25 @@ export interface components {
             created_at: string;
             /** Last Used At */
             last_used_at: string | null;
+        };
+        /**
+         * PendingBonusDto
+         * @description Bonus shares an account is entitled to but that are not credited on the date shown.
+         */
+        PendingBonusDto: {
+            /** Account Label */
+            account_label: string;
+            /** Action Id */
+            action_id: number;
+            /** Units */
+            units: string;
+            /** Due On */
+            due_on: string;
+            /**
+             * Note
+             * @description For example '100 bonus shares are due on 10 Jan 2026.' The price has already fallen for them, so the holding can look worse than it is; the valuation is not changed.
+             */
+            note: string;
         };
         /** PlanAuditRowDto */
         PlanAuditRowDto: {

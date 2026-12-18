@@ -135,5 +135,5 @@ class World:
             if lot.instrument_id == inst and (acc is None or lot.account_id == acc)
         ]
 
-    def replay(self):
-        return replay_lots(load_ledger(self.conn, as_of=date(2026, 12, 10)))
+    def replay(self, as_of: date = date(2026, 12, 10)):
+        return replay_lots(load_ledger(self.conn, as_of=as_of))

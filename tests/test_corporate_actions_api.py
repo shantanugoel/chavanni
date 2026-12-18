@@ -129,7 +129,7 @@ BAD_BODIES = [
     ({"ex_date": "01/03/2021"}, "YYYY-MM-DD"),
     ({"ex_date": "20210301"}, "YYYY-MM-DD"),
     ({"allotment_date": "2021-02-28"}, "before the ex-date"),
-    ({"allotment_date": "2027-01-01"}, "in the future"),
+    ({"allotment_date": "2027-01-10"}, "more than 30 days after today"),
     ({"allotment_date": "nonsense"}, "YYYY-MM-DD"),
     ({"action_kind": "SPLIT", "ratio_num": "5", "allotment_date": "2021-03-05"}, "bonus only"),
     ({"action_kind": "SPLIT", "ratio_num": "2", "ratio_den": "2"}, "changes nothing"),
@@ -694,3 +694,86 @@ def test_the_form_sends_what_its_sentences_say() -> None:
         "held": "2",
         "received": "1",
     }
+
+
+# ---------------------------------------------------------------------------------------
+# Bonus shares entitled but not credited yet (a future allotment date)
+# ---------------------------------------------------------------------------------------
+
+
+def test_a_holding_says_when_bonus_shares_are_due_and_the_value_is_unchanged(world: World) -> None:
+    """Ex-date 5 Dec, allotment 15 Dec, today 10 Dec: the shares are not in the holding yet."""
+    inst = _one_holder(world)
+    world.buy(world.acc_b, inst, "2020-01-10", "9", "4500")
+    with world.client() as client:
+        before = next(h for h in client.get("/api/holdings").json() if h["instrument_id"] == inst)
+        r = client.post(
+            "/api/corporate-actions",
+            json=_body(inst, ex_date="2026-12-05", allotment_date="2026-12-15"),
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        after = next(h for h in client.get("/api/holdings").json() if h["instrument_id"] == inst)
+        # Valuation is untouched: same units, same market value.
+        assert after["units"] == before["units"] and after["market_value"] == before["market_value"]
+        detail = client.get(f"/api/holdings/{inst}").json()
+        notes = sorted((p["account_label"], p["units"], p["due_on"], p["note"]) for p in detail["pending_bonus"])
+        assert [(n[1], n[2], n[3]) for n in notes] == [
+            ("100", "2026-12-15", "100 bonus shares are due on 15 Dec 2026."),
+            ("9", "2026-12-15", "9 bonus shares are due on 15 Dec 2026."),
+        ]
+        # One PAN's view lists only its own account's shares.
+        mine = client.get(f"/api/holdings/{inst}?pan_id={world.pan_id(PAN_A)}").json()
+        assert [p["units"] for p in mine["pending_bonus"]] == ["100"]
+        assert "ABCDE" not in json.dumps(mine["pending_bonus"])
+
+
+def test_a_split_before_the_allotment_scales_the_shares_due(world: World) -> None:
+    inst = _one_holder(world)
+    world.action(inst, "SPLIT", "2026-12-08", "5", "1")
+    with world.client() as client:
+        r = client.post(
+            "/api/corporate-actions",
+            json=_body(inst, ex_date="2026-12-05", allotment_date="2026-12-15"),
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        detail = client.get(f"/api/holdings/{inst}").json()
+        assert [p["note"] for p in detail["pending_bonus"]] == ["500 bonus shares are due on 15 Dec 2026."]
+        assert Decimal(detail["holding"]["units"]) == 500
+
+
+def test_nothing_is_pending_once_the_allotment_date_has_passed(world: World) -> None:
+    inst = _one_holder(world)
+    with world.client() as client:
+        client.post(
+            "/api/corporate-actions",
+            json=_body(inst, ex_date="2026-12-05", allotment_date="2026-12-09"),
+            headers=ORIGIN,
+        )
+        detail = client.get(f"/api/holdings/{inst}").json()
+        assert detail["pending_bonus"] == []
+        assert Decimal(detail["holding"]["units"]) == 200
+
+
+def test_the_preview_says_shares_are_due_instead_of_saying_nothing_changes(world: World) -> None:
+    inst = _one_holder(world)
+    with world.client() as client:
+        p = client.post(
+            "/api/corporate-actions/preview",
+            json=_body(inst, ex_date="2026-12-05", allotment_date="2026-12-15"),
+            headers=ORIGIN,
+        )
+        assert p.status_code == 200, p.text
+        warnings = p.json()["warnings"]
+        assert any("100 bonus shares are due on 15 Dec 2026." in w for w in warnings)
+        assert not any("changes nothing" in w for w in warnings)
+        # An allotment date more than 30 days ahead is refused, and the database is untouched.
+        before = _dump(world.conn)
+        far = client.post(
+            "/api/corporate-actions",
+            json=_body(inst, ex_date="2026-12-05", allotment_date="2027-02-01"),
+            headers=ORIGIN,
+        )
+        assert far.status_code == 400 and "30 days" in far.text
+        assert _dump(world.conn) == before

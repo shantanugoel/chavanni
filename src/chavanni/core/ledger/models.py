@@ -547,6 +547,8 @@ class ReplayResult:
     speculative_matches: list[SpeculativeMatch] = field(default_factory=list)
     # One entry per bonus applied to an account (issue #25).
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
+    # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
+    pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

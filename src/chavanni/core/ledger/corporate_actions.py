@@ -18,7 +18,7 @@ import json
 import re
 import sqlite3
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -49,6 +49,8 @@ MAX_RATIO_DECIMALS = 4
 # A bonus of at least this many new shares per share held (2 for 1) triples the holding or more.
 # Most bonuses are 1 for 1 (the holding doubles), so a bigger ratio is worth a second look.
 UNUSUAL_BONUS_RATIO = Decimal(2)
+# A bonus is announced before it is allotted: the allotment date may be a little ahead of today.
+MAX_ALLOTMENT_LEAD_DAYS = 30
 MANUAL_SOURCE = "manual"
 
 _DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
@@ -143,8 +145,10 @@ def parse_draft(
         allot = _parse_date(allotment_date, "allotment_date")
         if allot < ex:
             raise CorporateActionError("allotment_date cannot be before the ex-date.")
-        if allot > today:
-            raise CorporateActionError("allotment_date cannot be in the future.")
+        if allot > today + timedelta(days=MAX_ALLOTMENT_LEAD_DAYS):
+            raise CorporateActionError(
+                f"allotment_date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
+            )
     num_name, den_name = (
         ("ratio_num (the new shares)", "ratio_den (the old shares)")
         if kind == "SPLIT"
@@ -356,6 +360,19 @@ def stored_actions(
     return sorted(rows, key=lambda r: (r["retired_at"] is not None, r["ex_date"], r["id"]))
 
 
+def pending_bonus_note(effect: BonusEffect, *, whole_units: bool) -> str:
+    """"100 bonus shares are due on 10 Jan 2026": entitled, not credited on the date shown.
+
+    Until the allotment date the price has fallen for the new shares but they are not in the
+    holding, so the holding looks worse than it is. Valuation is not changed; this says why.
+    """
+    count = effect.credited_units
+    noun = ("share" if whole_units else "unit") if count == 1 else ("shares" if whole_units else "units")
+    verb = "is" if count == 1 else "are"
+    due = effect.credited_on
+    return f"{plain(count)} bonus {noun} {verb} due on {due.day} {due:%b} {due.year}."
+
+
 def bonus_effect_note(effect: BonusEffect, *, whole_units: bool) -> str | None:
     """One sentence on the fraction left out of a bonus, without inventing an amount."""
     if effect.dropped_units <= ZERO:
@@ -526,9 +543,24 @@ def preview_action(
                 "Fewer new shares than old ones: this is a consolidation (a reverse split), "
                 "so the number of shares goes down."
             )
+        waiting = [
+            a
+            for a in accounts
+            if a.bonus is not None
+            and a.bonus.credited_on > ledger.as_of
+            and a.bonus.credited_units > ZERO
+        ]
+        whole = is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+        for a in waiting:
+            if a.bonus is not None:
+                warnings.append(
+                    f"{a.account_label}: {pending_bonus_note(a.bonus, whole_units=whole)} "
+                    "The units after saving do not include them until then."
+                )
         if (
             draft.action_kind in ("SPLIT", "BONUS")
             and accounts
+            and not waiting
             and all(a.before.units == a.after.units for a in accounts)
         ):
             warnings.append(

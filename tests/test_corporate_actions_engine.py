@@ -260,3 +260,125 @@ def test_retired_actions_are_not_replayed(world: World) -> None:
         )
     assert _units(world.lots(inst)) == D(100)
     assert world.replay().corporate_action_effects == []
+
+
+# --- A split between a bonus's ex-date and its allotment date (issue #25) -------------------------
+#
+# 100 shares bought 2020-06-01. 1:1 bonus, ex-date 2021-01-01, allotted 2021-01-10. A 1:5 split
+# ("each 1 old share became 5 new") on the date given. Worked by hand, in replay order (on one day
+# a split runs before an entitlement and before a credit):
+#   split 2020-12-31 (before the ex-date): 100 -> 500; the bonus is entitled on 500: +500 = 1,000.
+#   split 2021-01-01 (the ex-date): the split runs first, 500 held at the entitlement: +500 = 1,000.
+#   split 2021-01-05 (between): entitled on 100 at the ex-date, the 100 waiting become 500 before
+#       they arrive: 500 + 500 = 1,000 (not 600).
+#   split 2021-01-10 (the allotment date): the split runs before the credit, so the 100 waiting are
+#       500 when credited: 1,000 (not 600).
+#   split 2021-01-11 (after): the bonus lot of 100 is split like any lot: 500 + 500 = 1,000.
+
+
+@pytest.mark.parametrize(
+    "split_on", ["2020-12-31", "2021-01-01", "2021-01-05", "2021-01-10", "2021-01-11"]
+)
+def test_a_split_around_a_bonus_gives_1000_wherever_it_falls(world: World, split_on: str) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "100", "50000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "1", allotment="2021-01-10")
+    world.action(inst, "SPLIT", split_on, "5", "1")
+    lots = world.lots(inst)
+    assert _units(lots) == D(1000)
+    bought = [lot for lot in lots if lot.event_type == "BUY"]
+    bonus = [lot for lot in lots if lot.event_type == "BONUS"]
+    assert [lot.remaining_units for lot in bought] == [D(500)]
+    assert [(lot.remaining_units, lot.acq_date) for lot in bonus] == [(D(500), date(2021, 1, 10))]
+    assert sum((lot.remaining_cost for lot in lots), D(0)) == D(50000)
+    (effect,) = world.replay().corporate_action_effects
+    # What the bonus gave when it arrived: a split after the allotment date splits the lot instead.
+    held, credited = {
+        "2020-12-31": (500, 500),
+        "2021-01-01": (500, 500),
+        "2021-01-05": (100, 500),
+        "2021-01-10": (100, 500),
+        "2021-01-11": (100, 100),
+    }[split_on]
+    assert (effect.units_held, effect.credited_units) == (D(held), D(credited))
+    assert effect.dropped_units == D(0) and effect.credited_on == date(2021, 1, 10)
+
+
+def test_a_split_between_scales_the_dropped_fraction_and_rounds_again(world: World) -> None:
+    """15 held, 1 new for every 2: 7 + a half. A 1:5 split before the allotment makes that
+    7.5 x 5 = 37.5: 37 whole shares and a half dropped (the fraction scaled, rounded once)."""
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "15", "15000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "2", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "5", "1")
+    (effect,) = world.replay().corporate_action_effects
+    assert (effect.credited_units, effect.dropped_units, effect.exact_units) == (D(37), D("0.5"), D("37.5"))
+    assert _units(world.lots(inst)) == D(75) + D(37)
+
+
+def test_a_consolidation_between_rounds_down_again(world: World) -> None:
+    """15 held, 1 for 2: 7.5. Each 2 old became 1 new: 7.5 / 2 = 3.75, so 3 whole and 0.75 dropped."""
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "15", "15000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "2", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "1", "2")
+    (effect,) = world.replay().corporate_action_effects
+    assert (effect.credited_units, effect.dropped_units) == (D(3), D("0.75"))
+
+
+def test_rounding_again_uses_exact_numbers_not_a_rounded_third(world: World) -> None:
+    """10 held, 1 for 3 is 3 and a third. A 3:1 split makes that exactly 10 whole shares with
+    nothing dropped; going through a rounded 3.3333... would give 9 and a bit."""
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "10", "10000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "3", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "3", "1")
+    (effect,) = world.replay().corporate_action_effects
+    assert (effect.credited_units, effect.dropped_units) == (D(10), D(0))
+
+
+def test_a_fund_keeps_the_scaled_fraction(world: World) -> None:
+    inst = world.instrument(kind="mutual_fund", name="Beta Fund", isin="INF000B01011")
+    world.buy(world.acc_a, inst, "2020-06-01", "15", "15000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "2", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "5", "1")
+    (effect,) = world.replay().corporate_action_effects
+    assert (effect.credited_units, effect.dropped_units) == (D("37.5"), D(0))
+
+
+def test_each_account_scales_its_own_waiting_bonus(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "15", "15000")
+    world.buy(world.acc_b, inst, "2020-06-01", "9", "9000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "2", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "5", "1")
+    got = {e.account_id: (e.credited_units, e.dropped_units) for e in world.replay().corporate_action_effects}
+    # 15: 7.5 x 5 = 37.5; 9: 4.5 x 5 = 22.5
+    assert got == {world.acc_a: (D(37), D("0.5")), world.acc_b: (D(22), D("0.5"))}
+
+
+def test_two_splits_between_multiply(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "100", "50000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "1", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-03", "5", "1")
+    world.action(inst, "SPLIT", "2021-01-06", "2", "1")
+    assert _units(world.lots(inst)) == D(2000)  # 100 x 10 old + 100 x 10 bonus
+
+
+def test_shares_not_yet_credited_are_reported_as_pending(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-06-01", "100", "50000")
+    world.action(inst, "BONUS", "2021-01-01", "1", "1", allotment="2021-01-10")
+    world.action(inst, "SPLIT", "2021-01-05", "5", "1")
+    # Seen on 7 Jan: the 500 old shares are held, the 500 bonus shares are due on 10 Jan.
+    seen = world.replay(as_of=date(2021, 1, 7))
+    assert _units(lot for lot in seen.open_lots if lot.instrument_id == inst) == D(500)
+    (pending,) = seen.pending_bonus_credits
+    assert (pending.credited_units, pending.credited_on) == (D(500), date(2021, 1, 10))
+    # Seen on the ex-date itself, nothing split yet: 100 due.
+    (on_ex,) = world.replay(as_of=date(2021, 1, 1)).pending_bonus_credits
+    assert on_ex.credited_units == D(100)
+    # On the allotment date and after, nothing is waiting.
+    assert world.replay(as_of=date(2021, 1, 10)).pending_bonus_credits == []
+    assert world.replay().pending_bonus_credits == []

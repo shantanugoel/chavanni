@@ -404,6 +404,27 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             </div>
           )}
 
+          {detail.pending_bonus.length > 0 && (
+            <div
+              role="note"
+              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
+            >
+              <div className="font-semibold text-[var(--cv-warning)]">Bonus shares not credited yet</div>
+              <ul className="space-y-0.5">
+                {detail.pending_bonus.map((due) => (
+                  <li key={`${due.action_id}-${due.account_label}`}>
+                    {due.note}
+                    <span className="block text-[11.5px] text-[var(--cv-ink-muted)]">{due.account_label}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+                The price has already fallen for them, so the value above can look lower than it is.
+                They are not counted until the allotment date.
+              </p>
+            </div>
+          )}
+
           {unmatchedSales.length > 0 && (
             <div
               role="note"
