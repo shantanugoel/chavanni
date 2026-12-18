@@ -1,6 +1,12 @@
 """Synthetic large-portfolio benchmark for ledger load, holdings, TWR and /api/overview.
 
-Usage: uv run python scripts/bench_ledger.py [--schemes 25] [--years 10]
+Default scenario (issue #29): 16,000 instruments x 250 days, about 50 held. By default prices
+are stored only for the instruments that matter (the held funds and the benchmark), as the feeds
+do now; pass --all-prices to also store 250 daily prices for every unheld instrument (the
+pre-#29 database shape) and prove load_ledger ignores them. Also prints the database size and the
+peak Python memory used by load_ledger.
+
+Usage: uv run python scripts/bench_ledger.py [--instruments 16000] [--days 250] [--held 50] [--all-prices]
 Creates an isolated temp database; never touches your real data directory.
 """
 
@@ -9,13 +15,31 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import resource
 import tempfile
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 
-def build_db(db_path: Path, schemes: int, years: int) -> int:
+def _db_size_mb(db_path: Path) -> float:
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(db_path) + suffix)
+        if p.exists():
+            total += p.stat().st_size
+    return total / (1024 * 1024)
+
+
+def build_db(
+    db_path: Path,
+    instruments: int,
+    days: int,
+    held: int,
+    *,
+    all_prices: bool,
+) -> tuple[int, int]:
+    from chavanni.core.clock import today_ist
     from chavanni.core.db.connect import connect_rw, write_tx
     from chavanni.core.db.migrate import migrate
 
@@ -23,9 +47,11 @@ def build_db(db_path: Path, schemes: int, years: int) -> int:
     conn = connect_rw(db_path)
     rnd = random.Random(42)
     now = datetime.now(UTC).isoformat()
-    today = date.today()
-    start = date(today.year - years, today.month, 1)
+    today = today_ist()
+    start = today - timedelta(days=days - 1)
+    price_dates = [start + timedelta(days=i) for i in range(days)]
     n_events = 0
+    n_prices = 0
     with write_tx(conn):
         conn.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F','Me',1,?)", (now,))
         conn.execute(
@@ -36,70 +62,79 @@ def build_db(db_path: Path, schemes: int, years: int) -> int:
         bench = conn.execute(
             "INSERT INTO instruments (kind, ticker, exchange, name) VALUES ('benchmark','NIFTY50','NSE','Nifty 50')"
         ).lastrowid
-        days = (today - start).days + 1
         px = 8000.0
-        for i in range(days):
-            d = start + timedelta(days=i)
-            if d.weekday() >= 5:
-                continue
+        bench_prices: list[tuple[int, str, str, str]] = []
+        for d in price_dates:
             px *= 1 + rnd.gauss(0.0004, 0.01)
-            conn.execute(
-                "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?,?,?,?)",
-                (bench, d.isoformat(), "yahoo_nse", f"{px:.2f}"),
-            )
-        for s in range(schemes):
-            acc = conn.execute(
-                "INSERT INTO accounts (kind, institution, external_id, owner_pan, owner_confirmed_at, created_at) "
-                "VALUES ('mf_folio', ?, ?, 'ABCDE1234F', ?, ?)",
-                (f"AMC {s}", f"F{s}", now, now),
-            ).lastrowid
+            bench_prices.append((bench, d.isoformat(), "yahoo_nse", f"{px:.2f}"))
+        conn.executemany(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?,?,?,?)",
+            bench_prices,
+        )
+        n_prices += len(bench_prices)
+
+        held_count = max(0, min(held, instruments))
+        for s in range(instruments):
+            if s < held_count:
+                acc = conn.execute(
+                    "INSERT INTO accounts (kind, institution, external_id, owner_pan, owner_confirmed_at, created_at) "
+                    "VALUES ('mf_folio', ?, ?, 'ABCDE1234F', ?, ?)",
+                    (f"AMC {s}", f"F{s}", now, now),
+                ).lastrowid
             inst = conn.execute(
                 "INSERT INTO instruments (kind, isin, amfi_code, name, category, sub_category, plan_type) "
                 "VALUES ('mutual_fund', ?, ?, ?, 'Equity Scheme', 'Flexi Cap Fund', 'direct')",
                 (f"INF{s:09d}", str(100000 + s), f"Scheme {s} Direct Growth"),
             ).lastrowid
             nav = 10.0 + s
-            navs: dict[date, float] = {}
-            for i in range(days):
-                d = start + timedelta(days=i)
-                if d.weekday() >= 5:
-                    continue
+            navs: list[float] = []
+            for _d in price_dates:
                 nav *= 1 + rnd.gauss(0.0005, 0.009)
-                navs[d] = nav
-                conn.execute(
+                navs.append(nav)
+            if all_prices or s < held_count:
+                conn.executemany(
                     "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?,?,?,?)",
-                    (inst, d.isoformat(), "amfi", f"{nav:.4f}"),
+                    [
+                        (inst, d.isoformat(), "amfi", f"{n:.4f}")
+                        for d, n in zip(price_dates, navs, strict=True)
+                    ],
                 )
-            nav_days = sorted(navs)
-            occ = 0
-            for m in range(years * 12):
-                y, mo = divmod(start.month - 1 + m, 12)
-                d = date(start.year + y, mo + 1, rnd.randint(1, 28))
-                d = next((nd for nd in nav_days if nd >= d), None)
-                if d is None or d > today:
-                    continue
-                amt = 5000.0
-                qty = amt / navs[d]
-                etype = "BUY"
-                if m % 17 == 16:
-                    etype, amt, qty = "REDEMPTION", 20000.0, 20000.0 / navs[d]
-                conn.execute(
-                    "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, "
-                    "amount, source_kind, import_file_id, dedup_key, occurrence_index, created_at) "
-                    "VALUES (?,?,?,?,?,?,?,'cas_cams',1,?,?,?)",
-                    (etype, acc, inst, d.isoformat(), f"{qty:.3f}", f"{navs[d]:.4f}", f"{amt:.2f}",
-                     f"{d}-{m}", occ, now),
-                )
-                occ += 1
-                n_events += 1
+                n_prices += len(price_dates)
+            if s < held_count:
+                # Monthly investments over the last five years, plus a couple of redemptions.
+                for m in range(60):
+                    d = today - timedelta(days=30 * (59 - m))
+                    idx = min(max((d - start).days, 0), days - 1)
+                    nav_on = navs[idx]
+                    amt = 5000.0
+                    qty = amt / nav_on
+                    etype = "BUY"
+                    if m % 17 == 16:
+                        etype, amt, qty = "REDEMPTION", 20000.0, 20000.0 / nav_on
+                    conn.execute(
+                        "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, "
+                        "amount, source_kind, import_file_id, dedup_key, occurrence_index, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,'cas_cams',1,?,?,?)",
+                        (etype, acc, inst, d.isoformat(), f"{qty:.3f}", f"{nav_on:.4f}", f"{amt:.2f}",
+                         f"{s}-{m}", 0, now),
+                    )
+                    n_events += 1
+    # Keep the DB size comparable by moving WAL content into the main file.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     conn.close()
-    return n_events
+    return n_events, n_prices
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--schemes", type=int, default=25)
-    ap.add_argument("--years", type=int, default=10)
+    ap.add_argument("--instruments", type=int, default=16000)
+    ap.add_argument("--days", type=int, default=250)
+    ap.add_argument("--held", type=int, default=50)
+    ap.add_argument(
+        "--all-prices",
+        action="store_true",
+        help="Store prices for every instrument too (the pre-#29 database shape).",
+    )
     args = ap.parse_args()
 
     tmp = Path(tempfile.mkdtemp(prefix="chavanni-bench-"))
@@ -114,13 +149,29 @@ def main() -> None:
     cfg = Config.load()
     cfg.ensure_dirs()
     t0 = time.perf_counter()
-    n = build_db(cfg.db_path, args.schemes, args.years)
-    print(f"built {n} events in {time.perf_counter() - t0:.1f}s at {cfg.db_path}")
+    n, n_prices = build_db(
+        cfg.db_path,
+        args.instruments,
+        args.days,
+        args.held,
+        all_prices=args.all_prices,
+    )
+    print(
+        f"built {n} events, {args.instruments} instruments, {n_prices} price rows in "
+        f"{time.perf_counter() - t0:.1f}s at {cfg.db_path}"
+    )
+    db_mb = _db_size_mb(cfg.db_path)
+    print(f"db size           {db_mb:7.1f} MB  (mode={'all-prices' if args.all_prices else 'mattered'})")
 
     conn = connect_rw(cfg.db_path)
     t = time.perf_counter()
     ledger = load_ledger(conn)
-    print(f"load_ledger       {time.perf_counter() - t:7.3f}s")
+    load_s = time.perf_counter() - t
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    print(
+        f"load_ledger       {load_s:7.3f}s  peak={peak / (1024 * 1024):7.1f} MB  "
+        f"instruments={len(ledger.instruments)} price_series={len(ledger.prices_by_inst)}"
+    )
     t = time.perf_counter()
     rep = replay_lots(ledger)
     print(f"replay_lots       {time.perf_counter() - t:7.3f}s")
@@ -146,6 +197,7 @@ def main() -> None:
         t = time.perf_counter()
         r = client.get(path)
         print(f"GET {path:<32} {r.status_code} {time.perf_counter() - t:7.3f}s")
+    conn.close()
 
 
 if __name__ == "__main__":

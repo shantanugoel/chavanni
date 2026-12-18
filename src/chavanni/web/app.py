@@ -50,6 +50,7 @@ from chavanni.core.analytics.risk_notes import compute_risk_notes
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
     IngestionError,
@@ -675,7 +676,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     cfg = config or Config.load()
     if tighten_permissions:
         _tighten_data_permissions(cfg)
-    mcp_server = create_mcp_server(cfg)
+    ledger_cache = LedgerCache(cfg.db_path)
+    mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
     mcp_asgi = create_http_mcp_asgi(cfg, mcp_server)
 
     @contextlib.asynccontextmanager
@@ -709,7 +711,6 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     app.state.config = cfg
     app.state.auth_limits = AuthRateLimits()
-    ledger_cache = LedgerCache(cfg.db_path)
     app.state.ledger_cache = ledger_cache
 
     @app.middleware("http")
@@ -2148,6 +2149,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         # The raw statement was saved under the server's umask; make it private to this user.
         harden_permissions(cfg.imports_dir)
+        if res.inserted_events > 0:
+            # Fetch prices/history for newly imported holdings in the background; never blocks/fails
+            # the commit when the network is slow or down.
+            import_prices.schedule_import_price_refresh(cfg, res.import_file_id)
         with _PREVIEW_LOCK:
             _PREVIEW_CACHE.pop(body.preview_token, None)
         return ImportCommitResponse(

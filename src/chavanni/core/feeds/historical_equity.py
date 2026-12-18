@@ -12,6 +12,7 @@ import httpx
 from chavanni.core.clock import IST, today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY, per_holding_lookups_enabled
+from chavanni.core.ledger.scope import instruments_that_matter
 
 YAHOO_CHART_URL = (
     "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
@@ -81,6 +82,7 @@ def sync_historical_equity_prices(
     *,
     min_existing_points: int = 0,
     as_of: date | None = None,
+    instrument_ids: set[int] | list[int] | tuple[int, ...] | None = None,
 ) -> dict[str, object]:
     """Backfill historical daily closes for held equities, ETFs, and SGBs.
 
@@ -88,17 +90,23 @@ def sync_historical_equity_prices(
     when the `per_holding_lookups_enabled` setting is off.
     """
     today = as_of or today_ist()
-    held = conn.execute(
-        """
-        SELECT i.id, i.ticker, i.exchange, MIN(le.trade_date) AS first_trade,
-               (SELECT count(*) FROM prices p WHERE p.instrument_id = i.id) AS price_cnt
-        FROM instruments i
-        JOIN ledger_events le ON le.instrument_id = i.id
-        WHERE i.kind IN ('equity', 'etf', 'sgb')
-          AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
-        GROUP BY i.id, i.ticker, i.exchange
-        """
-    ).fetchall()
+    matter = instruments_that_matter(conn).priced
+    allowed = {int(i) for i in instrument_ids} if instrument_ids is not None else None
+    held = [
+        r
+        for r in conn.execute(
+            """
+            SELECT i.id, i.ticker, i.exchange, MIN(le.trade_date) AS first_trade,
+                   (SELECT count(*) FROM prices p WHERE p.instrument_id = i.id) AS price_cnt
+            FROM instruments i
+            JOIN ledger_events le ON le.instrument_id = i.id
+            WHERE i.kind IN ('equity', 'etf', 'sgb')
+              AND i.ticker IS NOT NULL AND trim(i.ticker) != ''
+            GROUP BY i.id, i.ticker, i.exchange
+            """
+        )
+        if int(r["id"]) in matter and (allowed is None or int(r["id"]) in allowed)
+    ]
 
     if not held:
         return {
@@ -118,9 +126,14 @@ def sync_historical_equity_prices(
             "Yahoo Finance was not asked about any ticker.",
         }
 
+    held_ids = [int(r["id"]) for r in held]
     existing_bhav_dates = {
         (int(r["instrument_id"]), str(r["as_of"]))
-        for r in conn.execute("SELECT instrument_id, as_of FROM prices WHERE source = 'nse_bhavcopy'").fetchall()
+        for r in conn.execute(
+            f"SELECT instrument_id, as_of FROM prices WHERE source = 'nse_bhavcopy' "
+            f"AND instrument_id IN ({','.join('?' for _ in held_ids)})",
+            tuple(held_ids),
+        ).fetchall()
     }
 
     own_client = http is None

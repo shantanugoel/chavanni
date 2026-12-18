@@ -37,6 +37,7 @@ from chavanni.core.db.restore import (
     database_access_lock,
     restore_database,
 )
+from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.jobs import JOBS, run_job
@@ -655,6 +656,8 @@ def _run_command(
                     f"Committed import #{res.import_file_id}: "
                     f"inserted={res.inserted_events}, snapshots={res.inserted_snapshots}"
                 )
+                if res.inserted_events > 0:
+                    import_prices.schedule_import_price_refresh(cfg, res.import_file_id)
         except IngestionError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
