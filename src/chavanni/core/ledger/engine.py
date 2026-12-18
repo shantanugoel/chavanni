@@ -19,6 +19,7 @@ from decimal import (
 )
 
 from chavanni.core.clock import to_ist_date, today_ist
+from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
 from chavanni.core.ledger.models import (
     HUNDRED,
     ONE,
@@ -550,13 +551,26 @@ def load_ledger(
         )
 
     nav_2018: dict[int, Decimal] = {}
+    nav_2018_source: dict[int, str] = {}
     nav_query = (
-        f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        f"SELECT instrument_id, fmv, source FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
         if loaded_ids
-        else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0"
+        else "SELECT instrument_id, fmv, source FROM nav_2018_01_31 WHERE 0"
     )
     for r in conn.execute(nav_query, tuple(loaded_ids)):
         nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
+        nav_2018_source[r["instrument_id"]] = str(r["source"])
+    # Listed shares and equity ETFs/units come from the compact official exchange list shipped
+    # inside the package (issue #24). A stored row (a user entry or a feed/demo value) always wins.
+    for iid in loaded_ids:
+        inst = instruments.get(iid)
+        if inst is None or iid in nav_2018:
+            continue
+        listed = listed_fmv_for_isin(inst.isin)
+        if listed is not None:
+            fmv, source, _old_isin = listed
+            nav_2018[iid] = fmv
+            nav_2018_source[iid] = source
 
     snapshots: list[StatementSnapshot] = []
     for r in conn.execute(
@@ -648,6 +662,7 @@ def load_ledger(
         prices_by_inst=prices_by_inst,
         scheme_classes=scheme_classes,
         nav_2018=nav_2018,
+        nav_2018_source=nav_2018_source,
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,

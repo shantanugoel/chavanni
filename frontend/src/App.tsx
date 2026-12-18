@@ -787,6 +787,7 @@ export const App: React.FC = () => {
         onSgbDetailsChanged={handleSgbDetailsChanged}
         editEventId={pendingEditEventId}
         onEditEventHandled={() => setPendingEditEventId(null)}
+        onFmvChanged={refreshData}
         pans={pans}
       />
     ) : undefined;

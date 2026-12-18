@@ -277,11 +277,11 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         FMV_2018_MISSING,
         "31 Jan 2018 value missing",
         "These units were bought on or before 31 January 2018, but no 31-Jan-2018 fair-market value "
-        "is stored, so the grandfathering step-up is left out. Import a pre-2018 statement or run "
-        "the historical backfill; there is no manual value entry.",
+        "is known, so the grandfathering step-up is left out. Enter the value from Holdings; it is "
+        "kept as entered by you through price syncs, re-imports and undo.",
         INCOMPLETE,
-        None,
-        None,
+        "/holdings",
+        "Enter 31 Jan 2018 value",
     ),
     UNITS_MISMATCH: ReasonSpec(
         UNITS_MISMATCH,

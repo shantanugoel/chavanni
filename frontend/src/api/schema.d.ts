@@ -393,6 +393,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/{instrument_id}/fmv-2018": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Instrument Fmv 2018 */
+        get: operations["get_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_get"];
+        /**
+         * Put Instrument Fmv 2018
+         * @description Enter or change your own 31-Jan-2018 value; it survives price syncs and imports.
+         */
+        put: operations["put_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_put"];
+        post?: never;
+        /**
+         * Delete Instrument Fmv 2018
+         * @description Remove the value you entered, falling back to any stored or official value.
+         */
+        delete: operations["delete_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reconcile": {
         parameters: {
             query?: never;
@@ -1863,6 +1888,33 @@ export interface components {
              */
             confirm_shortfall: boolean;
         };
+        /** Fmv2018Request */
+        Fmv2018Request: {
+            /**
+             * Fmv
+             * @description The 31-Jan-2018 fair-market value per share or unit, in rupees.
+             */
+            fmv: string;
+        };
+        /** Fmv2018Response */
+        Fmv2018Response: {
+            /** Instrument Id */
+            instrument_id: number;
+            /**
+             * Fmv
+             * @description Per share/unit 31-Jan-2018 value, or null when none is known.
+             */
+            fmv: string | null;
+            /** Source */
+            source: string | null;
+            /**
+             * Source Label
+             * @description Plain words; user entries say Entered by you.
+             */
+            source_label: string | null;
+            /** Entered By User */
+            entered_by_user: boolean;
+        };
         /** FreshnessChipDto */
         FreshnessChipDto: {
             /** Source Kind */
@@ -2133,6 +2185,21 @@ export interface components {
             pending_bonus: components["schemas"]["PendingBonusDto"][];
             /** Fmv 2018 01 31 */
             fmv_2018_01_31: string | null;
+            /**
+             * Fmv 2018 Source
+             * @description user (entered by you), nse_bse_low, nse_high, bse_high, or a stored feed/demo source.
+             */
+            fmv_2018_source?: string | null;
+            /**
+             * Fmv 2018 Source Label
+             * @description Plain words for where the 31-Jan-2018 value came from; user entries say Entered by you.
+             */
+            fmv_2018_source_label?: string | null;
+            /**
+             * Fmv 2018 Entered By User
+             * @default false
+             */
+            fmv_2018_entered_by_user: boolean;
         };
         /** HoldingDto */
         HoldingDto: {
@@ -5084,6 +5151,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClassPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Fmv2018Response"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Fmv2018Request"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Fmv2018Response"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_instrument_fmv_2018_api_instruments__instrument_id__fmv_2018_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Fmv2018Response"];
                 };
             };
             /** @description Validation Error */
