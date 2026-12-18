@@ -252,6 +252,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
   const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
+  // A blank cost or P&L here comes from an unknown lot cost, not from an unmatched sale (which is
+  // shown in its own section), so label it by the cost reasons only.
+  const hasUnmatched = !!detail?.holding.quality_reasons?.includes("unmatched_disposal");
+  const costCellQuality = {
+    reasons: detail?.holding.quality_reasons?.filter((r) => r !== "unmatched_disposal"),
+    note: hasUnmatched ? null : detail?.holding.quality_note,
+  };
 
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
@@ -333,7 +340,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
-                  <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="right" />
+                  <QualityBadge {...costCellQuality} align="right" />
                 ) : (
                   <Money
                     value={detail.holding.unrealized_gain}
@@ -356,7 +363,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.cost_basis === null ? (
-                  <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="left" />
+                  <QualityBadge {...costCellQuality} align="left" />
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
                 )}

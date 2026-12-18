@@ -1169,6 +1169,29 @@ def has_unknown_acquisition(ledger: Ledger, instrument_id: int, *, pan: str | No
     return instrument_id in instruments_with_unknown_acquisition(ledger, pan=pan)
 
 
+# An instrument whose open units sum to no more than this is treated as sold out (dust left by
+# fractional redemptions). Holdings and the unmatched-sales read model share this one rule.
+HELD_UNITS_MIN = Decimal("0.0001")
+
+
+def held_instrument_ids(rep: ReplayResult, *, pan: str | None = None) -> set[int]:
+    """Instruments that `compute_holdings` lists as open positions for this PAN scope."""
+    units_by_inst: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for lot in rep.open_lots:
+        if pan and lot.owner_pan != pan:
+            continue
+        if lot.remaining_units <= ZERO:
+            continue
+        units_by_inst[lot.instrument_id] += lot.remaining_units
+    held = {inst_id for inst_id, units in units_by_inst.items() if units > HELD_UNITS_MIN}
+    for (_account_id, inst_id), state in rep.cash_balances.items():
+        if pan and state.owner_pan != pan:
+            continue
+        if state.balance > ZERO:
+            held.add(inst_id)
+    return held
+
+
 def compute_unmatched_sales(
     ledger: Ledger,
     replay: ReplayResult | None = None,
@@ -1182,19 +1205,7 @@ def compute_unmatched_sales(
     reports whether an open position for the instrument remains in this PAN/bucket scope.
     """
     rep = replay or replay_lots(ledger)
-    open_inst_ids: set[int] = set()
-    for lot in rep.open_lots:
-        if lot.remaining_units <= ZERO:
-            continue
-        if pan and lot.owner_pan != pan:
-            continue
-        open_inst_ids.add(lot.instrument_id)
-    for (_account_id, inst_id), state in rep.cash_balances.items():
-        if state.balance <= ZERO:
-            continue
-        if pan and state.owner_pan != pan:
-            continue
-        open_inst_ids.add(inst_id)
+    open_inst_ids = held_instrument_ids(rep, pan=pan)
 
     rows: list[UnmatchedSale] = []
     for ud in rep.unmatched_disposals:
@@ -1317,7 +1328,7 @@ def compute_holdings(
         inst_lots = lots_by_inst[inst_id]
         units = sum((lot.remaining_units for lot in inst_lots), ZERO)
         unmatched = tuple(unmatched_by_inst.get(inst_id, ()))
-        if units <= Decimal("0.0001"):
+        if units <= HELD_UNITS_MIN:
             continue
         # A holding's cost is only known when every open lot's cost is; never total a guess.
         unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]

@@ -1199,3 +1199,45 @@ def test_patch_changing_event_type_to_priced_non_buy_sell_runs_2pct_check(env) -
     )
     assert r.status_code == 200, r.text
     assert r.json()["event_type"] == "REDEMPTION" and Decimal(r.json()["amount"]) == Decimal("1000")
+
+
+def test_dust_units_count_as_sold_out_for_unmatched_sales(env) -> None:
+    """Holdings and the unmatched-sales read model share one held-units rule (round-3 review B).
+
+    A position left with only dust (<= 0.0001 units) is not an open holding, so its unmatched
+    sale must be listed as sold out rather than vanish from both Holdings sections.
+    """
+    cfg, conn, client = env
+    _add_manual(client, event_type="BUY", quantity="100", price="100", amount="10000", trade_date="2026-01-10")
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="150",
+        price="120",
+        amount="18000",
+        trade_date="2026-02-10",
+        confirm_shortfall=True,
+    )
+    _add_manual(
+        client,
+        event_type="BUY",
+        quantity="0.00005",
+        price="100",
+        amount="0.01",
+        trade_date="2026-03-10",
+    )
+    inst_id = _instrument_id(conn)
+    pid = _pid(conn)
+
+    holdings = client.get(f"/api/holdings?pan_id={pid}").json()
+    assert all(h["instrument_id"] != inst_id for h in holdings)
+
+    sales = client.get(f"/api/unmatched-sales?pan_id={pid}").json()
+    assert [s["instrument_id"] for s in sales] == [inst_id]
+    assert sales[0]["still_held"] is False
+
+    mcp_sales = _mcp(cfg, "get_unmatched_sales", {"pan": PAN})
+    assert [s["still_held"] for s in mcp_sales] == [False]
+
+    detail = client.get(f"/api/holdings/{inst_id}?pan_id={pid}")
+    assert detail.status_code == 200, detail.text
