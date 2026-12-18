@@ -405,6 +405,7 @@ def _format_gains_report(
                 "scheme_basis": r.scheme_basis,
                 "scheme_basis_source": r.basis_source,
                 "rule_note": r.rule_note,
+                "fmv_2018_source": r.fmv_2018_source,
                 "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
                 "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
                 "bonus_stripping_unallocated_loss": (

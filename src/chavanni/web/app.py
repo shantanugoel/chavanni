@@ -93,6 +93,14 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
+from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
+from chavanni.core.ledger.fmv_2018 import (
+    clear_user_fmv_2018,
+    fmv_2018_source_label,
+    fmv_2018_value_allowed,
+    format_fmv_value,
+    set_user_fmv_2018,
+)
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -132,10 +140,12 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     event_quality,
     figure_quality,
+    fmv_2018_split_label,
     gains_report_quality,
     harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
+    instrument_fmv_2018_applicable,
     lot_quality,
     mismatch_reasons,
     provenance_dates,
@@ -239,6 +249,8 @@ from chavanni.web.schemas import (
     DepositoryGroupDto,
     DiffEventDto,
     EventUpdateRequest,
+    Fmv2018Request,
+    Fmv2018Response,
     FreshnessChipDto,
     GainsResponse,
     HarvestLeftOutDto,
@@ -2024,7 +2036,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     @app.get("/api/holdings/{instrument_id}", response_model=HoldingDetailResponse, tags=["portfolio"])
     def get_holding_detail(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2181,6 +2193,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 )
             )
         fmv18 = ledger.nav_2018.get(instrument_id)
+        fmv18_source = ledger.nav_2018_source.get(instrument_id) if fmv18 is not None else None
 
         return HoldingDetailResponse(
             holding=_holding_dto(
@@ -2196,7 +2209,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             price_history=px_hist,
             corporate_actions=cas,
             pending_bonus=pending,
-            fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
+            fmv_2018_01_31=format_fmv_value(fmv18) if fmv18 is not None else None,
+            fmv_2018_source=fmv18_source,
+            fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
+            fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
+            fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
+            fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
         )
 
     @app.patch(
@@ -2205,7 +2223,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def patch_sgb_details(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: SgbDetailsUpdateRequest,
         request: Request,
         conn: DbDep,
@@ -2469,7 +2487,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def remove_instrument(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: RemoveInstrumentRequest,
         request: Request,
         conn: DbDep,
@@ -2531,7 +2549,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         require_full_session(request, conn, cfg)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2542,7 +2560,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def preview_instrument_classification(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2608,7 +2626,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_classification(
-        instrument_id: int, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+        instrument_id: SqliteId, body: TaxClassChoiceRequest, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
         require_full_session(request, conn, cfg)
@@ -2626,7 +2644,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Go back to the automatic class."""
         require_full_session(request, conn, cfg)
@@ -2637,6 +2655,72 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         clear_user_override(conn, instrument_id)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
+
+    def _fmv_response(ledger: Ledger, instrument_id: int) -> Fmv2018Response:
+        fmv = ledger.nav_2018.get(instrument_id)
+        source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
+        return Fmv2018Response(
+            instrument_id=instrument_id,
+            fmv=format_fmv_value(fmv) if fmv is not None else None,
+            source=source,
+            source_label=fmv_2018_source_label(source),
+            entered_by_user=source == FMV_USER_SOURCE,
+        )
+
+    @app.get(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def get_instrument_fmv_2018(
+        instrument_id: SqliteId, request: Request, conn: DbDep
+    ) -> Fmv2018Response:
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(conn, instrument_id)
+        return _fmv_response(ledger, instrument_id)
+
+    @app.put(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def put_instrument_fmv_2018(
+        instrument_id: SqliteId,
+        body: Fmv2018Request,
+        request: Request,
+        conn: DbDep,
+    ) -> Fmv2018Response:
+        """Enter or change your own 31-Jan-2018 value; it survives price syncs and imports."""
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(conn, instrument_id)
+        allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason)
+        try:
+            value = parse_event_decimal("31-Jan-2018 value", body.fmv)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if value < Decimal("0.01"):
+            raise HTTPException(
+                status_code=400,
+                detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
+            )
+        set_user_fmv_2018(conn, instrument_id, value)
+        return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
+
+    @app.delete(
+        "/api/instruments/{instrument_id}/fmv-2018",
+        response_model=Fmv2018Response,
+        tags=["tax"],
+    )
+    def delete_instrument_fmv_2018(
+        instrument_id: SqliteId, request: Request, conn: DbDep
+    ) -> Fmv2018Response:
+        """Remove the value you entered, falling back to any stored or official value."""
+        require_full_session(request, conn, cfg)
+        _classification_ledger(conn, instrument_id)
+        clear_user_fmv_2018(conn, instrument_id)
+        return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
 
     @app.get("/api/reconcile", response_model=list[ReconcileRowDto], tags=["reconcile"])
     def get_reconcile(
@@ -2802,6 +2886,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
                     rule_note=r.rule_note,
+                    fmv_2018_source=r.fmv_2018_source,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
                     bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
                     bonus_stripping_unallocated_loss=(

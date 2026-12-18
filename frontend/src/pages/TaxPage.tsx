@@ -342,6 +342,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     <InfoTip term="GRANDFATHERING" />
                   </span>
                 )}
+                {(r.fmv_2018_source === "user" ||
+                  (r.rule_note ?? "").toLowerCase().includes("entered by you")) && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                    2018 value entered by you
+                  </span>
+                )}
               </div>
             </div>
           );

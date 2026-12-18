@@ -154,6 +154,12 @@ export const App: React.FC = () => {
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
   const [pendingEditEventId, setPendingEditEventId] = useState<number | null>(null);
+  const [pendingFmvOpen, setPendingFmvOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return [INITIAL_URL_STATE.hash, window.location.search].some((u) =>
+      /[?&]fmv=1(?:&|$)/.test(u)
+    );
+  });
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -763,17 +769,20 @@ export const App: React.FC = () => {
     }
     if (target === "holdings" || target === "tax") {
       const inst = params.get("instrument");
-      setSelectedInstrumentId(inst && /^\d+$/.test(inst) ? Number(inst) : null);
+      const instId = inst && /^\d+$/.test(inst) ? Number(inst) : null;
+      setSelectedInstrumentId(instId);
       const editEvent = params.get("edit_event");
       setPendingEditEventId(
         target === "holdings" && editEvent && /^\d+$/.test(editEvent)
           ? Number(editEvent)
           : null
       );
+      setPendingFmvOpen(target === "holdings" && instId !== null && params.get("fmv") === "1");
       setManualPanelOpen(false);
     } else {
       setSelectedInstrumentId(null);
       setPendingEditEventId(null);
+      setPendingFmvOpen(false);
       setManualPanelOpen(false);
     }
     setTab(target);
@@ -872,9 +881,11 @@ export const App: React.FC = () => {
         onClose={() => {
           setSelectedInstrumentId(null);
           setPendingEditEventId(null);
+          setPendingFmvOpen(false);
         }}
         onQuickAddTransaction={(holding) => {
           setSelectedInstrumentId(null);
+          setPendingFmvOpen(false);
           setManualPrefill({
             kind: holding.kind,
             name: holding.name,
@@ -892,6 +903,12 @@ export const App: React.FC = () => {
         onSgbDetailsChanged={handleSgbDetailsChanged}
         editEventId={pendingEditEventId}
         onEditEventHandled={() => setPendingEditEventId(null)}
+        // While the linked holding loads, the panel still shows the previous one.
+        openFmv={
+          pendingFmvOpen && holdingDetail.holding.instrument_id === selectedInstrumentId
+        }
+        onFmvOpenHandled={() => setPendingFmvOpen(false)}
+        onFmvChanged={refreshData}
         pans={pans}
       />
     ) : undefined;
@@ -906,6 +923,7 @@ export const App: React.FC = () => {
         if (t !== "holdings") {
           setSelectedInstrumentId(null);
           setPendingEditEventId(null);
+          setPendingFmvOpen(false);
           setManualPanelOpen(false);
         }
       }}
@@ -1077,15 +1095,18 @@ export const App: React.FC = () => {
               privacy={privacy}
               onSelectInstrument={(id) => {
                 setManualPanelOpen(false);
+                setPendingFmvOpen(false);
                 setSelectedInstrumentId(id);
               }}
               onOpenManualPanel={() => {
                 setSelectedInstrumentId(null);
+                setPendingFmvOpen(false);
                 setManualPrefill(null);
                 setManualPanelOpen(true);
               }}
               onOpenInbox={() => {
                 setSelectedInstrumentId(null);
+                setPendingFmvOpen(false);
                 setManualPanelOpen(false);
                 setTab("inbox");
               }}
@@ -1118,6 +1139,7 @@ export const App: React.FC = () => {
               onEditEvent={handleEditEvent}
               onOpenTaxClass={(instrumentId) => {
                 setManualPanelOpen(false);
+                setPendingFmvOpen(false);
                 setSelectedInstrumentId(instrumentId);
               }}
             />
