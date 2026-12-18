@@ -49,9 +49,9 @@ export const GLOSSARY = {
       "Same-day buys and sells of the same share or ETF in one account are treated as speculative business income, not capital gains (1961 Act s.43(5), s.73; 2025 Act s.66(31), s.113). Matching same-day trades before FIFO is not prescribed by any Act, Rule or circular, so it is not verified. Speculation income is taxed at slab rates and is not included in the capital-gains estimate; a speculation loss can be set off only against speculation profit, so it never reduces capital gains.",
   },
   IFOS: {
-    term: "IFOS (Income from Other Sources)",
+    term: "Income from Other Sources",
     explanation:
-      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
+      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under Income from Other Sources. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
   },
 } as const;
 

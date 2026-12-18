@@ -327,7 +327,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     ),
     SGB_MATURITY_UNKNOWN: ReasonSpec(
         SGB_MATURITY_UNKNOWN,
-        "SGB maturity date unknown",
+        "SGB issue or maturity date unknown",
         "This gold bond's maturity date is not recorded, so whether a redemption is exempt for a "
         "bond held from issue to maturity cannot be worked out. Enter the bond's issue and "
         "maturity dates on its holding.",

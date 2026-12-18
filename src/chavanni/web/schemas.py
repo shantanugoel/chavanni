@@ -984,7 +984,11 @@ class RealizedGainRowDto(BaseModel):
         default_factory=list, description="The rule entries behind this row, with evidence and plain-language text."
     )
     cost_source: str = Field(
-        default="actual", description="actual | 31-Jan-2018 value | user-entered | unknown | nil"
+        default="actual",
+        description=(
+            "Where the cost came from: actual | 31-Jan-2018 value | user-entered | unknown | nil | "
+            "Loss moved to the bonus units under the bonus-stripping rule"
+        ),
     )
     assumptions: list[str] = Field(
         default_factory=list, description="The assumptions behind this row's figures, in plain language."
@@ -999,6 +1003,10 @@ class RealizedGainRowDto(BaseModel):
         default=False, description="True when the unindexed figure is shown as an upper limit."
     )
     unsupported_note: str | None = Field(default=None, description="Plain-language explanation of the unsupported rule.")
+    loss_not_set_off: bool = Field(
+        default=False,
+        description="True when a loss is not set off or carried forward (unverified SGB redemption exemption).",
+    )
     rule_note: str | None = Field(
         default=None,
         description=(
@@ -1056,7 +1064,8 @@ class IncompleteGainRowDto(BaseModel):
     status: str = Field(
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
-            "needs_cost_and_purchase_date | needs_earlier_purchase"
+            "needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | "
+            "needs_sgb_details_and_cost"
         )
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
@@ -1858,7 +1867,7 @@ class IncomeEventDto(BaseModel):
 
 class IncomeRuleNoteDto(BaseModel):
     section: str
-    status: str = Field(description="Evidence status of the rule: verified | not_verified.")
+    status: str = Field(description="Evidence status of the rule: verified | supported | not_verified.")
     note: str
     rule_ids: list[str] = Field(default_factory=list)
     rules: list[TaxRuleDto] = Field(default_factory=list)

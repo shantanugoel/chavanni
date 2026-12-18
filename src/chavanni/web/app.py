@@ -2798,6 +2798,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     unsupported=r.unsupported,
                     upper_limit=r.upper_limit,
                     unsupported_note=r.unsupported_note,
+                    loss_not_set_off=r.loss_not_set_off,
                     rule_note=r.rule_note,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
                     bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",

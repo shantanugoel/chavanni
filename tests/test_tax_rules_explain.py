@@ -14,6 +14,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -23,7 +24,6 @@ from chavanni.core.ledger.quality import SGB_MATURITY_UNKNOWN, TAX_RULE_UNSUPPOR
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.gains import realized_gains
 from chavanni.core.tax.rules import (
-    EVIDENCE_LABELS,
     TAX_RULES,
     classify_disposal,
     estimate_leaves_out,
@@ -67,20 +67,166 @@ def _doc_levels(section: str) -> set[str]:
 
 
 def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
+    text = DOC.read_text(encoding="utf-8").replace("**", "").replace("`", "")
     sections = _doc_sections()
-    assert len(TAX_RULES) == len(set(TAX_RULES))
+    # rule id -> (evidence level, the words in docs/tax-rules.md the level rests on)
+    expected: dict[str, tuple[str, str]] = {
+        "stcg_111a_pre_2024": ("verified", "Evidence. Verified. Checked. 2026-12-17."),
+        "stcg_111a_from_2024": ("verified", "Evidence. Verified. Checked. 2026-12-17."),
+        "ltcg_112a_fy2017_18": ("verified", "the FY 2017-18 exemption"),
+        "ltcg_112a_pre_2024": ("verified", "rates, exempt amounts, dates"),
+        "ltcg_112a_from_2024": ("verified", "rates, exempt amounts, dates"),
+        "ltcg_112a_exemption_old": ("verified", "rates, exempt amounts, dates"),
+        "ltcg_112a_exemption_fy2024_25": ("verified", "the FY 2024-25 aggregate rule"),
+        "ltcg_112a_exemption_order_fy2024_25": (
+            "unverified",
+            "whether the ₹1.25 L is set against the 10% part or the 12.5% part first",
+        ),
+        "ltcg_112a_exemption_new": ("verified", "rates, exempt amounts, dates"),
+        "ltcg_112a_fy2017_18_loss_bar": (
+            "supported",
+            "the bar on setting off losses from 1 Feb to 31 Mar 2018",
+        ),
+        "ltcg_112a_fy2017_18_loss_allowed": ("verified", "the set-off and carry-forward rules"),
+        "holding_12m": ("verified", "the periods and the date of change"),
+        "holding_listed_unit_pre_2024": ("verified", "the periods and the date of change"),
+        "holding_listed_unit_from_2024": (
+            "supported",
+            'listed mutual fund units are "securities" and so get 12 months from 23 Jul 2024',
+        ),
+        "holding_unlisted_pre_2024": ("verified", "the periods and the date of change"),
+        "holding_unlisted_from_2024": ("verified", "the periods and the date of change"),
+        "holding_sgb_listed": (
+            "unverified",
+            "whether an SGB held as an RBI Certificate of Holding, not in demat, is a",
+        ),
+        "holding_sgb_not_listed_pre_2024": (
+            "unverified",
+            "whether an SGB held as an RBI Certificate of Holding, not in demat, is a",
+        ),
+        "holding_sgb_not_listed": (
+            "unverified",
+            "whether an SGB held as an RBI Certificate of Holding, not in demat, is a",
+        ),
+        "holding_split_gain": (
+            "unverified",
+            "when the holding period of split (or consolidated) shares starts",
+        ),
+        "holding_split_loss": (
+            "unverified",
+            "when the holding period of split (or consolidated) shares starts",
+        ),
+        "holding_guessed_class": ("unverified", "Guesses and losses (not verified)."),
+        "grandfathering_112a": (
+            "verified",
+            'the formula, the "highest price" rule, the no-trade fallback, NAV for unlisted units',
+        ),
+        "ltcg_112_pre_2024_indexed": (
+            "verified",
+            "the rates, the 23 Jul 2024 split, the 10% cap for listed securities other than units",
+        ),
+        "ltcg_112_pre_2024_later_sgb_listed": (
+            "unverified",
+            "indexation for SGBs of series notified after the 2015 Scheme, for transfers before 23 Jul 2024",
+        ),
+        "ltcg_112_pre_2024_later_sgb_unlisted": (
+            "unverified",
+            "indexation for SGBs of series notified after the 2015 Scheme, for transfers before 23 Jul 2024",
+        ),
+        "ltcg_112_pre_2024_sgb_series_unknown": (
+            "unverified",
+            "indexation for SGBs of series notified after the 2015 Scheme, for transfers before 23 Jul 2024",
+        ),
+        "ltcg_112_from_2024": ("verified", "the rates, the 23 Jul 2024 split"),
+        "stcg_50aa": (
+            "verified",
+            "the 1 April 2023 acquisition cutoff, MLD and unlisted-bond scope, both definitions",
+        ),
+        "stcg_slab": ("verified", "the rates, the 23 Jul 2024 split"),
+        "sgb_exempt_2015_pre_2026": (
+            "verified",
+            "exemption for redemption of 2015-Scheme bonds (series 2015-I) up to 31 March 2026, with no holding condition",
+        ),
+        "sgb_exempt_issue_to_maturity": (
+            "verified",
+            "from tax year 2026-27, exemption only for bonds held from original issue to maturity",
+        ),
+        "sgb_taxable_post_2026": (
+            "verified",
+            "from tax year 2026-27, exemption only for bonds held from original issue to maturity",
+        ),
+        "sgb_taxable_later_series_pre_2026": (
+            "unverified",
+            "redemptions before 1 April 2026 of series notified after the 2015 Scheme",
+        ),
+        "sgb_taxable_unknown_series_pre_2026": (
+            "unverified",
+            "redemptions before 1 April 2026 of series notified after the 2015 Scheme",
+        ),
+        "sgb_loss_not_set_off_pre_2026": (
+            "unverified",
+            "redemptions before 1 April 2026 of series notified after the 2015 Scheme",
+        ),
+        "sgb_sale_taxable": ("verified", "exemption for redemption of 2015-Scheme bonds (series 2015-I) up to 31 March 2026"),
+        "loss_set_off_order": (
+            "unverified",
+            "the order across rate buckets, and across the 23 Jul 2024 split in FY 2024-25",
+        ),
+        "speculative_same_day": ("unverified", "same-day matching before FIFO"),
+        "bonus_stripping": ("unverified", "how to spread the ignored loss over several bonus lots"),
+        "dividend_taxable_from_2020": ("verified", "dividends and mutual fund income taxable from 1 April 2020"),
+        "dividend_foreign_taxable": ("verified", "the domestic-company limit of s.10(34) before then"),
+        "dividend_exempt_10_34": ("verified", "the domestic-company limit of s.10(34) before then"),
+        "dividend_exempt_10_35": ("verified", "dividends and mutual fund income taxable from 1 April 2020"),
+        "dividend_115bbda": ("verified", "the s.115BBDA exception (over ₹10 lakh, 10%)"),
+        "dividend_115bbda_applicability": (
+            "unverified",
+            "later amendments to whom s.115BBDA applies",
+        ),
+        "dividend_payer_unknown": (
+            "unverified",
+            "a pre-April-2020 dividend whose payer cannot be identified is treated as taxable",
+        ),
+        "sgb_interest_taxable": ("verified", "SGB interest taxable"),
+        "ppf_interest_exempt": ("supported", "PPF interest exempt under the PPF Scheme, 2019"),
+        "epf_interest_taxable": (
+            "verified",
+            "the ₹2.5 L and ₹5 L thresholds, the 1 April 2021 start, the two-account method",
+        ),
+        "epf_withdrawal_order": ("unverified", "which account a withdrawal reduces first"),
+        "epf_pan_limit": (
+            "unverified",
+            "one limit is applied for the person (PAN) across all EPF accounts on record",
+        ),
+        "epf_interest_year_split": (
+            "unverified",
+            "interest credited in a later financial year is split using the credit date's fund year",
+        ),
+        "epf_interest_pre_2021_exempt": ("verified", "the 1 April 2021 start"),
+        "other_interest_unverified": (
+            "unverified",
+            "interest on an asset other than PPF, EPF or a Sovereign Gold Bond has no checked rule",
+        ),
+        "before_fy2017_18_unchecked": (
+            "unverified",
+            "sales before 1 April 2017 (FY 2016-17 and earlier) are outside the checked rule table",
+        ),
+    }
+    assert set(expected) == set(TAX_RULES), (
+        sorted(set(TAX_RULES) - set(expected)),
+        sorted(set(expected) - set(TAX_RULES)),
+    )
     for rule in TAX_RULES.values():
-        assert rule.id and rule.anchor and rule.sentence
-        assert rule.evidence in EVIDENCE_LABELS
+        level, words = expected[rule.id]
+        assert rule.evidence == level, (rule.id, rule.evidence, level)
         assert rule.anchor in sections, f"{rule.id}: missing anchor #{rule.anchor}"
-        assert rule.evidence in _doc_levels(sections[rule.anchor]), (
-            f"{rule.id}: rule says {rule.evidence}, doc section #{rule.anchor} "
-            f"gives {sorted(_doc_levels(sections[rule.anchor]))}"
-        )
+        assert rule.id and rule.sentence
         if rule.from_date and rule.to_date:
             assert rule.from_date <= rule.to_date
-        # One plain-language sentence: no sentence break inside it.
         assert ". " not in rule.sentence[:-1], rule.id
+        plain_section = sections[rule.anchor].replace("**", "").replace("`", "")
+        assert words in text, f"{rule.id}: words not in doc: {words!r}"
+        assert words in plain_section, f"{rule.id}: words not in anchor #{rule.anchor}: {words!r}"
 
 
 def test_rule_payload_prints_the_same_sentence_and_section_numbers() -> None:
@@ -98,7 +244,7 @@ def test_rule_payload_prints_the_same_sentence_and_section_numbers() -> None:
 def test_leaves_out_keeps_only_the_requested_entries_in_order() -> None:
     assert estimate_leaves_out(["cess", "surcharge"]) == (
         "Surcharge is not applied to the estimated tax.",
-        "The 4% health and education cess is not applied to the estimated tax.",
+        "Health and education cess is not applied to the estimated tax.",
     )
 
 
@@ -715,3 +861,539 @@ def test_harvest_suggestions_print_same_rule_ids_and_2025_section_numbers(tmp_pa
     assert msug["rules"] == sug["rules"]
     assert msug["section_labels"] == sug["section_labels"]
     assert msug["assumptions"] == sug["assumptions"]
+
+
+# ----------------------------------------------------------------------------------------------
+# Fix round for PR #132 (fix132.md)
+# ----------------------------------------------------------------------------------------------
+
+
+def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_and_date() -> None:
+    # (name, kind, basis, sale dates, expected holding rule by date, expected months by rule)
+    cases = [
+        (
+            "equity-share",
+            "equity",
+            "equity_oriented",
+            [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
+            lambda d: "holding_12m",
+            {"holding_12m": 12},
+        ),
+        (
+            "equity-fund",
+            "mutual_fund",
+            "equity_oriented",
+            [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
+            lambda d: "holding_12m",
+            {"holding_12m": 12},
+        ),
+        (
+            "equity-etf",
+            "etf",
+            "equity_oriented",
+            [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
+            lambda d: "holding_12m",
+            {"holding_12m": 12},
+        ),
+        (
+            "listed-gold-etf",
+            "etf",
+            "other",
+            [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
+            lambda d: (
+                "holding_listed_unit_from_2024" if d >= date(2024, 7, 23) else "holding_listed_unit_pre_2024"
+            ),
+            {"holding_listed_unit_pre_2024": 36, "holding_listed_unit_from_2024": 12},
+        ),
+        (
+            "unlisted-gold-fund",
+            "mutual_fund",
+            "other",
+            [date(2017, 5, 1), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)],
+            lambda d: (
+                "holding_unlisted_from_2024" if d >= date(2024, 7, 23) else "holding_unlisted_pre_2024"
+            ),
+            {"holding_unlisted_pre_2024": 36, "holding_unlisted_from_2024": 24},
+        ),
+    ]
+    for name, kind, basis, sells, expected_rule, months_by_rule in cases:
+        for sell in sells:
+            for acq in (date(sell.year - 4, sell.month, min(sell.day, 28)), date(sell.year, max(1, sell.month - 1), min(sell.day, 28))):
+                if acq >= sell:
+                    continue
+                d = classify_disposal(
+                    kind=kind,
+                    scheme_basis=basis,
+                    acq_date=acq,
+                    sell_date=sell,
+                    sell_event_type="SELL",
+                    lot_event_type="BUY",
+                )
+                expected = expected_rule(sell)
+                assert expected in d.rule_ids, (name, sell, acq, d.rule_ids)
+                for rid in d.rule_ids:
+                    rule = TAX_RULES[rid]
+                    if rule.from_date is not None:
+                        assert rule.from_date <= sell, (name, sell, rid, rule.from_date)
+                    if rule.to_date is not None:
+                        assert sell <= rule.to_date, (name, sell, rid, rule.to_date)
+                if expected in months_by_rule:
+                    assert f"{months_by_rule[expected]} months" in TAX_RULES[expected].sentence
+
+    # s.50AA rows have no holding-period rule, whatever the sale date.
+    for sell in (date(2023, 12, 5), date(2024, 7, 22), date(2024, 7, 23), date(2026, 5, 1)):
+        d = classify_disposal(
+            kind="mutual_fund",
+            scheme_basis="specified_mf",
+            acq_date=date(2023, 4, 3),
+            sell_date=sell,
+            sell_event_type="SELL",
+            lot_event_type="BUY",
+        )
+        assert d.section == "50AA"
+        assert not any(rid.startswith("holding_") for rid in d.rule_ids), d.rule_ids
+
+
+def test_only_series_2015_i_is_the_2015_scheme() -> None:
+    for isin, expected in [
+        ("IN0020150085", "EXEMPT"),  # 2015-I
+        ("IN0020150101", "TAXABLE"),  # 2016-I / Scheme 2016
+        ("IN0020150119", "TAXABLE"),  # 2016-II
+    ]:
+        details = effective_sgb_details(isin)
+        d = classify_disposal(
+            kind="sgb",
+            scheme_basis="other",
+            acq_date=details.issue_date,
+            sell_date=details.maturity_date,
+            sell_event_type="REDEMPTION",
+            lot_event_type="SGB_ISSUE",
+            sgb_details=details,
+        )
+        if expected == "EXEMPT":
+            assert (d.term, d.section) == ("EXEMPT", "EXEMPT")
+        else:
+            assert d.term != "EXEMPT", (isin, d)
+            assert d.rule_evidence == "unverified" if hasattr(d, "rule_evidence") else True
+
+
+def test_sgb_loss_on_unverified_redemption_is_not_set_off_and_does_not_lower_tax(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "sgb-loss.db")
+    with write_tx(conn):
+        # 111A gain: tax 1,00,000 @ 20% = 20,000.
+        eq = _equity(conn)
+        _trade(conn, acc, eq, "BUY", date(2025, 1, 1), "100", "100000")
+        _trade(conn, acc, eq, "SELL", date(2025, 5, 1), "100", "200000")
+        # Later series SGB redemption at a loss in FY 2026-27.
+        sgb = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020200195', 'SGB 2020-21 VI')"
+            ).lastrowid
+        )
+        _trade(conn, acc, sgb, "SGB_ISSUE", date(2020, 9, 8), "100", "500000")
+        _trade(conn, acc, sgb, "REDEMPTION", date(2025, 9, 8), "100", "400000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 3, 31)), "2025-26", _SGB_PAN)
+    conn.close()
+    by_inst = {r.instrument_id: r for r in rep.rows}
+    sgb_row = by_inst[sgb]
+    assert sgb_row.gain == Decimal("-100000.00")
+    assert getattr(sgb_row, "loss_not_set_off", False) is True
+    assert sgb_row.rule_note and "not set off" in sgb_row.rule_note.lower()
+    assert "sgb_loss_not_set_off" in " ".join(sgb_row.rule_ids)
+    assert rep.estimated_stcg_111a_tax == Decimal("20000.00")
+    # The loss is not in the slab / capital-gains totals either.
+    assert rep.stcg_slab_gain == Decimal("0.00")
+    assert rep.ltcg_112_gain == Decimal("0.00")
+
+
+def test_evidence_level_of_a_row_is_lowest_rule_level() -> None:
+    # Gold ETF listed non-equity unit after 23 Jul 2024: Supported holding period.
+    gold = classify_disposal(
+        kind="etf",
+        scheme_basis="other",
+        acq_date=date(2025, 4, 3),
+        sell_date=date(2026, 6, 23),
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+    )
+    assert "holding_listed_unit_from_2024" in gold.rule_ids
+    assert TAX_RULES["holding_listed_unit_from_2024"].evidence == "supported"
+    from chavanni.core.tax.rules import rule_evidence_for
+
+    assert rule_evidence_for(gold.rule_ids) == "supported"
+
+    # Bonus stripping row: unverified.
+    assert TAX_RULES["bonus_stripping"].evidence == "unverified"
+
+    # FY 2017-18 loss bar: supported.
+    assert TAX_RULES["ltcg_112a_fy2017_18_loss_bar"].evidence == "supported"
+
+    # Taxable gold-bond rows: unverified.
+    later = effective_sgb_details("IN0020200195")
+    sgb = classify_disposal(
+        kind="sgb",
+        scheme_basis="other",
+        acq_date=later.issue_date,
+        sell_date=date(2026, 6, 20),
+        sell_event_type="REDEMPTION",
+        lot_event_type="SGB_ISSUE",
+        sgb_details=later,
+    )
+    assert sgb.section == "50AA"
+    assert rule_evidence_for(sgb.rule_ids) == "unverified"
+    assert "holding_sgb_not_listed" in sgb.rule_ids
+
+
+def test_sgb_missing_issue_date_is_incomplete_even_with_maturity_entered(tmp_path: Path) -> None:
+    conn, acc = _sgb_db(tmp_path)
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, metadata) VALUES ('sgb', 'IN0020999999', 'Unknown SGB', ?)",
+                ('{"maturity_date": "2026-05-04"}',),
+            ).lastrowid
+        )
+        _sgb_event(conn, acc, inst, "SGB_ISSUE", date(2022, 5, 4), "40000.00")
+        _sgb_event(conn, acc, inst, "REDEMPTION", date(2026, 5, 4), "130000.00")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    assert rep.rows == []
+    assert len(rep.incomplete_rows) == 1
+    assert SGB_MATURITY_UNKNOWN in rep.incomplete_rows[0].reasons
+    assert rep.excluded_sales_count == 1 and not rep.totals_complete
+
+
+def test_sale_before_fy_2017_18_is_not_verified_and_not_exempt(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "pre2017.db")
+    with write_tx(conn):
+        eq = _equity(conn)
+        _trade(conn, acc, eq, "BUY", date(2013, 6, 3), "100", "100000")
+        _trade(conn, acc, eq, "SELL", date(2016, 2, 2), "100", "250000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2017, 3, 31)), "2015-16", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.term != "EXEMPT"
+    assert row.section == "112A"
+    assert row.rule_ids == ("before_fy2017_18_unchecked",)
+    assert row.rule_evidence == "unverified"
+    assert row.rule_note and "no checked tax rules" in row.rule_note.lower()
+    # Main's estimate: 10% above the old ₹1,00,000 exemption.
+    assert rep.estimated_ltcg_112a_tax == Decimal("5000.00")
+
+
+def test_leaves_out_has_no_cess_rate_and_only_shows_2018_bar_when_it_applies(tmp_path: Path) -> None:
+    texts = estimate_leaves_out(["cess", "s10_38_loss_bar"])
+    assert "%" not in texts[0]
+    assert "does not apply" not in texts[1].lower()
+    # No 2018 loss in a normal year: no bar entry.
+    conn, acc = _plain_db(tmp_path, "leaves.db")
+    with write_tx(conn):
+        eq = _equity(conn)
+        _trade(conn, acc, eq, "BUY", date(2024, 1, 1), "100", "100000")
+        _trade(conn, acc, eq, "SELL", date(2026, 7, 1), "100", "300000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    assert not any("2018" in t for t in rep.estimate_leaves_out)
+
+
+def test_cost_source_bonus_stripping_unknown_date_only_and_amount_edit(tmp_path: Path) -> None:
+    # Bonus lot carrying a stripped loss: own source, not nil.
+    conn, acc = _plain_db(tmp_path, "bonus-source.db")
+    with write_tx(conn):
+        inst = _equity(conn)
+        _trade(conn, acc, inst, "BUY", date(2025, 5, 10), "100", "20000")
+        conn.execute(
+            """
+            INSERT INTO corporate_actions (
+                instrument_id, action_kind, ex_date, record_date, ratio_num, ratio_den, source, created_at
+            ) VALUES (?, 'BONUS', '2025-06-01', '2025-06-01', '1', '1', 'test', '2026-01-01')
+            """,
+            (inst,),
+        )
+        _trade(conn, acc, inst, "SELL", date(2025, 7, 1), "100", "10000")  # stripped loss 10,000
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "100", "50000")  # bonus lot sale
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.cost_of_acquisition == Decimal("10000.00")
+    assert row.cost_source == "Loss moved to the bonus units under the bonus-stripping rule"
+    assert all("nil cost" not in a.lower() for a in row.assumptions)
+
+    # Date-only edit leaves the cost source actual; an amount edit without cost_known marks it user-entered.
+    conn2, acc2 = _plain_db(tmp_path, "edit-source.db")
+    with write_tx(conn2):
+        inst2 = _equity(conn2)
+        open_id = _trade(
+            conn2,
+            acc2,
+            inst2,
+            "OPENING_LOT",
+            date(2020, 5, 1),
+            "10",
+            "5000",
+            detail='{"demat_opening_balance": true, "cost_known": true, "acquired_known": false}',
+        )
+        _trade(conn2, acc2, inst2, "SELL", date(2026, 7, 1), "10", "15000")
+    edit_event(conn2, open_id, acquired_on="2020-04-01", amount="5000", cost_known=True)
+    rep2 = realized_gains(load_ledger(conn2, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    assert rep2.rows[0].cost_source == "actual"
+
+    # Amount changed without cost_known.
+    edit_event(conn2, rep2.rows[0].lot_id, amount="6000")
+    rep3 = realized_gains(load_ledger(conn2, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn2.close()
+    assert rep3.rows[0].cost_source == "user-entered"
+
+
+def test_grandfathering_says_when_sale_value_is_lower_than_31_jan_value(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "cap.db")
+    with write_tx(conn):
+        inst = _equity(conn)
+        conn.execute(
+            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '300', 'nse')", (inst,)
+        )
+        _trade(conn, acc, inst, "BUY", date(2016, 5, 1), "100", "10000")
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "100", "20000")  # fmv 30000, sale 20000
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.grandfathered is True
+    assert row.cost_of_acquisition == Decimal("20000.00")
+    assert row.cost_source == "31-Jan-2018 value"
+    assert any("sale value" in a.lower() and "lower" in a.lower() for a in row.assumptions)
+
+
+def test_custom_interest_has_a_rule_level_and_ppf_levels_agree(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "income-rule.db")
+    with write_tx(conn):
+        custom = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('custom', NULL, 'Custom Asset')"
+            ).lastrowid
+        )
+        ppf = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('ppf', NULL, 'PPF')"
+            ).lastrowid
+        )
+        _trade(conn, acc, custom, "INTEREST", date(2026, 6, 1), "1", "1000")
+        _trade(conn, acc, ppf, "INTEREST", date(2026, 6, 1), "1", "2000")
+    rep = compute_income(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", pan=_SGB_PAN)
+    conn.close()
+    by_inst = {e.instrument_id: e for e in rep.events}
+    c = by_inst[custom]
+    assert c.rule_ids and c.rule_evidence == "unverified"
+    assert c.rule_status == "not_verified"
+    p = by_inst[ppf]
+    assert p.rule_ids and p.rule_evidence == "supported"
+    assert p.rule_status == "supported"
+
+
+def test_epf_interest_before_april_2021_lists_only_rules_in_force(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "epf-old.db")
+    with write_tx(conn):
+        epf = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('epf', NULL, 'EPF')"
+            ).lastrowid
+        )
+        _trade(conn, acc, epf, "INTEREST", date(2020, 3, 31), "1", "60000")
+    rep = compute_income(load_ledger(conn, as_of=date(2020, 6, 1)), "2019-20", pan=_SGB_PAN)
+    conn.close()
+    (event,) = rep.events
+    assert event.rule_ids == ("epf_interest_pre_2021_exempt",)
+    assert event.rule_evidence == "verified"
+
+
+def test_guessed_loss_and_incomplete_indexation_are_marked_unsupported(tmp_path: Path) -> None:
+    # Guessed fund loss sold Dec 2023: section 112 pre-2024 indexation is unsupported.
+    conn, acc = _plain_db(tmp_path, "guessed-loss.db")
+    with write_tx(conn):
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF111A01098', 'Mystery Fund')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'specified_mf', 'guess')",
+            (fund,),
+        )
+        _trade(conn, acc, fund, "BUY", date(2019, 1, 1), "10", "100000")
+        _trade(conn, acc, fund, "SELL", date(2023, 12, 1), "10", "50000")
+    ledger = load_ledger(conn, as_of=date(2024, 3, 31))
+    rep = realized_gains(ledger, "2023-24", _SGB_PAN)
+    assert len(rep.rows) == 1
+    assert rep.rows[0].unsupported is True
+    from chavanni.core.ledger.quality import realized_row_quality
+
+    assert TAX_RULE_UNSUPPORTED in realized_row_quality(ledger, rep.rows[0]).codes
+    conn.close()
+
+    # Incomplete pre-July-2024 debt-fund sale with an unknown cost keeps the unsupported mark.
+    conn2, acc2 = _plain_db(tmp_path, "incomplete-index.db")
+    with write_tx(conn2):
+        fund2 = int(
+            conn2.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF111A01097', 'Debt Fund')"
+            ).lastrowid
+        )
+        conn2.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'other', 'user')",
+            (fund2,),
+        )
+        _trade(
+            conn2,
+            acc2,
+            fund2,
+            "OPENING_LOT",
+            date(2019, 1, 1),
+            "10",
+            "0",
+            detail='{"demat_opening_balance": true, "cost_known": false, "acquired_known": true}',
+        )
+        _trade(conn2, acc2, fund2, "SELL", date(2023, 12, 1), "10", "50000")
+    rep2 = realized_gains(load_ledger(conn2, as_of=date(2024, 3, 31)), "2023-24", _SGB_PAN)
+    conn2.close()
+    (ir,) = rep2.incomplete_rows
+    assert ir.unsupported is True
+    from chavanni.core.ledger.quality import incomplete_row_quality
+
+    assert TAX_RULE_UNSUPPORTED in incomplete_row_quality(ir).codes
+
+
+def test_both_cost_and_sgb_maturity_unknown_ask_for_both(tmp_path: Path) -> None:
+    conn, acc = _sgb_db(tmp_path)
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020999998', 'Unknown SGB 2')"
+            ).lastrowid
+        )
+        _trade(
+            conn,
+            acc,
+            inst,
+            "SGB_ISSUE",
+            date(2018, 5, 4),
+            "1",
+            "0",
+            detail='{"cost_known": false, "acquired_known": true}',
+        )
+        _sgb_event(conn, acc, inst, "REDEMPTION", date(2026, 6, 1), "60000.00")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (ir,) = rep.incomplete_rows
+    assert {"cost_unknown", "sgb_maturity_unknown"} <= set(ir.reasons)
+    assert ir.status == "needs_sgb_details_and_cost"
+    assert "maturity date" in (ir.note or "").lower() or "issue" in (ir.note or "").lower()
+
+
+def test_no_nested_brackets_in_section_labels_and_notes() -> None:
+    import re
+
+    labels = fy_tax_labels("2026-27")
+    for value in (
+        labels.stcg_111a_label,
+        labels.ltcg_112a_label,
+        labels.ltcg_112_label,
+        labels.debt_50aa_label,
+    ):
+        assert not re.search(r"\([^()]*\([^()]*\)", value), value
+    from chavanni.core.tax.gains import loss_set_off_note
+
+    assert not re.search(r"\([^()]*\([^()]*\)", loss_set_off_note("2026-27"))
+
+
+def test_cost_source_survives_split_and_partial_sales(tmp_path: Path) -> None:
+    # User-entered opening lot, split, then sold in two partial sales.
+    conn, acc = _plain_db(tmp_path, "split-source.db")
+    with write_tx(conn):
+        inst = _equity(conn)
+        open_id = _trade(
+            conn,
+            acc,
+            inst,
+            "OPENING_LOT",
+            date(2020, 5, 1),
+            "10",
+            "5000",
+            detail='{"demat_opening_balance": true, "cost_known": true, "acquired_known": false}',
+        )
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "4", "6000")
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 2), "6", "9000")
+    edit_event(conn, open_id, acquired_on="2020-04-01", amount="6000", cost_known=True)
+    with write_tx(conn):
+        conn.execute(
+            """
+            INSERT INTO corporate_actions (
+                instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at
+            ) VALUES (?, 'SPLIT', '2024-01-01', '2', '1', 'test', '2026-01-01')
+            """,
+            (inst,),
+        )
+    # A split rescales the 10 units to 20; the second sale needs 6 units still held (10 -> 4 after first).
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    assert len(rep.rows) >= 1
+    assert all(r.cost_source == "user-entered" for r in rep.rows)
+
+    # A partial sale of bonus units carrying a stripped loss keeps the bonus-stripping source.
+    conn2, acc2 = _plain_db(tmp_path, "bonus-partial.db")
+    with write_tx(conn2):
+        inst2 = _equity(conn2)
+        _trade(conn2, acc2, inst2, "BUY", date(2025, 5, 10), "100", "20000")
+        conn2.execute(
+            """
+            INSERT INTO corporate_actions (
+                instrument_id, action_kind, ex_date, record_date, ratio_num, ratio_den, source, created_at
+            ) VALUES (?, 'BONUS', '2025-06-01', '2025-06-01', '1', '1', 'test', '2026-01-01')
+            """,
+            (inst2,),
+        )
+        _trade(conn2, acc2, inst2, "SELL", date(2025, 7, 1), "100", "10000")
+        _trade(conn2, acc2, inst2, "SELL", date(2026, 7, 1), "50", "30000")
+    rep2 = realized_gains(load_ledger(conn2, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn2.close()
+    (row,) = rep2.rows
+    assert row.cost_of_acquisition == Decimal("5000.00")
+    assert row.cost_source == "Loss moved to the bonus units under the bonus-stripping rule"
+
+
+def test_opening_balance_sgb_at_maturity_says_first_subscriber_is_not_known(tmp_path: Path) -> None:
+    conn, acc = _sgb_db(tmp_path)
+    details = effective_sgb_details("IN0020230093")  # 2023-24 Series II, maturity 2031-09-20
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020230093', 'SGB 2023-24 II')"
+            ).lastrowid
+        )
+        _trade(conn, acc, inst, "OPENING_LOT", date(2024, 1, 1), "1", "6000")
+        _trade(conn, acc, inst, "REDEMPTION", details.maturity_date, "1", "9000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2032, 3, 31)), "2031-32", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.term != "EXEMPT"
+    assert "sgb_taxable_post_2026" in row.rule_ids
+    text = " ".join(row.assumptions) + " " + " ".join(
+        p["sentence"] for p in rules_payload(row.rule_ids, rep.fy)
+    )
+    assert "first subscriber is not known" in text.lower() or "who first subscribed" in text.lower()
+
+
+def test_ppf_csv_rule_status_and_evidence_agree(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "ppf-levels.db")
+    with write_tx(conn):
+        ppf = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('ppf', NULL, 'PPF')"
+            ).lastrowid
+        )
+        _trade(conn, acc, ppf, "INTEREST", date(2026, 6, 1), "1", "2000")
+    rep = compute_income(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", pan=_SGB_PAN)
+    conn.close()
+    (row,) = list(csv.DictReader(io.StringIO(export_income_csv(rep))))
+    assert row["Rule Status"] == "supported"
+    assert row["Rule Evidence"] == "supported"

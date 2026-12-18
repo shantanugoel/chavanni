@@ -146,7 +146,7 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "holding_12m", "2(42A)", "2(101)", date(2017, 4, 1), None, "long-term after more than 12 months",
         "verified", "holding-periods",
-        "A listed security, equity-oriented fund unit, UTI unit or zero-coupon bond is long-term when held for more than 12 months.",
+        "A listed security, an equity-oriented fund unit (listed or not), a UTI unit or a zero-coupon bond is long-term when held for more than 12 months.",
         (),
     ),
     TaxRule(
@@ -157,7 +157,7 @@ _RULES: tuple[TaxRule, ...] = (
     ),
     TaxRule(
         "holding_listed_unit_from_2024", "2(42A)", "2(101)", date(2024, 7, 23), None, "long-term after more than 12 months",
-        "verified", "holding-periods",
+        "supported", "holding-periods",
         "A listed unit that is not equity-oriented is long-term after 12 months for transfers from 23 July 2024.",
         (),
     ),
@@ -180,9 +180,15 @@ _RULES: tuple[TaxRule, ...] = (
         ("The form of holding decides whether the bond counts as listed.",),
     ),
     TaxRule(
-        "holding_sgb_not_listed", "2(42A)", "2(101)", date(2017, 4, 1), None, "treated as not listed",
+        "holding_sgb_not_listed_pre_2024", "2(42A)", "2(101)", date(2017, 4, 1), date(2024, 7, 22), "long-term after more than 36 months",
         "unverified", "holding-periods",
-        "A gold bond not bought on the exchange may be held only as an RBI certificate and is treated as not listed, using the longer holding period or s.50AA.",
+        "A gold bond not bought on the exchange may be held only as an RBI certificate and is treated as not listed, so it is long-term only after 36 months before 23 July 2024.",
+        ("Only a purchase recorded as a buy counts as bought on the exchange.",),
+    ),
+    TaxRule(
+        "holding_sgb_not_listed", "2(42A)", "2(101)", date(2017, 4, 1), None, "treated as not listed; s.50AA / s.76 from 23 July 2024",
+        "unverified", "holding-periods",
+        "A gold bond not bought on the exchange may be held only as an RBI certificate and is treated as not listed; a taxable redemption from 23 July 2024 is short-term under s.50AA / s.76.",
         ("Only a purchase recorded as a buy counts as bought on the exchange.",),
     ),
     TaxRule(
@@ -200,14 +206,14 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "holding_guessed_class", "2(42A)", "2(101)", date(2017, 4, 1), None, "class with more tax",
         "unverified", "fund-classifier",
-        "When a fund's tax class is a guess, the class with more tax is used at a gain and a loss after 12 months is counted as a long-term loss under s.112.",
+        "When a fund's tax class is a guess, the class with more tax is used at a gain and a loss after 12 months is counted as a long-term capital loss that can be set off only against long-term gains.",
         ("A guessed class is settled from the fund's AMFI category or a manual choice once known.",),
     ),
     TaxRule(
         "grandfathering_112a", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None, "higher of actual cost and the lower of 31-Jan-2018 value and sale value",
         "verified", "grandfathering-31-jan-2018",
         "For equity acquired before 1 February 2018, cost is the higher of actual cost and the lower of the 31-Jan-2018 fair market value and the sale value.",
-        ("For a share listed on both NSE and BSE, the lower of the two 31-Jan-2018 highs is used (not verified).",),
+        ("The 31-Jan-2018 value comes from the stored historical price; the sale value is used when it is lower.",),
     ),
     TaxRule(
         "ltcg_112_pre_2024_indexed", "112", None, date(2017, 4, 1), date(2024, 7, 22), "20% after indexation, capped at 10% of the unindexed gain for listed securities other than units",
@@ -256,7 +262,7 @@ _RULES: tuple[TaxRule, ...] = (
         "sgb_exempt_2015_pre_2026", "47(viic)", None, date(2017, 4, 1), date(2026, 3, 31), "exempt",
         "verified", "sgb-redemption-exemption",
         "Before 1 April 2026, redemption by an individual of a gold bond issued under the 2015 Scheme is exempt, whatever the holding period or how the bond was acquired.",
-        ("The 2015 Scheme is the first three tranches issued in FY 2015-16.",),
+        ("Only series 2015-I is treated as the Sovereign Gold Bond Scheme, 2015.",),
     ),
     TaxRule(
         "sgb_exempt_issue_to_maturity", None, "70(1)(x)", date(2026, 4, 1), None, "exempt only from original issue to maturity",
@@ -267,13 +273,13 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "sgb_taxable_post_2026", None, "70(1)(x)", date(2026, 4, 1), None, "taxable",
         "verified", "sgb-redemption-exemption",
-        "From 1 April 2026 an early redemption, or a redemption of a bond bought on the exchange, is taxable.",
-        ("Redemption at maturity by an original subscriber is the only exempt case.",),
+        "From 1 April 2026 a redemption is taxable unless the original subscriber held the bond from issue to maturity, so an early redemption, a bond bought on the exchange, or a bond whose first subscriber is not known is taxable.",
+        ("An opening balance or transfer does not record who first subscribed, so the bond is treated as taxable.", "Redemption at maturity by an original subscriber is the only exempt case."),
     ),
     TaxRule(
         "sgb_taxable_later_series_pre_2026", "47(viic)", None, date(2017, 4, 1), date(2026, 3, 31), "taxable, not verified",
         "unverified", "sgb-redemption-exemption",
-        "Before 1 April 2026 the exemption names only the 2015 Scheme, so redemption of a series notified later is treated as taxable and marked not verified.",
+        "Before 1 April 2026 the exemption names only the 2015 Scheme (series 2015-I), so redemption of a series notified later is treated as taxable and marked not verified.",
         (),
     ),
     TaxRule(
@@ -286,6 +292,42 @@ _RULES: tuple[TaxRule, ...] = (
         "sgb_sale_taxable", None, None, date(2017, 4, 1), None, "taxable",
         "verified", "sgb-redemption-exemption",
         "A sale of a gold bond on the exchange is a transfer and is always taxable.",
+        (),
+    ),
+    TaxRule(
+        "before_fy2017_18_unchecked", None, None, None, date(2017, 3, 31), "not checked",
+        "unverified", "which-act-applies",
+        "Sales before 1 April 2017 are outside the checked rule table, so the app keeps its general estimate and marks the result not verified.",
+        ("No checked Indian tax rules exist in the app for FY 2016-17 and earlier.",),
+    ),
+    TaxRule(
+        "ltcg_112a_fy2017_18_loss_bar", "10(38)", None, date(2018, 2, 1), date(2018, 3, 31), "loss not set off or carried forward",
+        "supported", "section-112a-exemption",
+        "Long-term capital losses on STT-paid listed equity from 1 February to 31 March 2018 cannot be set off or carried forward.",
+        (),
+    ),
+    TaxRule(
+        "ltcg_112a_fy2017_18_loss_allowed", "10(38)", None, date(2017, 4, 1), date(2018, 1, 31), "loss set off under the general rules",
+        "verified", "loss-set-off",
+        "A long-term capital loss on listed equity before 1 February 2018 can be set off under the general capital-loss rules, because only losses from 1 February to 31 March 2018 are barred.",
+        (),
+    ),
+    TaxRule(
+        "sgb_loss_not_set_off_pre_2026", "47(viic)", None, date(2017, 4, 1), date(2026, 3, 31), "loss not set off or carried forward",
+        "unverified", "sgb-redemption-exemption",
+        "Before 1 April 2026 the exemption may apply to a redemption of a series other than 2015-I; if it does, the redemption is not a transfer, so a loss on it is not set off or carried forward.",
+        (),
+    ),
+    TaxRule(
+        "epf_interest_pre_2021_exempt", "10(11)", "Schedule II Sl. 4", date(2017, 4, 1), date(2021, 3, 31), "exempt",
+        "verified", "epf-taxable-interest",
+        "EPF interest credited before 1 April 2021 is exempt.",
+        (),
+    ),
+    TaxRule(
+        "other_interest_unverified", None, None, date(2017, 4, 1), None, "slab rate",
+        "unverified", "dividends-and-interest",
+        "Interest on an asset other than PPF, EPF or a Sovereign Gold Bond is treated as taxable at slab rates, but the app has no checked rule for this asset, so it is marked not verified.",
         (),
     ),
     TaxRule(
@@ -302,7 +344,7 @@ _RULES: tuple[TaxRule, ...] = (
     ),
     TaxRule(
         "bonus_stripping", "94(8)", "175(9)-(10)", date(2017, 4, 1), None, "loss ignored and added to bonus cost",
-        "verified", "bonus-stripping",
+        "unverified", "bonus-stripping",
         "A loss on original securities or units bought within three months before a bonus record date and sold within nine months after it while bonus units are still held is ignored and added to the bonus units' cost.",
         ("Spreading the ignored loss over bonus lots and the treatment of transfers is not settled by any source.",),
     ),
@@ -407,13 +449,20 @@ def _with_section_prefix(text: str | None) -> str | None:
     return f"s.{text}"
 
 
+def _bracket_pair(newer: str, older: str) -> str:
+    """Put the 1961 label beside the 2025 one without nested parentheses."""
+    if "(" in older or ")" in older:
+        return f"{newer} [{older}]"
+    return f"{newer} ({older})"
+
+
 def rule_section_label(rule: TaxRule, fy: str | None = None) -> str | None:
     """Section label for a rule, showing the 2025 Act number with the 1961 Act's in brackets."""
     use_2025 = fy is not None and _fy_start_year(fy) >= 2026
     if use_2025 and rule.section_2025:
         newer = _with_section_prefix(rule.section_2025)
         older = _with_section_prefix(rule.section_1961)
-        return f"{newer} ({older})" if older else newer
+        return _bracket_pair(newer, older) if older else newer
     if rule.section_1961:
         return _with_section_prefix(rule.section_1961)
     return _with_section_prefix(rule.section_2025)
@@ -452,7 +501,7 @@ def section_label(section: str | None, fy: str | None) -> str | None:
     if use_2025 and newer:
         new_lbl = _with_section_prefix(newer)
         old_lbl = _with_section_prefix(older)
-        return f"{new_lbl} ({old_lbl})" if old_lbl else new_lbl
+        return _bracket_pair(new_lbl, old_lbl) if old_lbl else new_lbl
     return _with_section_prefix(older) if older else _with_section_prefix(newer)
 
 
@@ -508,7 +557,7 @@ ESTIMATE_OMISSION_ORDER: tuple[str, ...] = (
 )
 ESTIMATE_OMISSION_TEXTS: dict[str, str] = {
     "surcharge": "Surcharge is not applied to the estimated tax.",
-    "cess": "The 4% health and education cess is not applied to the estimated tax.",
+    "cess": "Health and education cess is not applied to the estimated tax.",
     "slab_gains": (
         "Slab-rate gains (including s.50AA/s.76(2) gains, short-term non-equity gains and "
         "speculation income) are not included in the estimated tax because your slab is unknown."
@@ -531,8 +580,7 @@ ESTIMATE_OMISSION_TEXTS: dict[str, str] = {
         "marked unsupported and shown at an unindexed upper limit where that is valid."
     ),
     "s10_38_loss_bar": (
-        "Long-term equity losses from 1 February to 31 March 2018 cannot be set off or carried "
-        "forward; the app does not apply that bar."
+        "Long-term equity losses from 1 February to 31 March 2018 cannot be set off or carried forward."
     ),
     "tds_advance_tax": "TDS and advance tax paid are not netted against the estimate.",
 }
@@ -596,6 +644,12 @@ class TaxRuleDecision:
     # Set when the sale cannot be worked out at all (for example an SGB maturity date is missing).
     incomplete_reason: str | None = None
     incomplete_note: str | None = None
+    # A loss that is not set off or carried forward (unverified SGB redemption exemption).
+    loss_not_set_off: bool = False
+
+    @property
+    def rule_evidence(self) -> str | None:
+        return rule_evidence_for(self.rule_ids)
 
 
 def equity_ltcg_exemption(fy: str) -> Decimal:
@@ -632,9 +686,18 @@ SGB_UNKNOWN_SERIES_NOTE = (
     "the reading that does not understate tax (docs/tax-rules.md#sgb-redemption-exemption)."
 )
 SGB_MATURITY_UNKNOWN_NOTE = (
-    "Incomplete: this gold bond's maturity date is not recorded, so whether the redemption is "
-    "exempt for a bond held from issue to maturity cannot be worked out. Enter the bond's issue "
+    "Incomplete: this gold bond's issue or maturity date is not recorded, so whether the redemption "
+    "is exempt for a bond held from issue to maturity cannot be worked out. Enter the bond's issue "
     "and maturity dates on its holding."
+)
+SGB_LOSS_NOT_SET_OFF_NOTE = (
+    "Not verified: before 1 April 2026 the exemption may apply to this series; if it does, the "
+    "redemption is not a transfer, so the loss is not set off or carried forward "
+    "(docs/tax-rules.md#sgb-redemption-exemption)."
+)
+BEFORE_FY2017_18_NOTE = (
+    "Not verified: the app has no checked tax rules for FY 2016-17 or earlier; this keeps the "
+    "general estimate (docs/tax-rules.md#which-act-applies)."
 )
 SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
 
@@ -673,6 +736,12 @@ def lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
     return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) > 0
 
 
+def lot_is_loss(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
+    """Is a sale at a loss (below the actual cost, to the paisa)? Break-even is not a loss."""
+    paisa = Decimal("0.01")
+    return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) < 0
+
+
 def grandfathering_applies(acq_date: date, split_date: date | None) -> bool:
     """Was the lot acquired before 1 Feb 2018, so that the 31-Jan-2018 value can apply?
 
@@ -697,9 +766,9 @@ def guessed_loss_long_note(sell_date: date) -> str:
     section = section_label("112", _fy_for_date(sell_date)) or "section 112"
     return (
         "Not verified: this fund's tax class is a guess. A loss or break-even on units held more than "
-        f"12 months is counted as a long-term capital loss ({section}), not a short-term loss, because "
-        "that is what it would be if the fund were equity-oriented; it can be set off only against "
-        "long-term gains (docs/tax-rules.md#fund-classifier)."
+        f"12 months is counted as a long-term capital loss under {section}, not a short-term loss, "
+        "because that is what it would be if the fund were equity-oriented; it can be set off only "
+        "against long-term gains (docs/tax-rules.md#fund-classifier)."
     )
 GUESSED_LOSS_SHORT_NOTE = (
     "Not verified: this fund's tax class is a guess. A loss on units held 12 months or less is "
@@ -766,6 +835,127 @@ def _exemption_rule_id(sell_date: date) -> str:
     return "ltcg_112a_exemption_old"
 
 
+def _classify_before_fy2017_18(
+    *,
+    kind: str,
+    scheme_basis: str,
+    acq_date: date,
+    sell_date: date,
+    sell_event_type: str,
+    lot_event_type: str,
+    split_date: date | None,
+    gain: bool | None,
+    guessed: bool,
+) -> TaxRuleDecision:
+    """Keep main's general estimate for a sale before 1 April 2017, marked not verified."""
+    split_note: str | None = None
+    if split_date is not None:
+        if gain is None:
+            raise ValueError("A split lot needs to know whether the result is a gain.")
+        split_note = _split_note(split_date, gain=gain)
+        if gain:
+            acq_date = max(acq_date, split_date)
+    days = (sell_date - acq_date).days
+    unchecked_note = _join_notes(BEFORE_FY2017_18_NOTE, split_note)
+    # Main's estimate exempted a primary SGB redemption on every date.
+    if kind == "sgb" and lot_event_type == "SGB_ISSUE" and sell_event_type == "REDEMPTION":
+        return TaxRuleDecision(
+            rule_version=RULE_VERSION,
+            section="EXEMPT",
+            term="EXEMPT",
+            rate_pct=Decimal("0"),
+            holding_days=days,
+            ltcg_threshold_days=2922,
+            holding_from=acq_date,
+            rule_ids=("before_fy2017_18_unchecked",),
+            not_verified_note=unchecked_note,
+        )
+    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
+    if kind == "sgb":
+        unchecked_note = _join_notes(unchecked_note, SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE)
+    if guessed:
+        if sell_date > add_months(acq_date, 12):
+            if gain is None:
+                raise ValueError("A guessed fund class needs to know whether the result is a gain.")
+            if not gain:
+                anniv = add_months(acq_date, 12)
+                return TaxRuleDecision(
+                    rule_version=RULE_VERSION,
+                    section="112",
+                    term="LTCG",
+                    rate_pct=LTCG_112_RATE_BEFORE_BUDGET_2024,
+                    holding_days=days,
+                    ltcg_threshold_days=(anniv - acq_date).days,
+                    holding_from=acq_date,
+                    rule_ids=("before_fy2017_18_unchecked",),
+                    not_verified_note=_join_notes(unchecked_note, guessed_loss_long_note(sell_date)),
+                )
+        elif gain is False:
+            unchecked_note = _join_notes(unchecked_note, GUESSED_LOSS_SHORT_NOTE)
+    equity_oriented = scheme_basis == "equity_oriented"
+    if equity_oriented or (listed and kind == "sgb"):
+        months = 12
+    else:
+        months = 36
+    anniv = add_months(acq_date, months)
+    threshold = (anniv - acq_date).days
+    long_term = sell_date > anniv
+    if equity_oriented:
+        if long_term:
+            return TaxRuleDecision(
+                rule_version=RULE_VERSION,
+                section="112A",
+                term="LTCG",
+                rate_pct=LTCG_112A_RATE_BEFORE_BUDGET_2024,
+                holding_days=days,
+                ltcg_threshold_days=threshold,
+                holding_from=acq_date,
+                rule_ids=("before_fy2017_18_unchecked",),
+                not_verified_note=unchecked_note,
+            )
+        return TaxRuleDecision(
+            rule_version=RULE_VERSION,
+            section="111A",
+            term="STCG",
+            rate_pct=STCG_111A_RATE_BEFORE_BUDGET_2024,
+            holding_days=days,
+            ltcg_threshold_days=threshold,
+            holding_from=acq_date,
+            rule_ids=("before_fy2017_18_unchecked",),
+            not_verified_note=unchecked_note,
+        )
+    if long_term:
+        unsupported_note = (
+            "Unsupported: indexation for this transfer before 23 July 2024 is not applied. "
+            "20% of the unindexed gain is an upper limit. (docs/tax-rules.md#section-112-ltcg)"
+        )
+        return TaxRuleDecision(
+            rule_version=RULE_VERSION,
+            section="112",
+            term="LTCG",
+            rate_pct=LTCG_112_RATE_BEFORE_BUDGET_2024,
+            holding_days=days,
+            ltcg_threshold_days=threshold,
+            holding_from=acq_date,
+            rule_ids=("before_fy2017_18_unchecked",),
+            not_verified_note=unchecked_note,
+            unsupported=True,
+            upper_limit=True,
+            unsupported_note=unsupported_note,
+        )
+    return TaxRuleDecision(
+        rule_version=RULE_VERSION,
+        section="SLAB",
+        term="STCG",
+        rate_pct=None,
+        holding_days=days,
+        ltcg_threshold_days=threshold,
+        holding_from=acq_date,
+        rule_ids=("before_fy2017_18_unchecked",),
+        not_verified_note=unchecked_note,
+    )
+
+
 def classify_disposal(
     *,
     kind: str,
@@ -778,29 +968,27 @@ def classify_disposal(
     gain: bool | None = None,
     guessed: bool = False,
     sgb_details: SgbDetails | None = None,
+    loss: bool | None = None,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
-    `kind` is the instrument's effective kind (`Instrument.effective_kind`): an ETF is often stored
-    as `equity`. The holding period comes from three facts only: listed or not, unit or not, and
-    equity-oriented or not (the table in docs/tax-rules.md#holding-periods).
-
-    `split_date` is the ex-date of the latest split or consolidation the lot went through, if any.
-    The law does not say when the holding period of split shares starts, so (not verified) the
-    reading that does not understate tax is used: a **gain** counts from the split date, a **loss**
-    keeps `acq_date`. `gain` says which one this is and is required when `split_date` is given;
-    callers decide it from the actual cost, before any 31-Jan-2018 value.
-    See docs/tax-rules.md#corporate-actions-and-transfers, decision 1.
-
-    `guessed` says the fund's tax class is a guess. At a gain nothing changes (the guess is the class
-    with more tax); a loss or break-even on units held more than 12 months is counted as a long-term
-    capital loss under section 112, so it cannot be set off against short-term gains; 12 months or
-    less stays a short-term loss under every class. `gain` decides that too, from the actual cost.
-    See docs/tax-rules.md#fund-classifier.
-
-    `sgb_details` carries the issue and maturity dates and series from the built-in tranche table or
-    user-entered details (issue #22/#63), used for SGB redemption exemptions (issue #23).
+    Every rule id returned comes from the same decision as the section, rate and holding period
+    (issue #23 fix round): equity-oriented funds and ETFs use the 12-month rule, s.50AA rows carry
+    no holding-period rule, and a cited rule's dates cover the sale date. `loss` (or `gain=False`)
+    marks a redemption loss that may be exempt under the unverified reading.
     """
+    if sell_date < date(2017, 4, 1):
+        return _classify_before_fy2017_18(
+            kind=kind,
+            scheme_basis=scheme_basis,
+            acq_date=acq_date,
+            sell_date=sell_date,
+            sell_event_type=sell_event_type,
+            lot_event_type=lot_event_type,
+            split_date=split_date,
+            gain=gain,
+            guessed=guessed,
+        )
     split_note: str | None = None
     if split_date is not None:
         if gain is None:
@@ -809,11 +997,17 @@ def classify_disposal(
         if gain:
             acq_date = max(acq_date, split_date)
     days = (sell_date - acq_date).days
-
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
     listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
+    equity_oriented = scheme_basis == "equity_oriented"
+    listed_unit = listed and (
+        kind in ("etf", "mutual_fund") or (kind == "equity" and not equity_oriented)
+    )
+    is_loss = bool(loss) if loss is not None else (gain is False if gain is not None else False)
     not_verified_note: str | None = None
     sgb_extra_rule: str | None = None
+    sgb_loss_rule: str | None = None
+    loss_not_set_off = False
     if kind == "sgb":
         not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
         if sell_event_type == "REDEMPTION":
@@ -824,7 +1018,7 @@ def classify_disposal(
                 if original_subscriber:
                     maturity = details.maturity_date if details is not None else None
                     issue = details.issue_date if details is not None else None
-                    if maturity is None:
+                    if maturity is None or issue is None:
                         return TaxRuleDecision(
                             rule_version=RULE_VERSION,
                             section="INCOMPLETE",
@@ -838,8 +1032,6 @@ def classify_disposal(
                             incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                         )
                     if sell_date < maturity:
-                        sgb_extra_rule = "sgb_taxable_post_2026"
-                    elif issue is not None and acq_date > issue:
                         sgb_extra_rule = "sgb_taxable_post_2026"
                     else:
                         return TaxRuleDecision(
@@ -872,6 +1064,10 @@ def classify_disposal(
                 else:
                     sgb_extra_rule = "sgb_taxable_unknown_series_pre_2026"
                     not_verified_note = _join_notes(not_verified_note, SGB_UNKNOWN_SERIES_NOTE)
+                if is_loss:
+                    loss_not_set_off = True
+                    sgb_loss_rule = "sgb_loss_not_set_off_pre_2026"
+                    not_verified_note = _join_notes(not_verified_note, SGB_LOSS_NOT_SET_OFF_NOTE)
         else:
             sgb_extra_rule = "sgb_sale_taxable"
     not_verified_note = _join_notes(not_verified_note, split_note)
@@ -884,6 +1080,13 @@ def classify_disposal(
                 raise ValueError("A guessed fund class needs to know whether the result is a gain.")
             if not gain:
                 anniv = add_months(acq_date, 12)
+                unsupported = not post_budget_24
+                unsupported_note = None
+                if unsupported:
+                    unsupported_note = (
+                        "Unsupported: indexation for this transfer before 23 July 2024 is not applied. "
+                        "20% of the unindexed gain is an upper limit. (docs/tax-rules.md#section-112-ltcg)"
+                    )
                 return TaxRuleDecision(
                     rule_version=RULE_VERSION,
                     section="112",
@@ -897,19 +1100,48 @@ def classify_disposal(
                     ltcg_threshold_days=(anniv - acq_date).days,
                     not_verified_note=_join_notes(split_note, guessed_loss_long_note(sell_date)),
                     holding_from=acq_date,
-                    rule_ids=("holding_guessed_class", "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed"),
+                    rule_ids=(
+                        "holding_guessed_class",
+                        "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed",
+                    ),
+                    unsupported=unsupported,
+                    upper_limit=unsupported,
+                    unsupported_note=unsupported_note,
                 )
         elif gain is False:
             guess_loss_note = GUESSED_LOSS_SHORT_NOTE
     not_verified_note = _join_notes(not_verified_note, guess_loss_note)
 
-    equity_oriented = scheme_basis == "equity_oriented"
-    # A listed asset that is neither a share nor a gold bond is a unit (a gold, debt or overseas
-    # ETF), even when it was stored as `equity` and its name doesn't say it is an ETF.
-    listed_unit = listed and (
-        kind in ("etf", "mutual_fund")
-        or (kind == "equity" and not equity_oriented)
-    )
+    def with_sgb(ids: list[str]) -> tuple[str, ...]:
+        if sgb_extra_rule:
+            ids.append(sgb_extra_rule)
+        if sgb_loss_rule:
+            ids.append(sgb_loss_rule)
+        return tuple(dict.fromkeys(ids))
+
+    # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond redeemed from 23 Jul
+    # 2024: always short-term, slab rate. No holding-period rule applies to the fund or bond; an
+    # SGB keeps its unverified listed-status rule because that decides the s.50AA limb.
+    sgb_not_listed = kind == "sgb" and not listed
+    if (scheme_basis == "specified_mf" and acq_date >= SECTION_50AA_CUTOFF) or (
+        sgb_not_listed and post_budget_24
+    ):
+        rule_ids = ["stcg_50aa"]
+        if sgb_not_listed:
+            rule_ids.append("holding_sgb_not_listed")
+        return TaxRuleDecision(
+            rule_version=RULE_VERSION,
+            section="50AA",
+            term="STCG",
+            rate_pct=None,
+            holding_days=days,
+            ltcg_threshold_days=999999,
+            not_verified_note=not_verified_note,
+            holding_from=acq_date,
+            rule_ids=with_sgb(rule_ids),
+            loss_not_set_off=loss_not_set_off,
+        )
+
     if equity_oriented or (listed and (kind == "sgb" or post_budget_24)):
         months = 12
     else:
@@ -918,43 +1150,53 @@ def classify_disposal(
     threshold = (anniv - acq_date).days
     long_term = sell_date > anniv
 
-    # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
-    # from 23 Jul 2024: always short-term, slab rate.
-    # See docs/tax-rules.md#section-50aa-specified-mutual-fund
-    if (scheme_basis == "specified_mf" and acq_date >= SECTION_50AA_CUTOFF) or (
-        kind == "sgb" and not listed and post_budget_24
-    ):
-        rule_ids = ["stcg_50aa", "holding_unlisted_from_2024" if not listed else "holding_listed_unit_from_2024"]
-        if sgb_extra_rule:
-            rule_ids.append(sgb_extra_rule)
-        return TaxRuleDecision(
-            rule_version=RULE_VERSION,
-            section="50AA",
-            term="STCG",
-            rate_pct=None,  # Slab rate
-            holding_days=days,
-            ltcg_threshold_days=999999,
-            not_verified_note=not_verified_note,
-            holding_from=acq_date,
-            rule_ids=tuple(rule_ids),
+    if split_date is not None and gain is not None:
+        hold_rule = "holding_split_gain" if gain else "holding_split_loss"
+    elif kind == "sgb":
+        hold_rule = (
+            "holding_sgb_listed"
+            if listed
+            else ("holding_sgb_not_listed" if post_budget_24 else "holding_sgb_not_listed_pre_2024")
         )
+    elif equity_oriented:
+        hold_rule = "holding_12m"
+    elif listed_unit:
+        hold_rule = "holding_listed_unit_from_2024" if post_budget_24 else "holding_listed_unit_pre_2024"
+    elif listed:
+        hold_rule = "holding_12m"
+    else:
+        hold_rule = "holding_unlisted_from_2024" if post_budget_24 else "holding_unlisted_pre_2024"
 
-    hold_rule = _holding_rule_id(
-        kind=kind,
-        listed=listed,
-        listed_unit=listed_unit,
-        long_term=long_term,
-        post_budget_24=post_budget_24,
-        split_date=split_date,
-        gain=gain,
-    )
-
-    # Listed equity, equity ETF, equity-oriented mutual fund
-    # See docs/tax-rules.md#section-111a-stcg, docs/tax-rules.md#section-112a-exemption
     if equity_oriented:
         if long_term:
-            # FY 2017-18 (transfers up to 31 March 2018): exempt under s.10(38).
-            if sell_date < date(2018, 4, 1):
+            if date(2017, 4, 1) <= sell_date <= date(2018, 3, 31):
+                if is_loss:
+                    if sell_date < date(2018, 2, 1):
+                        return TaxRuleDecision(
+                            rule_version=RULE_VERSION,
+                            section="112A",
+                            term="LTCG",
+                            rate_pct=LTCG_112A_RATE_BEFORE_BUDGET_2024,
+                            holding_days=days,
+                            ltcg_threshold_days=threshold,
+                            not_verified_note=not_verified_note,
+                            holding_from=acq_date,
+                            rule_ids=with_sgb([hold_rule, "ltcg_112a_fy2017_18_loss_allowed"]),
+                        )
+                    return TaxRuleDecision(
+                        rule_version=RULE_VERSION,
+                        section="10(38)",
+                        term="EXEMPT",
+                        rate_pct=Decimal("0"),
+                        holding_days=days,
+                        ltcg_threshold_days=threshold,
+                        not_verified_note=not_verified_note,
+                        holding_from=acq_date,
+                        rule_ids=with_sgb(
+                            [hold_rule, "ltcg_112a_fy2017_18", "ltcg_112a_fy2017_18_loss_bar"]
+                        ),
+                        loss_not_set_off=True,
+                    )
                 return TaxRuleDecision(
                     rule_version=RULE_VERSION,
                     section="10(38)",
@@ -964,12 +1206,12 @@ def classify_disposal(
                     ltcg_threshold_days=threshold,
                     not_verified_note=not_verified_note,
                     holding_from=acq_date,
-                    rule_ids=(hold_rule, "ltcg_112a_fy2017_18"),
+                    rule_ids=with_sgb([hold_rule, "ltcg_112a_fy2017_18"]),
                 )
             charge_rule = "ltcg_112a_from_2024" if post_budget_24 else "ltcg_112a_pre_2024"
-            rule_ids_list = [charge_rule, _exemption_rule_id(sell_date), hold_rule]
+            rule_ids = [charge_rule, _exemption_rule_id(sell_date), hold_rule]
             if date(2024, 4, 1) <= sell_date <= date(2025, 3, 31):
-                rule_ids_list.append("ltcg_112a_exemption_order_fy2024_25")
+                rule_ids.append("ltcg_112a_exemption_order_fy2024_25")
             return TaxRuleDecision(
                 rule_version=RULE_VERSION,
                 section="112A",
@@ -979,11 +1221,8 @@ def classify_disposal(
                 ltcg_threshold_days=threshold,
                 not_verified_note=not_verified_note,
                 holding_from=acq_date,
-                rule_ids=tuple(rule_ids_list),
+                rule_ids=with_sgb(rule_ids),
             )
-        rule_ids = ["stcg_111a_from_2024" if post_budget_24 else "stcg_111a_pre_2024", hold_rule]
-        if sgb_extra_rule:
-            rule_ids.append(sgb_extra_rule)
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="111A",
@@ -993,16 +1232,14 @@ def classify_disposal(
             ltcg_threshold_days=threshold,
             not_verified_note=not_verified_note,
             holding_from=acq_date,
-            rule_ids=tuple(rule_ids),
+            rule_ids=with_sgb(
+                ["stcg_111a_from_2024" if post_budget_24 else "stcg_111a_pre_2024", hold_rule]
+            ),
+            loss_not_set_off=loss_not_set_off,
         )
 
-    # Everything else: s.112 long-term, or slab-rate short-term
-    # See docs/tax-rules.md#section-112-ltcg
     if long_term:
         if post_budget_24:
-            rule_ids = ["ltcg_112_from_2024", hold_rule]
-            if sgb_extra_rule:
-                rule_ids.append(sgb_extra_rule)
             return TaxRuleDecision(
                 rule_version=RULE_VERSION,
                 section="112",
@@ -1012,10 +1249,9 @@ def classify_disposal(
                 ltcg_threshold_days=threshold,
                 not_verified_note=not_verified_note,
                 holding_from=acq_date,
-                rule_ids=tuple(rule_ids),
+                rule_ids=with_sgb(["ltcg_112_from_2024", hold_rule]),
+                loss_not_set_off=loss_not_set_off,
             )
-        # Before 23 July 2024. SGBs of series after the 2015 Scheme get no indexation (Unverified);
-        # all other long-term s.112 assets need indexation, which the app does not support.
         if kind == "sgb":
             details = sgb_details
             series_2015 = details.is_2015_scheme if details is not None else None
@@ -1034,13 +1270,6 @@ def classify_disposal(
                         else "ltcg_112_pre_2024_later_sgb_unlisted"
                     )
                     rule_ids = ["ltcg_112_pre_2024_sgb_series_unknown", charge_rule, hold_rule]
-                    if sell_event_type == "REDEMPTION":
-                        not_verified_note = _join_notes(
-                            not_verified_note,
-                            "Not verified: the series could not be identified, so no indexation is assumed, the reading that does not understate tax (docs/tax-rules.md#section-112-ltcg).",
-                        )
-                if sgb_extra_rule:
-                    rule_ids.append(sgb_extra_rule)
                 return TaxRuleDecision(
                     rule_version=RULE_VERSION,
                     section="112",
@@ -1050,9 +1279,9 @@ def classify_disposal(
                     ltcg_threshold_days=threshold,
                     not_verified_note=not_verified_note,
                     holding_from=acq_date,
-                    rule_ids=tuple(rule_ids),
+                    rule_ids=with_sgb(rule_ids),
+                    loss_not_set_off=loss_not_set_off,
                 )
-        # Indexation applies (verified) but is not built: show an upper limit at the unindexed rate.
         cap_10 = listed and not listed_unit
         rate = Decimal("10") if cap_10 else Decimal("20")
         note = (
@@ -1064,9 +1293,6 @@ def classify_disposal(
             )
             + " (docs/tax-rules.md#section-112-ltcg)"
         )
-        rule_ids = ["ltcg_112_pre_2024_indexed", hold_rule]
-        if sgb_extra_rule:
-            rule_ids.append(sgb_extra_rule)
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="112",
@@ -1076,14 +1302,12 @@ def classify_disposal(
             ltcg_threshold_days=threshold,
             not_verified_note=not_verified_note,
             holding_from=acq_date,
-            rule_ids=tuple(rule_ids),
+            rule_ids=with_sgb(["ltcg_112_pre_2024_indexed", hold_rule]),
             unsupported=True,
             upper_limit=True,
             unsupported_note=note,
+            loss_not_set_off=loss_not_set_off,
         )
-    rule_ids = ["stcg_slab", hold_rule]
-    if sgb_extra_rule:
-        rule_ids.append(sgb_extra_rule)
     return TaxRuleDecision(
         rule_version=RULE_VERSION,
         section="SLAB",
@@ -1093,7 +1317,8 @@ def classify_disposal(
         ltcg_threshold_days=threshold,
         not_verified_note=not_verified_note,
         holding_from=acq_date,
-        rule_ids=tuple(rule_ids),
+        rule_ids=with_sgb(["stcg_slab", hold_rule]),
+        loss_not_set_off=loss_not_set_off,
     )
 
 def open_lot_term(
@@ -1257,8 +1482,8 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             ltcg_112a_note=(
                 "Long-term gains on listed equity and equity-oriented funds were exempt under "
                 "s.10(38) up to 31 March 2018 and are shown as exempt. Long-term losses on them "
-                "from 1 February to 31 March 2018 cannot be set off; the app does not apply that "
-                "bar. See docs/tax-rules.md#section-112a-exemption."
+                "from 1 February to 31 March 2018 cannot be set off or carried forward and are left "
+                "out of set-off. See docs/tax-rules.md#section-112a-exemption."
             ),
             ltcg_112_label=f"Other LTCG (112 @ {l112_rate})",
             ltcg_112_rate_label=f"{l112_rate} with indexation",
@@ -1383,14 +1608,14 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             rule_version=RULE_VERSION,
             status="verified",
             rule_ref="docs/tax-rules.md",
-            stcg_111a_label=f"Equity STCG (s.196 (s.111A) @ {stcg_rate})",
+            stcg_111a_label=f"Equity STCG: s.196 (s.111A) @ {stcg_rate}",
             stcg_111a_rate_label=stcg_rate,
             stcg_111a_note=(
                 "Under the 2025 Act, s.196 (1961 Act s.111A) taxes short-term gains on listed "
                 f"equity and equity-oriented funds at {stcg_rate}. See "
                 "docs/tax-rules.md#section-111a-stcg."
             ),
-            ltcg_112a_label=f"Equity LTCG (s.198 (s.112A) @ {ltcg_rate})",
+            ltcg_112a_label=f"Equity LTCG: s.198 (s.112A) @ {ltcg_rate}",
             ltcg_112a_rate_label=ltcg_rate,
             ltcg_112a_exemption_label=exemption,
             ltcg_112a_note=(
@@ -1398,14 +1623,14 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
                 f"equity and equity-oriented funds at {ltcg_rate} above {exemption} per PAN per "
                 "year. See docs/tax-rules.md#section-112a-exemption."
             ),
-            ltcg_112_label=f"Other LTCG (s.197 (s.112) @ {l112_rate})",
+            ltcg_112_label=f"Other LTCG: s.197 (s.112) @ {l112_rate}",
             ltcg_112_rate_label=l112_rate,
             ltcg_112_note=(
                 "Under the 2025 Act, s.197 (1961 Act s.112) taxes long-term gains outside "
                 f"s.112A at {l112_rate} without indexation. See "
                 "docs/tax-rules.md#section-112-ltcg."
             ),
-            debt_50aa_label="Debt / s.76 (s.50AA) (Slab)",
+            debt_50aa_label="Debt / specified funds: s.76 (s.50AA), slab rate",
             debt_50aa_note=(
                 "Under the 2025 Act, s.76 (1961 Act s.50AA) makes specified mutual funds "
                 "acquired on or after 1 April 2023, market-linked debentures and unlisted bonds "

@@ -191,10 +191,10 @@ def _income_rule_section(section: str, fy: str, fy_start: date) -> str:
     """Show the 2025 Act's schedule/section with the 1961 one in brackets from tax year 2026-27."""
     use_2025 = fy_start.year >= 2026 or fy >= "2026-27"
     if section == "10(11)":
-        return "Schedule II Sl. 3 (s.10(11))" if use_2025 else "10(11)"
+        return "Schedule II Sl. 3 [s.10(11)]" if use_2025 else "10(11)"
     if section == "10(12)":
         return (
-            "Schedule II Sl. 4 (s.10(12)) / Rule 277 (Rule 9D)"
+            "Schedule II Sl. 4 / Rule 277 [s.10(12) / Rule 9D]"
             if use_2025
             else "10(12) / Rule 9D"
         )
@@ -301,6 +301,7 @@ def _compute_income(
     saw_115bbda = False
     saw_unknown_payer = False
     saw_epf_interest = False
+    saw_epf_post_2021 = False
     saw_epf_missing = False
     saw_epf_unknown_split = False
 
@@ -390,7 +391,7 @@ def _compute_income(
             ex_amt = amt
             tax_bucket = "exempt"
             rule_section = _income_rule_section("10(11)", fy, fy_start)
-            rule_status = "verified"
+            rule_status = "supported"
             rule_ids = ("ppf_interest_exempt",)
             tot_ex_int += ex_amt
             tot_gross_int += amt
@@ -403,13 +404,18 @@ def _compute_income(
                 epf_state.epf_interest_splits.get(ev.id) if epf_state is not None else None
             )
             event_reasons: list[QualityReason] = []
-            rule_ids = (
-                "epf_interest_taxable",
-                "epf_withdrawal_order",
-                "epf_pan_limit",
-                "epf_interest_year_split",
-            )
+            epf_pre_2021 = ev.trade_date < date(2021, 4, 1)
+            if epf_pre_2021:
+                rule_ids = ("epf_interest_pre_2021_exempt",)
+            else:
+                rule_ids = (
+                    "epf_interest_taxable",
+                    "epf_withdrawal_order",
+                    "epf_pan_limit",
+                    "epf_interest_year_split",
+                )
             saw_epf_interest = True
+            saw_epf_post_2021 = saw_epf_post_2021 or not epf_pre_2021
             interest_fy = indian_fy(ev.trade_date)
             # Estimated only where it matters: a missing contribution split affects its own year
             # and later years, never earlier years (issue #22 fix round).
@@ -437,13 +443,14 @@ def _compute_income(
                 )
                 event_reasons.append(missing_reason)
                 report_reasons.append(missing_reason)
+            epf_rule_code = "10(11)" if epf_pre_2021 else "10(12)"
             if event_split is None:
                 tax_amt = None
                 ex_amt = None
                 tax_bucket = "unknown"
-                rule_section = _income_rule_section("10(12)", fy, fy_start)
-                rule_status = "not_verified"
-                saw_epf_unknown_split = True
+                rule_section = _income_rule_section(epf_rule_code, fy, fy_start)
+                rule_status = "verified" if epf_pre_2021 else "not_verified"
+                saw_epf_unknown_split = not epf_pre_2021
                 tot_unknown_int += amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int"] = True
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["unknown_int_amt"] += amt
@@ -459,9 +466,9 @@ def _compute_income(
                 tax_amt = _q2(event_split.taxable)
                 ex_amt = amt - tax_amt
                 tax_bucket = "epf_split" if tax_amt > ZERO else "exempt"
-                rule_section = _income_rule_section("10(12)", fy, fy_start)
+                rule_section = _income_rule_section(epf_rule_code, fy, fy_start)
                 # The docs mark the withdrawal order and the whole-year ₹5 L reading not verified.
-                rule_status = "not_verified"
+                rule_status = "verified" if epf_pre_2021 else "not_verified"
                 tot_tax_int += tax_amt
                 tot_ex_int += ex_amt
                 month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
@@ -477,6 +484,9 @@ def _compute_income(
             if inst.kind == "sgb":
                 rule_ids = ("sgb_interest_taxable",)
                 rule_status = "verified"
+            else:
+                rule_ids = ("other_interest_unverified",)
+                rule_status = "not_verified"
             tot_tax_int += tax_amt
             tot_gross_int += amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["tax_int"] += tax_amt
@@ -644,7 +654,7 @@ def _compute_income(
                 rule_ids=("dividend_115bbda", "dividend_115bbda_applicability"),
             )
         )
-    if saw_epf_interest:
+    if saw_epf_post_2021:
         withdrawal_rule = rule_sentence("epf_withdrawal_order")
         withdrawal_rule = withdrawal_rule[:1].lower() + withdrawal_rule[1:]
         pan_rule = rule_sentence("epf_pan_limit")
@@ -686,6 +696,16 @@ def _compute_income(
                 ),
             )
         )
+    elif saw_epf_interest:
+        rule_notes.append(
+            IncomeRuleNote(
+                section=_income_rule_section("10(11)", fy, fy_start),
+                status="verified",
+                note=rule_sentence("epf_interest_pre_2021_exempt")
+                + " See docs/tax-rules.md#epf-taxable-interest.",
+                rule_ids=("epf_interest_pre_2021_exempt",),
+            )
+        )
 
     report_quality = (
         exact_quality(note="No dividend or interest payouts in this FY.")
@@ -708,7 +728,7 @@ def _compute_income(
         not_verified=(
             saw_115bbda
             or saw_unknown_payer
-            or saw_epf_interest
+            or saw_epf_post_2021
             or saw_epf_unknown_split
         ),
         dividend_115bbda_taxable=_q2(tot_115bbda),

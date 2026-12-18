@@ -292,7 +292,7 @@ def compute_risk_notes(
                     severity="info",
                     title=f"LTCG harvest headroom ({label})",
                     body=(
-                        f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG ({ltcg_section}) "
+                        f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG in {ltcg_section} "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
                         + (f" {g.estimate_note}" if g.estimate_note else "")
                     ),

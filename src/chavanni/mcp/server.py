@@ -419,6 +419,7 @@ def _format_gains_report(
                 "unsupported": r.unsupported,
                 "upper_limit": r.upper_limit,
                 "unsupported_note": r.unsupported_note,
+                "loss_not_set_off": r.loss_not_set_off,
                 "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
                 "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
                 "bonus_stripping_unallocated_loss": (

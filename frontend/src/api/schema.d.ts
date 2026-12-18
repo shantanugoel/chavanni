@@ -2926,7 +2926,7 @@ export interface components {
             section: string;
             /**
              * Status
-             * @description Evidence status of the rule: verified | not_verified.
+             * @description Evidence status of the rule: verified | supported | not_verified.
              */
             status: string;
             /** Note */
@@ -2996,7 +2996,7 @@ export interface components {
             section: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost
              */
             status: string;
             /**
@@ -3984,7 +3984,7 @@ export interface components {
             rules?: components["schemas"]["TaxRuleDto"][];
             /**
              * Cost Source
-             * @description actual | 31-Jan-2018 value | user-entered | unknown | nil
+             * @description Where the cost came from: actual | 31-Jan-2018 value | user-entered | unknown | nil | Loss moved to the bonus units under the bonus-stripping rule
              * @default actual
              */
             cost_source: string;
@@ -4015,6 +4015,12 @@ export interface components {
              * @description Plain-language explanation of the unsupported rule.
              */
             unsupported_note?: string | null;
+            /**
+             * Loss Not Set Off
+             * @description True when a loss is not set off or carried forward (unverified SGB redemption exemption).
+             * @default false
+             */
+            loss_not_set_off: boolean;
             /**
              * Rule Note
              * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping.

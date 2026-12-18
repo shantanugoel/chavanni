@@ -26,9 +26,9 @@ ZERO = Decimal("0")
 # Exchange-published prices for SGBs are dirty (they include accrued coupon); a user-typed price
 # (source "manual") or a trade price is not cleaned.
 EXCHANGE_PRICE_SOURCES = frozenset({"nse_bhavcopy", "yahoo_historical", "yahoo_nse"})
-# The three tranches issued in FY 2015-16 are the Sovereign Gold Bond Scheme, 2015. From 2016-17
-# each financial year's issuances were notified as a separate scheme (issue #23).
-SGB_2015_SCHEME_SERIES = frozenset({"2015-I", "2016-I", "2016-II"})
+# Only series 2015-I is the Sovereign Gold Bond Scheme, 2015 (the later FY 2015-16 tranches were
+# notified under separate titles; issue #23 fix round).
+SGB_2015_SCHEME_SERIES = frozenset({"2015-I"})
 
 
 @dataclass(frozen=True, slots=True)
