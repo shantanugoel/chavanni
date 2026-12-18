@@ -576,6 +576,8 @@ class Ledger:
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
     import_coverage: list[ImportCoverage] = field(default_factory=list)
+    # Where each 31-Jan-2018 value came from (user entry, exchange list, feed); aligned with nav_2018.
+    nav_2018_source: dict[int, str] = field(default_factory=dict)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.

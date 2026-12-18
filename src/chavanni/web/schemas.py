@@ -694,6 +694,27 @@ class HoldingDetailResponse(BaseModel):
     corporate_actions: list[CorporateActionDto]
     pending_bonus: list[PendingBonusDto]
     fmv_2018_01_31: str | None
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="user (entered by you), nse_bse_low, nse_high, bse_high, or a stored feed/demo source.",
+    )
+    fmv_2018_source_label: str | None = Field(
+        default=None,
+        description="Plain words for where the 31-Jan-2018 value came from; user entries say Entered by you.",
+    )
+    fmv_2018_entered_by_user: bool = False
+
+
+class Fmv2018Request(BaseModel):
+    fmv: str = Field(description="The 31-Jan-2018 fair-market value per share or unit, in rupees.")
+
+
+class Fmv2018Response(BaseModel):
+    instrument_id: int
+    fmv: str | None = Field(description="Per share/unit 31-Jan-2018 value, or null when none is known.")
+    source: str | None
+    source_label: str | None = Field(description="Plain words; user entries say Entered by you.")
+    entered_by_user: bool
 
 
 class ReconcileAccountPartDto(BaseModel):

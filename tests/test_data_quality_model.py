@@ -404,9 +404,16 @@ def test_price_stale_uses_one_limit_per_kind_and_includes_weekends(tmp_path: Pat
 
 def test_fmv_2018_missing_for_pre_feb_2018_equity_without_a_value(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
+    missing_isin = "INE000T68A01"
     with _client(cfg, conn) as client:
-        _manual(client, trade_date="2016-05-10")
-        inst = _inst_id(conn, HDFC)
+        _manual(
+            client,
+            trade_date="2016-05-10",
+            isin=missing_isin,
+            ticker="TESTCO",
+            name="Test Co Ltd",
+        )
+        inst = _inst_id(conn, missing_isin)
         _price(conn, inst, "150")
         h = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()[0]
         assert h["quality"]["state"] == "incomplete"
@@ -423,6 +430,9 @@ def test_fmv_2018_missing_for_pre_feb_2018_equity_without_a_value(tmp_path: Path
             quantity="5",
             price="160",
             amount="800.00",
+            isin=missing_isin,
+            ticker="TESTCO",
+            name="Test Co Ltd",
         )
         gains = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()
         row = gains["rows"][0]

@@ -759,6 +759,7 @@ export const App: React.FC = () => {
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}
         onTaxClassChanged={refreshData}
+        onFmvChanged={refreshData}
         pans={pans}
       />
     ) : undefined;
