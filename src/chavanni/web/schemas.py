@@ -994,17 +994,61 @@ class TaxHarvestResponse(BaseModel):
 
 
 class UnderlyingStockDto(BaseModel):
-    isin: str
+    isin: str | None
     name: str
     sector: str
     market_cap: str
     direct_value: str
-    mf_value: str
+    fund_value: str
     total_value: str
     direct_pct: str
-    mf_pct: str
-    total_pct: str
-    fund_names: list[str]
+    fund_pct: str
+    total_pct: str = Field(
+        description="Share of look-through company exposure (real companies held directly or through funds/ETFs; not-in-shares cash/debt excluded)."
+    )
+    via_names: list[str]
+    no_isin: bool = Field(
+        default=False,
+        description="True when a holding or disclosure row had no ISIN; it is never merged by name.",
+    )
+    note: str | None = Field(default=None, description="Plain note, for example a missing ISIN.")
+
+
+class FundLookThroughDto(BaseModel):
+    instrument_id: int
+    name: str
+    isin: str | None
+    kind: str
+    asset_class: str = Field(
+        description="equity, gold, debt, hybrid, fund of funds, overseas, other or unknown, from the fund classifier and its AMFI category."
+    )
+    asset_class_source: str
+    market_value: str | None
+    status: str = Field(description="covered | uncovered")
+    reason_code: str | None
+    reason_label: str | None
+    reason_detail: str | None
+    disclosure_month: str | None
+    disclosure_source: str | None
+    equity_weight_pct: str | None
+    not_in_shares_weight_pct: str | None
+    not_in_shares_value: str | None
+    stocks_count: int
+
+
+class UncoveredHoldingDto(BaseModel):
+    instrument_id: int
+    name: str
+    isin: str | None
+    kind: str
+    asset_class: str
+    value: str | None = Field(
+        description="Market value (2 decimals), or null when the holding has no price; never a made-up zero."
+    )
+    reason_code: str
+    reason_label: str
+    reason_detail: str | None
+    disclosure_month: str | None
 
 
 class OverlapCellDto(BaseModel):
@@ -1033,12 +1077,26 @@ class PlanAuditRowDto(BaseModel):
 
 
 class LookThroughResponse(BaseModel):
-    total_equity_value: str
-    total_portfolio_value: str
+    base_description: str = Field(
+        description="What is in the look-through base, in plain words: shares, ETFs and mutual funds at market value; excludes SGB, EPF, PPF, bonds and other assets."
+    )
+    coverage_description: str = Field(
+        description="What covered and uncovered mean, in plain words."
+    )
+    stock_pct_base: str = Field(description="The base every company percentage uses.")
+    total_value: str | None = Field(
+        description="Market value of priced shares, ETFs and mutual funds in scope; null when none is priced. Unpriced holdings are listed as uncovered with value null and quality says incomplete/unknown."
+    )
+    covered_value: str
+    uncovered_value: str
+    coverage_pct: str | None
+    not_in_shares_value: str
+    coverage_quality: QualityDto
     effective_stocks: str | None
     top_10_concentration_pct: str | None
     underlying_stocks: list[UnderlyingStockDto]
-    mf_schemes: list[dict[str, Any]]
+    funds: list[FundLookThroughDto]
+    uncovered_holdings: list[UncoveredHoldingDto]
     overlap_matrix: list[OverlapCellDto]
     asset_allocation: list[BreakdownSliceDto]
     sector_allocation: list[BreakdownSliceDto]
@@ -1046,7 +1104,6 @@ class LookThroughResponse(BaseModel):
     plan_audit: list[PlanAuditRowDto]
     regular_plan_value: str
     estimated_annual_commission_drag: str
-    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
 
 
 class UnconfirmedAccountDto(BaseModel):

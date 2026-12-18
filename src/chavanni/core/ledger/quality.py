@@ -182,6 +182,14 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# Look-through coverage gaps (issue #19). A covered fund counts at full market value, split into
+# its disclosed company shares and its "not in shares" (cash/debt) part; everything else is listed
+# as uncovered with one of these reasons. `price_missing` above is used for an unpriced holding.
+NO_DISCLOSURE = "no_disclosure"
+DISCLOSURE_STALE = "disclosure_stale"
+DISCLOSURE_INVALID = "disclosure_invalid"
+NOT_EQUITY = "not_equity"
+UNKNOWN_CLASS = "unknown_class"
 
 
 @dataclass(frozen=True, slots=True)
@@ -299,6 +307,53 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    NO_DISCLOSURE: ReasonSpec(
+        NO_DISCLOSURE,
+        "No portfolio disclosure",
+        "No monthly portfolio disclosure is loaded for this fund or ETF, so its holdings cannot "
+        "be looked through. Sync MF monthly holdings from Inbox & Sync; its value stays in the "
+        "look-through base as uncovered.",
+        INCOMPLETE,
+        "/inbox",
+        "Sync MF holdings",
+    ),
+    DISCLOSURE_STALE: ReasonSpec(
+        DISCLOSURE_STALE,
+        "Disclosure too old",
+        "The latest portfolio disclosure for this fund is older than the freshness limit, so its "
+        "value is left out of look-through coverage. Sync MF monthly holdings from Inbox & Sync.",
+        INCOMPLETE,
+        "/inbox",
+        "Sync MF holdings",
+    ),
+    DISCLOSURE_INVALID: ReasonSpec(
+        DISCLOSURE_INVALID,
+        "Disclosure can't be trusted",
+        "The fund's disclosed weights add up to more than 100% (beyond rounding), so its value is "
+        "left out of look-through coverage rather than spread over the wrong stocks.",
+        INCOMPLETE,
+        None,
+        None,
+    ),
+    NOT_EQUITY: ReasonSpec(
+        NOT_EQUITY,
+        "Not equity",
+        "This holding is not a real company share or an equity fund (for example gold, debt, a "
+        "hybrid fund, a REIT/InvIT unit or a bond), so its value is not counted as company "
+        "equity. It stays in the look-through base as uncovered.",
+        INCOMPLETE,
+        None,
+        None,
+    ),
+    UNKNOWN_CLASS: ReasonSpec(
+        UNKNOWN_CLASS,
+        "Fund class unknown",
+        "The fund's asset class is not settled by its AMFI category, so it cannot be counted as "
+        "equity. Sync the fund list or set the tax class from Holdings.",
+        INCOMPLETE,
+        "/holdings",
+        "Set fund class",
+    ),
 }
 # The codes in output order (worst first, then established order), one place for every reader.
 REASON_ORDER: tuple[str, ...] = (
@@ -313,6 +368,11 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    NO_DISCLOSURE,
+    DISCLOSURE_STALE,
+    DISCLOSURE_INVALID,
+    NOT_EQUITY,
+    UNKNOWN_CLASS,
 )
 _REASON_INDEX = {code: i for i, code in enumerate(REASON_ORDER)}
 
@@ -348,6 +408,9 @@ FIGURE_REASON_CODES: dict[str, frozenset[str]] = {
     "tax_totals": _TAX_CODES,
     "harvesting": _TAX_CODES,
     "ltcg_112a_room": _TAX_CODES,
+    "look_through": frozenset(
+        {PRICE_MISSING, NO_DISCLOSURE, DISCLOSURE_STALE, DISCLOSURE_INVALID, NOT_EQUITY, UNKNOWN_CLASS}
+    ),
     "row": frozenset(REASON_ORDER),
 }
 
@@ -366,6 +429,7 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "tax_totals": "These tax totals leave out the affected sales or units; the tax shown is an estimate until they are resolved.",
     "harvesting": "Harvesting and the 112A room leave out the affected sales or units.",
     "ltcg_112a_room": "The 112A room leaves out the affected sales or units.",
+    "look_through": "Look-through coverage leaves the affected holdings out of covered value; they remain in the total base as uncovered.",
 }
 
 
@@ -400,6 +464,11 @@ class Quality:
 def _reason_link(code: str) -> tuple[str | None, str | None]:
     spec = _REASON_SPECS[code]
     return spec.link_path, spec.link_label
+
+
+def reason_label(code: str) -> str:
+    """The short plain-language label for a reason code."""
+    return _REASON_SPECS[code].label
 
 
 def _reason_sort(code: str) -> tuple[int, int, str]:

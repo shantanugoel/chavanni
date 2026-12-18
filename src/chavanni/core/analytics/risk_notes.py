@@ -74,7 +74,17 @@ def compute_risk_notes(
     today = ledger.as_of
     rep = replay if replay is not None else replay_lots(ledger)
     h_list = holdings_list if holdings_list is not None else compute_holdings(ledger, rep, pan=pan)
-    lt = lookthrough if lookthrough is not None else compute_look_through(ledger, pan=pan, holdings_list=h_list)
+    lt = (
+        lookthrough
+        if lookthrough is not None
+        else compute_look_through(
+            ledger,
+            pan=pan,
+            holdings_list=h_list,
+            staleness_days=config.staleness_days,
+            replay=rep,
+        )
+    )
     notes: list[RiskNote] = []
 
     # 1. Reconcile mismatches
@@ -121,6 +131,66 @@ def compute_risk_notes(
                 ),
                 link_path="/reconcile",
                 link_label="Review Reconcile",
+            )
+        )
+
+    # 1c. Look-through coverage: say exactly what is covered and what is left out (issue #19).
+    uncovered_rows = list(getattr(lt, "uncovered_holdings", ()) or ())
+    covered_val = getattr(lt, "covered_value", None)
+    total_val = getattr(lt, "total_value", None)
+    uncovered_val = getattr(lt, "uncovered_value", None)
+    cov_pct = getattr(lt, "coverage_pct", None)
+    if uncovered_rows and covered_val is not None and uncovered_val is not None:
+        counts: dict[str, tuple[str, int]] = {}
+        for u in uncovered_rows:
+            label = getattr(u, "reason_label", None) or getattr(u, "reason_code", "uncovered")
+            code = getattr(u, "reason_code", label)
+            prev = counts.get(code)
+            counts[code] = (label, (prev[1] if prev else 0) + 1)
+        reason_parts = [f"{label}: {count}" for label, count in sorted(counts.values())]
+        if total_val is not None and cov_pct is not None:
+            lead = (
+                f"Covers ₹{covered_val:,.2f} of ₹{total_val:,.2f} ({cov_pct:.1f}%) for shares, ETFs "
+                f"and mutual funds; ₹{uncovered_val:,.2f} in {len(uncovered_rows)} uncovered "
+                f"holding{'s' if len(uncovered_rows) != 1 else ''}"
+            )
+            if any(getattr(u, "value", None) is None for u in uncovered_rows):
+                lead += " (some have no price, so their value is unknown)"
+            body = lead + f": {', '.join(reason_parts)}."
+        else:
+            body = (
+                f"No priced shares, ETFs or funds to cover; ₹{uncovered_val:,.2f} uncovered across "
+                f"{len(uncovered_rows)} holding{'s' if len(uncovered_rows) != 1 else ''}: "
+                f"{', '.join(reason_parts)}."
+            )
+        body += (
+            " Base is shares, ETFs and mutual funds at market value; SGB, EPF, PPF, bonds and "
+            "other assets are outside it."
+        )
+        scope_key = _safe_pan_id(pan, pan_ids) if pan else "family"
+        band = _band(cov_pct, Decimal("5")) if cov_pct is not None else -1
+        cov_parts = [
+            f"{getattr(u, 'instrument_id', 0)}:{getattr(u, 'reason_code', '')}"
+            for u in sorted(
+                uncovered_rows,
+                key=lambda u: (
+                    getattr(u, "instrument_id", 0),
+                    getattr(u, "reason_code", ""),
+                ),
+            )
+        ]
+        notes.append(
+            RiskNote(
+                note_key=f"coverage:{scope_key}:{len(cov_parts)}:{band}:{_fingerprint(cov_parts)}",
+                severity="warning",
+                title=(
+                    f"Look-through covers {cov_pct:.1f}%"
+                    if cov_pct is not None
+                    else "Look-through coverage incomplete"
+                ),
+                body=body,
+                link_path="/overlap",
+                link_label="Inspect look-through",
             )
         )
 
@@ -278,10 +348,15 @@ def compute_risk_notes(
             )
         )
 
-    # 6. Single-stock concentration (>10%)
-    over_10 = [u for u in lt.underlying_stocks if u.total_pct > Decimal("10")]
+    # 6. Single-stock concentration (>10% of covered value), real companies only.
+    over_10 = [
+        u
+        for u in getattr(lt, "underlying_stocks", ())
+        if getattr(u, "is_company", True) and u.total_pct > Decimal("10")
+    ]
     if over_10:
         top_s = over_10[0]
+        pct_text = f"{top_s.total_pct:.1f}"
         # Key: count + digest of every stock over 10% (ISIN/ticker or name digest) and a 5-point
         # band of its weight. Hashing the parts keeps user-typed ISIN/ticker/name text out of the
         # key; exact weight moves inside a band keep a dismissed alert hidden, while a new stock
@@ -290,12 +365,23 @@ def compute_risk_notes(
             f"{u.isin or _fingerprint([u.name])}:{_band(u.total_pct, Decimal('5'))}"
             for u in sorted(over_10, key=lambda u: (u.isin or u.name, u.name))
         ]
+        if covered_val is not None and total_val is not None:
+            base_note = (
+                f"Covered value is ₹{covered_val:,.2f} of the ₹{total_val:,.2f} look-through base."
+            )
+        else:
+            base_note = ""
         notes.append(
             RiskNote(
                 note_key=f"concentration:{len(conc_parts)}:{_fingerprint(conc_parts)}",
                 severity="warning",
-                title=f"Single-stock weight {top_s.total_pct:.1f}%",
-                body=f"Look-through exposure to {top_s.name} exceeds 10% of equity.",
+                title=f"Single-stock weight {pct_text}%",
+                body=(
+                    f"Direct and looked-through exposure to {top_s.name} is {pct_text}% of "
+                    "look-through company exposure (all real companies held directly or through "
+                    "funds/ETFs; each covered fund's not-in-shares cash/debt is excluded)"
+                    + (f". {base_note}" if base_note else ".")
+                ),
                 link_path="/overlap",
                 link_label="Inspect look-through",
             )

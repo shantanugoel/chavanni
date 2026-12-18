@@ -1815,6 +1815,49 @@ export interface components {
             /** Last Checked At */
             last_checked_at?: string | null;
         };
+        /** FundLookThroughDto */
+        FundLookThroughDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /**
+             * Asset Class
+             * @description equity, gold, debt, hybrid, fund of funds, overseas, other or unknown, from the fund classifier and its AMFI category.
+             */
+            asset_class: string;
+            /** Asset Class Source */
+            asset_class_source: string;
+            /** Market Value */
+            market_value: string | null;
+            /**
+             * Status
+             * @description covered | uncovered
+             */
+            status: string;
+            /** Reason Code */
+            reason_code: string | null;
+            /** Reason Label */
+            reason_label: string | null;
+            /** Reason Detail */
+            reason_detail: string | null;
+            /** Disclosure Month */
+            disclosure_month: string | null;
+            /** Disclosure Source */
+            disclosure_source: string | null;
+            /** Equity Weight Pct */
+            equity_weight_pct: string | null;
+            /** Not In Shares Weight Pct */
+            not_in_shares_weight_pct: string | null;
+            /** Not In Shares Value */
+            not_in_shares_value: string | null;
+            /** Stocks Count */
+            stocks_count: number;
+        };
         /** GainsResponse */
         GainsResponse: {
             /** Fy */
@@ -2502,20 +2545,45 @@ export interface components {
         };
         /** LookThroughResponse */
         LookThroughResponse: {
-            /** Total Equity Value */
-            total_equity_value: string;
-            /** Total Portfolio Value */
-            total_portfolio_value: string;
+            /**
+             * Base Description
+             * @description What is in the look-through base, in plain words: shares, ETFs and mutual funds at market value; excludes SGB, EPF, PPF, bonds and other assets.
+             */
+            base_description: string;
+            /**
+             * Coverage Description
+             * @description What covered and uncovered mean, in plain words.
+             */
+            coverage_description: string;
+            /**
+             * Stock Pct Base
+             * @description The base every company percentage uses.
+             */
+            stock_pct_base: string;
+            /**
+             * Total Value
+             * @description Market value of priced shares, ETFs and mutual funds in scope; null when none is priced. Unpriced holdings are listed as uncovered with value null and quality says incomplete/unknown.
+             */
+            total_value: string | null;
+            /** Covered Value */
+            covered_value: string;
+            /** Uncovered Value */
+            uncovered_value: string;
+            /** Coverage Pct */
+            coverage_pct: string | null;
+            /** Not In Shares Value */
+            not_in_shares_value: string;
+            coverage_quality: components["schemas"]["QualityDto"];
             /** Effective Stocks */
             effective_stocks: string | null;
             /** Top 10 Concentration Pct */
             top_10_concentration_pct: string | null;
             /** Underlying Stocks */
             underlying_stocks: components["schemas"]["UnderlyingStockDto"][];
-            /** Mf Schemes */
-            mf_schemes: {
-                [key: string]: unknown;
-            }[];
+            /** Funds */
+            funds: components["schemas"]["FundLookThroughDto"][];
+            /** Uncovered Holdings */
+            uncovered_holdings: components["schemas"]["UncoveredHoldingDto"][];
             /** Overlap Matrix */
             overlap_matrix: components["schemas"]["OverlapCellDto"][];
             /** Asset Allocation */
@@ -2530,13 +2598,6 @@ export interface components {
             regular_plan_value: string;
             /** Estimated Annual Commission Drag */
             estimated_annual_commission_drag: string;
-            /**
-             * Look Through Dates
-             * @description Fund portfolio disclosure months read for holdings in scope.
-             */
-            look_through_dates?: {
-                [key: string]: unknown;
-            }[];
         };
         /** LotDto */
         LotDto: {
@@ -3801,10 +3862,36 @@ export interface components {
             /** Is Secondary Joint Copy */
             is_secondary_joint_copy: boolean;
         };
+        /** UncoveredHoldingDto */
+        UncoveredHoldingDto: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Asset Class */
+            asset_class: string;
+            /**
+             * Value
+             * @description Market value (2 decimals), or null when the holding has no price; never a made-up zero.
+             */
+            value: string | null;
+            /** Reason Code */
+            reason_code: string;
+            /** Reason Label */
+            reason_label: string;
+            /** Reason Detail */
+            reason_detail: string | null;
+            /** Disclosure Month */
+            disclosure_month: string | null;
+        };
         /** UnderlyingStockDto */
         UnderlyingStockDto: {
             /** Isin */
-            isin: string;
+            isin: string | null;
             /** Name */
             name: string;
             /** Sector */
@@ -3813,18 +3900,32 @@ export interface components {
             market_cap: string;
             /** Direct Value */
             direct_value: string;
-            /** Mf Value */
-            mf_value: string;
+            /** Fund Value */
+            fund_value: string;
             /** Total Value */
             total_value: string;
             /** Direct Pct */
             direct_pct: string;
-            /** Mf Pct */
-            mf_pct: string;
-            /** Total Pct */
+            /** Fund Pct */
+            fund_pct: string;
+            /**
+             * Total Pct
+             * @description Share of look-through company exposure (real companies held directly or through funds/ETFs; not-in-shares cash/debt excluded).
+             */
             total_pct: string;
-            /** Fund Names */
-            fund_names: string[];
+            /** Via Names */
+            via_names: string[];
+            /**
+             * No Isin
+             * @description True when a holding or disclosure row had no ISIN; it is never merged by name.
+             * @default false
+             */
+            no_isin: boolean;
+            /**
+             * Note
+             * @description Plain note, for example a missing ISIN.
+             */
+            note?: string | null;
         };
         /**
          * UndoDecisionDto
@@ -4845,6 +4946,7 @@ export interface operations {
             query?: {
                 pan_id?: string | null;
                 bucket?: string;
+                as_of?: string | null;
             };
             header?: never;
             path?: never;
