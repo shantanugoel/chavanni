@@ -66,6 +66,13 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.tax.fund_class import (
+    SOURCE_GUESS,
+    SOURCE_KIND,
+    SOURCE_USER,
+    FundClass,
+    automatic_class,
+)
 
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
@@ -302,7 +309,7 @@ def load_ledger(
 
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
-        f"SELECT * FROM scheme_classification{inst_where_only} ORDER BY instrument_id ASC, effective_from ASC"
+        f"SELECT * FROM scheme_classification{inst_where_only} AND source = 'user' ORDER BY instrument_id ASC, effective_from ASC"
         if loaded_ids
         else "SELECT * FROM scheme_classification WHERE 0 ORDER BY instrument_id ASC, effective_from ASC"
     )
@@ -1576,92 +1583,56 @@ def previous_distinct_price(
     return prev
 
 
-def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
-    """Return dated classification basis ('equity_oriented', 'specified_mf', 'other').
+@dataclass(frozen=True, slots=True)
+class ClassDecision:
+    """A fund's tax class on a date and who decided it: user | amfi | guess | kind."""
 
+    basis: str  # equity_oriented | specified_mf | other
+    source: str
+
+    @property
+    def guessed(self) -> bool:
+        return self.source == SOURCE_GUESS
+
+
+def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
+    """The class worked out from the instrument alone, ignoring any choice the user stored."""
+    key = ("auto_class", instrument_id)
+    found = ledger.memo.get(key)
+    if found is None:
+        inst = ledger.instruments[instrument_id]
+        # The NAV sync stores AMFI's official scheme name in metadata, keeping the displayed name
+        # the importer gave it. Mixed-category headings read that official name.
+        official = inst.metadata.get("amfi_name") if isinstance(inst.metadata, dict) else None
+        name = official.strip() if isinstance(official, str) and official.strip() else inst.name
+        found = automatic_class(
+            kind=inst.effective_kind,
+            name=name,
+            category=inst.category,
+            sub_category=inst.sub_category,
+            ticker=inst.ticker,
+        )
+        ledger.memo[key] = found
+    return found
+
+
+def scheme_class_on(ledger: Ledger, instrument_id: int, on_date: date) -> ClassDecision:
+    """The tax class of an instrument for a sale (or valuation) on `on_date`, and who decided it.
+
+    A class the user set wins. Otherwise it is worked out from the instrument (AMFI category and
+    name) by `chavanni.core.tax.fund_class`, which is the only place that decides.
     See docs/tax-rules.md#equity-oriented-fund and docs/tax-rules.md#section-50aa-specified-mutual-fund.
     """
-    inst = ledger.instruments[instrument_id]
-    rows = ledger.scheme_classes.get(instrument_id, [])
-    for row in reversed(rows):
+    for row in reversed(ledger.scheme_classes.get(instrument_id, ())):
         if row.effective_from <= on_date and (row.effective_to is None or on_date <= row.effective_to):
-            return row.basis
+            return ClassDecision(row.basis, SOURCE_USER)
+    auto = automatic_fund_class(ledger, instrument_id)
+    return ClassDecision(auto.basis_on(on_date), auto.source_on(on_date))
 
-    # Sensible deterministic fallback from instrument metadata
-    eff_kind = inst.effective_kind
-    if eff_kind in ("equity", "etf"):
-        text = f"{inst.category or ''} {inst.sub_category or ''} {inst.name} {inst.ticker or ''}".lower()
-        if any(
-            k in text
-            for k in (
-                "gold",
-                "silver",
-                "debt",
-                "liquid",
-                "overnight",
-                "gilt",
-                "gsec",
-                "g-sec",
-                "sdl",
-                "bharat bond",
-            )
-        ):
-            return "other"
-        return "equity_oriented"
-    if eff_kind == "mutual_fund":
-        text = f"{inst.category or ''} {inst.sub_category or ''} {inst.name}".lower()
-        if any(k in text for k in ("aggressive hybrid", "equity & debt", "equity and debt")):
-            return "equity_oriented"
-        if any(
-            k in text
-            for k in (
-                "debt",
-                "liquid",
-                "overnight",
-                "money market",
-                "gilt",
-                "g-sec",
-                "gsec",
-                "sdl",
-                "corporate bond",
-                "short duration",
-                "ultra short",
-                "low duration",
-                "dynamic bond",
-                "banking and psu",
-            )
-        ):
-            return "specified_mf"
-        if any(
-            k in text
-            for k in (
-                "equity",
-                "elss",
-                "tax saver",
-                "flexi cap",
-                "flexicap",
-                "large cap",
-                "largecap",
-                "mid cap",
-                "midcap",
-                "small cap",
-                "smallcap",
-                "multi cap",
-                "multicap",
-                "bluechip",
-                "focused",
-                "contra",
-                "value",
-                "sectoral",
-                "thematic",
-                "nifty",
-                "sensex",
-                "index",
-                "arbitrage",
-            )
-        ):
-            return "equity_oriented"
-    return "other"
+
+def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
+    """The tax class ('equity_oriented', 'specified_mf', 'other') on a date; see `scheme_class_on`."""
+    return scheme_class_on(ledger, instrument_id, on_date).basis
 
 
 # An instrument whose open units sum to no more than this is treated as sold out (dust left by
@@ -1838,6 +1809,7 @@ def compute_holdings(
                     account_ids=tuple(sorted({s.account_id for s in states})),
                     owner_pans=tuple(sorted({s.owner_pan for s in states if s.owner_pan})),
                     scheme_basis="other",
+                    scheme_basis_source=SOURCE_KIND,
                     quality_note=(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None
                     ),
@@ -1871,6 +1843,7 @@ def compute_holdings(
         avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
 
         pt = latest_price(ledger, inst_id, ledger.as_of)
+        basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
         valued_units = units + pending_units
         market_val = (valued_units * price_val) if price_val is not None else None
@@ -1954,7 +1927,8 @@ def compute_holdings(
                         }
                     )
                 ),
-                scheme_basis=scheme_basis_on(ledger, inst_id, ledger.as_of),
+                scheme_basis=basis_now.basis,
+                scheme_basis_source=basis_now.source,
                 cost_known=cost_known,
                 acquired_known=acquired_known,
                 cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),

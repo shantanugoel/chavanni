@@ -44,6 +44,14 @@ QUALITY_REASONS_DESC = (
 )
 
 
+SCHEME_BASIS_SOURCE_DESC = (
+    "Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed "
+    "category the scheme name), `guess` (no AMFI category known yet, or the category and name do not "
+    "settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond "
+    "or provident fund)."
+)
+
+
 class HealthResponse(BaseModel):
     status: str
 
@@ -442,6 +450,10 @@ class HoldingDto(BaseModel):
     )
     owner_pans: list[str]
     scheme_basis: str
+    scheme_basis_source: str = Field(
+        default="amfi",
+        description=SCHEME_BASIS_SOURCE_DESC,
+    )
     cost_known: bool = True
     acquired_known: bool = True
     cost_unknown_units: str = "0.0000"
@@ -634,6 +646,10 @@ class RealizedGainRowDto(BaseModel):
     isin: str | None
     kind: str
     scheme_basis: str
+    scheme_basis_source: str = Field(
+        default="amfi",
+        description=SCHEME_BASIS_SOURCE_DESC,
+    )
     acq_date: str
     sell_date: str
     holding_days: int
@@ -655,8 +671,11 @@ class RealizedGainRowDto(BaseModel):
     rule_version: str
     rule_note: str | None = Field(
         default=None,
-        description="Set when the term rests on a reading marked not verified (an SGB treated as not "
-        "listed, or shares that went through a split).",
+        description=(
+            "Set when the tax shown rests on a reading marked not verified: a taxable gold bond "
+            "(SGB) row (listed or not-listed reading), shares that went through a split, and/or a "
+            "fund whose class is guessed (scheme_basis_source `guess`)."
+        ),
     )
 
 
@@ -674,6 +693,10 @@ class IncompleteGainRowDto(BaseModel):
     isin: str | None
     kind: str
     scheme_basis: str
+    scheme_basis_source: str = Field(
+        default="amfi",
+        description=SCHEME_BASIS_SOURCE_DESC,
+    )
     acq_date: str | None
     sell_date: str
     holding_days: int | None
@@ -711,6 +734,10 @@ class SpeculativeGainRowDto(BaseModel):
     isin: str | None
     kind: str
     scheme_basis: str
+    scheme_basis_source: str = Field(
+        default="amfi",
+        description=SCHEME_BASIS_SOURCE_DESC,
+    )
     buy_date: str
     sell_date: str
     units: str
@@ -748,6 +775,14 @@ class GainsResponse(BaseModel):
             "it has no matching purchase on record."
         ),
     )
+    guessed_class_count: int = Field(
+        default=0,
+        description=(
+            "Sales of this PAN and FY (all asset types) whose fund class is a guess, not verified: no "
+            "AMFI category is known yet, or the category and name do not settle the class. Their tax "
+            "is shown but may change once the class is known."
+        ),
+    )
     stcg_111a_gain: str
     stcg_slab_gain: str
     ltcg_112a_gain: str
@@ -766,8 +801,9 @@ class GainsResponse(BaseModel):
     estimate_note: str | None = Field(
         default=None,
         description=(
-            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
-            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
+            "Set when the tax estimate and the 112A headroom count a sale that is not verified (a "
+            "guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole "
+            "PAN, whatever rows_filter lists."
         ),
     )
     estimated_stcg_111a_tax: str
@@ -836,7 +872,8 @@ class HarvestCandidateDto(BaseModel):
     holding_days: int
     holding_from: str
     rule_note: str | None = Field(
-        default=None, description="Set when the term rests on a reading marked not verified (a split lot)."
+        default=None,
+        description="Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).",
     )
     units: str
     cost_basis: str
@@ -861,8 +898,9 @@ class TaxHarvestResponse(BaseModel):
     estimate_note: str | None = Field(
         default=None,
         description=(
-            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
-            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
+            "Set when the tax estimate and the 112A headroom count a sale that is not verified (a "
+            "guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole "
+            "PAN, whatever rows_filter lists."
         ),
     )
     stcg_realized: str
@@ -1575,3 +1613,87 @@ class SettingsSummaryResponse(BaseModel):
 class PreferencesUpdateRequest(BaseModel):
     preferences: dict[str, str]
 
+
+
+class TaxClassChoiceRequest(BaseModel):
+    """A fund's tax class for sales in each of the two periods of the s.50AA definition."""
+
+    before_fy2025_26: str = Field(
+        description="Class for sales before 1 Apr 2025 (the old s.50AA definition): equity_oriented, specified_mf or other."
+    )
+    from_fy2025_26: str = Field(
+        description="Class for sales on or after 1 Apr 2025 (the new s.50AA definition): equity_oriented, specified_mf or other."
+    )
+
+
+class TaxClassPeriodDto(BaseModel):
+    before_fy2025_26: str
+    from_fy2025_26: str
+
+
+class InstrumentClassificationResponse(BaseModel):
+    """How a fund's tax class was decided, and the choice you can make."""
+
+    instrument_id: int
+    can_override: bool = Field(description="False for anything that is not a mutual fund or an ETF.")
+    automatic: TaxClassPeriodDto = Field(description="The class Chavanni works out by itself.")
+    automatic_sources: TaxClassPeriodDto = Field(
+        description="Who decided each period's automatic class: amfi | guess | kind. A `guess` is not verified."
+    )
+    automatic_note: str
+    user_override: TaxClassPeriodDto | None = Field(
+        description="Your own choice, if you made one. It wins over the automatic class and every sync."
+    )
+    effective: TaxClassPeriodDto
+    effective_sources: TaxClassPeriodDto = Field(
+        description="user | amfi | guess | kind: who decided each period's effective class."
+    )
+    classes: list[str] = Field(description="The classes a choice can take.")
+
+
+class ChangedSaleDto(BaseModel):
+    pan_id: str
+    fy: str
+    sell_event_id: int
+    lot_id: int
+    sell_date: str
+    acq_date: str
+    units: str
+    gain: str = Field(description="Gain before saving this choice (with 31-Jan-2018 value where it applies).")
+    after_gain: str = Field(description="Gain after saving this choice (with 31-Jan-2018 value where it applies).")
+    before_class: str
+    after_class: str
+    before_term: str
+    after_term: str
+    before_section: str
+    after_section: str
+    before_tax_rate_pct: str | None = Field(description="None: taxed at slab rate.")
+    after_tax_rate_pct: str | None = Field(description="None: taxed at slab rate.")
+
+
+class ChangedYearDto(BaseModel):
+    pan_id: str
+    fy: str
+    changed_sales: int
+    estimated_tax_before: str = Field(
+        description="Estimated 111A + 112A + 112 tax for this PAN and FY now. Excludes slab-rate gains."
+    )
+    estimated_tax_after: str
+    slab_gain_before: str = Field(description="Short-term gain taxed at your slab rate, now.")
+    slab_gain_after: str
+
+
+class ClassPreviewResponse(BaseModel):
+    """Which sales change if a choice is saved, and by how much. Nothing is saved by asking."""
+
+    instrument_id: int
+    sales: list[ChangedSaleDto]
+    years: list[ChangedYearDto]
+    unchanged_sales: int
+    other_changed_sales: int = Field(
+        default=0,
+        description=(
+            "Changed sales of other PANs when the preview is scoped to one PAN: a count only, with "
+            "no figures or names. Saving still changes the class for the whole fund."
+        ),
+    )

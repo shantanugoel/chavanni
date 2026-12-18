@@ -12,6 +12,11 @@ from decimal import Decimal
 BUDGET_2024_CUTOFF = date(2024, 7, 23)
 # See docs/tax-rules.md#section-50aa-specified-mutual-fund
 SECTION_50AA_CUTOFF = date(2023, 4, 1)
+# The new "Specified Mutual Fund" definition (more than 65% in debt and money-market instruments)
+# governs every transfer from FY 2025-26 on, whatever the purchase date. Before it, the old one
+# (not more than 35% in domestic equity shares) applies.
+# See docs/tax-rules.md#section-50aa-specified-mutual-fund
+SPECIFIED_FUND_NEW_DEFINITION_FROM = date(2025, 4, 1)
 # See docs/tax-rules.md#grandfathering-31-jan-2018
 GRANDFATHERING_DATE = date(2018, 1, 31)
 
@@ -119,13 +124,15 @@ def _split_note(split_date: date, *, gain: bool) -> str:
     return f"{text} (docs/tax-rules.md#corporate-actions-and-transfers)"
 
 
-def split_lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
-    """Is a sale of split shares a gain? Above zero to the paisa, from the actual cost.
+def lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
+    """Is a sale (or an open lot at its market value) a gain? Above zero to the paisa, from actual cost.
 
     The one test for a closed sale (the Tax page) and an open lot (Holdings, Lots, MCP, harvesting and
-    the alert), so a lot shows the term a sale today would get. A gain of exactly zero is not a gain.
-    It never uses the 31-Jan-2018 value: a lot split after 31 Jan 2018 gets no value at all, so
-    nothing here depends on it. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1.
+    the alert), so a lot shows the term a sale today would get. It serves both split shares and a
+    guessed fund class, whose term at a loss is decided differently. A gain of exactly zero is not a
+    gain. It never uses the 31-Jan-2018 value: a lot split after 31 Jan 2018 gets no value at all, so
+    nothing here depends on it. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1, and
+    docs/tax-rules.md#fund-classifier.
     """
     paisa = Decimal("0.01")
     return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) > 0
@@ -148,6 +155,27 @@ def split_term_unknown_note(split_date: date) -> str:
         f"Not verified: these shares were split on {when}, so the term depends on whether they are "
         "sold at a gain, which is unknown without a price and a known cost "
         "(docs/tax-rules.md#corporate-actions-and-transfers)."
+    )
+
+
+GUESSED_LOSS_LONG_NOTE = (
+    "Not verified: this fund's tax class is a guess. A loss or break-even on units held more than "
+    "12 months is counted as a long-term capital loss (section 112), not a short-term loss, because "
+    "that is what it would be if the fund were equity-oriented; it can be set off only against "
+    "long-term gains (docs/tax-rules.md#fund-classifier)."
+)
+GUESSED_LOSS_SHORT_NOTE = (
+    "Not verified: this fund's tax class is a guess. A loss on units held 12 months or less is "
+    "short-term under every class (docs/tax-rules.md#fund-classifier)."
+)
+
+
+def guessed_term_unknown_note() -> str:
+    """Why a guessed fund's open lot has no term: above 12 months the gain or loss decides it."""
+    return (
+        "Not verified: this fund's tax class is a guess, so after 12 months its term depends on "
+        "whether it is sold at a gain or a loss, which is unknown without a price and a known cost "
+        "(docs/tax-rules.md#fund-classifier)."
     )
 
 
@@ -188,6 +216,7 @@ def classify_disposal(
     lot_event_type: str,
     split_date: date | None = None,
     gain: bool | None = None,
+    guessed: bool = False,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
@@ -201,6 +230,12 @@ def classify_disposal(
     keeps `acq_date`. `gain` says which one this is and is required when `split_date` is given;
     callers decide it from the actual cost, before any 31-Jan-2018 value.
     See docs/tax-rules.md#corporate-actions-and-transfers, decision 1.
+
+    `guessed` says the fund's tax class is a guess. At a gain nothing changes (the guess is the class
+    with more tax); a loss or break-even on units held more than 12 months is counted as a long-term
+    capital loss under section 112, so it cannot be set off against short-term gains; 12 months or
+    less stays a short-term loss under every class. `gain` decides that too, from the actual cost.
+    See docs/tax-rules.md#fund-classifier.
     """
     split_note: str | None = None
     if split_date is not None:
@@ -230,6 +265,32 @@ def classify_disposal(
     if kind == "sgb":
         not_verified_note = SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE
     not_verified_note = _join_notes(not_verified_note, split_note)
+
+    guess_loss_note: str | None = None
+    if guessed:
+        over_12_months = sell_date > add_months(acq_date, 12)
+        if over_12_months:
+            if gain is None:
+                raise ValueError("A guessed fund class needs to know whether the result is a gain.")
+            if not gain:
+                anniv = add_months(acq_date, 12)
+                return TaxRuleDecision(
+                    rule_version=RULE_VERSION,
+                    section="112",
+                    term="LTCG",
+                    rate_pct=(
+                        LTCG_112_RATE_FROM_BUDGET_2024
+                        if post_budget_24
+                        else LTCG_112_RATE_BEFORE_BUDGET_2024
+                    ),
+                    holding_days=days,
+                    ltcg_threshold_days=(anniv - acq_date).days,
+                    not_verified_note=_join_notes(split_note, GUESSED_LOSS_LONG_NOTE),
+                    holding_from=acq_date,
+                )
+        elif gain is False:
+            guess_loss_note = GUESSED_LOSS_SHORT_NOTE
+    not_verified_note = _join_notes(not_verified_note, guess_loss_note)
 
     # Specified Mutual Fund acquired from 1 Apr 2023, and an unlisted bond transferred or redeemed
     # from 23 Jul 2024: always short-term, slab rate.
@@ -320,6 +381,7 @@ def open_lot_term(
     split_date: date | None = None,
     market_value: Decimal | None = None,
     cost: Decimal | None = None,
+    guessed: bool = False,
 ) -> TaxRuleDecision | None:
     """Term an open lot would have if sold on `on_date`.
 
@@ -327,16 +389,19 @@ def open_lot_term(
     shows the same term as the Tax page would give the same sale: it is `classify_disposal` for a
     market sale, where how the lot was acquired makes no difference.
 
-    For a lot that went through a split (`split_date`), the term depends on whether the sale would
-    be a gain (`market_value` against `cost`, with fees, tested by `split_lot_is_gain`). Without a
-    price (`market_value`), or with an unknown cost (`cost`), that is not known, so neither reading is
-    stated and this returns None.
+    For a lot that went through a split (`split_date`), or a fund whose class is a guess, the term
+    can depend on whether the sale would be a gain (`market_value` against `cost`, with fees, tested
+    by `lot_is_gain`). Without a price (`market_value`), or with an unknown cost (`cost`), that is not
+    known, so neither reading is stated and this returns None.
     """
+    needs_gain = split_date is not None or (guessed and on_date > add_months(acq_date, 12))
     gain: bool | None = None
-    if split_date is not None:
+    if needs_gain:
         if market_value is None or cost is None:
             return None
-        gain = split_lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
+        gain = lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
+    elif guessed and market_value is not None and cost is not None:
+        gain = lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
     return classify_disposal(
         kind=kind,
         scheme_basis=scheme_basis,
@@ -346,6 +411,7 @@ def open_lot_term(
         lot_event_type="BUY",
         split_date=split_date,
         gain=gain,
+        guessed=guessed,
     )
 
 

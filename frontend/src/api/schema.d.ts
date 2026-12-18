@@ -311,6 +311,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/{instrument_id}/classification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Instrument Classification */
+        get: operations["get_instrument_classification_api_instruments__instrument_id__classification_get"];
+        /**
+         * Put Instrument Classification
+         * @description Set your own tax class for a fund. It wins over the automatic class and every price sync.
+         */
+        put: operations["put_instrument_classification_api_instruments__instrument_id__classification_put"];
+        post?: never;
+        /**
+         * Delete Instrument Classification
+         * @description Go back to the automatic class.
+         */
+        delete: operations["delete_instrument_classification_api_instruments__instrument_id__classification_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/instruments/{instrument_id}/classification/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Instrument Classification
+         * @description Which sales change, and by how much, if this choice were saved (no body: back to automatic).
+         */
+        post: operations["preview_instrument_classification_api_instruments__instrument_id__classification_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reconcile": {
         parameters: {
             query?: never;
@@ -1182,6 +1227,98 @@ export interface components {
             /** Reversed Events */
             reversed_events: number;
         };
+        /** ChangedSaleDto */
+        ChangedSaleDto: {
+            /** Pan Id */
+            pan_id: string;
+            /** Fy */
+            fy: string;
+            /** Sell Event Id */
+            sell_event_id: number;
+            /** Lot Id */
+            lot_id: number;
+            /** Sell Date */
+            sell_date: string;
+            /** Acq Date */
+            acq_date: string;
+            /** Units */
+            units: string;
+            /**
+             * Gain
+             * @description Gain before saving this choice (with 31-Jan-2018 value where it applies).
+             */
+            gain: string;
+            /**
+             * After Gain
+             * @description Gain after saving this choice (with 31-Jan-2018 value where it applies).
+             */
+            after_gain: string;
+            /** Before Class */
+            before_class: string;
+            /** After Class */
+            after_class: string;
+            /** Before Term */
+            before_term: string;
+            /** After Term */
+            after_term: string;
+            /** Before Section */
+            before_section: string;
+            /** After Section */
+            after_section: string;
+            /**
+             * Before Tax Rate Pct
+             * @description None: taxed at slab rate.
+             */
+            before_tax_rate_pct: string | null;
+            /**
+             * After Tax Rate Pct
+             * @description None: taxed at slab rate.
+             */
+            after_tax_rate_pct: string | null;
+        };
+        /** ChangedYearDto */
+        ChangedYearDto: {
+            /** Pan Id */
+            pan_id: string;
+            /** Fy */
+            fy: string;
+            /** Changed Sales */
+            changed_sales: number;
+            /**
+             * Estimated Tax Before
+             * @description Estimated 111A + 112A + 112 tax for this PAN and FY now. Excludes slab-rate gains.
+             */
+            estimated_tax_before: string;
+            /** Estimated Tax After */
+            estimated_tax_after: string;
+            /**
+             * Slab Gain Before
+             * @description Short-term gain taxed at your slab rate, now.
+             */
+            slab_gain_before: string;
+            /** Slab Gain After */
+            slab_gain_after: string;
+        };
+        /**
+         * ClassPreviewResponse
+         * @description Which sales change if a choice is saved, and by how much. Nothing is saved by asking.
+         */
+        ClassPreviewResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Sales */
+            sales: components["schemas"]["ChangedSaleDto"][];
+            /** Years */
+            years: components["schemas"]["ChangedYearDto"][];
+            /** Unchanged Sales */
+            unchanged_sales: number;
+            /**
+             * Other Changed Sales
+             * @description Changed sales of other PANs when the preview is scoped to one PAN: a count only, with no figures or names. Saving still changes the class for the whole fund.
+             * @default 0
+             */
+            other_changed_sales: number;
+        };
         /** CommitImportRequest */
         CommitImportRequest: {
             /** Preview Token */
@@ -1682,6 +1819,12 @@ export interface components {
              * @default true
              */
             totals_complete: boolean;
+            /**
+             * Guessed Class Count
+             * @description Sales of this PAN and FY (all asset types) whose fund class is a guess, not verified: no AMFI category is known yet, or the category and name do not settle the class. Their tax is shown but may change once the class is known.
+             * @default 0
+             */
+            guessed_class_count: number;
             /** Stcg 111A Gain */
             stcg_111a_gain: string;
             /** Stcg Slab Gain */
@@ -1705,7 +1848,7 @@ export interface components {
             ltcg_112a_headroom?: string | null;
             /**
              * Estimate Note
-             * @description Set when the tax estimate and the 112A headroom count a sale whose holding period is not verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists.
+             * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
             /** Estimated Stcg 111A Tax */
@@ -1794,7 +1937,7 @@ export interface components {
             holding_from: string;
             /**
              * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot).
+             * @description Set when the term rests on a reading marked not verified (a split lot, or a guessed fund class).
              */
             rule_note?: string | null;
             /** Units */
@@ -1910,6 +2053,12 @@ export interface components {
             owner_pans: string[];
             /** Scheme Basis */
             scheme_basis: string;
+            /**
+             * Scheme Basis Source
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @default amfi
+             */
+            scheme_basis_source: string;
             /**
              * Cost Known
              * @default true
@@ -2177,6 +2326,12 @@ export interface components {
             kind: string;
             /** Scheme Basis */
             scheme_basis: string;
+            /**
+             * Scheme Basis Source
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @default amfi
+             */
+            scheme_basis_source: string;
             /** Acq Date */
             acq_date: string | null;
             /** Sell Date */
@@ -2214,6 +2369,35 @@ export interface components {
             quality_note?: string | null;
             /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
             lot_event?: components["schemas"]["RecentEventDto"] | null;
+        };
+        /**
+         * InstrumentClassificationResponse
+         * @description How a fund's tax class was decided, and the choice you can make.
+         */
+        InstrumentClassificationResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /**
+             * Can Override
+             * @description False for anything that is not a mutual fund or an ETF.
+             */
+            can_override: boolean;
+            /** @description The class Chavanni works out by itself. */
+            automatic: components["schemas"]["TaxClassPeriodDto"];
+            /** @description Who decided each period's automatic class: amfi | guess | kind. A `guess` is not verified. */
+            automatic_sources: components["schemas"]["TaxClassPeriodDto"];
+            /** Automatic Note */
+            automatic_note: string;
+            /** @description Your own choice, if you made one. It wins over the automatic class and every sync. */
+            user_override: components["schemas"]["TaxClassPeriodDto"] | null;
+            effective: components["schemas"]["TaxClassPeriodDto"];
+            /** @description user | amfi | guess | kind: who decided each period's effective class. */
+            effective_sources: components["schemas"]["TaxClassPeriodDto"];
+            /**
+             * Classes
+             * @description The classes a choice can take.
+             */
+            classes: string[];
         };
         /** InstrumentIncomeDto */
         InstrumentIncomeDto: {
@@ -2876,6 +3060,12 @@ export interface components {
             kind: string;
             /** Scheme Basis */
             scheme_basis: string;
+            /**
+             * Scheme Basis Source
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @default amfi
+             */
+            scheme_basis_source: string;
             /** Acq Date */
             acq_date: string;
             /** Sell Date */
@@ -2915,7 +3105,7 @@ export interface components {
             rule_version: string;
             /**
              * Rule Note
-             * @description Set when the term rests on a reading marked not verified (an SGB treated as not listed, or shares that went through a split).
+             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, and/or a fund whose class is guessed (scheme_basis_source `guess`).
              */
             rule_note?: string | null;
         };
@@ -3284,6 +3474,12 @@ export interface components {
             kind: string;
             /** Scheme Basis */
             scheme_basis: string;
+            /**
+             * Scheme Basis Source
+             * @description Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed category the scheme name), `guess` (no AMFI category known yet, or the category and name do not settle the class: a provisional class that is NOT verified) or `kind` (not a fund: a share, bond or provident fund).
+             * @default amfi
+             */
+            scheme_basis_source: string;
             /** Buy Date */
             buy_date: string;
             /** Sell Date */
@@ -3305,6 +3501,29 @@ export interface components {
             /** Gain */
             gain: string;
         };
+        /**
+         * TaxClassChoiceRequest
+         * @description A fund's tax class for sales in each of the two periods of the s.50AA definition.
+         */
+        TaxClassChoiceRequest: {
+            /**
+             * Before Fy2025 26
+             * @description Class for sales before 1 Apr 2025 (the old s.50AA definition): equity_oriented, specified_mf or other.
+             */
+            before_fy2025_26: string;
+            /**
+             * From Fy2025 26
+             * @description Class for sales on or after 1 Apr 2025 (the new s.50AA definition): equity_oriented, specified_mf or other.
+             */
+            from_fy2025_26: string;
+        };
+        /** TaxClassPeriodDto */
+        TaxClassPeriodDto: {
+            /** Before Fy2025 26 */
+            before_fy2025_26: string;
+            /** From Fy2025 26 */
+            from_fy2025_26: string;
+        };
         /** TaxHarvestResponse */
         TaxHarvestResponse: {
             /** Fy */
@@ -3322,7 +3541,7 @@ export interface components {
             ltcg_112a_headroom?: string | null;
             /**
              * Estimate Note
-             * @description Set when the tax estimate and the 112A headroom count a sale whose holding period is not verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists.
+             * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
             /** Stcg Realized */
@@ -4095,6 +4314,140 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveInstrumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_instrument_classification_api_instruments__instrument_id__classification_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentClassificationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_instrument_classification_api_instruments__instrument_id__classification_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaxClassChoiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentClassificationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_instrument_classification_api_instruments__instrument_id__classification_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentClassificationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_instrument_classification_api_instruments__instrument_id__classification_preview_post: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TaxClassChoiceRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassPreviewResponse"];
                 };
             };
             /** @description Validation Error */

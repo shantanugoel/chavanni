@@ -14,6 +14,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_DISPOSAL,
     left_out_note,
 )
+from chavanni.core.tax.fund_class import is_fof_heading
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -95,6 +96,11 @@ _KNOWN_NSE_ETF_TICKERS: frozenset[str] = frozenset(
 )
 
 
+def is_fund_isin(isin: str | None) -> bool:
+    """Whether an ISIN is a mutual fund or ETF unit (INF...), not a company's share (INE...)."""
+    return bool(isin) and str(isin).strip().upper().startswith("INF")
+
+
 def is_etf_instrument(
     *,
     kind: str | None,
@@ -102,17 +108,23 @@ def is_etf_instrument(
     ticker: str | None = None,
     category: str | None = None,
     sub_category: str | None = None,
+    isin: str | None = None,
 ) -> bool:
-    """Return True if an instrument represents an Exchange Traded Fund (excluding FoFs)."""
-    if kind == "etf":
-        return True
-    if kind not in (None, "mutual_fund", "equity"):
+    """Return True if an instrument represents an Exchange Traded Fund (excluding FoFs).
+
+    A broker's share segment also lists fund units. Their ISIN starts with INF, which no company
+    share has, so such a row is a fund whatever its ticker.
+    """
+    if kind not in (None, "mutual_fund", "equity", "etf"):
         return False
 
     meta_text = f"{category or ''} {sub_category or ''} {name or ''}"
-    # Feeder / Fund-of-Funds schemes often include the underlying ETF name ("Gold ETF FoF").
-    if _FOF_RE.search(meta_text):
+    # Feeder / Fund-of-Funds schemes often include the underlying ETF name ("Gold ETF FoF"), and
+    # anything under an AMFI FoF heading is a mutual fund for tax even if an importer called it etf.
+    if _FOF_RE.search(meta_text) or is_fof_heading(category, sub_category):
         return False
+    if kind == "etf" or (kind == "equity" and is_fund_isin(isin)):
+        return True
 
     if _ETF_WORD_RE.search(f"{category or ''} {sub_category or ''}"):
         return True
@@ -133,8 +145,13 @@ def classify_asset_label(
     category: str | None = None,
     sub_category: str | None = None,
     ticker: str | None = None,
+    guessed: bool = False,
 ) -> str:
-    """Map an instrument kind and tax basis to a human-readable asset allocation label."""
+    """Map an instrument kind and tax basis to a human-readable asset allocation label.
+
+    `guessed` is true when the tax class is a guess: a guess says only what is safe for tax, not what
+    the fund holds, so it is never used to call a fund debt.
+    """
     text = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
     if kind in ("epf", "ppf"):
         return "Provident & Fixed (EPF/PPF)"
@@ -145,12 +162,12 @@ def classify_asset_label(
     if kind == "equity":
         return "Direct Stocks"
     if kind == "mutual_fund":
-        if scheme_basis == "equity_oriented":
-            return "Equity Mutual Funds"
-        if scheme_basis == "specified_mf":
-            return "Debt & Liquid MFs"
         if "gold" in text or "silver" in text:
             return "Gold & SGB"
+        if scheme_basis == "equity_oriented":
+            return "Equity Mutual Funds"
+        if scheme_basis == "specified_mf" and not guessed:
+            return "Debt & Liquid MFs"
         return "Hybrid & Other MFs"
     return "Other Assets"
 
@@ -197,14 +214,20 @@ class Instrument:
 
     @property
     def effective_kind(self) -> str:
+        if is_fof_heading(self.category, self.sub_category):
+            return "mutual_fund"
         if is_etf_instrument(
             kind=self.kind,
             name=self.name,
             ticker=self.ticker,
             category=self.category,
             sub_category=self.sub_category,
+            isin=self.isin,
         ):
             return "etf"
+        if self.kind == "etf" or (self.kind == "equity" and is_fund_isin(self.isin)):
+            # Listed units, but the name says fund of funds: it is a mutual fund.
+            return "mutual_fund"
         return self.kind
 
     @property
@@ -597,6 +620,8 @@ class HoldingSummary:
     cost_unknown_units: Decimal = ZERO
     quality_note: str | None = None
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
+    # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
+    scheme_basis_source: str = "amfi"
     # Bonus shares entitled but not credited yet (issue #25): valued at today's price from the
     # ex-date, but never in open lots/lots/tax until the allotment date.
     pending_bonus_units: Decimal = ZERO

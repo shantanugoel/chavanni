@@ -1,0 +1,4402 @@
+{
+ "_about": "Expected tax classes for AMFI category headings and sample schemes, worked out from docs/tax-rules.md by two agents and reconciled by a third (issue #21; see docs/amfi-fund-class-decisions.md), with the review fixes applied. No CA or other tax professional has reviewed them. certainty (headings): settled = the category (and name) decide it; name = the scheme name is needed (the class is the one to use when the name says nothing more); guess = provisional, shown as not verified. Schemes have fy2023_25_certainty and fy2025_on_certainty because one source is kept for each period (a single-ETF domestic FoF is a guess before 1 Apr 2025 and settled equity-oriented from then on). fy2023_25 = sold before 1 Apr 2025, fy2025_on = sold from 1 Apr 2025.",
+ "headings": [
+  {
+   "heading": "Open Ended Schemes(Children’s Fund - Childrens' Fund)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Banking and PSU Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Corporate Bond Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Credit Risk Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Dynamic Bond)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Gilt Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Liquid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Long Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Low Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Medium Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Medium to Long Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Money Market Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Overnight Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Short Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Debt Scheme - Ultra Short Duration Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Contra Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Dividend Yield Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - ELSS)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Focused Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Large & Mid Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Mid Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Multi Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "certainty": "name",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Small Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Scheme - Value Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Contra Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Dividend Yield Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - ELSS- Tax Saver Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Flexi Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Focused Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Large & Mid Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Large Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Mid Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Multi Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Sectoral Fund)",
+   "certainty": "name",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Small Cap Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "certainty": "name",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Equity Schemes - Value Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "certainty": "name",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - ETFs investing overseas)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Gold ETF)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Hybrid ETF)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Silver ETF)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other"
+  },
+  {
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Gilt)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Growth)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Arbitrage Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Balanced Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "other",
+   "fy2025_on": "other"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Dynamic Asset Allocation or Balanced Advantage)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Equity Savings)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Scheme - Multi Asset Allocation)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Arbitrage Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Advantage Fund/ Dynamic Asset Allocation)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "other",
+   "fy2025_on": "other"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Equity Savings Fund)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Hybrid Schemes - Multi Asset Allocation Fund)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - 10-year Constant Maturity Gilt Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Banking and PSU Debt Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Corporate Bond Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Credit Risk Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Dynamic Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Floating Interest Rates Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Gilt Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Liquid Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Long Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Medium Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Medium to Long Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Money Market Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Overnight Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Sectoral Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Short Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Ultra Short Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Ultra Short to Short Term Fund)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "certainty": "name",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Open Ended Schemes(Index Funds - Hybrid Fund)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 10 Years)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 30 Years)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 5 Years)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Other Scheme - Gold ETF)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other"
+  },
+  {
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Interval Fund Schemes(Income)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Close Ended Schemes(ELSS)",
+   "certainty": "settled",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented"
+  },
+  {
+   "heading": "Close Ended Schemes(Growth)",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Close Ended Schemes(Income)",
+   "certainty": "name",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Close Ended Schemes(Income/Debt Oriented Schemes - Fixed Term Plan)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  },
+  {
+   "heading": "Close Ended Schemes(Income/Debt Oriented Schemes - Other Debt Scheme)",
+   "certainty": "settled",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf"
+  }
+ ],
+ "schemes": [
+  {
+   "amfi_code": "135762",
+   "heading": "Open Ended Schemes(Children’s Fund - Childrens' Fund)",
+   "name": "Axis Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148534",
+   "heading": "Open Ended Schemes(Debt Scheme - Banking and PSU Fund)",
+   "name": "ITI Banking & PSU Debt Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149361",
+   "heading": "Open Ended Schemes(Debt Scheme - Corporate Bond Fund)",
+   "name": "Tata Corporate Bond Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "134342",
+   "heading": "Open Ended Schemes(Debt Scheme - Credit Risk Fund)",
+   "name": "ICICI Prudential Credit Risk Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "134494",
+   "heading": "Open Ended Schemes(Debt Scheme - Dynamic Bond)",
+   "name": "Quantum Dynamic Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150408",
+   "heading": "Open Ended Schemes(Debt Scheme - Gilt Fund)",
+   "name": "Union Gilt Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "108694",
+   "heading": "Open Ended Schemes(Debt Scheme - Liquid Fund)",
+   "name": "BANDHAN LIQUID Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "101642",
+   "heading": "Open Ended Schemes(Debt Scheme - Long Duration Fund)",
+   "name": "ICICI Prudential Long Term Bond Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118530",
+   "heading": "Open Ended Schemes(Debt Scheme - Low Duration Fund)",
+   "name": "Franklin India Low Duration Fund (No. of Segregated Portfolios-2)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148248",
+   "heading": "Open Ended Schemes(Debt Scheme - Medium Duration Fund)",
+   "name": "UTI - Medium Term Fund ( Segregated - 06032020)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119876",
+   "heading": "Open Ended Schemes(Debt Scheme - Medium to Long Duration Fund)",
+   "name": "Tata Income Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150513",
+   "heading": "Open Ended Schemes(Debt Scheme - Money Market Fund)",
+   "name": "TRUSTMF Money Market Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "100814",
+   "heading": "Open Ended Schemes(Debt Scheme - Overnight Fund)",
+   "name": "UTI - Overnight Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "101165",
+   "heading": "Open Ended Schemes(Debt Scheme - Short Duration Fund)",
+   "name": "ICICI Prudential Short Term Fund - Div. Option",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "122316",
+   "heading": "Open Ended Schemes(Debt Scheme - Ultra Short Duration Fund)",
+   "name": "JM Ultra Short Duration Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154337",
+   "heading": "Open Ended Schemes(Equity Scheme - Contra Fund)",
+   "name": "Motilal Oswal Contra Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152022",
+   "heading": "Open Ended Schemes(Equity Scheme - Dividend Yield Fund)",
+   "name": "LIC MF Dividend Yield Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118540",
+   "heading": "Open Ended Schemes(Equity Scheme - ELSS)",
+   "name": "Franklin India ELSS Tax Saver Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118884",
+   "heading": "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)",
+   "name": "Taurus Flexi Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119834",
+   "heading": "Open Ended Schemes(Equity Scheme - Focused Fund)",
+   "name": "SBI FOCUSED FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119436",
+   "heading": "Open Ended Schemes(Equity Scheme - Large & Mid Cap Fund)",
+   "name": "Aditya Birla Sun Life Large & Mid Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154155",
+   "heading": "Open Ended Schemes(Equity Scheme - Large Cap Fund)",
+   "name": "Parag Parikh Large Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118666",
+   "heading": "Open Ended Schemes(Equity Scheme - Mid Cap Fund)",
+   "name": "Nippon India Growth Mid Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152650",
+   "heading": "Open Ended Schemes(Equity Scheme - Multi Cap Fund)",
+   "name": "Motilal Oswal Multi Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118557",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Franklin Build India Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118868",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Taurus Banking & Financial Services Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119705",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "SBI COMMA FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120539",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Aditya Birla Sun Life Digital India Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120578",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "SBI TECHNOLOGY OPPORTUNITIES FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120782",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "UTI - Healthcare Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150624",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Kotak Business Cycle Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151881",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Kotak Quant Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152189",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "quant Momentum Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152470",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Baroda BNP Paribas Innovation Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152920",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "LIC MF Manufacturing Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153184",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "ICICI Prudential Rural Opportunities Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153942",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "Franklin India Multi-Factor Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154177",
+   "heading": "Open Ended Schemes(Equity Scheme - Sectoral/ Thematic)",
+   "name": "SBI Quality Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "100177",
+   "heading": "Open Ended Schemes(Equity Scheme - Small Cap Fund)",
+   "name": "Quant Small Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119658",
+   "heading": "Open Ended Schemes(Equity Scheme - Value Fund)",
+   "name": "Aditya Birla Sun Life Value Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120348",
+   "heading": "Open Ended Schemes(Equity Schemes - Contra Fund)",
+   "name": "Invesco India Contra Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154556",
+   "heading": "Open Ended Schemes(Equity Schemes - Dividend Yield Fund)",
+   "name": "WhiteOak Capital Dividend Yield Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120503",
+   "heading": "Open Ended Schemes(Equity Schemes - ELSS- Tax Saver Fund)",
+   "name": "Axis ELSS- Tax Saver Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151917",
+   "heading": "Open Ended Schemes(Equity Schemes - Flexi Cap Fund)",
+   "name": "NJ Flexi Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148569",
+   "heading": "Open Ended Schemes(Equity Schemes - Focused Fund)",
+   "name": "Mahindra Manulife Focused Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120158",
+   "heading": "Open Ended Schemes(Equity Schemes - Large & Mid Cap Fund)",
+   "name": "Kotak Large & Mid Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119133",
+   "heading": "Open Ended Schemes(Equity Schemes - Large Cap Fund)",
+   "name": "Groww Large Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153326",
+   "heading": "Open Ended Schemes(Equity Schemes - Mid Cap Fund)",
+   "name": "Helios Mid Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118652",
+   "heading": "Open Ended Schemes(Equity Schemes - Multi Cap Fund)",
+   "name": "Nippon India Multi Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152915",
+   "heading": "Open Ended Schemes(Equity Schemes - Sectoral Fund)",
+   "name": "WhiteOak Capital Digital Bharat Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "146130",
+   "heading": "Open Ended Schemes(Equity Schemes - Small Cap Fund)",
+   "name": "Canara Robeco Small Cap Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120405",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Invesco India Infrastructure Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120780",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "UTI - India Consumer Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "143783",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Mirae Asset Healthcare Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149318",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "360 ONE QUANT FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151142",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "HSBC Business Cycles Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151368",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Axis Business Cycles Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151751",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "HDFC Defence Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152058",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "HDFC Technology Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152586",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Samco Special Opportunities Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152607",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "BANDHAN INNOVATION FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153276",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Nippon India Active Momentum Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154121",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Mahindra Manulife Innovation Opportunities Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154451",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "NJ Momentum Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154807",
+   "heading": "Open Ended Schemes(Equity Schemes - Thematic Fund)",
+   "name": "Bajaj Finserv Business Cycle Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153303",
+   "heading": "Open Ended Schemes(Equity Schemes - Value Fund)",
+   "name": "Mahindra Manulife Value Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151533",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Aditya Birla Sun Life CRISIL Liquid Overnight ETF-IDCW",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151695",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Mirae Asset Nifty 8-13 yr G-Sec ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151908",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Mirae Asset Nifty 1D Rate Liquid ETF-IDCW",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152327",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Zerodha CASE Nifty 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152368",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "UTI Nifty 5 yr Benchmark G-Sec ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152369",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "UTI Nifty 10 yr Benchmark G-Sec ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152741",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Shriram Nifty 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152891",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Groww Nifty 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153045",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Mirae Asset Nifty 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153811",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Zerodha CASE Nifty 8-13 Yr G-Sec ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154466",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "UTI Nifty 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154593",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "DSP NIFTY 10 YR BENCHMARK G-SEC ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154939",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Motilal Oswal Nifty 10 yr Benchmark G-Sec ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154998",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Debt ETF)",
+   "name": "Aditya Birla Sun Life Crisil Liquid Overnight ETF-Growth",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "141665",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "UTI - Nifty Next 50 Exchange Traded Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "147906",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Mirae Asset Nifty Next 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149293",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Aditya Birla Sun Life Nifty IT ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151585",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Axis BSE Sensex ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152668",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Zerodha CASE Nifty Midcap 150 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154182",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Mirae Asset BSE India Defence ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154366",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "360 ONE MSCI India ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154492",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Bajaj Finserv BSE Top 10 Banks ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154504",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "HDFC Nifty Metal ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154528",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "DSP BSE MidSmall Private Banks ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154537",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Invesco India BSE Sensex ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154550",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "JioBlackRock Nifty 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154552",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Motilal Oswal Nifty Oil & Gas ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154943",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Equity ETF)",
+   "name": "Motilal Oswal Nifty REITS & Realty ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148927",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - ETFs investing overseas)",
+   "name": "Mirae Asset NYSE FANG+ ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149169",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - ETFs investing overseas)",
+   "name": "Mirae Asset S&P 500 Top 50 ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149379",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - ETFs investing overseas)",
+   "name": "Mirae Asset Hang Seng TECH ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151737",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Gold ETF)",
+   "name": "DSP Gold ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154497",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Hybrid ETF)",
+   "name": "Mirae Asset Nifty200 Momentum 30 Plus 8-13 yr G-Sec 50:50 ETF",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152845",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty India Defence ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153229",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty India Railways PSU ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153329",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty 200 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153452",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty 500 Momentum 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153625",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty India Internet ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153699",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153744",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww BSE Power ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153785",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty Next 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153899",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty Realty ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153923",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty Smallcap 250 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154277",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty PSU Bank ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154384",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Groww Nifty Smallcap 250 Momentum Quality 100 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154789",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "Nippon India CRISIL-IBX FAR Gilt ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154804",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Other ETF)",
+   "name": "ICICI Prudential Nifty Pharma ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154870",
+   "heading": "Open Ended Schemes(Exchange Traded Funds (ETFs) - Silver ETF)",
+   "name": "Invesco India Silver ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120531",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Invesco India Gold ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "129191",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "HSBC Multi Asset Active FOF (erstwhile HSBC Managed Solutions India - Moderate Fund)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "129195",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "HSBC Income Plus Arbitrage Active FOF (erstwhile HSBC Managed Solution India - Conservative Plan)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "129199",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "HSBC Aggressive Hybrid Active FOF (erstwhile HSBC Managed Solutions India",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148666",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Nippon India Multi - Asset Omni FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "149170",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset S&P 500 Top 50 ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150618",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Axis Silver Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150714",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "UTI Gold ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152459",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset Nifty Smallcap 250 Momentum Quality 100 ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152718",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset Nifty200 Alpha 30 ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153011",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Zerodha CASE Gold ETF FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153192",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset Nifty India New Age Consumption ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153442",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "UTI Income Plus Arbitrage Active Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "153453",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Groww Nifty 500 Momentum 50 ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153816",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset Multi Factor Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "153908",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Groww Nifty Capital Markets ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154028",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Groww Multi Asset Omni FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154187",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset BSE India Defence ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154200",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Groww BSE Hospitals ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154206",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "ANGEL ONE SILVER ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154279",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset Silver ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154409",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Tata Multi Sector Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154474",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Mirae Asset BSE Midcap 150 Momentum 30 ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154505",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "HDFC Nifty Metal ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154565",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "ALPHAGREP LIQUID OMNI FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154727",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Shriram Gold ETF Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154770",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "WhiteOak Capital Diversified Equity Small Cap Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154853",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Navi Multi Asset Omni FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154871",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "Invesco India Silver ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154882",
+   "heading": "Open Ended Schemes(Fund of Funds Scheme (Domestic) - Fund of Funds Scheme (Domestic))",
+   "name": "quant Silver ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120612",
+   "heading": "Open Ended Schemes(Gilt)",
+   "name": "ICICI Prudential Gilt Fund Treasury Plan PF Option",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "103028",
+   "heading": "Open Ended Schemes(Growth)",
+   "name": "ICICI Prudential Blended Plan A",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "101070",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Quant Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118546",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Franklin India Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118625",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Edelweiss Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119019",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "DSP Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119053",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Tata Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119767",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Kotak Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120261",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "LIC MF Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120673",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "UTI Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "138385",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "PGIM India Aggressive Hybrid Equity Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "140382",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Bandhan Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "143163",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Navi Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148592",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Union Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149601",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Aggressive Hybrid Fund)",
+   "name": "Sundaram Aggressive Hybrid Fund (Formerly Known as Principal Hybrid Equity Fund)",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "146297",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Arbitrage Fund)",
+   "name": "Union Arbitrage Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154417",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Balanced Hybrid Fund)",
+   "name": "ICICI Prudential Balanced Hybrid Fund",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "112353",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "BANDHAN CONSERVATIVE HYBRID FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118574",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "Franklin India Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119635",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "Sundaram Conservative Hybrid Fund (Formerly Known as Sundaram Debt Oriented Hybrid Fund)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119836",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "SBI CONSERVATIVE HYBRID FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120276",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "LIC MF Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148106",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "UTI",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148291",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "Nippon India Conservative Hybrid Fund (Existing number of Segregated Portfolios - 1)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148958",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Conservative Hybrid Fund)",
+   "name": "Parag Parikh Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "100119",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Dynamic Asset Allocation or Balanced Advantage)",
+   "name": "HDFC Balanced Advantage Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148276",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Equity Savings)",
+   "name": "Nippon India Equity Savings Fund (Existing number of Segregated Portfolios - 2)",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153246",
+   "heading": "Open Ended Schemes(Hybrid Scheme - Multi Asset Allocation)",
+   "name": "LIC MF Multi Asset Allocation Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "118272",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Canara Robeco Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119062",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "HDFC Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120517",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Aditya Birla Sun Life Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "125711",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Shriram Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "130904",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "JM Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "134813",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Mirae Asset Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "136113",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "ICICI Prudential Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "143537",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Invesco India Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "144394",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Axis Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "145599",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Groww Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "147448",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Mahindra Manulife Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148265",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "Nippon India Aggressive Hybrid Fund (Existing Number of Segregated Portfolios - 2)",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150259",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "BARODA BNP PARIBAS AGGRESSIVE HYBRID FUND",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154392",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Aggressive Hybrid Fund)",
+   "name": "WhiteOak Capital Aggressive Hybrid Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "130787",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Arbitrage Fund)",
+   "name": "Invesco India Arbitrage Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "145396",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Advantage Fund/ Dynamic Asset Allocation)",
+   "name": "Baroda BNP Paribas Balanced Advantage Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "152073",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Hybrid Fund)",
+   "name": "360 ONE Balanced Hybrid Fund",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152132",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Hybrid Fund)",
+   "name": "WhiteOak Capital Balanced Hybrid Fund",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154618",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Hybrid Fund)",
+   "name": "SBI Balanced Hybrid Fund",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154629",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Balanced Hybrid Fund)",
+   "name": "UTI Balanced Hybrid Fund",
+   "fy2023_25": "other",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "102533",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "UTI Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "114859",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "Kotak Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118309",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "Canara Robeco Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "118994",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "DSP Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119118",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "HDFC Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119395",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "BANK OF INDIA CONSERVATIVE HYBRID FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120073",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "HSBC Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120477",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "Axis Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120550",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "Aditya Birla Sun Life Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120616",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "ICICI Prudential Conservative Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150206",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Conservative Hybrid Fund)",
+   "name": "BARODA BNP PARIBAS CONSERVATIVE HYBRID FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153355",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Equity Savings Fund)",
+   "name": "WhiteOak Capital Equity Savings Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152051",
+   "heading": "Open Ended Schemes(Hybrid Schemes - Multi Asset Allocation Fund)",
+   "name": "Shriram Multi Asset Allocation Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "115022",
+   "heading": "Open Ended Schemes(Income)",
+   "name": "ICICI Prudential Interval Fund Quarterly Interval Plan - II Quarterly Dividend Payout",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120137",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - 10-year Constant Maturity Gilt Fund)",
+   "name": "SBI 10 YEAR CONSTANT MATURITY GILT FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "124175",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Banking and PSU Debt Fund)",
+   "name": "DSP Banking and PSU Debt Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148755",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Corporate Bond Fund)",
+   "name": "Mirae Asset Corporate Bond Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "128053",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Credit Risk Fund)",
+   "name": "HDFC Credit Risk Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "145589",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Dynamic Term Fund)",
+   "name": "Groww Dynamic Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "106838",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Floating Interest Rates Fund)",
+   "name": "HDFC Floating Interest Rates Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "128957",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Gilt Fund)",
+   "name": "Axis Gilt Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153651",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Liquid Fund)",
+   "name": "JioBlackRock Liquid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "131623",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Long Term Fund)",
+   "name": "ICICI Prudential Long Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "101990",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Medium Term Fund)",
+   "name": "HDFC Medium Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120059",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Medium to Long Term Fund)",
+   "name": "HSBC Medium to Long Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "147576",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Money Market Fund)",
+   "name": "Axis Money Market Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "147197",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Overnight Fund)",
+   "name": "Baroda BNP Paribas Overnight Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154934",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Sectoral Fund)",
+   "name": "Invesco India Financial Services Debt Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151063",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Short Term Fund)",
+   "name": "HSBC Short Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120543",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Ultra Short Term Fund)",
+   "name": "Invesco India Ultra Short Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154204",
+   "heading": "Open Ended Schemes(Income/Debt Oriented Schemes - Ultra Short to Short Term Fund)",
+   "name": "Bajaj Finserv Ultra Short to Short Term Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149966",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "HSBC CRISIL IBX 50:50 Gilt Plus SDL Apr 2028 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151185",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "UTI CRISIL SDL Maturity April 2033 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151479",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "HSBC CRISIL IBX Gilt June 2027 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151487",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "UTI NIFTY SDL Plus AAA PSU Bond Apr 2028- 75:25 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151574",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Baroda BNP Paribas NIFTY SDL December 2028 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151593",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Invesco India Nifty G-sec Jul 2027 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151597",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Invesco India Nifty G-sec Sep 2032 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151691",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Mirae Asset Nifty SDL June 2028 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153879",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Axis CRISIL-IBX Financial Services 3-6 Months Debt Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154109",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Zerodha CASE Nifty Short Duration G-Sec Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154747",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Tata CRISIL-IBX Financial Services 3-6 Months Debt Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154964",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "JioBlackRock CRISIL-IBX AAA NBFC Index - Jun 2027 Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154966",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "JioBlackRock CRISIL-IBX AAA Financial Services Index - Sep 2027 Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154996",
+   "heading": "Open Ended Schemes(Index Funds - Debt Funds)",
+   "name": "Mirae Asset CRISIL-IBX Financial Services 3-6 Months Debt Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149447",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Navi Nifty Next 50 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149881",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "UTI BSE Low Volatility Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152864",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "UTI Nifty Private Bank Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152968",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Mirae Asset Nifty Total Market Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152976",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Mirae Asset Nifty LargeMidcap 250 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153932",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Zerodha CASE BSE SENSEX Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154026",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Navi Nifty Midsmallcap 400 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154145",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Kotak Nifty200 Value 30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154278",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Groww Nifty PSU Bank Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154326",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Axis Nifty India Defence Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154346",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Groww Nifty Private Bank Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154427",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "HDFC Nifty Auto Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154720",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Mirae Asset BSE Information Technology Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154772",
+   "heading": "Open Ended Schemes(Index Funds - Equity Funds)",
+   "name": "Aditya Birla Sun Life BSE Total Market Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154321",
+   "heading": "Open Ended Schemes(Index Funds - Hybrid Fund)",
+   "name": "Zerodha CASE Nifty LargeMidcap250 Plus 8-13 Yr G-Sec 70:30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154493",
+   "heading": "Open Ended Schemes(Index Funds - Hybrid Fund)",
+   "name": "Mirae Asset Nifty200 Momentum 30 Plus 8-13yr G-Sec 75:25 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154793",
+   "heading": "Open Ended Schemes(Index Funds - Hybrid Fund)",
+   "name": "HDFC Nifty LargeMidcap250 Plus 8-13 yr G-sec 70:30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154795",
+   "heading": "Open Ended Schemes(Index Funds - Hybrid Fund)",
+   "name": "Motilal Oswal Nifty Midcap150 Plus 8-13 yr G-Sec 70:30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154436",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 10 Years)",
+   "name": "Zerodha CASE Life Cycle Fund 2036",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154578",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 10 Years)",
+   "name": "ICICI Prudential Life Cycle Fund 2036",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154437",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years)",
+   "name": "Zerodha CASE Life Cycle Fund 2041",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154580",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 15 Years)",
+   "name": "ICICI Prudential Life Cycle Fund 2041",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154775",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 30 Years)",
+   "name": "Mirae Asset Life Cycle Fund 2056",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154564",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 5 Years)",
+   "name": "ICICI Prudential Life Cycle Fund 2031",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154697",
+   "heading": "Open Ended Schemes(Life Cycle Funds - Life Cycle Fund with Maturity of 5 Years)",
+   "name": "Zerodha CASE Life Cycle Fund 2031",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "112039",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Quantum Diversified Equity All Cap Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "114758",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Kotak Gold Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "117608",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Quantum Multi Asset Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "118408",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Bandhan Income Plus Arbitrage Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "118489",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Bandhan Multi-Asset Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119789",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "SBI GOLD FUND",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "132187",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Aditya Birla Sun Life Dynamic Asset Allocation Omni FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "143904",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "ICICI Prudential BHARAT 22 FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "145552",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Motilal Oswal Nasdaq 100 Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148035",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "ICICI Prudential Diversified Equity All Cap Omni FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148750",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Motilal Oswal Asset Allocation Fund of Fund- Conservative",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148822",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "ICICI Prudential Nifty 100 Low Volatility 30 ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149775",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "ICICI Prudential Silver ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150390",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Quantum Nifty 50 ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150688",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Aditya Birla Sun Life Multi-Asset Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "150736",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "HDFC Silver ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150820",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Kotak Income Plus Arbitrage Omni FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "150989",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "BHARAT Bond ETF FOF - April 2033",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151603",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Kotak Silver ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152183",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "DSP Gold ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153340",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Union Gold ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153394",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "ICICI Prudential Nifty EV & New Age Automotive ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153487",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "DSP Silver ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153536",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Baroda BNP Paribas Income Plus Arbitrage Active Fund of Funds",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "153598",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Nippon India Income Plus Arbitrage Active Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154072",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Edelweiss Silver ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154112",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Motilal Oswal Diversified Equity Flexicap Passive Fund of Funds",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "154129",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Bandhan Gold ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154136",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "Bandhan Silver ETF FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154262",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
+   "name": "HDFC INCOME PLUS ARBITRAGE OMNI FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119276",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "DSP Global Clean Energy Overseas Equity Omni FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119602",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Sundaram Global Brand Theme-Equity Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "123654",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "ICICI Prudential Global Stable Equity Fund (FOF)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "138456",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "PGIM India Emerging Markets Equity Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "140256",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Edelweiss ASEAN Equity Off-shore Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "140274",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Edelweiss US Value Equity Offshore Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148661",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Kotak US Specific Equity Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148760",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "SBI US Specific Equity Active FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149180",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "HDFC Developed World Overseas Equity Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149230",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Mahindra Manulife Asia Pacific REITs FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149298",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "PGIM India Global Select Real Estate Securities Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149830",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Navi Total Stock Market US Specific Equity Passive FoF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151548",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Bandhan US Treasury Bond 0-1 year specific Debt Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152090",
+   "heading": "Open Ended Schemes(Other Scheme - FoF Overseas)",
+   "name": "Motilal Oswal Developed Market Ex US ETFs Overseas Equity Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153930",
+   "heading": "Open Ended Schemes(Other Scheme - Gold ETF)",
+   "name": "Bandhan Gold ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "113300",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India Index Fund - Nifty 50 Plan",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149219",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "ICICI Prudential NASDAQ 100 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149288",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "HDFC NIFTY Next 50 index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149858",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "ICICI Prudential Nifty Bank Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150636",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "BANDHAN Nifty100 Low Volatility 30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150702",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Aditya Birla Sun Life Crisil IBX 50:50 Gilt Plus SDL Apr 2028 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150725",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Kotak Nifty SDL Plus AAA PSU Bond Jul 2028 60 - 40 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150738",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Tata Nifty Midcap 150 Momentum 50 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150846",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "HDFC Nifty G-Sec July 2031 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150906",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India Nifty G-Sec Sep 2027 Maturity Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150930",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "ICICI Prudential Nifty Pharma Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151490",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "HDFC Nifty G-Sec Jun 2036 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151728",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "HDFC BSE 500 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151769",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "SBI BSE Sensex Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152535",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Navi NiftyIT Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152564",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Tata Nifty MidSmall Healthcare Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152588",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Tata Nifty500 Multicap India Manufacturing 50:30:20 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152595",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Tata Nifty500 Multicap Infrastructure 50:30:20 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152778",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "HDFC NIFTY500 Multicap 50:25:25 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152990",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Bandhan Nifty 500 Value 50 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152996",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India CRISIL - IBX AAA Financial Services - Jan 2028 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153015",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "SBI Nifty India Consumption Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153025",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Motilal Oswal Nifty MidSmall India Consumption Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153030",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Aditya Birla Sun Life Crisil-IBX AAA Financial Services Index-Sep 2027 Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153335",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Edelweiss CRISIL IBX AAA Bond NBFC HFC Jun 2027 Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153474",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India Nifty 500 Low Volatility 50 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153593",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "DSP Nifty Healthcare Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153801",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "DSP Nifty500 Flexicap Quality 30 Index Fund",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154252",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India CRISIL-IBX Financial Services 9-12 Months Debt Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154271",
+   "heading": "Open Ended Schemes(Other Scheme - Index Funds)",
+   "name": "Nippon India CRISIL-IBX Financial Services 3-6 Months Debt Index Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "121109",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "SBI BSE SENSEX ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "135106",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "SBI Nifty 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "140095",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Nippon India ETF Hang Seng BeES",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "140102",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Nippon India ETF Nifty Infrastructure BeES",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "142589",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "DSP NIFTY 1D Rate Liquid ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "147483",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "ICICI Prudential Nifty Bank ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148466",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "ICICI Prudential Nifty IT ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148763",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Kotak Nifty IT ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149008",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Nippon India Nifty Pharma ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149072",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "ICICI Prudential Nifty FMCG ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149757",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Kotak Nifty Midcap 50 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150531",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Kotak Nifty MNC ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150556",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "HDFC Silver ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150620",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "HDFC NIFTY100 QUALITY 30 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150657",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "HDFC NIFTY200 MOMENTUM 30 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151262",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "DSP Nifty Bank ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151820",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "DSP Nifty IT ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "151887",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "DSP Nifty Private Bank ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152404",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "LIC MF Nifty Midcap 100 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152546",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Nifty Smallcap 250 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153398",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Kotak Nifty Midcap 150 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153532",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Nifty 50 Equal Weight ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153564",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal BSE India Infrastructure ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153810",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Nippon India Nifty India Manufacturing ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153820",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Silver ETF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153904",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Kotak Nifty 200 Momentum 30 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "153928",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Nifty 100 ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154003",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal BSE Select IPO ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154033",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Nifty Services Sector ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154062",
+   "heading": "Open Ended Schemes(Other Scheme - Other  ETFs)",
+   "name": "Motilal Oswal Nifty MNC ETF",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "119779",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Kotak Global Emerging Market Overseas Equity Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "120035",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "HSBC Brazil Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "126353",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Invesco India - Invesco Pan European Equity Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "127073",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "HSBC Asia Pacific (Ex Japan) Dividend Yield Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "129188",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Invesco India - Invesco Global Equity Income Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148485",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Axis Global Equity Alpha Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148699",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Axis Greater China Equity Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "148954",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Axis Global Innovation Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149058",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Kotak Global Innovation Overseas Equity Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "149289",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Aditya Birla Sun Life US Equity Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150595",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Mirae Asset Global Electric & Autonomous Vehicles Equity Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "150597",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Mirae Asset Global X Artificial Intelligence & Technology ETF Fund of Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "152240",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Axis US Specific Treasury Dynamic Debt Passive FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154287",
+   "heading": "Open Ended Schemes(Overseas Fund of Funds - Fund of Funds investing overseas)",
+   "name": "Kotak Quality Overseas Equity Active FOF",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "other",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "101491",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "Tata Childrens Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119066",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "HDFC Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119719",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "SBI CHILDREN'S FUND - SAVINGS PLAN",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "120285",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "LIC MF Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "120579",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "ICICI Prudential Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "120724",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "UTI Children's Equity Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "120771",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "UTI Children's Hybrid Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "146407",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "ADITYA BIRLA SUN LIFE BAL BHAVISHYA YOJNA",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148490",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "SBI Children's Fund - Investment Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "152219",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "Union Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "153171",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Children’s Fund)",
+   "name": "Baroda BNP Paribas Children's Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "100682",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "UTI Retirement Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "115942",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Tata Retirement Savings Fund-Progressive Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119255",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Tata Retirement Savings Fund-Moderate Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "119256",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Tata Retirement Savings Fund-Conservative Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "133566",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Nippon India Retirement Fund- Wealth Creation Scheme",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "133570",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Nippon India Retirement Fund- Income Generation Scheme",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "146576",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Aditya Birla Sun Life Retirement Fund-The 30s Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "146716",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "ICICI Prudential Retirement Fund Hybrid Conservative Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "146727",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "ICICI Prudential Retirement Fund Pure Debt Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "146927",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Aditya Birla Sun Life Retirement Fund-The 40s Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "146937",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "Aditya Birla Sun Life Retirement Fund-The 50s Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148685",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "SBI Retirement Benefit Fund - Aggressive Hybrid Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148688",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "SBI Retirement Benefit Fund - Conservative Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "148690",
+   "heading": "Open Ended Schemes(Solution Oriented Scheme - Retirement Fund)",
+   "name": "SBI Retirement Benefit Fund - Conservative Hybrid Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "136090",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "HDFC Retirement Fund - Equity Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "136463",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "HDFC Retirement Fund - Hybrid-Equity Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "136466",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "HDFC Retirement Fund - Hybrid-Debt Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "147825",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "Axis Retirement Fund - Aggressive Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "147826",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "Axis Retirement Fund - Dynamic Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "147830",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "Axis Retirement Fund - Conservative Plan",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "152628",
+   "heading": "Open Ended Schemes(Solution Oriented Schemes ** - Retirement Fund)",
+   "name": "Baroda BNP Paribas Retirement Fund",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "145440",
+   "heading": "Interval Fund Schemes(Income)",
+   "name": "Kotak Quarterly Interval Plan Sr. 12",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "139990",
+   "heading": "Close Ended Schemes(ELSS)",
+   "name": "SUNDARAM LONG TERM MICRO CAP TAX ADVANTAGE FUND SERIES IV",
+   "fy2023_25": "equity_oriented",
+   "fy2025_on": "equity_oriented",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "133274",
+   "heading": "Close Ended Schemes(Growth)",
+   "name": "ICICI Prudential Growth Fund - Series 6",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "guess",
+   "fy2025_on_certainty": "guess"
+  },
+  {
+   "amfi_code": "124362",
+   "heading": "Close Ended Schemes(Income)",
+   "name": "ICICI Prudential Fixed Maturity Plan-Series 70-368 Days Plan J",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "154974",
+   "heading": "Close Ended Schemes(Income/Debt Oriented Schemes - Fixed Term Plan)",
+   "name": "Aditya Birla Sun Life Fixed Maturity Plan -Series VD (93 Days)",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  },
+  {
+   "amfi_code": "106185",
+   "heading": "Close Ended Schemes(Income/Debt Oriented Schemes - Other Debt Scheme)",
+   "name": "UTI Annual Interval Fund - I",
+   "fy2023_25": "specified_mf",
+   "fy2025_on": "specified_mf",
+   "fy2023_25_certainty": "settled",
+   "fy2025_on_certainty": "settled"
+  }
+ ]
+}

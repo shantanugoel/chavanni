@@ -248,7 +248,7 @@ def test_tax_merger_rule9d_rates_etf_and_csv_escaping(tmp_path: Path) -> None:
             ).lastrowid
         )
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'other', 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'other', 'user')",
             (etf_id,),
         )
         epf_id = int(
@@ -262,7 +262,7 @@ def test_tax_merger_rule9d_rates_etf_and_csv_escaping(tmp_path: Path) -> None:
             ).lastrowid
         )
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
             (eq_id,),
         )
         # Listed ETF held 13 months post-Jul-2024 -> 12m threshold applies (LTCG Section 112)

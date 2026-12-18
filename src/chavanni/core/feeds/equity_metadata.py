@@ -9,7 +9,9 @@ import sqlite3
 
 import httpx
 
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
+from chavanni.core.tax.fund_class import EQUITY_ORIENTED, automatic_class
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -30,20 +32,6 @@ INDEX_CAP_SOURCES: tuple[tuple[str, str | None], ...] = (
     ("ind_niftymicrocap250_list.csv", "Small Cap"),
     ("ind_nifty500list.csv", None),  # Sector fallback only
 )
-
-_NON_EQUITY_ETF_KEYWORDS = (
-    "gold",
-    "silver",
-    "debt",
-    "liquid",
-    "overnight",
-    "gilt",
-    "gsec",
-    "g-sec",
-    "sdl",
-    "bharat bond",
-)
-
 
 def parse_nse_index_csv(text: str) -> list[dict[str, str]]:
     """Parse NSE / NiftyIndices constituent CSV into normalized rows."""
@@ -129,10 +117,11 @@ def classify_etf_metadata(
 
 
 def _is_equity_oriented_etf(name: str, ticker: str | None, category: str | None, sub_category: str | None) -> bool:
-    # Keyword test for equity-oriented ETFs (used here for sector and market-cap enrichment). The tax
-    # rule is in docs/tax-rules.md#equity-oriented-fund (known differences: difference 11, #21).
-    txt = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
-    return not any(k in txt for k in _NON_EQUITY_ETF_KEYWORDS)
+    # Sector and market-cap enrichment is for ETFs that hold Indian shares; the one classifier decides.
+    found = automatic_class(
+        kind="etf", name=name, category=category, sub_category=sub_category, ticker=ticker
+    )
+    return found.basis_on(today_ist()) == EQUITY_ORIENTED
 
 
 def sync_equity_metadata(
