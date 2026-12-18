@@ -19,6 +19,7 @@ import {
   derivedAmountHint,
   derivedPriceHint,
   eventEditHint,
+  eventEditSavedMessage,
   eventFormValues,
   rupeesInput,
 } from "./frontend/src/lib/eventEdit.ts";
@@ -81,6 +82,54 @@ assert.equal(derivedPriceHint("1,20,000", "10"), "Price will become ₹12,000.00
 assert.equal(derivedAmountHint("10", "1,20,000"), "Amount will become ₹12,00,000.00");
 assert.equal(derivedPriceHint("1e5", "10"), null);
 assert.equal(derivedPriceHint("1000", "0"), null);
+
+// Numerically equal edits are no-ops, matching the API's Decimal comparison.
+assert.deepEqual(changedEventFields(lt, { ...lt, price: "2790.0000" }), {});
+assert.deepEqual(changedEventFields(lt, { ...lt, quantity: "300.0000" }), {});
+assert.deepEqual(changedEventFields(lt, { ...lt, price: "2790.00001" }), {
+  price: "2790.00001",
+});
+// Bounds are not normalized away: an invalid formatting is still sent and validated.
+assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000000" }), {
+  amount: "837000.000000000",
+});
+
+// The Edit Transaction live hint uses the API's strict plain-decimal rules.
+assert.equal(
+  eventEditHint(lt, { ...lt, amount: "1,20,000" }),
+  "Write the amount without commas, e.g. 120000.50."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "1e5" }),
+  "Write the price in plain decimal notation, e.g. 120000.50, not an exponent."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, quantity: "NaN" }),
+  "The quantity must be a finite number."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, amount: "1000000000000000" }),
+  "The amount can have at most 15 digits before the decimal point."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, amount: "1.123456789" }),
+  "The amount can have at most 8 decimal places."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, amount: "1000.01" }),
+  "Price will become ₹3.33"
+);
+
+// A save that changes nothing says so instead of claiming an update.
+assert.equal(eventEditSavedMessage(lt, lt, 7, "Larsen & Toubro Ltd"), "No changes");
+assert.equal(
+  eventEditSavedMessage(lt, { ...lt, price: "2790.0000" }, 7, "Larsen & Toubro Ltd"),
+  "No changes"
+);
+assert.equal(
+  eventEditSavedMessage(lt, { ...lt, fees: "10" }, 7, "Larsen & Toubro Ltd"),
+  "Updated transaction #7 (Larsen & Toubro Ltd)."
+);
 """
 
 

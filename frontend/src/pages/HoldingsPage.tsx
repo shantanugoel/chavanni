@@ -9,6 +9,7 @@ import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
 import {
   changedEventFields,
   eventEditHint,
+  eventEditSavedMessage,
   eventFormValues,
   type EventFormValues,
 } from "../lib/eventEdit";
@@ -775,12 +776,16 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                 setActionBusy(true);
                 setActionErr(null);
                 try {
-                  await onEditEvent(
-                    editingEv.id,
-                    changedEventFields(eventFormValues(editingEv), editDraft)
-                  );
+                  const original = eventFormValues(editingEv);
+                  const payload = changedEventFields(original, editDraft);
+                  await onEditEvent(editingEv.id, payload);
                   setActionMsg(
-                    `Updated transaction #${editingEv.id} (${editingEv.instrument_name}).`
+                    eventEditSavedMessage(
+                      original,
+                      editDraft,
+                      editingEv.id,
+                      editingEv.instrument_name
+                    )
                   );
                   setEditingEv(null);
                 } catch (err) {

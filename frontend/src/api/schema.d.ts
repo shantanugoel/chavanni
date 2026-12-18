@@ -1145,20 +1145,30 @@ export interface components {
          * EventUpdateRequest
          * @description Fields left out keep their current value. A PATCH that changes nothing appends no rows.
          *
-         *     For BUY and SELL events, quantity x price = amount; the amount is the cost or proceeds figure
-         *     the engine uses and the price is derived from it:
-         *     - quantity only: the amount is kept and price = amount / quantity;
-         *     - amount only (or quantity + amount): price = amount / quantity;
+         *     Only fields present in the request are validated; stored database values are read as Decimal
+         *     as-is, so imported opening balances with long division prices stay editable. A sent number
+         *     numerically equal to the stored value (Decimal comparison, e.g. 57.20 == 57.2000) counts as not
+         *     sent: it triggers no derivation and, if nothing else changes, appends no rows.
+         *
+         *     For BUY and SELL events, quantity x price = amount is checked on the final event values; the
+         *     amount is the cost or proceeds figure the engine uses and the price is derived from it:
+         *     - quantity only: the amount is kept and price = amount / quantity (stored to up to 8 decimals);
+         *     - amount only (or quantity + amount): price = amount / quantity (stored to up to 8 decimals);
          *     - price only (or quantity + price without amount): amount = quantity x price;
-         *     - all three given: |quantity x price - amount| <= quantity x 0.00005 (at least 0.01), otherwise
-         *       HTTP 400;
+         *     - all three given: |quantity x price - amount| <= quantity x 0.5 x 10^-dp(price)
+         *       + price x 0.5 x 10^-dp(quantity) + 0.01, where dp is the number of decimal places of the value;
+         *       otherwise HTTP 400;
+         *     - changing another event type to BUY or SELL without enough fields to resolve a mismatch is
+         *       refused with HTTP 400;
          *     - quantity must be greater than zero on BUY and SELL.
          *
-         *     Numbers (quantity, price, amount, fees) are plain ASCII decimals with an optional sign, at most
-         *     15 integer digits and 8 decimal places; exponents, underscores, commas, Unicode digits, inner
-         *     whitespace and non-finite values are refused. Negative zero is stored and returned as zero.
-         *     trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be after today in
-         *     IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; an empty string clears it.
+         *     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
+         *     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
+         *     Unicode digits, inner whitespace and non-finite values are refused. Negative zero is stored and
+         *     returned as zero. trade_date and acquired_on must be strict YYYY-MM-DD, and trade_date cannot be
+         *     after today in IST. acquired_on applies only to OPENING_LOT and TRANSFER_IN; only an explicit
+         *     empty string clears it (whitespace-only is refused as an invalid date), and it is refused on any
+         *     other event type, even when empty.
          */
         EventUpdateRequest: {
             /** Event Type */
@@ -1170,22 +1180,22 @@ export interface components {
             trade_date?: string | null;
             /**
              * Quantity
-             * @description Plain ASCII decimal, up to 15 integer digits and 8 decimal places; > 0 on BUY/SELL.
+             * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places; > 0 on BUY/SELL. A value numerically equal to the stored one counts as not sent.
              */
             quantity?: string | null;
             /**
              * Price
-             * @description Plain ASCII decimal, up to 15 integer digits and 8 decimal places.
+             * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places; derived prices are stored to up to 8 decimals. A value numerically equal to the stored one counts as not sent.
              */
             price?: string | null;
             /**
              * Amount
-             * @description Plain ASCII decimal, up to 15 integer digits and 8 decimal places.
+             * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. A value numerically equal to the stored one counts as not sent.
              */
             amount?: string | null;
             /**
              * Fees
-             * @description Plain ASCII decimal, up to 15 integer digits and 8 decimal places.
+             * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. A value numerically equal to the stored one counts as not sent.
              */
             fees?: string | null;
             /**
@@ -1195,7 +1205,7 @@ export interface components {
             cost_known?: boolean | null;
             /**
              * Acquired On
-             * @description Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade date stays the date the units were recorded. Empty string clears it. Left out: unchanged. Refused on any other event type, even when empty.
+             * @description Real purchase date (strict YYYY-MM-DD) of an opening balance or transfer in; the trade date stays the date the units were recorded. Only an explicit empty string clears it; whitespace-only is rejected as an invalid date. Left out: unchanged. Refused on any other event type, even when empty.
              */
             acquired_on?: string | null;
         };

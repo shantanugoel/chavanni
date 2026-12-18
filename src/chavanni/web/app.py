@@ -80,6 +80,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.mutations import (
     delete_events,
     edit_event,
+    format_event_decimal,
     list_ignored_instruments,
     remove_ignored_instrument,
     remove_instrument_events,
@@ -329,10 +330,10 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         instrument_name=inst.name,
         account_label=f"{acc.institution} · {acc.external_id}",
         owner_pan=acc.owner_pan,
-        quantity=f"{ev.quantity:.4f}",
-        price=_s(ev.price) or "0.00",
-        amount=_s(ev.amount) or "0.00",
-        fees=_s(ev.fees) or "0.00",
+        quantity=format_event_decimal(ev.quantity, 4),
+        price=format_event_decimal(ev.price, 2),
+        amount=format_event_decimal(ev.amount, 2),
+        fees=format_event_decimal(ev.fees, 2),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
     )
@@ -485,8 +486,11 @@ def _tighten_data_permissions(cfg: Config) -> None:
         )
 
 
-def _json_safe_error_value(value: object) -> object:
-    """Make FastAPI validation details JSON-safe even for non-finite JSON literals."""
+_MAX_ERROR_VALUE_DEPTH = 12
+
+
+def _json_safe_error_value(value: object, *, depth: int = 0) -> object:
+    """Make FastAPI validation details JSON-safe even for non-finite or deeply nested JSON input."""
     if isinstance(value, float):
         if math.isnan(value):
             return "NaN"
@@ -494,9 +498,13 @@ def _json_safe_error_value(value: object) -> object:
             return "Infinity" if value > 0 else "-Infinity"
         return value
     if isinstance(value, dict):
-        return {str(k): _json_safe_error_value(v) for k, v in value.items()}
+        if depth >= _MAX_ERROR_VALUE_DEPTH:
+            return "[nested value truncated]"
+        return {str(k): _json_safe_error_value(v, depth=depth + 1) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_json_safe_error_value(v) for v in value]
+        if depth >= _MAX_ERROR_VALUE_DEPTH:
+            return "[nested value truncated]"
+        return [_json_safe_error_value(v, depth=depth + 1) for v in value]
     if value is None or isinstance(value, (str, int, bool)):
         return value
     return str(value)
@@ -922,10 +930,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     instrument_name=inst.name,
                     account_label=f"{acc.institution} · {acc.external_id}",
                     owner_pan=acc.owner_pan,
-                    quantity=f"{ev.quantity:.4f}",
-                    price=_s(ev.price) or "0.00",
-                    amount=_s(ev.amount) or "0.00",
-                    fees=_s(ev.fees) or "0.00",
+                    quantity=format_event_decimal(ev.quantity, 4),
+                    price=format_event_decimal(ev.price, 2),
+                    amount=format_event_decimal(ev.amount, 2),
+                    fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
                 )
@@ -1204,10 +1212,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     instrument_name=h.name,
                     account_label=f"{acc.institution} · {acc.external_id}",
                     owner_pan=acc.owner_pan,
-                    quantity=f"{ev.quantity:.4f}",
-                    price=_s(ev.price) or "0.00",
-                    amount=_s(ev.amount) or "0.00",
-                    fees=_s(ev.fees) or "0.00",
+                    quantity=format_event_decimal(ev.quantity, 4),
+                    price=format_event_decimal(ev.price, 2),
+                    amount=format_event_decimal(ev.amount, 2),
+                    fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
                 )
@@ -1340,10 +1348,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     instrument_name=inst.name,
                     account_label=f"{acc.institution} · {acc.external_id}",
                     owner_pan=acc.owner_pan,
-                    quantity=f"{ev.quantity:.4f}",
-                    price=_s(ev.price) or "0.00",
-                    amount=_s(ev.amount) or "0.00",
-                    fees=_s(ev.fees) or "0.00",
+                    quantity=format_event_decimal(ev.quantity, 4),
+                    price=format_event_decimal(ev.price, 2),
+                    amount=format_event_decimal(ev.amount, 2),
+                    fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
                 )

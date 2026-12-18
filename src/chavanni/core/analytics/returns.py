@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
@@ -437,19 +437,25 @@ def twr_and_series(
     eff_start = max(start, first_event_date)
     if eff_start >= end:
         val, inv = _portfolio_value_on(ledger, end, pan=pan, bucket=bucket)
-        return TwrSeries(
-            twr_pct=ZERO,
-            annualised=False,
-            benchmark_twr_pct=None,
-            points=[
-                TwrPoint(
+        try:
+            with localcontext() as ctx:
+                ctx.prec = 120
+                ctx.Emax = 999_999_999
+                ctx.Emin = -999_999_999
+                point = TwrPoint(
                     as_of=end,
                     portfolio_value=val.quantize(Decimal("0.01")),
                     invested=inv.quantize(Decimal("0.01")),
                     twr_pct=ZERO,
                     benchmark_pct=None,
                 )
-            ],
+        except (DecimalException, OverflowError, ValueError):
+            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        return TwrSeries(
+            twr_pct=ZERO,
+            annualised=False,
+            benchmark_twr_pct=None,
+            points=[point],
         )
 
     dates = _sample_dates(eff_start, end, set(flows_by_date.keys()))
@@ -463,71 +469,81 @@ def twr_and_series(
                 bench_start = bp
                 break
 
-    cumulative_factor = Decimal("1")
-    prev_val = ZERO
-    points: list[TwrPoint] = []
-    values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
+    try:
+        # Use a wide local context so chain-linking many large (but accepted) flows cannot raise
+        # decimal.InvalidOperation in quantize or overflow float conversion while reading the
+        # dashboard. If it still overflows, report TWR as unknown instead of a made-up figure.
+        with localcontext() as ctx:
+            ctx.prec = 120
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            cumulative_factor = Decimal("1")
+            prev_val = ZERO
+            points: list[TwrPoint] = []
+            values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
 
-    for i, d in enumerate(dates):
-        val, inv = values[i]
-        if i > 0:
-            net_flow = flows_by_date.get(d, ZERO)
-            if prev_val > ZERO:
-                sub_return = (val - net_flow) / prev_val
-                if sub_return > ZERO:
-                    cumulative_factor *= sub_return
-        prev_val = val
+            for i, d in enumerate(dates):
+                val, inv = values[i]
+                if i > 0:
+                    net_flow = flows_by_date.get(d, ZERO)
+                    if prev_val > ZERO:
+                        sub_return = (val - net_flow) / prev_val
+                        if sub_return > ZERO:
+                            cumulative_factor *= sub_return
+                prev_val = val
 
-        bench_pct: Decimal | None = None
-        if bench_id and bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
-            b_pt = latest_price(ledger, bench_id, d, max_step_back_days=15)
-            if b_pt is not None:
-                bench_pct = ((b_pt.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                    Decimal("0.1")
+                bench_pct: Decimal | None = None
+                if bench_id and bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
+                    b_pt = latest_price(ledger, bench_id, d, max_step_back_days=15)
+                    if b_pt is not None:
+                        bench_pct = ((b_pt.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
+                            Decimal("0.1")
+                        )
+
+                twr_so_far = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
+                points.append(
+                    TwrPoint(
+                        as_of=d,
+                        portfolio_value=val.quantize(Decimal("0.01")),
+                        invested=inv.quantize(Decimal("0.01")),
+                        twr_pct=twr_so_far,
+                        benchmark_pct=bench_pct,
+                    )
                 )
 
-        twr_so_far = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
-        points.append(
-            TwrPoint(
-                as_of=d,
-                portfolio_value=val.quantize(Decimal("0.01")),
-                invested=inv.quantize(Decimal("0.01")),
-                twr_pct=twr_so_far,
-                benchmark_pct=bench_pct,
-            )
-        )
-
-    span_days = (end - eff_start).days
-    total_factor = float(cumulative_factor)
-    annualised = span_days >= 365
-    if annualised and total_factor > 0:
-        ann_rate = (total_factor ** (365.0 / span_days)) - 1.0
-        headline_twr = Decimal(str(round(ann_rate * 100.0, 1)))
-    else:
-        headline_twr = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
-
-    bench_headline: Decimal | None = None
-    if bench_id and bench_start and bench_start.price > ZERO:
-        b_end = latest_price(ledger, bench_id, end, max_step_back_days=15)
-        if b_end is not None and b_end.as_of >= bench_start.as_of:
-            bench_span_days = (b_end.as_of - bench_start.as_of).days
-            ratio = float(b_end.price / bench_start.price)
-            if annualised and bench_span_days > 0 and ratio > 0:
-                b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
-                bench_headline = Decimal(str(round(b_ann * 100.0, 1)))
-            elif bench_span_days == 0:
-                bench_headline = ZERO
+            span_days = (end - eff_start).days
+            total_factor = float(cumulative_factor)
+            annualised = span_days >= 365
+            if annualised and total_factor > 0:
+                ann_rate = (total_factor ** (365.0 / span_days)) - 1.0
+                headline_twr = Decimal(str(round(ann_rate * 100.0, 1)))
             else:
-                bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                    Decimal("0.1")
-                )
+                headline_twr = ((cumulative_factor - Decimal("1")) * HUNDRED).quantize(Decimal("0.1"))
 
-    return TwrSeries(
-        twr_pct=headline_twr,
-        annualised=annualised,
-        benchmark_twr_pct=bench_headline,
-        points=_downsample(points, max_points) if max_points else points,
-    )
+            bench_headline: Decimal | None = None
+            if bench_id and bench_start and bench_start.price > ZERO:
+                b_end = latest_price(ledger, bench_id, end, max_step_back_days=15)
+                if b_end is not None and b_end.as_of >= bench_start.as_of:
+                    bench_span_days = (b_end.as_of - bench_start.as_of).days
+                    ratio = float(b_end.price / bench_start.price)
+                    if annualised and bench_span_days > 0 and ratio > 0:
+                        b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
+                        bench_headline = Decimal(str(round(b_ann * 100.0, 1)))
+                    elif bench_span_days == 0:
+                        bench_headline = ZERO
+                    else:
+                        bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
+                            Decimal("0.1")
+                        )
+
+            return TwrSeries(
+                twr_pct=headline_twr,
+                annualised=annualised,
+                benchmark_twr_pct=bench_headline,
+                points=_downsample(points, max_points) if max_points else points,
+            )
+    except (DecimalException, OverflowError, ValueError):
+        return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
 
 
 @dataclass(frozen=True, slots=True)
