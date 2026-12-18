@@ -3,17 +3,20 @@ import React, { useEffect, useId, useState } from "react";
 import type { components } from "../../api/schema";
 import { apiJson } from "../../lib/api";
 import {
+  actionKindWord,
   corporateActionBody,
   corporateActionUpdateBody,
   EARLIEST_ACTION_DATE,
   emptyCorporateActionForm,
   formatUnits,
   formFromSaved,
+  isEditableActionKind,
+  maxAllotmentDate,
   readyForPreview,
-  sharesWord,
+  unitWord,
   type CorporateActionFormValues,
 } from "../../lib/corporateAction";
-import { formatIstDate, todayIst } from "../../lib/istDate";
+import { formatDayMonth, formatIstDate, todayIst } from "../../lib/istDate";
 import { Money } from "../money/Money";
 
 type CorporateActionDto = components["schemas"]["CorporateActionDto"];
@@ -28,6 +31,10 @@ interface CorporateActionsProps {
   /** The saved, live actions of this holding (from the holding detail). */
   actions: CorporateActionDto[];
   canAdd: boolean;
+  /** True for shares/ETFs (whole units, called shares); false for mutual fund units. */
+  wholeUnits: boolean;
+  /** The backend's max days after today for a bonus's allotment date. */
+  allotmentLeadDays: number;
   /** Opaque PAN id of the scope bar, or undefined for the whole family. */
   selectedPan?: string;
   privacy: boolean;
@@ -40,8 +47,10 @@ function errorText(err: unknown, fallback: string): string {
 }
 
 const UnitsChange: React.FC<{ before: string; after: string }> = ({ before, after }) => (
-  <span className="whitespace-nowrap font-mono-code">
-    {formatUnits(before)} <span aria-label="becomes">→</span> <strong>{formatUnits(after)}</strong>
+  <span className="inline-flex flex-wrap items-center justify-end gap-x-1 font-mono-code">
+    <span>{formatUnits(before)}</span>
+    <span aria-label="becomes">→</span>
+    <strong>{formatUnits(after)}</strong>
   </span>
 );
 
@@ -56,20 +65,21 @@ const CostChange: React.FC<{ before: string | null; after: string | null; privac
     </span>
   );
   return (
-    <span className="whitespace-nowrap">
-      {before === null ? unknown : <Money value={before} privacy={privacy} decimals={2} />}{" "}
-      <span aria-label="becomes">→</span>{" "}
+    <span className="inline-flex flex-wrap items-center justify-end gap-x-1">
+      {before === null ? unknown : <Money value={before} privacy={privacy} decimals={2} />}
+      <span aria-label="becomes">→</span>
       {after === null ? unknown : <Money value={after} privacy={privacy} decimals={2} className="font-semibold" />}
     </span>
   );
 };
 
 /** What the action does to each account, worked out by the same code that saving uses. */
-export const PreviewTable: React.FC<{ preview: PreviewResponse; privacy: boolean; heading: string }> = ({
-  preview,
-  privacy,
-  heading,
-}) => (
+export const PreviewTable: React.FC<{
+  preview: PreviewResponse;
+  privacy: boolean;
+  heading: string;
+  wholeUnits?: boolean;
+}> = ({ preview, privacy, heading, wholeUnits = true }) => (
   <div className="space-y-2" aria-live="polite">
     <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">{heading}</div>
     {preview.accounts.length > 0 && (
@@ -104,7 +114,7 @@ export const PreviewTable: React.FC<{ preview: PreviewResponse; privacy: boolean
             {preview.accounts.map((a) => (
               <React.Fragment key={a.account_label}>
                 <tr>
-                  <td className="whitespace-normal">{a.account_label}</td>
+                  <td className="whitespace-normal break-all">{a.account_label}</td>
                   <td className="num">
                     <UnitsChange before={a.units_before} after={a.units_after} />
                   </td>
@@ -115,7 +125,8 @@ export const PreviewTable: React.FC<{ preview: PreviewResponse; privacy: boolean
                 {a.fraction_note && (
                   <tr>
                     <td colSpan={3} className="whitespace-normal text-[11.5px] text-[var(--cv-ink-muted)]">
-                      {a.bonus_credited} new {sharesWord(a.bonus_credited ?? "")} credited. {a.fraction_note}
+                      {formatUnits(a.bonus_credited ?? "")} new{" "}
+                      {unitWord(a.bonus_credited ?? "", wholeUnits)} credited. {a.fraction_note}
                     </td>
                   </tr>
                 )}
@@ -136,12 +147,24 @@ interface FormProps {
   editing: CorporateActionDto | null;
   selectedPan?: string;
   privacy: boolean;
+  wholeUnits: boolean;
+  allotmentLeadDays: number;
   onSaved: () => Promise<void>;
   onCancel: () => void;
 }
 
-const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, privacy, onSaved, onCancel }) => {
+const ActionForm: React.FC<FormProps> = ({
+  instrumentId,
+  editing,
+  selectedPan,
+  privacy,
+  wholeUnits,
+  allotmentLeadDays,
+  onSaved,
+  onCancel,
+}) => {
   const today = todayIst();
+  const maxAllotment = maxAllotmentDate(today, allotmentLeadDays);
   const [form, setForm] = useState<CorporateActionFormValues>(() =>
     editing ? formFromSaved(editing) : emptyCorporateActionForm(today)
   );
@@ -243,13 +266,13 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
       <label className="block space-y-0.5">
         <span className="block text-[11px] text-[var(--cv-ink-muted)]">What happened</span>
         <select
-          value={form.kind}
+          value={form.kind === "SPLIT" ? "SPLIT" : "BONUS"}
           disabled={editing !== null}
           onChange={(e) => set({ kind: e.target.value === "SPLIT" ? "SPLIT" : "BONUS", received: form.kind === "BONUS" ? "5" : "1", held: "1" })}
           className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
         >
-          <option value="BONUS">Bonus shares</option>
-          <option value="SPLIT">Share split</option>
+          <option value="BONUS">{wholeUnits ? "Bonus shares" : "Bonus units"}</option>
+          <option value="SPLIT">{wholeUnits ? "Share split" : "Unit split"}</option>
         </select>
       </label>
 
@@ -260,17 +283,17 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
             <span>You received</span>
             <input
               id={`${uid}-received`}
-              aria-label="New shares received"
+              aria-label={wholeUnits ? "New shares received" : "New units received"}
               type="text"
               inputMode="decimal"
               value={form.received}
               onChange={(e) => set({ received: e.target.value })}
               className={`${FIELD} w-16`}
             />
-            <span>new {sharesWord(form.received)} for every</span>
+            <span>new {unitWord(form.received, wholeUnits)} for every</span>
             <input
               id={`${uid}-held`}
-              aria-label="Shares held for each bonus"
+              aria-label={wholeUnits ? "Shares held for each bonus" : "Units held for each bonus"}
               type="text"
               inputMode="decimal"
               value={form.held}
@@ -280,7 +303,7 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
             <span>held</span>
           </div>
           <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            A 1-for-1 bonus doubles your holding: 100 shares become 200.
+            A 1-for-1 bonus doubles your holding: 100 {wholeUnits ? "shares become 200" : "units become 200"}.
           </p>
         </fieldset>
       ) : (
@@ -290,27 +313,27 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
             <span>Each</span>
             <input
               id={`${uid}-held`}
-              aria-label="Old shares"
+              aria-label={wholeUnits ? "Old shares" : "Old units"}
               type="text"
               inputMode="decimal"
               value={form.held}
               onChange={(e) => set({ held: e.target.value })}
               className={`${FIELD} w-16`}
             />
-            <span>old {sharesWord(form.held)} became</span>
+            <span>old {unitWord(form.held, wholeUnits)} became</span>
             <input
               id={`${uid}-received`}
-              aria-label="New shares"
+              aria-label={wholeUnits ? "New shares" : "New units"}
               type="text"
               inputMode="decimal"
               value={form.received}
               onChange={(e) => set({ received: e.target.value })}
               className={`${FIELD} w-16`}
             />
-            <span>new {sharesWord(form.received)}</span>
+            <span>new {unitWord(form.received, wholeUnits)}</span>
           </div>
           <p className="text-[11.5px] text-[var(--cv-ink-muted)]">
-            A 10 to 1 face-value split: each 1 old share became 10 new shares.
+            A 10 to 1 face-value split: each 1 old {wholeUnits ? "share" : "unit"} became 10 new {wholeUnits ? "shares" : "units"}.
           </p>
         </fieldset>
       )}
@@ -334,7 +357,7 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
               type="date"
               value={form.allotmentDate}
               min={form.exDate || EARLIEST_ACTION_DATE}
-              max={today}
+              max={maxAllotment}
               onChange={(e) => set({ allotmentDate: e.target.value })}
               className="w-full px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
             />
@@ -356,7 +379,9 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
           {previewError}
         </div>
       )}
-      {preview && <PreviewTable preview={preview} privacy={privacy} heading="What this will do" />}
+      {preview && (
+        <PreviewTable preview={preview} privacy={privacy} heading="What this will do" wholeUnits={wholeUnits} />
+      )}
       {previewing && !preview && <p className="text-[11.5px] text-[var(--cv-ink-muted)]">Working out the effect…</p>}
 
       {needsTick && preview && (
@@ -392,65 +417,76 @@ const ActionForm: React.FC<FormProps> = ({ instrumentId, editing, selectedPan, p
 const SavedAction: React.FC<{
   action: CorporateActionDto;
   busy: boolean;
+  wholeUnits: boolean;
   onEdit: () => void;
   onDelete: () => void;
-}> = ({ action, busy, onEdit, onDelete }) => (
-  <li className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-1.5 text-[12px]">
-    <div className="flex items-start justify-between gap-2">
-      <div className="font-semibold text-[13px]">{action.description}</div>
-      <div className="flex items-center gap-1 shrink-0">
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onEdit}
-          aria-label={`Edit ${action.description}`}
-          className="p-1 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] disabled:opacity-50"
-        >
-          <Pencil className="w-3.5 h-3.5" />
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onDelete}
-          aria-label={`Delete ${action.description}`}
-          className="p-1 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-error)] disabled:opacity-50"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
+}> = ({ action, busy, wholeUnits, onEdit, onDelete }) => {
+  const today = todayIst();
+  return (
+    <li className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-1.5 text-[12px]">
+      <div className="flex items-start justify-between gap-2">
+        <div className="font-semibold text-[13px]">{action.description}</div>
+        <div className="flex items-center gap-1 shrink-0">
+          {isEditableActionKind(action.action_kind) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onEdit}
+              aria-label={`Edit ${action.description}`}
+              className="inline-flex items-center justify-center p-1.5 min-w-6 min-h-6 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] disabled:opacity-50"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onDelete}
+            aria-label={`Delete ${action.description}`}
+            className="inline-flex items-center justify-center p-1.5 min-w-6 min-h-6 rounded-[4px] border border-[var(--cv-rule)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-error)] disabled:opacity-50"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
-    </div>
-    <div className="text-[var(--cv-ink-muted)]">
-      Ex-date <span className="font-mono-code">{action.ex_date}</span>
-      {action.action_kind === "BONUS" &&
-        (action.allotment_date ? (
-          <>
-            {" "}
-            · Allotted <span className="font-mono-code">{action.allotment_date}</span>
-          </>
-        ) : (
-          <> · No allotment date</>
-        ))}
-      {" · "}
-      {action.source_label}
-    </div>
-    {action.date_used_note && (
-      <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{action.date_used_note}</p>
-    )}
-    {action.effects.length > 0 && (
-      <ul className="space-y-1 text-[11.5px]">
-        {action.effects.map((e) => (
-          <li key={e.account_label}>
-            <span className="font-medium">{e.account_label}:</span> held {formatUnits(e.units_held)}, got{" "}
-            <strong>
-              {formatUnits(e.credited_units)} new {sharesWord(e.credited_units)}
-            </strong>
-            {e.note && <span className="block text-[var(--cv-ink-muted)]">{e.note}</span>}
-          </li>
-        ))}
-      </ul>
-    )}
-  </li>
-);
+      <div className="text-[var(--cv-ink-muted)]">
+        Ex-date <span className="font-mono-code">{action.ex_date}</span>
+        {action.action_kind === "BONUS" &&
+          (action.allotment_date ? (
+            <>
+              {" "}
+              · Allotted <span className="font-mono-code">{action.allotment_date}</span>
+            </>
+          ) : (
+            <> · No allotment date</>
+          ))}
+        {" · "}
+        {action.source_label}
+      </div>
+      {action.date_used_note && (
+        <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">{action.date_used_note}</p>
+      )}
+      {action.effects.length > 0 && (
+        <ul className="space-y-1 text-[11.5px]">
+          {action.effects.map((e) => {
+            const pending = e.credited_on > today;
+            return (
+              <li key={e.account_label}>
+                <span className="font-medium">{e.account_label}:</span> held {formatUnits(e.units_held)},{" "}
+                {pending ? "will get" : "got"}{" "}
+                <strong>
+                  {formatUnits(e.credited_units)} new {unitWord(e.credited_units, wholeUnits)}
+                </strong>
+                {pending ? ` on ${formatDayMonth(e.credited_on)}` : ""}
+                {e.note && <span className="block text-[var(--cv-ink-muted)]">{e.note}</span>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </li>
+  );
+};
 
 const HistoryList: React.FC<{ instrumentId: number; selectedPan?: string; version: number }> = ({
   instrumentId,
@@ -503,6 +539,8 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   instrumentId,
   actions,
   canAdd,
+  wholeUnits,
+  allotmentLeadDays,
   selectedPan,
   privacy,
   onChanged,
@@ -557,7 +595,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   return (
     <section className="space-y-2" aria-label="Corporate actions">
       <div className="flex items-center justify-between">
-        <h4 className="font-semibold text-[13px]">Splits and bonuses ({actions.length})</h4>
+        <h4 className="font-semibold text-[13px]">Corporate actions ({actions.length})</h4>
         {canAdd && formFor === null && (
           <button
             type="button"
@@ -580,6 +618,8 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
           editing={editing}
           selectedPan={selectedPan}
           privacy={privacy}
+          wholeUnits={wholeUnits}
+          allotmentLeadDays={allotmentLeadDays}
           onSaved={async () => {
             setFormFor(null);
             setVersion((v) => v + 1);
@@ -590,7 +630,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
       )}
 
       {actions.length === 0 && formFor === null && (
-        <p className="text-[12px] text-[var(--cv-ink-muted)]">No split or bonus is saved for this holding.</p>
+        <p className="text-[12px] text-[var(--cv-ink-muted)]">No corporate action is saved for this holding.</p>
       )}
       <ul className="space-y-2">
         {actions.map((a) => (
@@ -598,6 +638,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
             <SavedAction
               action={a}
               busy={deleteBusy}
+              wholeUnits={wholeUnits}
               onEdit={() => {
                 setDeleting(null);
                 setFormFor(a.id);
@@ -610,14 +651,19 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
                 aria-label="Confirm delete"
                 className="p-2.5 rounded-[6px] border border-[var(--cv-error)]/60 bg-[var(--cv-surface)] space-y-2 text-[12px]"
               >
-                <div className="font-semibold">Delete this {a.action_kind === "BONUS" ? "bonus" : "split"}?</div>
+                <div className="font-semibold">Delete this {actionKindWord(a.action_kind)}?</div>
                 {deleteError && (
                   <div role="alert" className="text-[var(--cv-error)]">
                     {deleteError}
                   </div>
                 )}
                 {deletePreview ? (
-                  <PreviewTable preview={deletePreview} privacy={privacy} heading="After deleting" />
+                  <PreviewTable
+                    preview={deletePreview}
+                    privacy={privacy}
+                    heading="After deleting"
+                    wholeUnits={wholeUnits}
+                  />
                 ) : (
                   !deleteError && <p className="text-[var(--cv-ink-muted)]">Working out the effect…</p>
                 )}
@@ -630,7 +676,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
                     type="button"
                     onClick={() => void confirmDelete()}
                     disabled={deleteBusy || deletePreview === null}
-                    className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-error)] text-white font-semibold disabled:opacity-50"
+                    className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-error)] text-[var(--cv-error-ink)] font-semibold disabled:opacity-50"
                   >
                     {deleteBusy ? "Deleting…" : "Delete"}
                   </button>

@@ -517,6 +517,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <p className="font-serif-lead text-[17px] sm:text-[19px] text-[var(--cv-ink-muted)] max-w-[72ch]">
               {privacy ? maskInrText(data.lead_sentence) : data.lead_sentence}
             </p>
+            {data.pending_bonus_note && (
+              <p className="text-[11.5px] text-[var(--cv-warning)] leading-snug">{data.pending_bonus_note}</p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1069,7 +1072,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                           }
                           className="cursor-pointer"
                         >
-                          <td className="font-semibold max-w-[180px] truncate">{h.name}</td>
+                          <td className="font-semibold max-w-[180px]">
+                            <div className="truncate">{h.name}</div>
+                            {h.pending_bonus_note && (
+                              <div className="text-[10px] font-normal text-[var(--cv-warning)] whitespace-normal leading-snug">
+                                {h.pending_bonus_note}
+                              </div>
+                            )}
+                          </td>
                           <td className="num">{h.weight_pct}%</td>
                           <td className="num">
                             <Money value={h.market_value} privacy={privacy} />
@@ -1109,6 +1119,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                             <span className="font-semibold w-11 text-right">{h.weight_pct}%</span>
                           </div>
                         </div>
+                        {h.pending_bonus_note && (
+                          <div className="text-[10px] text-[var(--cv-warning)] leading-snug">
+                            {h.pending_bonus_note}
+                          </div>
+                        )}
                         <div className="flex items-center gap-2">
                           <div className="flex-1 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
                             <div

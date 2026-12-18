@@ -1,6 +1,6 @@
 // Pure helpers for the corporate action form (issue #25). No React here so they can be tested alone.
 
-export type CorporateActionKind = "BONUS" | "SPLIT";
+export type CorporateActionKind = "BONUS" | "SPLIT" | "DEMERGER";
 
 export interface CorporateActionFormValues {
   kind: CorporateActionKind;
@@ -54,9 +54,15 @@ export function readyForPreview(form: CorporateActionFormValues): boolean {
   return Boolean(form.exDate.trim() && form.held.trim() && form.received.trim());
 }
 
-/** "1 share" / "2 shares". */
-export function sharesWord(count: string): string {
-  return count.trim() === "1" ? "share" : "shares";
+/** "1 share" / "2 shares", or "1 unit" / "2 units" for a mutual fund. */
+export function unitWord(count: string, wholeUnits = true): string {
+  const base = wholeUnits ? "share" : "unit";
+  return count.trim() === "1" ? base : `${base}s`;
+}
+
+/** "1 share" / "2 shares" (kept for callers that only deal in shares). */
+export function sharesWord(count: string, wholeUnits = true): string {
+  return unitWord(count, wholeUnits);
 }
 
 /** Units as the API sends them ("22", "7.5") with Indian digit grouping. */
@@ -74,13 +80,41 @@ export function formFromSaved(saved: {
   ratio_num: string;
   ratio_den: string;
 }): CorporateActionFormValues {
+  const kind: CorporateActionKind =
+    saved.action_kind === "SPLIT"
+      ? "SPLIT"
+      : saved.action_kind === "DEMERGER"
+        ? "DEMERGER"
+        : "BONUS";
   return {
-    kind: saved.action_kind === "SPLIT" ? "SPLIT" : "BONUS",
+    kind,
     exDate: saved.ex_date,
     allotmentDate: saved.allotment_date ?? "",
     held: saved.ratio_den,
     received: saved.ratio_num,
   };
+}
+
+/** Kinds this form can add or edit (demergers are entered in #26). */
+export function isEditableActionKind(kind: string): boolean {
+  return kind === "BONUS" || kind === "SPLIT";
+}
+
+/** The word for an action kind in sentences and confirmations. */
+export function actionKindWord(kind: string): string {
+  if (kind === "BONUS") return "bonus";
+  if (kind === "SPLIT") return "split";
+  if (kind === "DEMERGER") return "demerger";
+  return kind.toLowerCase();
+}
+
+/** The last date a bonus's allotment date may have: today + the backend's lead-day limit. */
+export function maxAllotmentDate(today: string, leadDays: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+  if (!m) return today;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  d.setUTCDate(d.getUTCDate() + leadDays);
+  return d.toISOString().slice(0, 10);
 }
 
 /** The earliest ex-date the server accepts (it refuses anything before 1 Jan 1990). */

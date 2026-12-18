@@ -2,11 +2,39 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, BeforeValidator, Field, StrictBool
 
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
+
+SQLITE_INT_MIN = -(1 << 63)
+SQLITE_INT_MAX = (1 << 63) - 1
+
+
+def _check_sqlite_id(value: object) -> int:
+    """One shared id validator: reject booleans and values SQLite's 64-bit INTEGER cannot hold."""
+    if isinstance(value, bool):
+        raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, str):
+        text = value.strip()
+        digits = text[1:] if text[:1] in ("+", "-") else text
+        if not text.isascii() or not digits.isascii() or not digits.isdigit():
+            raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+        number = int(text)
+    else:
+        raise ValueError("ID must be a whole number within SQLite's 64-bit range.")
+    if not SQLITE_INT_MIN <= number <= SQLITE_INT_MAX:
+        raise ValueError("ID is outside SQLite's signed 64-bit range.")
+    return number
+
+
+SqliteId = Annotated[int, BeforeValidator(_check_sqlite_id)]
+# The parser in core.ledger.corporate_actions also refuses booleans with HTTP 400, so keep bool in
+# the input union instead of letting Pydantic coerce JSON true/false to 1/0.
+ActionNumber = str | int | float | bool
 
 QUALITY_REASONS_DESC = (
     "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
@@ -79,6 +107,9 @@ class MetaResponse(BaseModel):
     available_fys: list[str]
     current_fy: str
     as_of: str
+    corporate_action_allotment_lead_days: int = Field(
+        description="How many days after today a bonus's allotment date may be (from the backend)."
+    )
 
 
 class TaxLabelsResponse(BaseModel):
@@ -181,6 +212,9 @@ class OverviewHoldingDto(BaseModel):
     unrealized_gain_pct: str | None = None
     day_change: str | None = None
     day_change_pct: str | None = None
+    pending_bonus_note: str | None = Field(
+        default=None, description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'"
+    )
 
 
 class MonthlyCashflowDto(BaseModel):
@@ -235,6 +269,10 @@ class OverviewResponse(BaseModel):
     xirr_excluded_count: int = Field(
         default=0,
         description="Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.",
+    )
+    pending_bonus_note: str | None = Field(
+        default=None,
+        description="Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'",
     )
 
 
@@ -297,6 +335,15 @@ class HoldingDto(BaseModel):
     unmatched_sales: list[UnmatchedSaleDto] = Field(
         default_factory=list,
         description="Sales/disposals of this instrument not covered by an earlier purchase on record.",
+    )
+    pending_bonus_units: str = Field(
+        default="0",
+        description="Bonus shares entitled at the ex-date but not yet credited; valued, not in units/lots/tax.",
+    )
+    pending_bonus_due_on: str | None = Field(default=None, description="Allotment date of pending bonus shares.")
+    pending_bonus_note: str | None = Field(
+        default=None,
+        description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
     )
 
 
@@ -910,26 +957,27 @@ class ManualEventRequest(BaseModel):
 
 
 class CorporateActionRequest(BaseModel):
-    instrument_id: int
+    instrument_id: SqliteId
     action_kind: str = Field(description="SPLIT, BONUS or DEMERGER.")
     ex_date: str = Field(description="YYYY-MM-DD, after 1989 and not in the future.")
     allotment_date: str | None = Field(
         default=None,
         description="Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.",
     )
-    ratio_num: str | int | float = Field(
-        description="Bonus: new shares received. Split: new shares each old share became."
+    ratio_num: ActionNumber = Field(
+        description="Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal."
     )
-    ratio_den: str | int | float = Field(
-        description="Bonus: shares held for each ratio_num received. Split: old shares."
+    ratio_den: ActionNumber = Field(
+        description="Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal."
     )
-    retained_cost_pct: str | int | float | None = Field(
-        default=None, description="Demerger only: the share of cost that stays with the old shares."
+    retained_cost_pct: ActionNumber | None = Field(
+        default=None,
+        description="Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.",
     )
 
 
 class CorporateActionPreviewRequest(CorporateActionRequest):
-    replaces_id: int | None = Field(
+    replaces_id: SqliteId | None = Field(
         default=None, description="Preview an edit of this saved action instead of a new one."
     )
 
@@ -939,9 +987,9 @@ class CorporateActionUpdateRequest(BaseModel):
 
     ex_date: str
     allotment_date: str | None = None
-    ratio_num: str | int | float
-    ratio_den: str | int | float
-    retained_cost_pct: str | int | float | None = None
+    ratio_num: ActionNumber
+    ratio_den: ActionNumber
+    retained_cost_pct: ActionNumber | None = None
 
 
 class CorporateActionSavedResponse(BaseModel):

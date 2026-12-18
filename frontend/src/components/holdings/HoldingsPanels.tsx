@@ -183,6 +183,8 @@ export interface HoldingDetailPanelProps {
   detail: HoldingDetailResponse | null;
   selectedPan?: string;
   privacy: boolean;
+  /** The backend's max days after today for a bonus's allotment date. */
+  allotmentLeadDays: number;
   themeKey: string;
   onClose: () => void;
   onQuickAddTransaction: (holding: HoldingDto) => void;
@@ -196,6 +198,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   detail,
   selectedPan,
   privacy,
+  allotmentLeadDays,
   themeKey,
   onClose,
   onQuickAddTransaction,
@@ -250,7 +253,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   }, [evDraft]);
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
-  const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
+  const isSoldOut =
+    detail !== null &&
+    Number(detail.holding.units) === 0 &&
+    unmatchedSales.length > 0 &&
+    Number(detail.holding.pending_bonus_units || 0) === 0;
   // A blank cost or P&L here comes from an unknown lot cost, not from an unmatched sale (which is
   // shown in its own section), so label it by the cost reasons only.
   const costCellQuality = costQualityReasons(
@@ -409,7 +416,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               role="note"
               className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
             >
-              <div className="font-semibold text-[var(--cv-warning)]">Bonus shares not credited yet</div>
+              <div className="font-semibold text-[var(--cv-warning)]">
+                {detail.holding.pending_bonus_note || "Bonus shares not credited yet"}
+              </div>
               <ul className="space-y-0.5">
                 {detail.pending_bonus.map((due) => (
                   <li key={`${due.action_id}-${due.account_label}`}>
@@ -419,8 +428,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 ))}
               </ul>
               <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-                The price has already fallen for them, so the value above can look lower than it is.
-                They are not counted until the allotment date.
+                Their value is counted from the ex-date at today's price, because the price already
+                reflects the bonus. The units are added on the allotment date.
               </p>
             </div>
           )}
@@ -491,7 +500,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           <CorporateActions
             instrumentId={detail.holding.instrument_id}
             actions={detail.corporate_actions}
-            canAdd={detail.holding.kind === "equity" || detail.holding.kind === "etf"}
+            canAdd={
+              detail.holding.kind === "equity" ||
+              detail.holding.kind === "etf" ||
+              detail.holding.kind === "mutual_fund"
+            }
+            wholeUnits={detail.holding.kind === "equity" || detail.holding.kind === "etf"}
+            allotmentLeadDays={allotmentLeadDays}
             selectedPan={selectedPan}
             privacy={privacy}
             onChanged={onCorporateActionsChanged}

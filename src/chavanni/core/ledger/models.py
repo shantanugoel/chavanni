@@ -589,6 +589,11 @@ class HoldingSummary:
     cost_unknown_units: Decimal = ZERO
     quality_note: str | None = None
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
+    # Bonus shares entitled but not credited yet (issue #25): valued at today's price from the
+    # ex-date, but never in open lots/lots/tax until the allotment date.
+    pending_bonus_units: Decimal = ZERO
+    pending_bonus_due_on: date | None = None
+    pending_bonus_note: str | None = None
 
     @property
     def quality_reasons(self) -> tuple[str, ...]:

@@ -15,11 +15,13 @@ See migration 002.
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
+from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException, InvalidOperation, localcontext
 from typing import Any
 
 from chavanni.core import clock
@@ -27,6 +29,8 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import (
     BONUS_WHOLE_UNIT_KINDS,
     corporate_action_order,
+    load_ledger,
+    pending_bonus_units,
     replay_lots,
 )
 from chavanni.core.ledger.models import (
@@ -36,7 +40,9 @@ from chavanni.core.ledger.models import (
     CorporateAction,
     Ledger,
     OpenLot,
+    ReplayResult,
 )
+from chavanni.core.ledger.quality import is_bonus_credit
 
 # The kinds the replay applies. A merger or an ISIN change would be stored and then ignored, so they
 # are refused until the engine supports them (#26).
@@ -45,7 +51,15 @@ KIND_WORDS = {"SPLIT": "split", "BONUS": "bonus", "DEMERGER": "demerger"}
 EARLIEST_DATE = date(1990, 1, 1)
 # A ratio part above this is a typo in practice (the biggest real splits are 1:10 or 1:100).
 MAX_RATIO_PART = Decimal(1000)
+# Smallest allowed ratio part: permits real splits/consolidations (1:100 either way, 1000:1) while
+# refusing inputs like 1000 / 0.0001 that would multiply units by ten million in one action.
+MIN_RATIO_PART = Decimal("0.01")
 MAX_RATIO_DECIMALS = 4
+# A holding (credited units plus any bonus shares due) may not grow past this through a corporate
+# action. 10^15 matches the 15 integer digits accepted on a manual event and stays far inside the
+# digits the UI and Decimal formatting can show.
+MAX_UNITS = Decimal("1000000000000000")
+FRACTION_DECIMALS = 8
 # A bonus of at least this many new shares per share held (2 for 1) triples the holding or more.
 # Most bonuses are 1 for 1 (the holding doubles), so a bigger ratio is worth a second look.
 UNUSUAL_BONUS_RATIO = Decimal(2)
@@ -53,8 +67,8 @@ UNUSUAL_BONUS_RATIO = Decimal(2)
 MAX_ALLOTMENT_LEAD_DAYS = 30
 MANUAL_SOURCE = "manual"
 
-_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
-_NUMBER_RE = re.compile(r"\A\d+(?:\.\d+)?\Z")
+_DATE_RE = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}\Z", re.ASCII)
+_NUMBER_RE = re.compile(r"\A[+-]?[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
 
 SOURCE_LABELS = {
     MANUAL_SOURCE: "Entered by hand",
@@ -88,32 +102,141 @@ class ActionDraft:
 
 
 def plain(value: Decimal) -> str:
-    """A Decimal as plain digits without trailing zeros or an exponent."""
-    text = format(value.normalize(), "f")
-    return text if text != "-0" else "0"
+    """A Decimal as exact plain digits without trailing zeros or an exponent."""
+    if value == ZERO:
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text if text not in ("-0", "") else "0"
+
+
+def _format_decimal(value: Decimal, places: int) -> str:
+    """Round safely in a wide context and print plain decimal text (never raises on huge inputs)."""
+    if value == ZERO:
+        return "0"
+    if not value.is_finite():
+        return str(value)
+    try:
+        with localcontext() as ctx:
+            ctx.prec = max(28, value.adjusted() + places + 12)
+            rounded = value.quantize(Decimal(1).scaleb(-places))
+        return plain(rounded)
+    except (DecimalException, ValueError):
+        return plain(value)
+
+
+def units_text(value: Decimal) -> str:
+    """Units shown with up to 4 decimal places and no trailing zeros."""
+    return _format_decimal(value, 4)
+
+
+def fraction_text(value: Decimal) -> str:
+    """A dropped fraction, with enough places that a tiny non-zero part never reads as zero."""
+    return _format_decimal(value, FRACTION_DECIMALS)
 
 
 def _parse_date(text: object, field: str) -> date:
     if not isinstance(text, str) or not _DATE_RE.match(text.strip()):
-        raise CorporateActionError(f"{field} must be a date written YYYY-MM-DD.")
+        raise CorporateActionError(f"The {field} must be a date written YYYY-MM-DD.")
     try:
         return date.fromisoformat(text.strip())
     except ValueError as exc:
-        raise CorporateActionError(f"{field} is not a real date.") from exc
+        raise CorporateActionError(f"The {field} is not a real date.") from exc
 
 
-def _parse_ratio(text: object, field: str) -> Decimal:
-    value = str(text).strip() if text is not None else ""
-    if not _NUMBER_RE.match(value):
-        raise CorporateActionError(f"{field} must be a positive number such as 1 or 2.5.")
-    number = Decimal(value)
-    if number <= ZERO:
-        raise CorporateActionError(f"{field} must be more than zero.")
-    if number > MAX_RATIO_PART:
-        raise CorporateActionError(f"{field} cannot be more than {plain(MAX_RATIO_PART)}.")
-    if number.normalize().as_tuple().exponent < -MAX_RATIO_DECIMALS:  # type: ignore[operator]
-        raise CorporateActionError(f"{field} can have at most {MAX_RATIO_DECIMALS} decimal places.")
+def _parse_number(
+    value: object,
+    field: str,
+    *,
+    max_value: Decimal,
+    decimals: int,
+    invalid_message: str,
+    negative_message: str,
+    zero_message: str | None,
+    too_large_message: str,
+    min_value: Decimal = ZERO,
+    min_message: str | None = None,
+) -> Decimal:
+    """One strict parser for every number a corporate action takes.
+
+    Refuses JSON booleans, non-ASCII digits, signs other than a leading one, exponents,
+    underscores, non-finite values, and too many integer or fractional digits before creating a
+    Decimal (so no rounding can happen first).
+    """
+    if isinstance(value, bool):
+        raise CorporateActionError(invalid_message)
+    if isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise CorporateActionError(invalid_message)
+        text = repr(value)
+    elif isinstance(value, Decimal):
+        if not value.is_finite():
+            raise CorporateActionError(invalid_message)
+        text = str(value)
+    elif isinstance(value, str):
+        text = value.strip()
+    else:
+        raise CorporateActionError(invalid_message)
+    if not text or not text.isascii() or not _NUMBER_RE.match(text):
+        raise CorporateActionError(invalid_message)
+    unsigned = text.lstrip("+-")
+    int_part, _dot, frac_part = unsigned.partition(".")
+    if len(frac_part) > decimals:
+        raise CorporateActionError(f"The {field} can have at most {decimals} decimal places.")
+    int_digits = int_part.lstrip("0") or "0"
+    if len(int_digits) > len(str(int(max_value))):
+        raise CorporateActionError(too_large_message)
+    try:
+        number = Decimal(text)
+    except InvalidOperation as exc:
+        raise CorporateActionError(invalid_message) from exc
+    if not number.is_finite():
+        raise CorporateActionError(invalid_message)
+    if number < ZERO:
+        raise CorporateActionError(negative_message)
+    if number == ZERO:
+        if zero_message is not None:
+            raise CorporateActionError(zero_message)
+        return ZERO
+    if number < min_value:
+        raise CorporateActionError(
+            min_message or f"The {field} cannot be less than {plain(min_value)}."
+        )
+    if number > max_value:
+        raise CorporateActionError(too_large_message)
     return number
+
+
+def _parse_ratio(value: object, field: str) -> Decimal:
+    return _parse_number(
+        value,
+        field,
+        max_value=MAX_RATIO_PART,
+        decimals=MAX_RATIO_DECIMALS,
+        invalid_message=f"The {field} must be a positive number such as 1 or 2.5.",
+        negative_message=f"The {field} must be a positive number.",
+        zero_message=f"The {field} must be more than zero.",
+        too_large_message=f"The {field} cannot be more than {plain(MAX_RATIO_PART)}.",
+        min_value=MIN_RATIO_PART,
+        min_message=f"The {field} cannot be less than {plain(MIN_RATIO_PART)}.",
+    )
+
+
+def _parse_retained_cost(value: object) -> Decimal:
+    message = "The retained cost percentage must be between 0 and 100."
+    return _parse_number(
+        value,
+        "retained cost percentage",
+        max_value=HUNDRED,
+        decimals=MAX_RATIO_DECIMALS,
+        invalid_message=message,
+        negative_message=message,
+        zero_message=None,
+        too_large_message=message,
+    )
 
 
 def parse_draft(
@@ -133,26 +256,28 @@ def parse_draft(
             f"Unsupported corporate action kind. Use one of: {', '.join(SUPPORTED_KINDS)}."
         )
     today = clock.today_ist()
-    ex = _parse_date(ex_date, "ex_date")
+    ex = _parse_date(ex_date, "ex-date")
     if ex < EARLIEST_DATE:
-        raise CorporateActionError(f"ex_date cannot be before {EARLIEST_DATE.isoformat()}.")
+        raise CorporateActionError(
+            f"The ex-date cannot be before {EARLIEST_DATE.isoformat()}."
+        )
     if ex > today:
-        raise CorporateActionError("ex_date cannot be in the future.")
+        raise CorporateActionError("The ex-date cannot be in the future.")
     allot: date | None = None
     if allotment_date not in (None, ""):
         if kind != "BONUS":
             raise CorporateActionError("An allotment date applies to a bonus only.")
-        allot = _parse_date(allotment_date, "allotment_date")
+        allot = _parse_date(allotment_date, "allotment date")
         if allot < ex:
-            raise CorporateActionError("allotment_date cannot be before the ex-date.")
+            raise CorporateActionError("The allotment date cannot be before the ex-date.")
         if allot > today + timedelta(days=MAX_ALLOTMENT_LEAD_DAYS):
             raise CorporateActionError(
-                f"allotment_date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
+                f"The allotment date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
             )
     num_name, den_name = (
-        ("ratio_num (the new shares)", "ratio_den (the old shares)")
+        ("new shares", "old shares")
         if kind == "SPLIT"
-        else ("ratio_num (the new shares)", "ratio_den (the shares held)")
+        else ("new shares", "shares held")
     )
     num = _parse_ratio(ratio_num, num_name)
     den = _parse_ratio(ratio_den, den_name)
@@ -161,16 +286,13 @@ def parse_draft(
     retained: Decimal | None = None
     if retained_cost_pct not in (None, ""):
         if kind != "DEMERGER":
-            raise CorporateActionError("retained_cost_pct applies to a demerger only.")
-        text = str(retained_cost_pct).strip()
-        if not _NUMBER_RE.match(text):
-            raise CorporateActionError("retained_cost_pct must be a number between 0 and 100.")
-        retained = Decimal(text)
-        if retained > HUNDRED:
-            raise CorporateActionError("retained_cost_pct must be between 0 and 100.")
+            raise CorporateActionError("The retained cost percentage applies to a demerger only.")
+        retained = _parse_retained_cost(retained_cost_pct)
     elif kind == "DEMERGER":
         retained = HUNDRED
-    return ActionDraft(kind, int(instrument_id), ex, allot, num, den, retained)
+    if isinstance(instrument_id, bool) or not isinstance(instrument_id, int):
+        raise CorporateActionError("The instrument id must be a whole number.")
+    return ActionDraft(kind, instrument_id, ex, allot, num, den, retained)
 
 
 def _shares(count: Decimal) -> str:
@@ -288,12 +410,102 @@ def bonus_date_note(ex_date: date, allotment_date: date | None) -> str:
     )
 
 
+def _action_from_draft(
+    draft: ActionDraft, action_id: int, instrument_id: int | None = None
+) -> CorporateAction:
+    return CorporateAction(
+        id=action_id,
+        instrument_id=instrument_id if instrument_id is not None else draft.instrument_id,
+        action_kind=draft.action_kind,
+        ex_date=draft.ex_date,
+        record_date=None,
+        ratio_num=draft.ratio_num,
+        ratio_den=draft.ratio_den,
+        detail=(
+            {"retained_cost_pct": plain(draft.retained_cost_pct)}
+            if draft.retained_cost_pct is not None
+            else {}
+        ),
+        source=MANUAL_SOURCE,
+        allotment_date=draft.allotment_date,
+    )
+
+
+def _replay_actions(
+    ledger: Ledger,
+    instrument_id: int,
+    actions: list[CorporateAction],
+    *,
+    as_of: date | None = None,
+) -> ReplayResult:
+    """The engine's own replay of one instrument with `actions`. Writes nothing."""
+    scoped = replace(
+        ledger,
+        events=[ev for ev in ledger.events if ev.instrument_id == instrument_id],
+        corporate_actions={instrument_id: sorted(actions, key=corporate_action_order)},
+        memo={k: v for k, v in ledger.memo.items() if k in ("_source_events", "_settlement_matches")},
+    )
+    return replay_lots(scoped, as_of=as_of)
+
+
+def _lots_by_account(rep: ReplayResult, instrument_id: int) -> dict[int, list[OpenLot]]:
+    lots: dict[int, list[OpenLot]] = {}
+    for lot in rep.open_lots:
+        if lot.instrument_id == instrument_id and lot.remaining_units > ZERO:
+            lots.setdefault(lot.account_id, []).append(lot)
+    return lots
+
+
+def _check_units_limit(rep: ReplayResult) -> None:
+    """Refuse a corporate action that would leave an account above the units the app can show."""
+    units_by_account: dict[int, Decimal] = defaultdict(lambda: ZERO)
+    for lot in rep.open_lots:
+        if lot.remaining_units > ZERO:
+            units_by_account[lot.account_id] += lot.remaining_units
+    pending_by_account: dict[int, list[BonusEffect]] = defaultdict(list)
+    for effect in rep.pending_bonus_credits:
+        pending_by_account[effect.account_id].append(effect)
+    for account_id, effects in pending_by_account.items():
+        units_by_account[account_id] += pending_bonus_units(effects)
+    for units in units_by_account.values():
+        if units > MAX_UNITS:
+            raise CorporateActionError(
+                f"This action would leave {plain(units)} units in one account, more than "
+                f"Chavanni can handle (at most {plain(MAX_UNITS)} units). Check the ratio."
+            )
+
+
+def _validate_draft_units(
+    conn: sqlite3.Connection, draft: ActionDraft, replacing_id: int | None
+) -> None:
+    ledger = load_ledger(conn, instrument_ids=[draft.instrument_id])
+    if draft.instrument_id not in ledger.instruments:
+        raise CorporateActionNotFound("Instrument not found.")
+    saved = list(ledger.corporate_actions.get(draft.instrument_id, []))
+    kept = [ca for ca in saved if ca.id != replacing_id]
+    new_id = max((ca.id for ca in saved), default=0) + 1
+    rep = _replay_actions(
+        ledger, draft.instrument_id, kept + [_action_from_draft(draft, new_id)]
+    )
+    _check_units_limit(rep)
+
+
+def _validate_delete_units(
+    conn: sqlite3.Connection, instrument_id: int, action_id: int
+) -> None:
+    ledger = load_ledger(conn, instrument_ids=[instrument_id])
+    saved = list(ledger.corporate_actions.get(instrument_id, []))
+    rep = _replay_actions(ledger, instrument_id, [ca for ca in saved if ca.id != action_id])
+    _check_units_limit(rep)
+
+
 def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     """Save a new action entered by hand. Never replaces a saved one."""
     require_events(conn, draft.instrument_id)
     with write_tx(conn):
         if _live_clash(conn, draft, ignoring_id=None):
             raise _clash_error(draft)
+        _validate_draft_units(conn, draft, None)
         return _insert(conn, draft, replaces_id=None, source=MANUAL_SOURCE)
 
 
@@ -316,6 +528,7 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
             raise CorporateActionError("An action's kind and instrument cannot be changed.")
         if _live_clash(conn, draft, ignoring_id=action_id):
             raise _clash_error(draft)
+        _validate_draft_units(conn, draft, action_id)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'edited' WHERE id = ?",
             (clock.now_utc().isoformat(), action_id),
@@ -326,7 +539,8 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
 def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
     """Retire the action. Its row stays as history and is not replayed."""
     with write_tx(conn):
-        _live_row(conn, action_id)
+        old = _live_row(conn, action_id)
+        _validate_delete_units(conn, int(old["instrument_id"]), action_id)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",
             (clock.now_utc().isoformat(), action_id),
@@ -380,7 +594,7 @@ def bonus_effect_note(effect: BonusEffect, *, whole_units: bool) -> str | None:
     if not whole_units:
         return None
     return (
-        f"{plain(effect.dropped_units.quantize(Decimal('0.0001')))} of a share was left out of the "
+        f"{fraction_text(effect.dropped_units)} of a share was left out of the "
         "new shares. The company normally pays cash for it. Chavanni does not know the amount and "
         "has not counted it."
     )
@@ -436,19 +650,11 @@ def _state(lots: list[OpenLot]) -> AccountState:
 def _replay_one_instrument(
     ledger: Ledger, instrument_id: int, actions: list[CorporateAction]
 ) -> tuple[dict[int, list[OpenLot]], list[BonusEffect]]:
-    """The engine's own replay of one instrument with `actions`, per account. Writes nothing."""
-    scoped = replace(
-        ledger,
-        events=[ev for ev in ledger.events if ev.instrument_id == instrument_id],
-        corporate_actions={instrument_id: sorted(actions, key=corporate_action_order)},
-        memo={k: v for k, v in ledger.memo.items() if k in ("_source_events", "_settlement_matches")},
+    rep = _replay_actions(ledger, instrument_id, actions)
+    return (
+        _lots_by_account(rep, instrument_id),
+        [e for e in rep.corporate_action_effects if e.instrument_id == instrument_id],
     )
-    rep = replay_lots(scoped)
-    lots: dict[int, list[OpenLot]] = {}
-    for lot in rep.open_lots:
-        if lot.instrument_id == instrument_id and lot.remaining_units > ZERO:
-            lots.setdefault(lot.account_id, []).append(lot)
-    return lots, [e for e in rep.corporate_action_effects if e.instrument_id == instrument_id]
 
 
 def effects_for_instrument(ledger: Ledger, instrument_id: int) -> list[BonusEffect]:
@@ -480,30 +686,35 @@ def preview_action(
     if draft is not None:
         # A saved edit gets the next id, so it sorts after the rows that exist now.
         draft_id = max((ca.id for ca in saved), default=0) + 1
-        changed.append(
-            CorporateAction(
-                id=draft_id,
-                instrument_id=instrument_id,
-                action_kind=draft.action_kind,
-                ex_date=draft.ex_date,
-                record_date=None,
-                ratio_num=draft.ratio_num,
-                ratio_den=draft.ratio_den,
-                detail=(
-                    {"retained_cost_pct": plain(draft.retained_cost_pct)}
-                    if draft.retained_cost_pct is not None
-                    else {}
-                ),
-                source=MANUAL_SOURCE,
-                allotment_date=draft.allotment_date,
-            )
-        )
-    before_lots, _ = _replay_one_instrument(ledger, instrument_id, saved)
-    after_lots, after_effect_list = _replay_one_instrument(ledger, instrument_id, changed)
+        changed.append(_action_from_draft(draft, draft_id, instrument_id))
+    before_rep = _replay_actions(ledger, instrument_id, saved)
+    after_rep = _replay_actions(ledger, instrument_id, changed)
+    _check_units_limit(after_rep)
+    before_lots = _lots_by_account(before_rep, instrument_id)
+    after_lots = _lots_by_account(after_rep, instrument_id)
+    before_effect_list = [
+        e for e in before_rep.corporate_action_effects if e.instrument_id == instrument_id
+    ]
+    after_effect_list = [
+        e for e in after_rep.corporate_action_effects if e.instrument_id == instrument_id
+    ]
     after_effects = {e.account_id: e for e in after_effect_list if e.action_id == draft_id}
 
+    # Accounts sold out since the ex-date still appear: include accounts with a bonus effect and
+    # accounts that held units just before the ex-date, not only today's open lots.
+    account_ids: set[int] = set(before_lots) | set(after_lots)
+    account_ids |= {e.account_id for e in before_effect_list}
+    account_ids |= {e.account_id for e in after_effect_list}
+    pre_ex_lots: dict[int, list[OpenLot]] = {}
+    if draft is not None and draft.ex_date > date.min:
+        pre_ex_rep = _replay_actions(
+            ledger, instrument_id, kept, as_of=draft.ex_date - timedelta(days=1)
+        )
+        pre_ex_lots = _lots_by_account(pre_ex_rep, instrument_id)
+        account_ids |= set(pre_ex_lots)
+
     accounts: list[AccountPreview] = []
-    for account_id in sorted(set(before_lots) | set(after_lots)):
+    for account_id in sorted(account_ids):
         account = ledger.accounts.get(account_id)
         if account is None or (pan is not None and account.owner_pan != pan):
             continue
@@ -518,12 +729,50 @@ def preview_action(
         )
     total_before = sum((a.before.units for a in accounts), ZERO)
     total_after = sum((a.after.units for a in accounts), ZERO)
+    whole = is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+
+    def _visible_account_ids() -> set[int]:
+        out: set[int] = set()
+        for aid in account_ids:
+            acc = ledger.accounts.get(aid)
+            if acc is not None and (pan is None or acc.owner_pan == pan):
+                out.add(aid)
+        return out
 
     warnings: list[str] = []
     date_used: str | None = None
     date_used_note: str | None = None
     if draft is None:
         description = "Delete the action"
+        # A delete can leave a later sale with no matching purchase: say so before confirming.
+        def _unmatched_by_key(rep: ReplayResult) -> dict[tuple[int, date, int], Decimal]:
+            out: dict[tuple[int, date, int], Decimal] = defaultdict(lambda: ZERO)
+            for ud in rep.unmatched_disposals:
+                if ud.instrument_id != instrument_id:
+                    continue
+                acc = ledger.accounts.get(ud.account_id)
+                if acc is None or (pan is not None and acc.owner_pan != pan):
+                    continue
+                out[(ud.account_id, ud.date, ud.event_id)] += ud.units
+            return out
+
+        before_unmatched = _unmatched_by_key(before_rep)
+        after_unmatched = _unmatched_by_key(after_rep)
+        new_unmatched = [
+            (key[1], units - before_unmatched.get(key, ZERO))
+            for key, units in after_unmatched.items()
+            if units > before_unmatched.get(key, ZERO)
+        ]
+        if new_unmatched:
+            extra = sum((units for _, units in new_unmatched), ZERO)
+            first_date = min(d for d, _ in new_unmatched)
+            noun = "share" if whole else "unit"
+            if extra != 1:
+                noun += "s"
+            warnings.append(
+                f"Deleting this action leaves {plain(extra)} {noun} sold on "
+                f"{first_date.isoformat()} with no matching purchase (an unmatched sale)."
+            )
     else:
         description = describe(draft.action_kind, draft.ratio_num, draft.ratio_den, draft.retained_cost_pct)
         if draft.action_kind == "BONUS":
@@ -531,12 +780,25 @@ def preview_action(
             date_used_note = bonus_date_note(draft.ex_date, draft.allotment_date)
             becomes = draft.ratio_den + draft.ratio_num
             if draft.ratio_num / draft.ratio_den >= UNUSUAL_BONUS_RATIO:
+                with localcontext() as ctx:
+                    ctx.prec = 40
+                    multiple = becomes / draft.ratio_den
                 warnings.append(
                     f"{plain(draft.ratio_num)} new {_shares(draft.ratio_num)} for every "
                     f"{plain(draft.ratio_den)} held: each {plain(draft.ratio_den)} "
                     f"{_shares(draft.ratio_den)} you held becomes {plain(becomes)}, "
-                    f"{plain(becomes / draft.ratio_den)} times as many. A 1-for-1 bonus doubles "
+                    f"{_format_decimal(multiple, 2)} times as many. A 1-for-1 bonus doubles "
                     "a holding, so check this is the ratio the company announced."
+                )
+            if any(
+                ev.instrument_id == instrument_id
+                and ev.event_type in {"BUY", "TRANSFER_IN", "OPENING_LOT", "BONUS", "DIVIDEND_REINVEST"}
+                and is_bonus_credit(ev.detail)
+                for ev in ledger.events
+            ):
+                warnings.append(
+                    "A bonus credit is already imported for this instrument, so saving another "
+                    "bonus here may count it twice. Check the imported transactions first."
                 )
         elif draft.action_kind == "SPLIT" and draft.ratio_num < draft.ratio_den:
             warnings.append(
@@ -550,18 +812,33 @@ def preview_action(
             and a.bonus.credited_on > ledger.as_of
             and a.bonus.credited_units > ZERO
         ]
-        whole = is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
         for a in waiting:
             if a.bonus is not None:
                 warnings.append(
                     f"{a.account_label}: {pending_bonus_note(a.bonus, whole_units=whole)} "
-                    "The units after saving do not include them until then."
+                    "Their value is counted from the ex-date at today's price; the units are added "
+                    "on the allotment date."
                 )
+        # The warning is about the action itself doing nothing, not about an edit leaving a
+        # holding's total unchanged (for example changing only its allotment date).
+        visible = _visible_account_ids() if draft is not None else set()
+        held_before = any(
+            aid in visible
+            and any(lot.remaining_units > ZERO and lot.acq_date < draft.ex_date for lot in lots)
+            for aid, lots in pre_ex_lots.items()
+        ) if draft is not None else False
+        if draft is not None and draft.action_kind == "BONUS" and not held_before:
+            held_before = any(
+                e.action_id == draft_id
+                and e.account_id in visible
+                and e.units_held > ZERO
+                for e in after_effect_list
+            )
         if (
             draft.action_kind in ("SPLIT", "BONUS")
             and accounts
             and not waiting
-            and all(a.before.units == a.after.units for a in accounts)
+            and not held_before
         ):
             warnings.append(
                 "No account held units before the ex-date, so this changes nothing today."

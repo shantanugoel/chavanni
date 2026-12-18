@@ -1324,19 +1324,19 @@ export interface components {
             allotment_date?: string | null;
             /**
              * Ratio Num
-             * @description Bonus: new shares received. Split: new shares each old share became.
+             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
              */
-            ratio_num: string | number;
+            ratio_num: string | number | boolean;
             /**
              * Ratio Den
-             * @description Bonus: shares held for each ratio_num received. Split: old shares.
+             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
              */
-            ratio_den: string | number;
+            ratio_den: string | number | boolean;
             /**
              * Retained Cost Pct
-             * @description Demerger only: the share of cost that stays with the old shares.
+             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
              */
-            retained_cost_pct?: string | number | null;
+            retained_cost_pct?: string | number | boolean | null;
             /**
              * Replaces Id
              * @description Preview an edit of this saved action instead of a new one.
@@ -1386,19 +1386,19 @@ export interface components {
             allotment_date?: string | null;
             /**
              * Ratio Num
-             * @description Bonus: new shares received. Split: new shares each old share became.
+             * @description Bonus: new shares received. Split: new shares each old share became. Plain ASCII decimal.
              */
-            ratio_num: string | number;
+            ratio_num: string | number | boolean;
             /**
              * Ratio Den
-             * @description Bonus: shares held for each ratio_num received. Split: old shares.
+             * @description Bonus: shares held for each ratio_num received. Split: old shares. Plain ASCII decimal.
              */
-            ratio_den: string | number;
+            ratio_den: string | number | boolean;
             /**
              * Retained Cost Pct
-             * @description Demerger only: the share of cost that stays with the old shares.
+             * @description Demerger only: the share of cost that stays with the old shares. Plain ASCII decimal.
              */
-            retained_cost_pct?: string | number | null;
+            retained_cost_pct?: string | number | boolean | null;
         };
         /** CorporateActionSavedResponse */
         CorporateActionSavedResponse: {
@@ -1417,11 +1417,11 @@ export interface components {
             /** Allotment Date */
             allotment_date?: string | null;
             /** Ratio Num */
-            ratio_num: string | number;
+            ratio_num: string | number | boolean;
             /** Ratio Den */
-            ratio_den: string | number;
+            ratio_den: string | number | boolean;
             /** Retained Cost Pct */
-            retained_cost_pct?: string | number | null;
+            retained_cost_pct?: string | number | boolean | null;
         };
         /** DeleteEventRequest */
         DeleteEventRequest: {
@@ -1894,6 +1894,22 @@ export interface components {
              * @description Sales/disposals of this instrument not covered by an earlier purchase on record.
              */
             unmatched_sales?: components["schemas"]["UnmatchedSaleDto"][];
+            /**
+             * Pending Bonus Units
+             * @description Bonus shares entitled at the ex-date but not yet credited; valued, not in units/lots/tax.
+             * @default 0
+             */
+            pending_bonus_units: string;
+            /**
+             * Pending Bonus Due On
+             * @description Allotment date of pending bonus shares.
+             */
+            pending_bonus_due_on?: string | null;
+            /**
+             * Pending Bonus Note
+             * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** IgnoredInstrumentDto */
         IgnoredInstrumentDto: {
@@ -2450,6 +2466,11 @@ export interface components {
             current_fy: string;
             /** As Of */
             as_of: string;
+            /**
+             * Corporate Action Allotment Lead Days
+             * @description How many days after today a bonus's allotment date may be (from the backend).
+             */
+            corporate_action_allotment_lead_days: number;
         };
         /** MonthlyCashflowDto */
         MonthlyCashflowDto: {
@@ -2531,6 +2552,11 @@ export interface components {
             day_change?: string | null;
             /** Day Change Pct */
             day_change_pct?: string | null;
+            /**
+             * Pending Bonus Note
+             * @description For example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** OverviewResponse */
         OverviewResponse: {
@@ -2613,6 +2639,11 @@ export interface components {
              * @default 0
              */
             xirr_excluded_count: number;
+            /**
+             * Pending Bonus Note
+             * @description Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'
+             */
+            pending_bonus_note?: string | null;
         };
         /** PanDto */
         PanDto: {

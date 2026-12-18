@@ -111,9 +111,9 @@ def test_without_an_allotment_date_the_response_says_the_ex_date_was_used(world:
 
 
 BAD_BODIES = [
-    ({"ratio_num": "0"}, "ratio_num (the new shares) must be more than zero"),
-    ({"ratio_den": "0"}, "ratio_den (the shares held) must be more than zero"),
-    ({"action_kind": "SPLIT", "ratio_den": "0"}, "ratio_den (the old shares) must be more than zero"),
+    ({"ratio_num": "0"}, "new shares must be more than zero"),
+    ({"ratio_den": "0"}, "shares held must be more than zero"),
+    ({"action_kind": "SPLIT", "ratio_den": "0"}, "old shares must be more than zero"),
     ({"ratio_num": "-1"}, "positive number"),
     ({"ratio_num": "1001"}, "cannot be more than 1000"),
     ({"ratio_den": "100000000"}, "cannot be more than 1000"),
@@ -701,8 +701,8 @@ def test_the_form_sends_what_its_sentences_say() -> None:
 # ---------------------------------------------------------------------------------------
 
 
-def test_a_holding_says_when_bonus_shares_are_due_and_the_value_is_unchanged(world: World) -> None:
-    """Ex-date 5 Dec, allotment 15 Dec, today 10 Dec: the shares are not in the holding yet."""
+def test_a_holding_says_when_bonus_shares_are_due_and_counts_their_value(world: World) -> None:
+    """Ex-date 5 Dec, allotment 15 Dec, today 10 Dec: value follows the ex-date, units the allotment."""
     inst = _one_holder(world)
     world.buy(world.acc_b, inst, "2020-01-10", "9", "4500")
     with world.client() as client:
@@ -714,8 +714,10 @@ def test_a_holding_says_when_bonus_shares_are_due_and_the_value_is_unchanged(wor
         )
         assert r.status_code == 200, r.text
         after = next(h for h in client.get("/api/holdings").json() if h["instrument_id"] == inst)
-        # Valuation is untouched: same units, same market value.
-        assert after["units"] == before["units"] and after["market_value"] == before["market_value"]
+        # Units stay credited-only; market value counts the shares due at today's price.
+        assert after["units"] == before["units"]
+        assert Decimal(after["market_value"]) == Decimal(before["market_value"]) * 2
+        assert "Includes 109 bonus shares due on 15 Dec 2026." in (after["pending_bonus_note"] or "")
         detail = client.get(f"/api/holdings/{inst}").json()
         notes = sorted((p["account_label"], p["units"], p["due_on"], p["note"]) for p in detail["pending_bonus"])
         assert [(n[1], n[2], n[3]) for n in notes] == [

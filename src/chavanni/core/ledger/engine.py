@@ -7,10 +7,16 @@ import re
 import sqlite3
 from bisect import bisect_right
 from collections import defaultdict, deque
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import (
+    ROUND_FLOOR,
+    ROUND_HALF_UP,
+    Decimal,
+    InvalidOperation,
+    localcontext,
+)
 
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.ledger.models import (
@@ -496,14 +502,31 @@ def _action_steps(actions: Sequence[CorporateAction], cutoff: date) -> list[_Act
     return steps
 
 
+BONUS_ROUNDING_TOLERANCE = Decimal("0.000001")
+
+
 def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple[Decimal, Decimal]:
     """(credited, dropped) units for `scaled / den` new units: whole shares for shares and ETFs.
 
-    `scaled` and `den` stay separate so the rounding is exact (3 x 1/3 is 1, not 0.999...).
+    One function for replay, preview and dropped fractions. Exact arithmetic can drift by the
+    last digits of a repeating split/consolidation (10 x 1/3 x 3 is 9.999...); a quotient within
+    1e-6 of a whole number is that whole number, and no share is lost. `scaled` and `den` stay
+    separate so the rounding is exact (3 x 1/3 is 1, not 0.999...).
     """
-    if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
-        return scaled // den, (scaled % den) / den
-    return scaled / den, ZERO
+    if den <= ZERO or scaled <= ZERO:
+        return ZERO, ZERO
+    with localcontext() as ctx:
+        ctx.prec = max(60, scaled.adjusted() - den.adjusted() + 44)
+        quotient = scaled / den
+        if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
+            nearest = quotient.to_integral_value(rounding=ROUND_HALF_UP)
+            if abs(quotient - nearest) <= BONUS_ROUNDING_TOLERANCE:
+                return nearest, ZERO
+            credited = quotient.to_integral_value(rounding=ROUND_FLOOR)
+            remainder = scaled - credited * den
+            dropped = remainder / den if remainder > ZERO else ZERO
+            return credited, dropped
+        return quotient, ZERO
 
 
 @dataclass(frozen=True, slots=True)
@@ -922,9 +945,12 @@ def match_same_day_trades(
     return SameDayMatchResult(matches=tuple(matches), remainders=remainders)
 
 
-Checkpoint = tuple[Decimal, Decimal, Decimal | None, Decimal]
+Checkpoint = tuple[Decimal, Decimal, Decimal | None, Decimal, Decimal]
 """(units, remaining cost incl. fees, cash-ledger value or None, remaining cost of lots whose cost
-is known) for one (account, instrument)."""
+is known, bonus units due but not credited) for one (account, instrument).
+
+The first four fields are credited units/lots only; the last is the value of shares entitled at an
+earlier ex-date and credited later, valued alongside units from that ex-date on."""
 
 
 def replay_lots(ledger: Ledger, as_of: date | None = None) -> ReplayResult:
@@ -948,7 +974,7 @@ def replay_checkpoints(
     return _replay(ledger, dates[-1], dates)[1]
 
 
-def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
+def _lots_checkpoint(lots: deque[OpenLot], pending_units: Decimal = ZERO) -> Checkpoint:
     units = ZERO
     cost = ZERO
     known_cost = ZERO
@@ -958,7 +984,54 @@ def _lots_checkpoint(lots: deque[OpenLot]) -> Checkpoint:
             cost += lot.remaining_cost + lot.remaining_fees
             if lot.cost_known:
                 known_cost += lot.remaining_cost + lot.remaining_fees
-    return (units, cost, None, known_cost)
+    return (units, cost, None, known_cost, pending_units)
+
+
+def pending_bonus_units(effects: Iterable[BonusEffect]) -> Decimal:
+    """The one place that adds up shares due but not yet credited (issue #25)."""
+    return sum((e.credited_units for e in effects if e.credited_units > ZERO), ZERO)
+
+
+def _pending_units_for(
+    awaiting_credit: Mapping[tuple[int, int], _PendingBonus], account_id: int
+) -> Decimal:
+    """Shares due for one account at a checkpoint: entitled, not yet credited (issue #25)."""
+    return pending_bonus_units(
+        pending.effect for (_, aid), pending in awaiting_credit.items() if aid == account_id
+    )
+
+
+def _plain_decimal_text(value: Decimal) -> str:
+    """Plain decimal text without exponent or trailing fractional zeros (no context rounding)."""
+    if value == ZERO:
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text if text not in ("-0", "") else "0"
+
+
+def _bonus_unit_noun(count: Decimal, whole_units: bool) -> str:
+    base = "share" if whole_units else "unit"
+    return base if count == 1 else f"{base}s"
+
+
+def pending_bonus_summary(effects: Sequence[BonusEffect], *, whole_units: bool) -> str | None:
+    """One sentence for a holding with shares due: "Includes 100 bonus shares due on 15 Dec 2026."""
+    by_date: dict[date, Decimal] = {}
+    for effect in effects:
+        if effect.credited_units > ZERO:
+            by_date[effect.credited_on] = by_date.get(effect.credited_on, ZERO) + effect.credited_units
+    if not by_date:
+        return None
+    parts: list[str] = []
+    for due in sorted(by_date):
+        count = by_date[due]
+        noun = _bonus_unit_noun(count, whole_units)
+        parts.append(
+            f"{_plain_decimal_text(count)} bonus {noun} due on {due.day} {due:%b} {due.year}"
+        )
+    return "Includes " + " and ".join(parts) + "."
 
 
 def _account_order_key(ledger: Ledger, account_id: int) -> tuple[int, str, str, str, int]:
@@ -1105,7 +1178,7 @@ def _replay(
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
                 bal = state.balance
                 net_in = state.total_contributions - state.total_withdrawals
-                cash_cps.append((bal, net_in, bal, net_in))
+                cash_cps.append((bal, net_in, bal, net_in, ZERO))
             if ev.event_type in ("CONTRIBUTION", "OPENING_LOT", "BUY"):
                 state.manual_valuation = None
                 state.total_contributions += ev.amount
@@ -1171,7 +1244,7 @@ def _replay(
         while len(cash_cps) < n_cps:
             bal = state.balance
             net_in = state.total_contributions - state.total_withdrawals
-            cash_cps.append((bal, net_in, bal, net_in))
+            cash_cps.append((bal, net_in, bal, net_in, ZERO))
         if n_cps:
             cp_out[key] = cash_cps
         cash_balances[key] = state
@@ -1423,7 +1496,11 @@ def _replay(
 
             if n_cps and day in cps_set:
                 for aid in account_ids:
-                    lot_cps[aid].append(_lots_checkpoint(lots_by_acc[aid]))
+                    lot_cps[aid].append(
+                        _lots_checkpoint(
+                            lots_by_acc[aid], _pending_units_for(awaiting_credit, aid)
+                        )
+                    )
 
         while ca_idx < len(action_steps):
             _run_action_step(
@@ -1709,13 +1786,34 @@ def compute_holdings(
             continue
         cash_by_inst[inst_id].append(state)
 
-    inst_ids = sorted(set(lots_by_inst.keys()) | set(cash_by_inst.keys()))
+    # Shares entitled at an ex-date but not yet credited are valued from the ex-date on (issue #25)
+    # while staying out of lots, units and tax. Group them here in one place.
+    pending_by_inst: dict[int, list[BonusEffect]] = defaultdict(list)
+    for effect in rep.pending_bonus_credits:
+        acc = ledger.accounts.get(effect.account_id)
+        if acc is None or (pan and acc.owner_pan != pan):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        pending_by_inst[effect.instrument_id].append(effect)
+
+    inst_ids = sorted(
+        set(lots_by_inst.keys()) | set(cash_by_inst.keys()) | set(pending_by_inst.keys())
+    )
     results: list[HoldingSummary] = []
 
     for inst_id in inst_ids:
         inst = ledger.instruments[inst_id]
         if not inst.matches_bucket(bucket):
             continue
+
+        pending_effects = pending_by_inst.get(inst_id, [])
+        pending_units = pending_bonus_units(pending_effects)
+        pending_due_on = min((e.credited_on for e in pending_effects), default=None)
+        pending_note = pending_bonus_summary(
+            pending_effects,
+            whole_units=inst.effective_kind in BONUS_WHOLE_UNIT_KINDS,
+        ) if pending_units > ZERO else None
 
         if inst_id in cash_by_inst:
             states = cash_by_inst[inst_id]
@@ -1761,6 +1859,9 @@ def compute_holdings(
                         UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None
                     ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
+                    pending_bonus_units=pending_units,
+                    pending_bonus_due_on=pending_due_on,
+                    pending_bonus_note=pending_note,
                 )
             )
             continue
@@ -1768,7 +1869,7 @@ def compute_holdings(
         inst_lots = lots_by_inst[inst_id]
         units = sum((lot.remaining_units for lot in inst_lots), ZERO)
         unmatched = tuple(unmatched_by_inst.get(inst_id, ()))
-        if units <= HELD_UNITS_MIN:
+        if units <= HELD_UNITS_MIN and pending_units <= ZERO:
             continue
         # A holding's cost is only known when every open lot's cost is; never total a guess.
         unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]
@@ -1787,11 +1888,12 @@ def compute_holdings(
 
         pt = latest_price(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
-        market_val = (units * price_val) if price_val is not None else None
+        valued_units = units + pending_units
+        market_val = (valued_units * price_val) if price_val is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
         if pt and pt.prev_close and pt.prev_close > ZERO:
-            day_chg = (pt.price - pt.prev_close) * units
+            day_chg = (pt.price - pt.prev_close) * valued_units
             day_chg_pct = (pt.price - pt.prev_close) / pt.prev_close * HUNDRED
 
         unrealized = (
@@ -1839,14 +1941,30 @@ def compute_holdings(
                 unrealized_gain_pct=unrealized_pct,
                 xirr_pct=xirr_res.rate_pct if xirr_res else None,
                 xirr_annualised=xirr_res.annualised if xirr_res else True,
-                account_ids=tuple(sorted({lot.account_id for lot in inst_lots})),
-                owner_pans=tuple(sorted({lot.owner_pan for lot in inst_lots if lot.owner_pan})),
+                account_ids=tuple(
+                    sorted(
+                        {lot.account_id for lot in inst_lots}
+                        | {e.account_id for e in pending_effects}
+                    )
+                ),
+                owner_pans=tuple(
+                    sorted(
+                        {
+                            ledger.accounts[aid].owner_pan
+                            for aid in ({lot.account_id for lot in inst_lots} | {e.account_id for e in pending_effects})
+                            if aid in ledger.accounts and ledger.accounts[aid].owner_pan
+                        }
+                    )
+                ),
                 scheme_basis=scheme_basis_on(ledger, inst_id, ledger.as_of),
                 cost_known=cost_known,
                 acquired_known=acquired_known,
                 cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),
                 quality_note=quality_note,
                 unmatched_sales=unmatched,
+                pending_bonus_units=pending_units,
+                pending_bonus_due_on=pending_due_on,
+                pending_bonus_note=pending_note,
             )
         )
 

@@ -237,6 +237,7 @@ from chavanni.web.schemas import (
     SettledDepositoryRowDto,
     SignOutOthersResponse,
     SpeculativeGainRowDto,
+    SqliteId,
     TaxHarvestResponse,
     TaxLabelsResponse,
     TwrPointDto,
@@ -285,8 +286,8 @@ _MAX_CHART_POINTS = 400
 
 
 def _units_text(value: Decimal) -> str:
-    """Units with up to 4 decimal places and no trailing zeros."""
-    return corp_actions.plain(value.quantize(Decimal("0.0001")))
+    """Units with up to 4 decimal places and no trailing zeros, safe for any Decimal."""
+    return corp_actions.units_text(value)
 
 
 def _corporate_action_dtos(
@@ -313,7 +314,7 @@ def _corporate_action_dtos(
                 units_held=_units_text(effect.units_held),
                 exact_units=_units_text(effect.exact_units),
                 credited_units=_units_text(effect.credited_units),
-                dropped_units=_units_text(effect.dropped_units),
+                dropped_units=corp_actions.fraction_text(effect.dropped_units),
                 credited_on=effect.credited_on.isoformat(),
                 credited_on_is_allotment_date=effect.credited_on_is_allotment_date,
                 note=corp_actions.bonus_effect_note(effect, whole_units=whole),
@@ -374,7 +375,9 @@ def _preview_dto(preview: corp_actions.ActionPreview) -> CorporateActionPreviewR
                 avg_cost_after=_s(acc.after.avg_cost),
                 bonus_credited=_units_text(bonus.credited_units) if bonus else None,
                 fraction_dropped=(
-                    _units_text(bonus.dropped_units) if bonus and bonus.dropped_units > ZERO else None
+                    corp_actions.fraction_text(bonus.dropped_units)
+                    if bonus and bonus.dropped_units > ZERO
+                    else None
                 ),
                 fraction_note=(
                     corp_actions.bonus_effect_note(bonus, whole_units=True) if bonus and bonus.dropped_units > ZERO else None
@@ -586,6 +589,11 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
         xirr_annualised=h.xirr_annualised,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
+        pending_bonus_units=_units_text(h.pending_bonus_units),
+        pending_bonus_due_on=(
+            h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
+        ),
+        pending_bonus_note=h.pending_bonus_note,
         **_holding_quality(h),
     )
 
@@ -997,6 +1005,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             available_fys=fys,
             current_fy=cur_fy,
             as_of=today.isoformat(),
+            corporate_action_allotment_lead_days=corp_actions.MAX_ALLOTMENT_LEAD_DAYS,
         )
 
     @app.get("/api/overview", response_model=OverviewResponse, tags=["portfolio"])
@@ -1259,6 +1268,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
                 day_change=_s(h.day_change),
                 day_change_pct=_s(h.day_change_pct, 1),
+                pending_bonus_note=h.pending_bonus_note,
             )
 
         top_holdings = [_map_ov_h(h) for h in priced_h[:8]]
@@ -1390,6 +1400,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
             xirr_excluded_count=totals.xirr_excluded_count,
+            pending_bonus_note=(
+                " ".join(h.pending_bonus_note for h in holdings_list if h.pending_bonus_note)
+                or None
+            ),
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
@@ -2472,7 +2486,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def list_corporate_actions(
         request: Request,
         conn: DbDep,
-        instrument_id: int = Query(),
+        instrument_id: SqliteId,
         include_history: bool = Query(default=False),
         pan_id: str | None = Query(default=None),
     ) -> list[CorporateActionDto]:
@@ -2512,7 +2526,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def update_corporate_action(
-        action_id: int, body: CorporateActionUpdateRequest, request: Request, conn: DbDep
+        action_id: SqliteId, body: CorporateActionUpdateRequest, request: Request, conn: DbDep
     ) -> CorporateActionSavedResponse:
         require_full_session(request, conn, cfg)
         row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
@@ -2541,13 +2555,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def remove_corporate_action(
-        action_id: int, request: Request, conn: DbDep
+        action_id: SqliteId, request: Request, conn: DbDep
     ) -> CorporateActionSavedResponse:
         require_full_session(request, conn, cfg)
         try:
             corp_actions.delete_action(conn, action_id)
         except corp_actions.CorporateActionNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return CorporateActionSavedResponse(id=action_id, status="deleted")
 
     @app.post(
@@ -2599,7 +2615,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def preview_corporate_action_delete(
-        action_id: int,
+        action_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2623,6 +2639,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
         except corp_actions.CorporateActionNotFound as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return _preview_dto(result)
 
     @app.get("/api/jobs", response_model=list[JobRunDto], tags=["jobs"])

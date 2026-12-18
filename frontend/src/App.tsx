@@ -691,6 +691,7 @@ export const App: React.FC = () => {
         detail={holdingDetail}
         selectedPan={selectedPan}
         privacy={privacy}
+        allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
         onClose={() => setSelectedInstrumentId(null)}
         onQuickAddTransaction={(holding) => {
