@@ -1632,6 +1632,35 @@ def _matched_quantity(ev: LedgerEvent) -> Decimal:
     return abs(ev.quantity)
 
 
+def _snapshot_replay_event(snap: StatementSnapshot) -> LedgerEvent:
+    """The in-memory statement balance event replay builds for a detailed CAS snapshot."""
+    q = abs(snap.reported_units)
+    amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
+    return LedgerEvent(
+        id=-(1_000_000_000 + snap.id),
+        event_type="OPENING_LOT",
+        account_id=snap.account_id,
+        instrument_id=snap.instrument_id,
+        trade_date=snap.as_of,
+        settle_date=None,
+        quantity=q,
+        price=(amt / q if q > ZERO else ZERO),
+        amount=amt,
+        fees=ZERO,
+        currency="INR",
+        related_event_id=None,
+        source_kind=snap.source_kind,
+        import_file_id=snap.import_file_id,
+        dedup_key=f"replay_snapshot:{snap.id}",
+        occurrence_index=0,
+        detail={
+            "opening_balance_only": True,
+            "replay_snapshot_balance": True,
+        },
+        statement_units=q,
+    )
+
+
 def _detail_merger_text(ev: LedgerEvent) -> bool:
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     text = f"{detail.get('description') or ''} {detail.get('narration') or ''}"
@@ -1791,6 +1820,29 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
             outs.append((ev, acc))
         elif ev.id not in own_matches.in_to_out and _is_merger_credit(ev):
             ins.append((ev, acc))
+    # A detailed fund CAS closing balance is a statement opening balance replay creates in memory;
+    # it can be the incoming side of a merger when no transaction row carries the new units.
+    existing_openings = {
+        (ev.account_id, ev.instrument_id, ev.trade_date)
+        for ev in ledger.events
+        if _is_statement_opening(ev)
+    }
+    seen_snapshots: set[tuple[int, int, date]] = set()
+    for snap in ledger.snapshots:
+        if snap.as_of > cut:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if _account_role(acc) not in ("numbered_folio", "unnumbered_folio"):
+            continue
+        key = (snap.account_id, snap.instrument_id, snap.as_of)
+        if key in existing_openings or key in seen_snapshots:
+            continue
+        seen_snapshots.add(key)
+        pev = _snapshot_replay_event(snap)
+        if _matched_quantity(pev) > ZERO:
+            ins.append((pev, acc))
 
     def accepts(lev, lacc, rev, racc):
         same_holder = lev.account_id == rev.account_id or (
@@ -2739,6 +2791,26 @@ def _replay_core(
     matched_merger_in_ids = set(merger_matches.in_to_out)
     matched_merger_out_ids = set(merger_matches.out_to_in)
     events_by_id = {ev.id: ev for ev in ledger.events if ev.trade_date <= cutoff}
+    existing_opening_keys = {
+        (ev.account_id, ev.instrument_id, ev.trade_date)
+        for ev in ledger.events
+        if _is_statement_opening(ev)
+    }
+    seen_snapshot_keys: set[tuple[int, int, date]] = set()
+    for snap in ledger.snapshots:
+        if snap.as_of > cutoff:
+            continue
+        acc = ledger.accounts.get(snap.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if _account_role(acc) not in ("numbered_folio", "unnumbered_folio"):
+            continue
+        key = (snap.account_id, snap.instrument_id, snap.as_of)
+        if key in existing_opening_keys or key in seen_snapshot_keys:
+            continue
+        seen_snapshot_keys.add(key)
+        pev = _snapshot_replay_event(snap)
+        events_by_id[pev.id] = pev
     merger_carry: dict[int, list[OpenLot]] = defaultdict(list)
     grouped_events: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
@@ -3084,33 +3156,7 @@ def _replay_core(
             if key in seen_replay_balances:
                 continue
             seen_replay_balances.add(key)
-            q = abs(snap.reported_units)
-            amt = abs(snap.reported_value) if snap.reported_value is not None else ZERO
-            events_all.append(
-                LedgerEvent(
-                    id=-(1_000_000_000 + snap.id),
-                    event_type="OPENING_LOT",
-                    account_id=snap.account_id,
-                    instrument_id=instrument_id,
-                    trade_date=snap.as_of,
-                    settle_date=None,
-                    quantity=q,
-                    price=(amt / q if q > ZERO else ZERO),
-                    amount=amt,
-                    fees=ZERO,
-                    currency="INR",
-                    related_event_id=None,
-                    source_kind=snap.source_kind,
-                    import_file_id=snap.import_file_id,
-                    dedup_key=f"replay_snapshot:{snap.id}",
-                    occurrence_index=0,
-                    detail={
-                        "opening_balance_only": True,
-                        "replay_snapshot_balance": True,
-                    },
-                    statement_units=q,
-                )
-            )
+            events_all.append(_snapshot_replay_event(snap))
         # A complete depository CAS lists every share of every demat account in it; an account in
         # the list without this share has a balance of 0 on that date (fix122d point 1). The zero
         # participates in the same-day solve and never removes units by itself.

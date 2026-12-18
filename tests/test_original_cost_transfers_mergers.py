@@ -1061,8 +1061,16 @@ def test_transfer_between_two_people_does_not_match_and_stays_unknown(tmp_path: 
     assert len(lots) == 1 and lots[0].account_id == a2
     assert not lots[0].cost_known and not lots[0].acquired_known
     assert "own_account_transfer" in lots[0].transfer_rule_ids
-    rep = realized_gains(ledger, "2025-26", PAN2)
-    assert rep.rows == [] and rep.incomplete_rows == []
+    _direct_event(
+        conn, event_type="SELL", account_id=a2, instrument_id=inst,
+        trade_date="2025-07-01", quantity="100", amount="15000", price="150",
+    )
+    rep = realized_gains(load_ledger(conn), "2025-26", PAN2)
+    assert rep.rows == []
+    (left_out,) = rep.incomplete_rows
+    assert left_out.cost_source == "unknown"
+    assert "own_account_transfer" in left_out.rule_ids
+    assert "cost_unknown" in left_out.reasons and "purchase_date_unknown" in left_out.reasons
     conn.close()
 
 
@@ -1132,6 +1140,55 @@ def test_merger_new_units_from_a_statement_carry_old_cost_date_and_fmv(tmp_path:
     assert row.fmv_2018_total == D("1000.00")
     assert row.grandfathered and row.cost_source == "31-Jan-2018 value"
     assert "fund_scheme_merger" in row.rule_ids and "grandfathering_112a" in row.rule_ids
+    conn.close()
+
+
+def test_merger_new_units_from_a_detailed_cas_closing_snapshot_keep_old_lots(tmp_path: Path) -> None:
+    cfg, conn = _db(tmp_path, "snapshot_merger")
+    _seed_pan(conn)
+    old = _direct_instrument(conn, "mutual_fund", "INF000Z05001", "Old Snapshot Fund Direct Growth")
+    new = _direct_instrument(conn, "mutual_fund", "INF000Z05002", "New Snapshot Fund Direct Growth")
+    with write_tx(conn):
+        for iid in (old, new):
+            conn.execute(
+                "INSERT INTO scheme_classification (instrument_id, effective_from, effective_to, basis, source) "
+                "VALUES (?, '1990-01-01', NULL, 'equity_oriented', 'user')",
+                (iid,),
+            )
+    folio = _direct_account(conn, "mf_folio", "CAMS", "F1")
+    _direct_event(
+        conn, event_type="BUY", account_id=folio, instrument_id=old,
+        trade_date="2017-01-01", quantity="10", amount="500", price="50",
+    )
+    _direct_event(
+        conn, event_type="TRANSFER_OUT", account_id=folio, instrument_id=old,
+        trade_date="2025-06-15", quantity="10", amount="0", detail={"merger": True},
+    )
+    # New scheme has only a detailed CAS closing balance (no transaction row).
+    with write_tx(conn):
+        imp = int(
+            conn.execute(
+                "INSERT INTO import_files (sha256, filename, parser_version, source_kind, imported_at, status, summary) "
+                "VALUES ('snap-merger', 'cas.pdf', 'test-v1', 'cas_cams', '2026-01-01T00:00:00+00:00', 'committed', '{}')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO statement_snapshots (import_file_id, account_id, instrument_id, as_of, reported_units, source_kind) "
+            "VALUES (?, ?, ?, '2025-06-15', '20', 'cas_cams')",
+            (imp, folio, new),
+        )
+    _direct_event(
+        conn, event_type="SELL", account_id=folio, instrument_id=new,
+        trade_date="2025-07-01", quantity="20", amount="5000", price="250",
+    )
+    ledger = load_ledger(conn)
+    assert match_fund_mergers(ledger).out_to_in
+    new_lots = [lot for lot in replay_lots(ledger).open_lots if lot.instrument_id == new]
+    assert new_lots == []
+    rep = realized_gains(ledger, FY, PAN)
+    (row,) = rep.rows
+    assert row.instrument_id == new and row.acq_date == _d("2017-01-01")
+    assert row.actual_cost == D("500.00") and row.rule_ids and "fund_scheme_merger" in row.rule_ids
     conn.close()
 
 
