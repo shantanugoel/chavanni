@@ -86,6 +86,8 @@ class RealizedGainRow:
     rule_note: str | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
+    # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
+    split_date: date | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -180,6 +182,7 @@ class IncompleteGainRow:
     reasons: tuple[str, ...]
     note: str | None
     basis_source: str = SOURCE_AMFI
+    split_date: date | None = None
 
     @property
     def status(self) -> str:
@@ -276,6 +279,8 @@ class HarvestSuggestion:
     total_gain: Decimal
     warnings: tuple[HarvestWarning, ...] = ()
     rule_notes: tuple[str, ...] = ()
+    # (acquisition date, latest split date) of the sold lots, for the shared data-quality model.
+    sold_lots: tuple[tuple[date, date | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,7 +314,6 @@ HARVEST_OPTION_NOTE = (
 SEPARATE_LISTS_NOTE = (
     "Gain suggestions and loss suggestions are worked out separately, not together."
 )
-HARVEST_PRICE_MAX_AGE_DAYS = 30
 HEADROOM_UNKNOWN_NOTE = (
     "ltcg_112a_headroom is null: some sales need a cost, purchase date or sale price, or an "
     "earlier purchase on record (excluded_sales_count), and each may hold a gain or a loss, so "
@@ -702,6 +706,7 @@ def realized_gains(
                     kind=inst.kind,
                     scheme_basis=basis,
                     basis_source=cls.source,
+                    split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=None,
@@ -765,6 +770,7 @@ def realized_gains(
                     kind=inst.kind,
                     scheme_basis=basis,
                     basis_source=cls.source,
+                    split_date=m.split_date,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=known_decision.holding_days if known_decision else None,
@@ -845,6 +851,7 @@ def realized_gains(
                 kind=inst.kind,
                 scheme_basis=basis,
                 basis_source=cls.source,
+                split_date=m.split_date,
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
@@ -1157,40 +1164,23 @@ def _floor_to_step(units: Decimal, step: Decimal) -> Decimal:
 def _harvest_price(
     ledger: Ledger, instrument_id: int, eval_date: date
 ) -> tuple[PricePoint | None, str | None, str | None]:
-    """The price to use, or why it cannot be used (unknown or stale)."""
-    pt = latest_price(ledger, instrument_id, eval_date)
+    """The latest price on or before the evaluation date, however old, or why it is missing."""
+    pt = latest_price(ledger, instrument_id, eval_date, max_step_back_days=None)
     if pt is not None and pt.price > ZERO:
         return pt, None, None
-    series = ledger.prices_by_inst.get(instrument_id, ())
-    prior: PricePoint | None = None
-    for p in series:
-        if p.as_of <= eval_date:
-            prior = p
-        else:
-            break
-    if prior is None:
+    if pt is not None:
         return (
             None,
             "price_unknown",
-            f"No price is known on or before {eval_date.isoformat()}, so a sale value and gain "
-            "cannot be worked out.",
-        )
-    if prior.price <= ZERO:
-        return (
-            None,
-            "price_unknown",
-            f"The latest price on {prior.as_of.isoformat()} is not greater than zero, so a sale "
+            f"The latest price on {pt.as_of.isoformat()} is not greater than zero, so a sale "
             "value and gain cannot be worked out.",
         )
-    days = (eval_date - prior.as_of).days
     return (
         None,
-        "price_stale",
-        f"The latest price is from {prior.as_of.isoformat()}, {days} days before "
-        f"{eval_date.isoformat()} (more than {HARVEST_PRICE_MAX_AGE_DAYS} days old), so it is "
-        "stale and not used for a suggestion.",
+        "price_unknown",
+        f"No price is known on or before {eval_date.isoformat()}, so a sale value and gain "
+        "cannot be worked out.",
     )
-
 
 def _harvest_breakpoints(prefix_lots, step: Decimal, max_units: Decimal) -> list[Decimal]:
     """Lot-boundary quantities inside [0, max_units], snapped to the sellable unit step."""
@@ -2214,6 +2204,7 @@ def tax_harvesting(
             acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
 
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
+    split_by_lot = {lot.lot_id: lot.split_date for lot in rep.open_lots}
     limit = gains.ltcg_112a_exemption_limit
     bonus_cache: dict[int, tuple[bool, tuple[date, ...], bool]] = {}
 
@@ -2350,6 +2341,9 @@ def tax_harvesting(
             warnings=warnings,
             rule_notes=tuple(
                 dict.fromkeys(r.rule_note for r in sale_rows if r.rule_note)
+            ),
+            sold_lots=tuple(
+                (r.acq_date, split_by_lot.get(r.lot_id)) for r in sale_rows
             ),
         )
 
@@ -2563,7 +2557,11 @@ def has_approaching_ltcg_lot(
         cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
         if cls.basis != "equity_oriented" or cls.guessed:
             continue
-        pt = latest_price(ledger, lot.instrument_id) if lot.split_date is not None else None
+        pt = (
+            latest_price(ledger, lot.instrument_id, max_step_back_days=None)
+            if lot.split_date is not None
+            else None
+        )
         decision = open_lot_term(
             kind=inst.effective_kind,
             scheme_basis=cls.basis,

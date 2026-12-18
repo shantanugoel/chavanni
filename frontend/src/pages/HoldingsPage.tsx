@@ -3,7 +3,6 @@ import { ChevronRight, Download, Pencil, Plus, Trash2, Upload } from "lucide-rea
 import React, { useEffect, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { InfoTip } from "../components/common/InfoTip";
-import { NotVerifiedChip } from "../components/common/NotVerifiedChip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { QualityBadge } from "../components/common/QualityBadge";
 import type { EventEditPayload } from "../components/holdings/HoldingsPanels";
@@ -18,8 +17,8 @@ import { Money, ReturnBadge } from "../components/money/Money";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import { ApiError, type Shortfall } from "../lib/api";
 import { holdingTotals } from "../lib/holdingsTotals";
+import { qualitySummaryText } from "../lib/quality";
 import {
-  costQualityReasons,
   unmatchedBadgeLabel,
   unmatchedSectionTitle,
   unmatchedUnitVerb,
@@ -30,6 +29,7 @@ type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
+type HoldingsSummaryResponse = components["schemas"]["HoldingsSummaryResponse"];
 
 export interface HoldingsPageProps {
   holdings: HoldingDto[];
@@ -46,6 +46,7 @@ export interface HoldingsPageProps {
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
+  summary?: HoldingsSummaryResponse | null;
 }
 
 const EDIT_EVENT_TYPES = [
@@ -84,6 +85,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   onEditEvent,
   onDeleteEvent,
   onBulkDeleteEvents,
+  summary = null,
 }) => {
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
   const [posFilter, setPosFilter] = useState<PosFilter>("all");
@@ -204,6 +206,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     {unmatchedBadgeLabel(unmatchedSales)}
                   </span>
                 )}
+                <QualityBadge quality={h.quality} subject={h.name} compact />
               </div>
               <div className="text-[11px] text-[var(--cv-ink-muted)] font-mono-code">
                 {h.isin || h.ticker || h.kind.toUpperCase()}
@@ -292,20 +295,9 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "cost_basis",
         accessorFn: (r) => (r.cost_basis !== null ? Number(r.cost_basis) : -1),
         header: "Invested",
-        cell: ({ row }) => {
-          const h = row.original;
-          const quality = costQualityReasons(h.quality_reasons, h.quality_note);
-          return h.cost_basis === null ? (
-            <QualityBadge reasons={quality.reasons} note={quality.note} compact />
-          ) : (
-            <span className="inline-flex flex-col items-end">
-              <Money value={h.cost_basis} privacy={privacy} />
-              {!h.acquired_known && (
-                <QualityBadge reasons={quality.reasons} note={quality.note} />
-              )}
-            </span>
-          );
-        },
+        cell: ({ row }) => (
+          <Money value={row.original.cost_basis} privacy={privacy} />
+        ),
       },
       {
         id: "market_value",
@@ -391,8 +383,13 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         accessorKey: "instrument_name",
         header: "Instrument",
         cell: ({ row }) => (
-          <span className="font-semibold truncate max-w-[240px] block">
-            {row.original.instrument_name}
+          <span className="font-semibold flex flex-wrap items-center gap-1.5 max-w-[240px]">
+            <span className="truncate">{row.original.instrument_name}</span>
+            <QualityBadge
+              quality={row.original.quality}
+              subject={`${row.original.instrument_name} lot`}
+              compact
+            />
           </span>
         ),
       },
@@ -409,7 +406,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Cost basis",
         cell: ({ row }) =>
           row.original.remaining_cost === null ? (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+            <span className="text-[var(--cv-ink-muted)]">—</span>
           ) : (
             <Money value={row.original.remaining_cost} privacy={privacy} />
           ),
@@ -426,27 +423,21 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         header: "Term",
         cell: ({ row }) =>
           row.original.term_status === null ? (
-            <span className="inline-flex items-center gap-1">
-              <span
-                className="text-[11px] text-[var(--cv-ink-muted)]"
-                title={row.original.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
-              >
-                Unknown
-              </span>
-              {row.original.rule_note && <NotVerifiedChip note={row.original.rule_note} />}
+            <span
+              className="text-[11px] text-[var(--cv-ink-muted)]"
+              title={row.original.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+            >
+              Unknown
             </span>
           ) : (
-            <span className="inline-flex flex-wrap items-center gap-1">
-              <span
-                className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
-                  row.original.term_status === "LTCG"
-                    ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                    : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
-                }`}
-              >
-                {row.original.term_status} · {row.original.holding_days}d
-              </span>
-              {row.original.rule_note && <NotVerifiedChip note={row.original.rule_note} />}
+            <span
+              className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
+                row.original.term_status === "LTCG"
+                  ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                  : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
+              }`}
+            >
+              {row.original.term_status} · {row.original.holding_days}d
             </span>
           ),
       },
@@ -525,17 +516,20 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "amount",
         accessorFn: (r) => Number(r.amount),
         header: "Amount",
-        cell: ({ row }) =>
-          row.original.cost_known ? (
-            <span className="inline-flex flex-col items-end">
+        cell: ({ row }) => (
+          <span className="inline-flex flex-col items-end gap-0.5">
+            {row.original.cost_known ? (
               <Money value={row.original.amount} privacy={privacy} decimals={2} />
-              {!row.original.acquired_known && (
-                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} />
-              )}
-            </span>
-          ) : (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
-          ),
+            ) : (
+              <span className="text-[var(--cv-ink-muted)]">—</span>
+            )}
+            <QualityBadge
+              quality={row.original.quality}
+              subject={`${row.original.event_type} ${row.original.instrument_name} on ${row.original.trade_date}`}
+              compact
+            />
+          </span>
+        ),
       },
       { accessorKey: "source_kind", header: "Source" },
       {
@@ -706,72 +700,76 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
 
       {/* Scope Totals Ribbon */}
       {subTab === "positions" && holdings.length > 0 && (
-        <div className="cv-card px-4 py-3 flex flex-wrap items-start justify-between gap-x-6 gap-y-3 text-[13px]">
-          <div className="min-w-[110px]">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Invested
-            </div>
-            <div className="text-[16px] font-semibold mt-0.5">
-              <Money value={totalCost} privacy={privacy} />
-            </div>
-            {costTotals.costUnknownCount > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.costUnknownCount} holding
-                {costTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost (
-                <Money value={costTotals.costUnknownValue} privacy={privacy} compact /> value)
+        <div className="cv-card px-4 py-3 space-y-2 text-[13px]">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+            <div className="min-w-[130px]">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                Invested
               </div>
-            )}
-            {costTotals.unpricedCount > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.unpricedCount} holding
-                {costTotals.unpricedCount === 1 ? "" : "s"} with no price
+              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
+                <Money value={totalCost} privacy={privacy} />
+                {summary && (
+                  <QualityBadge
+                    quality={summary.invested_quality}
+                    subject="Holdings invested"
+                    compact
+                  />
+                )}
               </div>
-            )}
-            {costTotals.costUnknownCount === 0 && costTotals.unpricedCount === 0 && (
-              <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
-                Cost basis across active lots
+            </div>
+            <div className="min-w-[130px]">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                Current Value
               </div>
-            )}
-          </div>
-          <div className="min-w-[110px]">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Current Value
-            </div>
-            <div className="text-[16px] font-semibold mt-0.5">
-              <Money value={totalValue} privacy={privacy} />
-            </div>
-          </div>
-          <div className="min-w-[160px]">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Unrealized P&amp;L
-            </div>
-            <div className="text-[16px] font-semibold mt-0.5">
-              <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} />
-            </div>
-            {costTotals.costUnknownCount > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.costUnknownCount} holding
-                {costTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost
+              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
+                <Money value={totalValue} privacy={privacy} />
+                {summary && (
+                  <QualityBadge
+                    quality={summary.market_value_quality}
+                    subject="Holdings current value"
+                    compact
+                  />
+                )}
               </div>
-            )}
-            {costTotals.unpricedCount > 0 && (
-              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.unpricedCount} holding
-                {costTotals.unpricedCount === 1 ? "" : "s"} with no price
-              </div>
-            )}
-          </div>
-          <div className="min-w-[130px]">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Positions
             </div>
-            <div className="text-[16px] font-semibold mt-0.5">
-              {holdings.length}{" "}
-              <span className="text-[12px] font-normal text-[var(--cv-ink-muted)]">
-                · click row
-              </span>
+            <div className="min-w-[180px]">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                Unrealized P&amp;L
+              </div>
+              <div className="text-[16px] font-semibold mt-0.5 flex flex-wrap items-center gap-1.5">
+                <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} />
+                {summary && (
+                  <QualityBadge
+                    quality={summary.gain_quality}
+                    subject="Holdings unrealized P&L"
+                    compact
+                  />
+                )}
+              </div>
+            </div>
+            <div className="min-w-[130px]">
+              <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+                Positions
+              </div>
+              <div className="text-[16px] font-semibold mt-0.5">
+                {holdings.length}{" "}
+                <span className="text-[12px] font-normal text-[var(--cv-ink-muted)]">
+                  · click row
+                </span>
+              </div>
             </div>
           </div>
+          {summary &&
+            [summary.invested_quality, summary.market_value_quality, summary.gain_quality]
+              .filter((q) => q.state !== "exact" && (q.reasons?.length ?? 0) > 0)
+              .map((q, idx) => (
+                <div
+                  key={`${q.state}-${idx}`}
+                  className="text-[11.5px] text-[var(--cv-warning)] leading-relaxed border-t border-[var(--cv-rule)] pt-2"
+                >
+                  {qualitySummaryText(q, privacy)}
+                </div>
+              ))}
         </div>
       )}
 
@@ -899,27 +897,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   </td>
                   <td className="num">—</td>
                 </tr>
-                {filteredTotals.costUnknownCount > 0 && (
-                  <tr>
-                    <td colSpan={9} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                      Invested and unrealized gain leave out {filteredTotals.costUnknownCount} holding
-                      {filteredTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost (
-                      <Money value={filteredTotals.costUnknownValue} privacy={privacy} /> value);
-                      current value includes{" "}
-                      {filteredTotals.costUnknownCount === 1 ? "it" : "them"}.
-                    </td>
-                  </tr>
-                )}
-                {filteredTotals.unpricedCount > 0 && (
-                  <tr>
-                    <td colSpan={9} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                      Invested and unrealized gain leave out {filteredTotals.unpricedCount} holding
-                      {filteredTotals.unpricedCount === 1 ? "" : "s"} with no price; current value
-                      and day change also leave {filteredTotals.unpricedCount === 1 ? "it" : "them"}{" "}
-                      out.
-                    </td>
-                  </tr>
-                )}
+
               </>
             ) : undefined
           }
@@ -1039,11 +1017,13 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
               <div className="font-semibold">
                 Edit transaction #{editingEv.id} · {editingEv.instrument_name}
               </div>
-              {(editingEv.quality_reasons?.length ?? 0) > 0 && (
-                <p className="text-[12px] text-[var(--cv-warning)]">
-                  This transaction&apos;s cost or purchase date is unknown. Changing the amount here
-                  does not mark it as known: open the holding and use “Enter cost &amp; date”.
-                </p>
+              {editingEv.quality && (
+                <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                  <QualityBadge quality={editingEv.quality} subject="Transaction" compact />
+                  <span className="text-[var(--cv-ink-muted)]">
+                    Changing the amount here does not mark it as known.
+                  </span>
+                </div>
               )}
               <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
                 <label className="block space-y-0.5">

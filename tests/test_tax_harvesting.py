@@ -33,6 +33,10 @@ from chavanni.core.ledger.models import (
     PricePoint,
     SchemeClassRow,
 )
+from chavanni.core.ledger.quality import (
+    harvest_suggestion_quality,
+    quality_payload,
+)
 from chavanni.core.seed_demo import seed_demo_data
 from chavanni.core.tax.gains import (
     realized_gains,
@@ -845,14 +849,19 @@ def test_unknown_price_stale_guessed_and_current_sale_date():
     b.buy(acc, live, "2022-01-10", "100", "10000")
     b.price(live, "2026-12-15", "150")
     ledger, r = _result(b)
-    assert [s.instrument_id for s in r.gain_suggestions] == [live]
-    assert r.gain_suggestions[0].sale_date == TODAY
-    assert r.gain_suggestions[0].price_date == date(2026, 12, 15)
+    # An old price is still used (its shared quality payload says price_stale); a missing price
+    # is left out with the reason.
+    assert set(s.instrument_id for s in r.gain_suggestions) == {stale, live}
+    live_s = next(s for s in r.gain_suggestions if s.instrument_id == live)
+    assert live_s.sale_date == TODAY
+    assert live_s.price_date == date(2026, 12, 15)
+    stale_s = next(s for s in r.gain_suggestions if s.instrument_id == stale)
+    stale_quality = quality_payload(harvest_suggestion_quality(ledger, stale_s))
+    assert "price_stale" in [q["code"] for q in stale_quality["reasons"]]
     reasons = {e.instrument_id: _left_reasons(e) for e in r.left_out}
-    assert "price_stale" in reasons[stale]
-    assert "price_unknown" in reasons[no_price]
+    assert reasons[no_price] == {"price_unknown"}
     assert "tax_class_guessed" in reasons[guessed]
-    assert len(r.left_out) == 3
+    assert len(r.left_out) == 2
 
 
 def test_guessed_short_term_loss_is_allowed_when_class_does_not_matter():
@@ -1395,6 +1404,7 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
         "separate_lists_note",
         "year_note",
         "rows_filter",
+        "quality",
     ):
         assert api[key] == payload[key], key
 
@@ -1407,6 +1417,7 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
     assert len(api["gain_suggestions"]) == 2
     sug = next(s for s in api["gain_suggestions"] if s["instrument_name"] == "Test Tech Ltd")
     assert sug["units"] == "100.0000" and sug["total_gain"] == "50000.00"
+    assert sug["quality"]["state"] == "exact"
     for old in (
         "lot_id",
         "acq_date",

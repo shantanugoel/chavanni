@@ -19,6 +19,7 @@ import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { readChartTokens } from "../charts/theme";
 import { InfoTip } from "../components/common/InfoTip";
+import { QualityBadge } from "../components/common/QualityBadge";
 import { Money, ReturnBadge } from "../components/money/Money";
 import type { NavTab } from "../components/shell/AppShell";
 import { formatDayMonth, lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
@@ -382,6 +383,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     [monthlyCfs, privacy]
   );
 
+
   const staleChips = data.freshness_chips.filter((c) => c.stale);
   const freshCount = data.freshness_chips.length - staleChips.length;
 
@@ -483,6 +485,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <h1 className="text-[30px] sm:text-[36px] font-semibold tracking-tight leading-none text-[var(--cv-ink)]">
                 <Money value={data.net_worth} privacy={privacy} />
               </h1>
+              <QualityBadge quality={data.net_worth_quality} subject="Net worth" />
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] font-semibold">
                 <span className="text-[var(--cv-ink-muted)] font-normal">1D</span>
                 <Money
@@ -492,6 +495,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   showArrow
                   pct={data.day_change_pct}
                 />
+                <QualityBadge quality={data.day_change_quality} subject="Day change" compact />
               </span>
             </div>
             {data.holdings_count > 0 && (
@@ -538,24 +542,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Invested Capital
             </div>
-            <div className="text-[19px] font-semibold text-[var(--cv-ink)]">
+            <div className="text-[19px] font-semibold text-[var(--cv-ink)] flex flex-wrap items-center gap-1.5">
               <Money value={data.total_invested} privacy={privacy} />
+              <QualityBadge quality={data.invested_quality} subject="Invested capital" compact />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)] space-y-0.5">
-              {data.cost_unknown_count > 0 ? (
-                <div className="text-[var(--cv-warning)]">
-                  Leaves out {data.cost_unknown_count} holding{data.cost_unknown_count === 1 ? "" : "s"} with
-                  unknown cost (<Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
-                </div>
-              ) : data.unpriced_count === 0 ? (
-                <div>Cost basis across active lots</div>
-              ) : null}
-              {data.unpriced_count > 0 && (
-                <div className="text-[var(--cv-warning)]">
-                  Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
-                  price
-                </div>
-              )}
+            <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              Cost basis across active lots
             </div>
           </div>
 
@@ -572,23 +564,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 pct={data.total_gain_pct}
               />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)] space-y-0.5">
-              {data.cost_unknown_count > 0 && (
-                <div className="text-[var(--cv-warning)]">
-                  Leaves out {data.cost_unknown_count} holding
-                  {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost (
-                  <Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
-                </div>
-              )}
-              {data.unpriced_count > 0 && (
-                <div className="text-[var(--cv-warning)]">
-                  Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
-                  price
-                </div>
-              )}
-              {data.cost_unknown_count === 0 && data.unpriced_count === 0 && (
-                <div>Mark-to-market above cost</div>
-              )}
+            <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
+              <span>Mark-to-market above cost</span>
+              <QualityBadge quality={data.gain_quality} subject="Unrealized P&L" compact />
             </div>
           </div>
 
@@ -597,8 +575,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <span>Portfolio TWR</span>
               <InfoTip term="TWR" />
             </div>
-            <div className="pt-0.5">
+            <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="TWR" ratePct={data.twr_pct} annualised={data.twr_annualised} />
+              <QualityBadge quality={data.twr_quality} subject="Portfolio TWR" compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.benchmark_twr_pct !== null ? (
@@ -627,15 +606,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 </span>
               )}
             </div>
-            {data.twr_excluded_count > 0 && (
-              <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.twr_excluded_count} instrument{data.twr_excluded_count === 1 ? "" : "s"}:{" "}
-                {(data.returns_left_out ?? [])
-                  .filter((r) => r.twr)
-                  .map((r) => `${r.count} where ${r.label}`)
-                  .join("; ")}
-              </div>
-            )}
           </div>
 
           <div className="pt-3 sm:pt-0 sm:pl-4 space-y-1">
@@ -643,18 +613,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <span>Your Money (XIRR)</span>
               <InfoTip term="XIRR" />
             </div>
-            <div className="pt-0.5">
+            <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} />
+              <QualityBadge quality={data.xirr_quality} subject="XIRR" compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
             </div>
-            {data.xirr_excluded_count > 0 && (
-              <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_excluded_count} instrument{data.xirr_excluded_count === 1 ? "" : "s"}:{" "}
-                {(data.returns_left_out ?? []).map((r) => `${r.count} where ${r.label}`).join("; ")}
-              </div>
-            )}
+
           </div>
         </div>
       </section>
@@ -1344,25 +1310,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                         </span>
                       </td>
                       <td className="num">
-                        {row.cost_basis === null ? (
-                          (row.cost_unknown_count ?? 0) === 0 && (row.unpriced_count ?? 0) > 0 ? (
-                            <span className="text-[11px] text-[var(--cv-ink-muted)]">—</span>
-                          ) : (
-                            <span className="text-[11px] text-[var(--cv-warning)]">Cost unknown</span>
-                          )
-                        ) : (
+                        <span className="inline-flex items-center justify-end gap-1 flex-wrap">
                           <Money value={row.cost_basis} privacy={privacy} />
-                        )}
-                        {row.cost_basis !== null && (row.cost_unknown_count ?? 0) > 0 && (
-                          <div className="text-[11px] text-[var(--cv-warning)]">
-                            + {row.cost_unknown_count} with unknown cost
-                          </div>
-                        )}
-                        {(row.unpriced_count ?? 0) > 0 && (
-                          <div className="text-[11px] text-[var(--cv-warning)]">
-                            + {row.unpriced_count} with no price
-                          </div>
-                        )}
+                          <QualityBadge
+                            quality={row.quality}
+                            subject={`${row.label} allocation`}
+                            compact
+                          />
+                        </span>
                       </td>
                       <td className="num font-semibold">
                         <Money value={row.market_value} privacy={privacy} />
@@ -1400,25 +1355,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       />
                     </td>
                   </tr>
-                  {data.cost_unknown_count > 0 && (
-                    <tr>
-                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                        Invested and unrealized gain leave out {data.cost_unknown_count} holding
-                        {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost (
-                        <Money value={data.cost_unknown_value} privacy={privacy} /> value); current
-                        value includes {data.cost_unknown_count === 1 ? "it" : "them"}.
-                      </td>
-                    </tr>
-                  )}
-                  {data.unpriced_count > 0 && (
-                    <tr>
-                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                        Invested and unrealized gain leave out {data.unpriced_count} holding
-                        {data.unpriced_count === 1 ? "" : "s"} with no price; current value and day
-                        change also leave {data.unpriced_count === 1 ? "it" : "them"} out.
-                      </td>
-                    </tr>
-                  )}
+                  <tr>
+                    <td colSpan={5} className="text-[11.5px] font-normal">
+                      <QualityBadge
+                        quality={data.invested_quality}
+                        subject="Asset allocation total"
+                        compact
+                      />
+                    </td>
+                  </tr>
                 </tfoot>
               </table>
             </div>

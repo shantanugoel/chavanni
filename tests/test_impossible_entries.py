@@ -1018,7 +1018,13 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
     assert (totals_after.xirr, totals_after.net_worth) == (totals_before.xirr, totals_before.net_worth)
     assert totals_before.xirr_excluded_count == 0 and totals_after.xirr_excluded_count == 1
 
-    ignored = {"xirr_excluded_count", "twr_excluded_count", "returns_left_out"}
+    ignored = {
+        "xirr_excluded_count",
+        "twr_excluded_count",
+        "returns_left_out",
+        "xirr_quality",
+        "twr_quality",
+    }
     assert {k: v for k, v in mcp_after.items() if k not in ignored} == {
         k: v for k, v in mcp_before.items() if k not in ignored
     }

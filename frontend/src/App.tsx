@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "./api/schema";
 import { CommandPalette } from "./components/common/CommandPalette";
+import { QualityUiContext } from "./components/common/QualityBadge";
 import {
   HoldingDetailPanel,
   ManualEventPanel,
@@ -26,6 +27,7 @@ type MetaResponse = components["schemas"]["MetaResponse"];
 type ReverseImportDto = components["schemas"]["ReverseImportDto"];
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
+type HoldingsSummaryResponse = components["schemas"]["HoldingsSummaryResponse"];
 type LotDto = components["schemas"]["LotDto"];
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
@@ -101,14 +103,29 @@ const INITIAL_URL_STATE = (() => {
   return { panRef, hash: fromHash.hash };
 })();
 
+const NAV_TABS: readonly NavTab[] = [
+  "overview",
+  "holdings",
+  "tax",
+  "inbox",
+  "reconcile",
+  "overlap",
+  "settings",
+];
+
+function initialTab(): NavTab {
+  const fromHash = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
+  if (NAV_TABS.includes(fromHash)) return fromHash;
+  const fromPath =
+    typeof window !== "undefined"
+      ? (window.location.pathname.replace(/^\/+/, "").split("/")[0] as NavTab)
+      : null;
+  return fromPath && NAV_TABS.includes(fromPath) ? fromPath : "overview";
+}
+
 export const App: React.FC = () => {
   const [auth, setAuth] = useState<AuthStatusResponse | null>(null);
-  const [tab, setTab] = useState<NavTab>(() => {
-    const h = INITIAL_URL_STATE.hash.replace("#", "").split("?")[0] as NavTab;
-    return ["overview", "holdings", "tax", "inbox", "reconcile", "overlap", "settings"].includes(h)
-      ? h
-      : "overview";
-  });
+  const [tab, setTab] = useState<NavTab>(initialTab);
   // The PAN scope is held as the opaque `pan_id` from /api/meta, never the PAN, so it can go in
   // query strings without reaching access logs or browser history.
   const [selectedPan, setSelectedPan] = useState("");
@@ -118,7 +135,10 @@ export const App: React.FC = () => {
   const [selectedPeriod, setSelectedPeriod] = useState("1Y");
   const [selectedFy, setSelectedFy] = useState("");
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(() => {
-    const m = INITIAL_URL_STATE.hash.match(/instrument=(\d+)/);
+    if (typeof window === "undefined") return null;
+    const m =
+      INITIAL_URL_STATE.hash.match(/instrument=(\d+)/) ||
+      window.location.search.match(/[?&]instrument=(\d+)/);
     return m ? Number(m[1]) : null;
   });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
@@ -137,6 +157,7 @@ export const App: React.FC = () => {
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [holdings, setHoldings] = useState<HoldingDto[]>([]);
+  const [holdingsSummary, setHoldingsSummary] = useState<HoldingsSummaryResponse | null>(null);
   const [lots, setLots] = useState<LotDto[]>([]);
   const [events, setEvents] = useState<RecentEventDto[]>([]);
   const [unmatchedSales, setUnmatchedSales] = useState<UnmatchedSaleDto[]>([]);
@@ -391,17 +412,19 @@ export const App: React.FC = () => {
               if (signal?.aborted) return;
               setOverview(ov);
             } else if (targetTab === "holdings") {
-              const [hs, ltList, evList, unmatchedList] = await Promise.all([
+              const [hs, ltList, evList, unmatchedList, sum] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
                 apiJson<LotDto[]>(`/api/lots?${qs}`, reqInit),
                 apiJson<RecentEventDto[]>(`/api/events?${qs}`, reqInit),
                 apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
+                apiJson<HoldingsSummaryResponse>(`/api/holdings/summary?${qs}`, reqInit),
               ]);
               if (signal?.aborted) return;
               setHoldings(hs);
               setLots(ltList);
               setEvents(evList);
               setUnmatchedSales(unmatchedList);
+              setHoldingsSummary(sum);
             } else if (targetTab === "tax") {
               const bucketQs =
                 selectedBucket && selectedBucket !== "all"
@@ -625,6 +648,31 @@ export const App: React.FC = () => {
     [refreshData, selectedInstrumentId, selectedPan]
   );
 
+  const navigateQualityPath = useCallback((path: string) => {
+    const clean = path.split(/[?#]/)[0].replace(/^\/+/, "");
+    const map: Record<string, NavTab> = {
+      overview: "overview",
+      holdings: "holdings",
+      tax: "tax",
+      inbox: "inbox",
+      reconcile: "reconcile",
+      overlap: "overlap",
+      settings: "settings",
+    };
+    const target = map[clean];
+    if (!target) return;
+    setTab(target);
+    if (target !== "holdings") {
+      setSelectedInstrumentId(null);
+      setManualPanelOpen(false);
+    }
+  }, []);
+
+  const qualityUi = useMemo(
+    () => ({ privacy, navigate: navigateQualityPath }),
+    [privacy, navigateQualityPath]
+  );
+
   const navBadges = useMemo<Partial<Record<NavTab, NavBadge>>>(() => {
     const out: Partial<Record<NavTab, NavBadge>> = {};
     const staleCount = overview?.freshness_chips.filter((c) => c.stale).length || 0;
@@ -716,6 +764,7 @@ export const App: React.FC = () => {
     ) : undefined;
 
   return (
+    <QualityUiContext.Provider value={qualityUi}>
     <AppShell
       activeTab={tab}
       onSelectTab={(t) => {
@@ -761,6 +810,7 @@ export const App: React.FC = () => {
           setMeta(null);
           setOverview(null);
           setHoldings([]);
+          setHoldingsSummary(null);
           setLots([]);
           setEvents([]);
           setUnmatchedSales([]);
@@ -894,6 +944,7 @@ export const App: React.FC = () => {
               onDeleteEvent={handleDeleteEvent}
               onBulkDeleteEvents={handleBulkDeleteEvents}
               onRemoveInstrument={handleRemoveInstrument}
+              summary={holdingsSummary}
             />
           )}
 
@@ -1144,5 +1195,6 @@ export const App: React.FC = () => {
         </>
       )}
     </AppShell>
+    </QualityUiContext.Provider>
   );
 };

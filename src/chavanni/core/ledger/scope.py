@@ -10,7 +10,8 @@ What needs prices or instrument rows:
   historical prices). Reversal rows live in `ledger_events` too.
 - **Tax (realized gains, harvesting, grandfathering 31-Jan-2018 values):** the same event
   instruments; `nav_2018_01_31` rows are only read for instruments in the ledger.
-- **Reconcile:** instruments referenced by statement snapshots (they may have no live event yet).
+- **Reconcile:** instruments referenced by statement snapshots (they may have no live event yet;
+  their latest price values a units mismatch, issue #17).
 - **Benchmark / TWR comparison:** every benchmark instrument (`kind='benchmark'`).
 - **Look-through:** metadata (sector/market cap) of an instrument whose ISIN appears in the
   portfolio disclosure of a held mutual fund. Its prices are not needed, only its instrument row.
@@ -48,11 +49,13 @@ def instruments_that_matter(conn: sqlite3.Connection) -> MatteringInstruments:
         for r in conn.execute("SELECT id FROM instruments WHERE kind = 'benchmark'")
     )
 
-    metadata_only: set[int] = {
+    # Reconcile instruments need their latest price to value a units mismatch (issue #17).
+    priced.update(
         int(r[0])
         for r in conn.execute("SELECT DISTINCT instrument_id FROM statement_snapshots")
         if r[0] is not None
-    }
+    )
+    metadata_only: set[int] = set()
     # Look-through falls back to the instrument's sector/market_cap by ISIN for fund holdings.
     metadata_only.update(
         int(r[0])

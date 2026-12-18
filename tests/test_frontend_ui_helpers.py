@@ -24,6 +24,11 @@ import {
   unmatchedUnitVerb,
 } from "./frontend/src/lib/unmatched.ts";
 import { holdingTotals } from "./frontend/src/lib/holdingsTotals.ts";
+import {
+  maskQualityText,
+  qualityExplanation,
+  qualityBadgeAriaLabel,
+} from "./frontend/src/lib/quality.ts";
 
 assert.ok(CRON_PRESETS.some((p) => p.value === "45 23 * * 1-5"));
 assert.equal(cronScheduleLabel("45 23 * * 1-5"), "Weekdays 23:45 IST");
@@ -122,6 +127,39 @@ assert.deepEqual(holdingTotals([]), {
   costUnknownValue: null,
   unpricedCount: 0,
 });
+
+// Privacy mode hides every rupee amount in a quality badge, including for screen readers.
+const quality = {
+  state: "incomplete",
+  label: "Incomplete",
+  note: "Incomplete — leaves something out. Cost unknown: 1 item, affected value ₹391,600.00.",
+  link_path: "/holdings",
+  link_label: "Enter cost & date",
+  reasons: [
+    {
+      code: "cost_unknown",
+      label: "Cost unknown",
+      note: "The statement lists the units but not what was paid. 1 item affected; affected value ₹391,600.00. The total is ₹1,483,600.00.",
+      count: 1,
+      value: "391600.00",
+      value_unknown: false,
+      link_path: "/holdings",
+      link_label: "Enter cost & date",
+    },
+  ],
+};
+assert.equal(maskQualityText("affected value ₹391,600.00", true), "affected value ₹••••");
+assert.equal(maskQualityText("affected value ₹391,600.00", false), "affected value ₹391,600.00");
+const hidden = qualityExplanation(quality, true);
+assert.ok(!hidden.includes("391,600") && !hidden.includes("1,483,600"), hidden);
+assert.ok(hidden.includes("₹••••"), hidden);
+assert.equal(
+  qualityExplanation(quality, false),
+  `Cost unknown: ${quality.reasons[0].note}`
+);
+assert.ok(!qualityExplanation(quality, true).includes("391,600"));
+assert.equal(qualityBadgeAriaLabel("Net worth", quality), "Explain Net worth: Incomplete");
+assert.equal(qualityBadgeAriaLabel("Tax", quality), "Explain Tax: Incomplete");
 """
 
 
