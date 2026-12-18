@@ -21,7 +21,13 @@ from ca_world import PAN_A, World
 from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
-from chavanni.core.ledger.quality import gains_report_quality, lot_quality, realized_row_quality
+from chavanni.core.ledger.quality import (
+    gains_report_quality,
+    holding_quality,
+    incomplete_row_quality,
+    lot_quality,
+    realized_row_quality,
+)
 from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.gains import (
     export_schedule_112a_csv,
@@ -1712,3 +1718,88 @@ def test_quality_of_a_bonus_lot_with_an_unknown_adjustment_explains_it_once(worl
     quality = lot_quality(ledger, lot)
     assert quality.state == "unknown"
     assert quality.note is not None and quality.note.count(lot.bonus_stripping_note) == 1
+
+
+def test_invested_is_incomplete_when_a_due_bonus_has_an_unknown_cost(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 12, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    alpha = world.instrument()
+    beta = world.instrument("stock", "Beta Ltd", "INE000Z01028")
+    world.buy(world.acc_a, alpha, "2026-10-10", "100", "20000")
+    _action(world, alpha, ex="2026-12-05", record="2026-12-05", allotment="2026-12-28")
+    world.event(
+        world.acc_a,
+        alpha,
+        "TRANSFER_OUT",
+        "2026-12-08",
+        "60",
+        "0",
+        detail={"cdsl_depository_txn": True, "narration": "Market Sale"},
+    )
+    world.buy(world.acc_a, beta, "2026-10-10", "10", "1000")
+    _price(world, alpha, "120", "2026-12-11")
+    _price(world, beta, "200", "2026-12-11")
+    with world.client() as client:
+        overview = client.get("/api/overview").json()
+        holdings = client.get("/api/holdings").json()
+    assert overview["total_invested"] == "1000.00"
+    assert overview["cost_unknown_count"] == 1
+    for figure in ("invested_quality", "gain_quality"):
+        assert overview[figure]["state"] == "incomplete", figure
+        assert "cost_unknown" in _codes(overview[figure]), figure
+    (row,) = [h for h in holdings if h["instrument_id"] == alpha]
+    cost = _reason(row["quality"], "cost_unknown")
+    # 100 bonus shares due, at 120 each.
+    assert (cost["count"], cost["value"]) == (1, "12000.00")
+    mcp = asyncio.run(_mcp(world, "get_overview", {}))
+    assert mcp["invested_quality"]["state"] == "incomplete"
+
+    gains = realized_gains(load_ledger(world.conn, as_of=date(2026, 12, 12)), "2026-27", PAN_A)
+    (left_out,) = gains.incomplete_rows
+    assert left_out.bonus_stripping_note
+    quality = incomplete_row_quality(left_out)
+    assert quality.note is not None and quality.note.count(left_out.bonus_stripping_note) == 1
+
+
+def test_a_partly_sold_bonus_lot_quotes_only_the_adjustment_left_on_it(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, ex="2025-06-01", record="2025-06-01")
+    world.sell(world.acc_a, inst, "2025-07-01", "100", "10000")
+    world.sell(world.acc_a, inst, "2025-08-01", "20", "3000")
+    ledger = load_ledger(world.conn, as_of=date(2025, 8, 2))
+    (lot,) = [x for x in replay_lots(ledger).open_lots if x.instrument_id == inst]
+    assert lot.bonus_stripping_adjustment == D("8000")
+    assert lot.bonus_stripping_note is not None
+    assert "8,000.00" in lot.bonus_stripping_note
+    assert "10,000" not in lot.bonus_stripping_note
+
+
+def test_affected_value_covers_credited_and_due_bonus_units(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixed = datetime(2026, 12, 12, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr("chavanni.core.clock.now_utc", lambda: fixed)
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2026-07-01", "100", "20000")
+    _action(world, inst, ex="2026-08-01", record="2026-08-01")
+    world.sell(world.acc_a, inst, "2026-08-10", "100", "8000")
+    other = world.account(PAN_A, "A2")
+    world.buy(other, inst, "2026-10-10", "100", "30000")
+    _action(world, inst, ex="2026-12-05", record="2026-12-05", allotment="2026-12-28")
+    world.sell(other, inst, "2026-12-08", "100", "9000")
+    _price(world, inst, "120", "2026-12-11")
+    ledger = load_ledger(world.conn, as_of=date(2026, 12, 12))
+    rep = replay_lots(ledger)
+    (h,) = compute_holdings(ledger, rep)
+    lots = [x for x in rep.open_lots if x.bonus_stripping_note]
+    due = [e for e in rep.pending_bonus_credits if e.bonus_stripping_note]
+    # 100 credited in August; due in December: 100 on those and 100 on the second account's.
+    assert [x.remaining_units for x in lots] == [D(100)]
+    assert sum((e.credited_units for e in due), D(0)) == h.pending_bonus_units == D(200)
+    quality = holding_quality(ledger, h, replay=rep)
+    (reason,) = [r for r in quality.reasons if r.code == "bonus_stripping"]
+    assert reason.count == 3
+    assert reason.value == D(36000)

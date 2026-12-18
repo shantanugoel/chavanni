@@ -1101,6 +1101,19 @@ def pending_bonus_units(effects: Iterable[BonusEffect]) -> Decimal:
     return sum((e.credited_units for e in effects if e.credited_units > ZERO), ZERO)
 
 
+def due_bonuses(ledger: Ledger, rep: ReplayResult, pan: str | None = None) -> list[BonusEffect]:
+    """Bonuses due but not yet credited to the accounts in scope (issue #25)."""
+    out: list[BonusEffect] = []
+    for effect in rep.pending_bonus_credits:
+        acc = ledger.accounts.get(effect.account_id)
+        if acc is None or (pan and acc.owner_pan != pan):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        out.append(effect)
+    return out
+
+
 def _pending_units_for(
     awaiting_credit: Mapping[tuple[int, int], _PendingBonus], account_id: int
 ) -> Decimal:
@@ -1603,6 +1616,11 @@ def _replay(
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
                                 lot.bonus_stripping_adjustment -= adj_amt
+                                if adj_amt > ZERO and lot.cost_known and lot.bonus_stripping_note:
+                                    # The note quotes what is left on this lot, not what was sold.
+                                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
+                                        lot.bonus_stripping_adjustment
+                                    )
 
                             if take == qty_to_close:
                                 slice_sale = sale_amt_rem
@@ -2139,12 +2157,7 @@ def compute_holdings(
     # Shares entitled at an ex-date but not yet credited are valued from the ex-date on (issue #25)
     # while staying out of lots, units and tax. Group them here in one place.
     pending_by_inst: dict[int, list[BonusEffect]] = defaultdict(list)
-    for effect in rep.pending_bonus_credits:
-        acc = ledger.accounts.get(effect.account_id)
-        if acc is None or (pan and acc.owner_pan != pan):
-            continue
-        if acc.status == "superseded" or acc.superseded_by is not None:
-            continue
+    for effect in due_bonuses(ledger, rep, pan):
         pending_by_inst[effect.instrument_id].append(effect)
 
     inst_ids = sorted(
