@@ -24,6 +24,7 @@ from datetime import date
 from decimal import Decimal
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
+from chavanni.core.ledger.fmv_2018 import unverified_rule_note
 
 COST_UNKNOWN = "cost_unknown"
 PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
@@ -283,11 +284,11 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         FMV_2018_MISSING,
         "31 Jan 2018 value missing",
         "These units were bought on or before 31 January 2018, but no 31-Jan-2018 fair-market value "
-        "is stored, so the grandfathering step-up is left out. Run the historical backfill in Inbox "
-        "(Bulk Historical MF NAVs + 2018 FMV); there is no manual value entry yet.",
+        "is known, so the grandfathering step-up is left out. Enter the value from Holdings; it is "
+        "kept as entered by you through price syncs, re-imports and undo.",
         INCOMPLETE,
-        "/inbox?tab=jobs",
-        "Open Auto-sync & backups",
+        "/holdings?fmv=1",
+        "Enter 31 Jan 2018 value",
     ),
     UNITS_MISMATCH: ReasonSpec(
         UNITS_MISMATCH,
@@ -318,9 +319,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     ),
     HOLDING_PERIOD_UNVERIFIED: ReasonSpec(
         HOLDING_PERIOD_UNVERIFIED,
-        "Holding period not verified",
-        "The holding period rests on a reading the docs mark not verified (for example split "
-        "shares). Treat the term and tax as an estimate; the app cannot change this reading.",
+        "Tax reading not verified",
+        "The holding period or the 31-Jan-2018 value rests on a reading the docs mark not verified "
+        "(for example split shares, or a share listed on both exchanges). Treat the tax as an "
+        "estimate; the app cannot change this reading.",
         ESTIMATED,
         None,
         None,
@@ -1072,6 +1074,61 @@ def fmv_2018_missing(
     )
 
 
+def fmv_2018_fix_link(instrument_id: int) -> str:
+    """The fix link that opens this instrument's holding panel with the FMV form open."""
+    return f"/holdings?instrument={instrument_id}&fmv=1"
+
+
+def instrument_fmv_2018_applicable(ledger, replay, instrument_id: int) -> bool:
+    """True when this instrument has (or had) a pre-Feb-2018 lot under section 112A.
+
+    Covers open lots and fully sold-out lots, across the family, so the holding panel keeps the
+    31-Jan-2018 value form even when no units remain.
+    """
+    for lot in replay.open_lots:
+        if (
+            lot.instrument_id == instrument_id
+            and lot.acquired_known
+            and fmv_2018_applies(
+                ledger, instrument_id, lot.acq_date, getattr(lot, "split_date", None)
+            )
+        ):
+            return True
+    for match in replay.closed_matches:
+        if (
+            match.instrument_id == instrument_id
+            and match.sell_date >= date(2018, 4, 1)
+            and fmv_2018_applies(
+                ledger,
+                instrument_id,
+                getattr(match, "acq_date", None),
+                getattr(match, "split_date", None),
+            )
+        ):
+            return True
+    return False
+
+
+def fmv_2018_split_label(ledger, instrument_id: int) -> str | None:
+    """The first recorded split after 31 Jan 2018, as words ("split on 19 Sep 2019").
+
+    Shares split after that day get no 31-Jan-2018 value (docs/tax-rules.md, decision 2), so an
+    entered value is then used only for sales before this split, per share as counted at that time.
+    """
+    from chavanni.core.tax.rules import GRANDFATHERING_DATE
+
+    splits = [
+        ca
+        for ca in ledger.corporate_actions.get(instrument_id, [])
+        if ca.action_kind == "SPLIT" and ca.ex_date > GRANDFATHERING_DATE
+    ]
+    if not splits:
+        return None
+    first = min(splits, key=lambda ca: ca.ex_date)
+    word = "consolidation" if first.ratio_num < first.ratio_den else "split"
+    return f"{word} on {first.ex_date.day} {first.ex_date:%b %Y}"
+
+
 def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
     """Quality of one ledger event (cost/date knowledge, or a disposal with an unknown value)."""
     from chavanni.core.ledger.engine import (
@@ -1206,7 +1263,11 @@ def lot_quality(
     if lot.acquired_known and fmv_2018_missing(
         ledger, lot.instrument_id, lot.acq_date, getattr(lot, "split_date", None)
     ):
-        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+        reasons.append(
+            make_reason(
+                FMV_2018_MISSING, value=value, link_path=fmv_2018_fix_link(lot.instrument_id)
+            )
+        )
     guessed = classification_guessed or _is_guessed(lot)
     if not guessed:
         # The shared tax helper decides whether the term is a guess or a not-verified reading.
@@ -1449,6 +1510,7 @@ def holding_quality(
                     FMV_2018_MISSING,
                     count=len(fmv_lots),
                     value=units * unit_price if unit_price is not None else None,
+                    link_path=fmv_2018_fix_link(h.instrument_id),
                 )
             )
         from chavanni.core.ledger.engine import open_lot_tax_context
@@ -1596,7 +1658,7 @@ def _add_bonus_stripping(
 def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
-    note = getattr(row, "rule_note", None)
+    note = unverified_rule_note(getattr(row, "rule_note", None))
     if note and bonus:
         note = note.removesuffix(bonus).strip() or None
     return note, bonus
@@ -1634,7 +1696,13 @@ def realized_row_quality(
         getattr(row, "acq_date", None),
         getattr(row, "split_date", None),
     ):
-        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+        reasons.append(
+            make_reason(
+                FMV_2018_MISSING,
+                value=value,
+                link_path=fmv_2018_fix_link(row.instrument_id),
+            )
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -1676,10 +1744,29 @@ def _sale_reason_rollup(
     allowed = FIGURE_REASON_CODES[figure]
     grouped: dict[str, dict[str, object]] = {}
 
-    def add(code: str, sale_id: int, value: Decimal | None, detail: str | None) -> None:
+    def add(
+        code: str,
+        sale_id: int,
+        value: Decimal | None,
+        detail: str | None,
+        link_path: str | None = None,
+        link_label: str | None = None,
+    ) -> None:
         if code not in allowed:
             return
-        slot = grouped.setdefault(code, {"sales": set(), "value": _ZERO, "unknown": False, "details": set()})
+        slot = grouped.setdefault(
+            code,
+            {
+                "sales": set(),
+                "value": _ZERO,
+                "unknown": False,
+                "details": set(),
+                "links": [],
+            },
+        )
+        links: list[tuple[str | None, str | None]] = slot["links"]  # type: ignore[assignment]
+        if link_path and link_path not in {p for p, _label in links}:
+            links.append((link_path, link_label))
         sales: set[int] = slot["sales"]  # type: ignore[assignment]
         sales.add(sale_id)
         if value is None:
@@ -1694,23 +1781,41 @@ def _sale_reason_rollup(
         qrow = realized_row_quality(ledger, row, pan_id=pan_id)
         sale_id = int(getattr(row, "sell_event_id", id(row)))
         for r in qrow.reasons:
-            add(r.code, sale_id, row.sale_consideration, r.detail)
+            add(
+                r.code,
+                sale_id,
+                row.sale_consideration,
+                r.detail,
+                r.link_path,
+                r.link_label,
+            )
     for ir in report.incomplete_rows:
         qir = incomplete_row_quality(ir, pan_id=pan_id)
         sale_id = int(getattr(ir, "sell_event_id", id(ir)))
         for r in qir.reasons:
-            add(r.code, sale_id, ir.sale_consideration, r.detail)
+            add(
+                r.code,
+                sale_id,
+                ir.sale_consideration,
+                r.detail,
+                r.link_path,
+                r.link_label,
+            )
 
     out: list[QualityReason] = []
     for code, slot in grouped.items():
         sales = slot["sales"]
         details = slot["details"]
+        links = slot["links"]  # type: ignore[assignment]
+        link_path, link_label = links[0] if links else (None, None)
         out.append(
             QualityReason(
                 code=code,
                 count=max(1, len(sales)),  # type: ignore[arg-type]
                 value=None if slot["unknown"] else Decimal(slot["value"]),  # type: ignore[arg-type]
                 detail=next(iter(details)) if len(details) == 1 else None,  # type: ignore[arg-type]
+                link_path=link_path,
+                link_label=link_label,
             )
         )
     return out
@@ -1808,7 +1913,13 @@ def harvest_candidate_quality(
         getattr(cand, "acq_date", None),
         getattr(cand, "split_date", None),
     ):
-        reasons.append(make_reason(FMV_2018_MISSING, value=value))
+        reasons.append(
+            make_reason(
+                FMV_2018_MISSING,
+                value=value,
+                link_path=fmv_2018_fix_link(cand.instrument_id),
+            )
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -1834,7 +1945,7 @@ def harvest_suggestion_quality(
     ):
         reasons.append(make_reason(PRICE_STALE, value=value))
     rule_notes = list(getattr(suggestion, "rule_notes", ()) or ())
-    rule_note = "; ".join(rule_notes) if rule_notes else None
+    rule_note = unverified_rule_note("; ".join(rule_notes)) if rule_notes else None
     guessed = _is_guessed(suggestion)
     if guessed:
         reasons.append(
@@ -1861,7 +1972,14 @@ def harvest_suggestion_quality(
         )
     )
     if missing_fmv:
-        reasons.append(make_reason(FMV_2018_MISSING, count=missing_fmv, value=value))
+        reasons.append(
+            make_reason(
+                FMV_2018_MISSING,
+                count=missing_fmv,
+                value=value,
+                link_path=fmv_2018_fix_link(suggestion.instrument_id),
+            )
+        )
     rule_ids = tuple(getattr(suggestion, "rule_ids", ()) or ())
     if rule_ids:
         from chavanni.core.tax.rules import get_rule

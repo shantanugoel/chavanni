@@ -762,6 +762,43 @@ class HoldingDetailResponse(BaseModel):
     corporate_actions: list[CorporateActionDto]
     pending_bonus: list[PendingBonusDto]
     fmv_2018_01_31: str | None
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="user (entered by you), nse_bse_low, nse_high, bse_high, or a stored feed/demo source.",
+    )
+    fmv_2018_source_label: str | None = Field(
+        default=None,
+        description="Plain words for where the 31-Jan-2018 value came from; user entries say Entered by you.",
+    )
+    fmv_2018_entered_by_user: bool = False
+    fmv_2018_applicable: bool = Field(
+        default=False,
+        description=(
+            "True when this instrument has or had a pre-1-Feb-2018 lot under section 112A, "
+            "including a fully sold-out holding, so the 31-Jan-2018 value form is shown."
+        ),
+    )
+    fmv_2018_split: str | None = Field(
+        default=None,
+        description=(
+            "First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). "
+            "The 31-Jan-2018 value is then used only for sales before it."
+        ),
+    )
+
+
+class Fmv2018Request(BaseModel):
+    fmv: str = Field(description="The 31-Jan-2018 fair-market value per share or unit, in rupees.")
+
+
+class Fmv2018Response(BaseModel):
+    instrument_id: int
+    fmv: str | None = Field(
+        description="Per share/unit 31-Jan-2018 value, or null when none is known; entered precision is kept."
+    )
+    source: str | None
+    source_label: str | None = Field(description="Plain words; user entries say Entered by you.")
+    entered_by_user: bool
 
 
 class ReconcileAccountPartDto(BaseModel):
@@ -1012,8 +1049,14 @@ class RealizedGainRowDto(BaseModel):
         description=(
             "Set when the tax shown rests on a reading marked not verified: a taxable gold bond "
             "(SGB) row (listed or not-listed reading), shares that went through a split, a fund "
-            "whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping."
+            "whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 "
+            "value that changed the cost, and/or bonus stripping. Also says 'entered by you' "
+            "when the 31-Jan-2018 value is a user entry."
         ),
+    )
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="Source of the 31-Jan-2018 value used for this row (user means entered by you).",
     )
     bonus_stripping_loss_ignored: str = Field(
         default="0.00", description="Loss on this sale ignored under bonus stripping (#62)."

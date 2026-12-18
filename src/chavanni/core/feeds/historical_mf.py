@@ -52,7 +52,7 @@ def seed_2018_fmvs_offline(
                     """
                     INSERT INTO nav_2018_01_31 (instrument_id, fmv, source)
                     VALUES (?, ?, 'casparser_isin')
-                    ON CONFLICT(instrument_id) DO NOTHING
+                    ON CONFLICT(instrument_id, source) DO NOTHING
                     """,
                     (r["id"], str(nav)),
                 )

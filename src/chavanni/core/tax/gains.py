@@ -18,6 +18,12 @@ from chavanni.core.ledger.engine import (
     replay_lots,
     scheme_class_on,
 )
+from chavanni.core.ledger.fmv_2018 import (
+    DUAL_LISTING_VALUE_NOTE,
+    USER_VALUE_NOTE,
+    unverified_rule_note,
+)
+from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
@@ -126,6 +132,8 @@ class RealizedGainRow:
     basis_source: str = SOURCE_AMFI
     # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
     split_date: date | None = None
+    # Source of the 31-Jan-2018 value used for this row, when one was considered.
+    fmv_2018_source: str | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -449,7 +457,9 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
     is counted in every group it belongs to.
     """
     def base_note(r: RealizedGainRow) -> str:
-        note = r.rule_note or ""
+        note = unverified_rule_note(r.rule_note)
+        if not note:
+            return ""
         bonus = r.bonus_stripping_note or ""
         if bonus and note.endswith(bonus):
             return note[: -len(bonus)].strip()
@@ -484,22 +494,34 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             for r, base in flagged
             if "split" in base.lower()
         }
-        other = sales - guessed - split
+        dual = {
+            r.sell_event_id
+            for r, base in flagged
+            if "lower of the nse and bse highs" in base.lower()
+        }
+        other = sales - guessed - split - dual
         n = len(sales)
         sale_word = "sale" if n == 1 else "sales"
-        if guessed and not split and not other:
+        if guessed and not split and not other and not dual:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
                 "A gain uses the class with more tax; a loss after 12 months is counted under section "
                 "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
             )
-        elif not guessed and not split:
+        elif dual and not guessed and not split and not other:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose 31-Jan-2018 value uses "
+                "the lower of the NSE and BSE highs (each sale has its own note). With the other "
+                "exchange's value the tax would be the same or lower. "
+                "(docs/tax-rules.md#grandfathering-31-jan-2018)"
+            )
+        elif not guessed and not split and not dual:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (each sale has its own note). With another reading the tax "
                 "could be higher, and any tax-free room smaller."
             )
-        elif not guessed:
+        elif not guessed and not dual:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (split shares; each sale has its own note). With another "
@@ -512,14 +534,20 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
                 bits.append(f"{len(guessed)} whose fund class is a guess")
             if split:
                 bits.append(f"{len(split)} of split shares")
+            if dual:
+                bits.append(
+                    f"{len(dual)} whose 31-Jan-2018 value uses the lower of the NSE and BSE highs"
+                )
             if other:
                 bits.append(f"{len(other)} whose holding period no official source settles")
             parts.append(
-                f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
-                f"official source settles: {'; '.join(bits)}. A guessed class uses the class with more "
-                f"tax at a gain and counts a loss after 12 months under {section_label('112', fy) or 'section 112'}; "
-                "with another reading the tax could be higher and any tax-free room smaller (each sale has its own note). "
-                "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
+                f"Not verified: the estimated tax counts {n} {sale_word} whose term, fund class or "
+                f"31-Jan-2018 value no official source settles: {'; '.join(bits)}. A guessed class "
+                "uses the class with more tax at a gain and counts a loss after 12 months under "
+                f"{section_label('112', fy) or 'section 112'}; with another reading the tax could be higher and any tax-free room "
+                "smaller (each sale has its own note). "
+                "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers, "
+                "docs/tax-rules.md#grandfathering-31-jan-2018)"
             )
     if bonus_sales:
         m = len(bonus_sales)
@@ -1149,6 +1177,9 @@ def realized_gains(
         cost_of_acq = actual_cost
         fmv_total: Decimal | None = None
         grandfathered = False
+        fmv_source = ledger.nav_2018_source.get(m.instrument_id)
+        dual_listing_note: str | None = None
+        user_value_note: str | None = None
 
         # Split shares: is this row a gain? (docs/tax-rules.md#corporate-actions-and-transfers,
         # decision 1.) The gain decides the date, and the date decides whether the 31-Jan-2018
@@ -1235,6 +1266,10 @@ def realized_gains(
             if deemed > actual_cost:
                 grandfathered = True
             cost_of_acq = deemed
+            if grandfathered and fmv_source == "nse_bse_low":
+                dual_listing_note = DUAL_LISTING_VALUE_NOTE
+            if fmv_source == FMV_USER_SOURCE:
+                user_value_note = USER_VALUE_NOTE
 
         sale_q = _q2(m.sale_amount)
         sell_fee_q = _q2(m.allocated_sell_fees)
@@ -1311,12 +1346,15 @@ def realized_gains(
                 loss_not_set_off=decision.loss_not_set_off,
                 rule_note=_join_notes(
                     _note_with_guess(decision.not_verified_note, cls.source),
+                    dual_listing_note,
                     m.bonus_stripping_note,
+                    user_value_note,
                 ),
                 bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
                 bonus_stripping_note=m.bonus_stripping_note,
+                fmv_2018_source=fmv_source if fmv_total is not None else None,
             )
         )
 
@@ -1477,6 +1515,26 @@ _STATUS_LABELS = {
 }
 
 
+
+def _row_status(r: RealizedGainRow) -> str:
+    """Schedule 112A Status for one complete row: missing 2018 value is never Complete."""
+    missing_fmv = (
+        r.section == "112A"
+        and grandfathering_applies(r.acq_date, r.split_date)
+        and r.fmv_2018_total is None
+    )
+    if missing_fmv:
+        status = "Needs 31-Jan-2018 value"
+        if r.basis_source == SOURCE_GUESS:
+            status += _GUESSED_STATUS
+        return status
+    if r.basis_source == SOURCE_GUESS:
+        return "Complete" + _GUESSED_STATUS
+    if unverified_rule_note(r.rule_note) is not None:
+        return "Complete, not verified"
+    return "Complete, unsupported" if r.unsupported else "Complete"
+
+
 def export_schedule_112a_csv(report: GainsReport) -> str:
     """Export Section 112A rows into ITR Schedule 112A compatible CSV.
 
@@ -1566,15 +1624,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 _csv_safe(_rule_explanation(r.rule_ids)),
                 "YES" if r.loss_not_set_off else "NO",
                 _csv_safe(r.rule_version),
-                (
-                    "Complete" + _GUESSED_STATUS
-                    if r.basis_source == SOURCE_GUESS
-                    else (
-                        "Complete, not verified"
-                        if r.rule_note is not None
-                        else ("Complete, unsupported" if r.unsupported else "Complete")
-                    )
-                ),
+                _row_status(r),
             ]
         )
 
