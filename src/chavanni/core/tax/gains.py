@@ -296,6 +296,10 @@ class SetOff:
     tax_112: Decimal
     ltcg_112a_after_losses: Decimal  # the 112A gain the exemption is applied to
 
+    @property
+    def total_tax(self) -> Decimal:
+        return self.tax_111a + self.tax_112a + self.tax_112
+
 
 def _gain_groups(rows: list[RealizedGainRow]) -> dict[_Group, Decimal]:
     """Net gain per (bucket, rate). A negative amount is a loss."""
@@ -362,10 +366,7 @@ def _set_off(groups: dict[_Group, Decimal], limit: Decimal) -> SetOff:
     short_first = run([(short_loss, anything), (long_loss, _LONG_TERM)])
     long_first = run([(long_loss, _LONG_TERM), (short_loss, anything)])
 
-    def total(so: SetOff) -> Decimal:
-        return so.tax_111a + so.tax_112a + so.tax_112
-
-    return long_first if total(long_first) > total(short_first) else short_first
+    return long_first if long_first.total_tax > short_first.total_tax else short_first
 
 
 def set_off_losses(rows: list[RealizedGainRow], limit: Decimal) -> SetOff:
@@ -390,15 +391,14 @@ def ltcg_112a_headroom(rows: list[RealizedGainRow], limit: Decimal) -> Decimal:
     """
     # See docs/tax-rules.md#section-112a-exemption and docs/tax-rules.md#loss-set-off
     groups = _gain_groups(rows)
-    base = _set_off(groups, limit)
+    base = _set_off(groups, limit).total_tax
     losses = sum((-g for g in groups.values() if g < 0), ZERO)
     new_group: _Group = ("112A", LTCG_112A_RATE_FROM_BUDGET_2024)
 
     def tax_unchanged(paise: int) -> bool:
         more = defaultdict(Decimal, groups)
         more[new_group] += Decimal(paise) / 100
-        so = _set_off(more, limit)
-        return (so.tax_111a, so.tax_112a, so.tax_112) == (base.tax_111a, base.tax_112a, base.tax_112)
+        return _set_off(more, limit).total_tax <= base
 
     # Above the exemption plus every loss, the new gain is taxed whatever the set-off does.
     low, high = 0, int((max(ZERO, limit) + losses) * 100) + 100
@@ -530,7 +530,7 @@ def realized_gains(
                     acq_date=m.acq_date,
                     sell_date=m.sell_date,
                     sell_event_type=m.sell_event_type,
-                    is_sgb_primary=m.is_sgb_primary,
+                    lot_event_type=m.lot_event_type,
                 )
                 if m.acquired_known
                 else None
@@ -578,7 +578,7 @@ def realized_gains(
             acq_date=m.acq_date,
             sell_date=m.sell_date,
             sell_event_type=m.sell_event_type,
-            is_sgb_primary=m.is_sgb_primary,
+            lot_event_type=m.lot_event_type,
         )
 
         actual_cost = m.cost_amount + m.allocated_acq_fees
@@ -917,7 +917,6 @@ def tax_harvesting(
             scheme_basis=basis,
             acq_date=lot.acq_date,
             on_date=eval_date,
-            is_sgb_primary=lot.is_sgb_primary,
         ).term
 
         cand = HarvestCandidate(

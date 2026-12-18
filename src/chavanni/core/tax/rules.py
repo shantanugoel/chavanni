@@ -84,24 +84,25 @@ SGB_NOT_LISTED_NOTE = (
 )
 
 
-def _sgb_redemption_exempt(*, kind: str, sell_event_type: str, is_sgb_primary: bool) -> bool:
+def _sgb_redemption_exempt(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
     """Redemption of a bond subscribed at issue is exempt. Differences 1 to 3 in the docs are #23."""
     # See docs/tax-rules.md#sgb-redemption-exemption
-    return kind == "sgb" and is_sgb_primary and sell_event_type == "REDEMPTION"
+    return kind == "sgb" and lot_event_type == "SGB_ISSUE" and sell_event_type == "REDEMPTION"
 
 
-def _is_listed(*, kind: str, sell_event_type: str, is_sgb_primary: bool) -> bool:
+def _is_listed(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
     """Is the asset a security listed on a recognised stock exchange?
 
     Shares and ETFs are. A bond bought or sold on the exchange has to be in demat, so it is listed.
-    A redeemed bond that was subscribed at issue (`is_sgb_primary`) may be held only as an RBI
-    certificate, so it is treated as not listed. Fund units and everything else are not listed.
+    Any other redeemed bond (subscribed at issue, or carried in as an opening balance or transfer)
+    may be held only as an RBI certificate, so it is treated as not listed. Fund units and
+    everything else are not listed.
     """
     # See docs/tax-rules.md#holding-periods
     if kind in ("equity", "etf"):
         return True
     if kind == "sgb":
-        return not (sell_event_type == "REDEMPTION" and is_sgb_primary)
+        return sell_event_type == "SELL" or lot_event_type == "BUY"
     return False
 
 
@@ -112,7 +113,7 @@ def classify_disposal(
     acq_date: date,
     sell_date: date,
     sell_event_type: str,
-    is_sgb_primary: bool,
+    lot_event_type: str,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
@@ -124,7 +125,7 @@ def classify_disposal(
 
     # Sovereign Gold Bonds: RBI maturity redemption of primary subscription is exempt
     # See docs/tax-rules.md#sgb-redemption-exemption
-    if _sgb_redemption_exempt(kind=kind, sell_event_type=sell_event_type, is_sgb_primary=is_sgb_primary):
+    if _sgb_redemption_exempt(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type):
         return TaxRuleDecision(
             rule_version=RULE_VERSION,
             section="EXEMPT",
@@ -135,7 +136,7 @@ def classify_disposal(
         )
 
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
-    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, is_sgb_primary=is_sgb_primary)
+    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
     unit = kind in ("etf", "mutual_fund")
     not_verified_note = SGB_NOT_LISTED_NOTE if kind == "sgb" and not listed else None
 
@@ -216,12 +217,12 @@ def open_lot_term(
     scheme_basis: str,
     acq_date: date,
     on_date: date,
-    is_sgb_primary: bool,
 ) -> TaxRuleDecision:
     """Term an open lot would have if sold on `on_date`.
 
     Holdings, Lots, MCP and tax harvesting all use this so that a lot shows the same term as the
-    Tax page would give the same sale: it is `classify_disposal` for a market sale.
+    Tax page would give the same sale: it is `classify_disposal` for a market sale, where how the
+    lot was acquired makes no difference.
     """
     return classify_disposal(
         kind=kind,
@@ -229,7 +230,7 @@ def open_lot_term(
         acq_date=acq_date,
         sell_date=on_date,
         sell_event_type="SELL",
-        is_sgb_primary=is_sgb_primary,
+        lot_event_type="BUY",
     )
 
 

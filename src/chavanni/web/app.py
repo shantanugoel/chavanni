@@ -385,7 +385,6 @@ def _lot_figures(
             scheme_basis=scheme_basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
-            is_sgb_primary=lot.is_sgb_primary,
         ).term
     known = lot.cost_known
     return {

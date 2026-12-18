@@ -592,7 +592,6 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     scheme_basis=basis,
                     acq_date=lot.acq_date,
                     on_date=eff_date,
-                    is_sgb_primary=lot.is_sgb_primary,
                 )
                 if lot.acquired_known
                 else None
