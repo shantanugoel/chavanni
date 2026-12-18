@@ -7,7 +7,7 @@ import csv
 import io
 import re
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
@@ -1397,3 +1397,92 @@ def test_ppf_csv_rule_status_and_evidence_agree(tmp_path: Path) -> None:
     (row,) = list(csv.DictReader(io.StringIO(export_income_csv(rep))))
     assert row["Rule Status"] == "supported"
     assert row["Rule Evidence"] == "supported"
+
+
+def test_explain_table_all_asset_classes_dates_exchange_and_rule_dates_in_force() -> None:
+    """Issue #23 fix round: every rule cited is in force, its level matches, and months match."""
+    levels = {
+        "verified": {"verified", "supported", "unverified"},
+        "supported": {"supported", "unverified"},
+        "unverified": {"unverified"},
+    }
+    classes = [
+        ("equity-share", "equity", "equity_oriented", "BUY", "SELL", None),
+        ("equity-fund", "mutual_fund", "equity_oriented", "BUY", "SELL", None),
+        ("equity-etf", "etf", "equity_oriented", "BUY", "SELL", None),
+        ("gold-etf", "etf", "other", "BUY", "SELL", None),
+        ("gold-fund", "mutual_fund", "other", "BUY", "SELL", None),
+        ("specified-fund", "mutual_fund", "specified_mf", "BUY", "SELL", None),
+        ("sgb-sale", "sgb", "other", "BUY", "BUY", "IN0020150085"),
+        ("sgb-later-redemption", "sgb", "other", "SGB_ISSUE", "REDEMPTION", "IN0020200195"),
+        ("sgb-2015-redemption", "sgb", "other", "SGB_ISSUE", "REDEMPTION", "IN0020150085"),
+    ]
+    dates = [
+        date(2016, 6, 1),
+        date(2017, 4, 1),
+        date(2018, 2, 1),
+        date(2018, 4, 1),
+        date(2023, 4, 2),
+        date(2024, 7, 22),
+        date(2024, 7, 23),
+        date(2026, 3, 31),
+        date(2026, 4, 1),
+    ]
+    for name, kind, basis, lot, ev_type, isin in classes:
+        for sell in dates:
+            if kind == "sgb" and ev_type == "REDEMPTION":
+                det = effective_sgb_details(isin)
+                if det is None:
+                    continue
+                # Redemption dates only exist after the issue date; use matching acquisition dates.
+                acqs = [det.issue_date]
+                if det.issue_date >= sell:
+                    continue
+            else:
+                det = effective_sgb_details(isin) if isin else None
+                acqs = [sell - timedelta(days=400), sell - timedelta(days=30)]
+            for acq in acqs:
+                if acq >= sell:
+                    continue
+                d = classify_disposal(
+                    kind=kind,
+                    scheme_basis=basis,
+                    acq_date=acq,
+                    sell_date=sell,
+                    sell_event_type=ev_type,
+                    lot_event_type=lot,
+                    sgb_details=det,
+                )
+                assert d.rule_ids, (name, sell, acq)
+                for rid in d.rule_ids:
+                    rule = TAX_RULES[rid]
+                    if rule.from_date is not None:
+                        assert rule.from_date <= sell, (name, sell, rid, rule.from_date)
+                    if rule.to_date is not None:
+                        assert sell <= rule.to_date, (name, sell, rid, rule.to_date)
+                    assert d.rule_evidence in levels[rule.evidence], (
+                        name,
+                        sell,
+                        rid,
+                        d.rule_evidence,
+                        rule.evidence,
+                    )
+                if sell < date(2017, 4, 1):
+                    assert d.rule_ids == ("before_fy2017_18_unchecked",)
+                    assert d.rule_evidence == "unverified"
+                    assert d.term != "EXEMPT" or kind == "sgb"
+                # s.50AA rows for a specified fund carry no holding-period rule.
+                if basis == "specified_mf" and kind == "mutual_fund" and acq >= date(2023, 4, 1):
+                    assert d.section == "50AA"
+                    assert not any(rid.startswith("holding_") for rid in d.rule_ids)
+                # Every taxable SGB row is unverified (listed / certificate reading is not settled).
+                if kind == "sgb" and d.term != "EXEMPT":
+                    assert d.rule_evidence == "unverified", (name, sell, d.rule_ids)
+                # Listed non-equity units after 23 Jul 2024 are Supported (12-month reading).
+                if name == "gold-etf" and sell >= date(2024, 7, 23):
+                    assert (
+                        "holding_listed_unit_from_2024" in d.rule_ids
+                        or d.rule_ids == ("before_fy2017_18_unchecked",)
+                    )
+                    if "holding_listed_unit_from_2024" in d.rule_ids:
+                        assert d.rule_evidence == "supported"
