@@ -60,9 +60,51 @@ def normalize_folio_key(folio: str) -> str:
     return _FOLIO_SEPARATOR_RE.sub("", str(folio or "")).upper()
 
 
+def folio_parts(folio: str) -> tuple[str, str] | None:
+    """(base, suffix) of a folio number; None when it has no number (SOA-MF/blank/unknown).
+
+    Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
+    dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
+    """
+    raw = str(folio or "")
+    if normalize_folio_key(raw) in _UNNUMBERED_FOLIO_KEYS:
+        return None
+    compact = re.sub(r"\s+", "", raw.upper())
+    if "/" in compact:
+        base_raw, suffix_raw = compact.split("/", 1)
+    else:
+        base_raw, suffix_raw = compact, ""
+    base = re.sub(r"[^A-Z0-9]", "", base_raw).lstrip("0")
+    suffix = re.sub(r"[^A-Z0-9]", "", suffix_raw).lstrip("0")
+    if not base:
+        base = base_raw.strip() or "0"
+    return base, suffix
+
+
 def is_unnumbered_folio(folio: str) -> bool:
     """True for a balance/folder with no folio number (the parser uses SOA-MF)."""
-    return normalize_folio_key(folio) in _UNNUMBERED_FOLIO_KEYS
+    return folio_parts(folio) is None
+
+
+def folio_covers(less: str, more: str) -> bool:
+    """Whether the folio number `less` covers the more exact `more` of the same person/scheme."""
+    lp = folio_parts(less)
+    mp = folio_parts(more)
+    if lp is None:
+        return True
+    if mp is None:
+        return False
+    if lp[1] == "":
+        return lp[0] == mp[0]
+    return lp == mp
+
+
+def folio_exactness(folio: str) -> int:
+    """0 no number, 1 number without suffix, 2 full number with suffix."""
+    parts = folio_parts(folio)
+    if parts is None:
+        return 0
+    return 1 if parts[1] == "" else 2
 
 
 _DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")

@@ -73,7 +73,7 @@ from chavanni.core.ledger.mutations import (
     match_ignored_instrument,
     remove_instrument_events,
 )
-from chavanni.core.ledger.quality import normalize_demat_id, normalize_folio_key
+from chavanni.core.ledger.quality import folio_parts, normalize_demat_id, normalize_folio_key
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
@@ -226,6 +226,28 @@ def _amc_first_token(inst: str) -> str:
     return tokens[0] if tokens else ""
 
 
+def _preferred_folio_external(old: str, new: str) -> str:
+    """A deterministic label when a no-suffix and a full folio (or their zero-padded forms) merge."""
+    op = folio_parts(old)
+    np = folio_parts(new)
+    if op is None or np is None:
+        return old
+    if op[1] and not np[1]:
+        return old
+    if np[1] and not op[1]:
+        return new
+    if op[1] == "" and np[1] == "" and op[0] == np[0]:
+        return np[0]
+    return old
+
+
+def _preferred_institution(old: str, new: str) -> str:
+    generic = {"", "mutual fund", "unknown"}
+    if old.strip().lower() in generic and new.strip().lower() not in generic:
+        return new
+    return old
+
+
 def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
     row = conn.execute(
         """
@@ -250,25 +272,45 @@ def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqli
                     return cand
 
     if acc.kind == "mf_folio":
-        folio_key = normalize_folio_key(acc.external_id)
+        parts = folio_parts(acc.external_id)
         amc_tok = _amc_first_token(acc.institution)
         candidates = conn.execute(
             "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active'"
         ).fetchall()
         generic_amcs = {"mutual fund", "unknown", ""}
         is_acc_generic = acc.institution.strip().lower() in generic_amcs
+        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
         for cand in candidates:
             cand_tok = _amc_first_token(cand["institution"])
             is_cand_generic = cand["institution"].strip().lower() in generic_amcs
-            if normalize_folio_key(cand["external_id"]) != folio_key:
-                continue
             if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
                 if acc.holding_pattern != "joint":
                     continue
-            if is_acc_generic or is_cand_generic:
+            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
+                continue
+            eligible.append((cand, folio_parts(cand["external_id"])))
+        if parts is None:
+            for cand, cand_parts in eligible:
+                if cand_parts is None:
+                    return cand
+            return None
+        base, suffix = parts
+        same_base = [(cand, cp) for cand, cp in eligible if cp is not None and cp[0] == base]
+        if suffix:
+            for cand, cp in same_base:
+                if cp[1] == suffix:
+                    return cand
+            # A full number and the only number without a suffix of the same base are one folio.
+            no_suffix = [cand for cand, cp in same_base if cp[1] == ""]
+            if len(no_suffix) == 1:
+                return no_suffix[0]
+            return None
+        for cand, cp in same_base:
+            if cp[1] == "":
                 return cand
-            if amc_tok and cand_tok == amc_tok:
-                return cand
+        full_same_base = [cand for cand, cp in same_base if cp[1] != ""]
+        if len(full_same_base) == 1:
+            return full_same_base[0]
     return None
 
 
@@ -1553,6 +1595,14 @@ def _upsert_account(
     acc, row = _resolve_account(conn, acc, confirmed_pan)
     if row is not None:
         acc_id = int(row["id"])
+        if acc.kind == "mf_folio":
+            new_ext = _preferred_folio_external(str(row["external_id"] or ""), acc.external_id)
+            new_inst = _preferred_institution(str(row["institution"] or ""), acc.institution)
+            if new_ext != row["external_id"] or new_inst != row["institution"]:
+                conn.execute(
+                    "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
+                    (new_ext, new_inst, acc_id),
+                )
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",

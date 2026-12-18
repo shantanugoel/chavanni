@@ -349,8 +349,9 @@ def test_folios_from_numberless_then_numbered_move_lots_and_redemption_finds_the
         assert sum(l.remaining_units for l in rep.open_lots) == D("120")
         closed = [m for m in rep.closed_matches if m.sell_event_type == "REDEMPTION"]
         assert len(closed) == 1 and closed[0].units == D("30")
-        gains = realized_gains(ledger, "2026-27", PAN)
-        assert any(row.units == D("30") and row.actual_cost == D("3000.00") for row in gains.rows)
+        assert closed[0].cost_amount == D("2400")
+        gains = realized_gains(ledger, "2025-26", PAN)
+        assert any(row.units == D("30") and row.status == "needs_purchase_date" for row in gains.incomplete_rows)
         conn.close()
 
 
