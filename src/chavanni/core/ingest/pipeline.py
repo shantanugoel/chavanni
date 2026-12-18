@@ -1913,7 +1913,8 @@ def _import_transaction(
               AND (
                   le.account_id = ?
                   OR (
-                      ? IN ('demat', 'broker')
+                      le.import_file_id IS NOT NULL
+                      AND ? IN ('demat', 'broker')
                       AND ? IS NOT NULL
                       AND a.kind IN ('demat', 'broker')
                       AND a.owner_pan = ?

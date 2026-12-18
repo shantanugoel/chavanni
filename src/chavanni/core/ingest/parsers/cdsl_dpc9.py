@@ -21,7 +21,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ledger.quality import is_bonus_credit
 
-PARSER_VERSION = "cdsl-dpc9-v3"
+PARSER_VERSION = "cdsl-dpc9-v2"
 
 ISIN_RE = re.compile(r"^IN[A-Z0-9]{10}$")
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -119,8 +119,9 @@ def _dpc9_narration(candidates: list[str], name: str) -> str:
 
 def _dpc9_detail(drcr: str, name: str, narration: str) -> tuple[str, dict[str, Any]]:
     desc = narration or f"CDSL DPC9 {drcr} {name}"
-    detail: dict[str, Any] = {"cdsl_depository_txn": True, "description": desc}
+    detail: dict[str, Any] = {"cdsl_depository_txn": True}
     if narration:
+        detail["description"] = narration
         detail["narration"] = narration
     return desc, detail
 
