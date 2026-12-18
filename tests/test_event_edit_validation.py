@@ -655,11 +655,11 @@ def test_cas_opening_lot_with_long_stored_price_can_be_edited(demo) -> None:
     assert body["acquired_on"] == "2022-01-15"
     assert body["cost_known"] is True
 
-    # Demat bond/SGB opening balance: supplying a clean price must work.
-    r = _patch(client, ids[1], {"price": "3000"})
+    # Demat bond/SGB opening balance: supplying a clean price within 2% must work.
+    r = _patch(client, ids[1], {"price": "3333.33"})
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["price"] == "3000.00"
+    assert body["price"] == "3333.33"
     assert body["amount"] == "10000.00"
 
     # An untouched long stored price is carried as-is, not re-validated.
@@ -806,14 +806,29 @@ def test_all_three_tolerance_is_fixed(demo) -> None:
 
 
 def test_event_type_switch_to_buy_checks_final_invariant(demo) -> None:
+    from chavanni.core.db.connect import write_tx
+
     _cfg, conn, client = demo
-    opening = _manual(
-        client,
-        event_type="OPENING_LOT",
-        quantity="10",
-        price="100",
-        amount="5000",
-    )
+    # An inconsistent old imported OPENING_LOT (manual entry now refuses this mismatch).
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    inst = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"])
+    with write_tx(conn):
+        opening = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (
+                    'OPENING_LOT', ?, ?, '2025-01-10', NULL, '10', '100', '5000', '0', 'INR',
+                    'manual', 'inconsistent-opening-test', 0, '{}',
+                    '2025-01-10T00:00:00+00:00'
+                )
+                """,
+                (acc, inst),
+            ).lastrowid
+        )
     before = _rows(conn)
     for target in ("BUY", "SELL"):
         r = _patch(client, opening, {"event_type": target})
@@ -829,8 +844,6 @@ def test_event_type_switch_to_buy_checks_final_invariant(demo) -> None:
 
     # An inconsistent existing BUY (such as an old imported row) cannot be stored by changing
     # only fees/date. Manual entry now refuses inconsistent BUY rows, so insert one directly.
-    from chavanni.core.db.connect import write_tx
-
     seed_row = conn.execute(
         "SELECT account_id, instrument_id FROM ledger_events WHERE id = ?", (b["id"],)
     ).fetchone()
@@ -966,7 +979,7 @@ def test_round3_switching_opening_lot_to_buy_rejects_mismatch(demo) -> None:
         event_type="OPENING_LOT",
         quantity="10",
         price="1000",
-        amount="9500",
+        amount="10050",
     )
     before = _rows(conn)
     r = _patch(client, opening, {"event_type": "BUY"})

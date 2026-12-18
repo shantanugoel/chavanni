@@ -230,7 +230,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const [editShortfall, setEditShortfall] = useState<{
     shortfalls: Shortfall[];
     message: string;
-    payload: EventEditPayload;
     eventId: number;
   } | null>(null);
 
@@ -244,6 +243,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setMutErr(null);
     setEditShortfall(null);
   }, [detail?.holding.instrument_id]);
+
+  // Any change to the edit form while a shortfall notice is open clears the notice, so
+  // confirming can never submit an older payload.
+  useEffect(() => {
+    setEditShortfall(null);
+  }, [evDraft]);
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
 
@@ -316,7 +321,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Unrealized P&amp;L
               </div>
               <div className="text-[14px] font-semibold">
-                {detail.holding.unrealized_gain === null && !detail.holding.cost_known ? (
+                {detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
                   <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="right" />
                 ) : (
                   <Money
@@ -357,7 +362,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             </div>
           </div>
 
-          {(detail.holding.quality_reasons?.length ?? 0) > 0 && (
+          {(detail.holding.quality_reasons ?? []).some(
+            (r) => r === "cost_unknown" || r === "purchase_date_unknown"
+          ) && (
             <div
               role="note"
               className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
@@ -652,7 +659,6 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           setEditShortfall({
                             shortfalls: err.shortfalls,
                             message: err.message,
-                            payload,
                             eventId: editingEvId,
                           });
                         } else {
@@ -756,10 +762,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           setMutBusy(true);
                           setMutErr(null);
                           try {
-                            await onEditEvent(editShortfall.eventId, {
-                              ...editShortfall.payload,
-                              confirm_shortfall: true,
-                            });
+                            const payload: EventEditPayload = original
+                              ? {
+                                  ...changedEventFields(eventFormValues(original), evDraft),
+                                  confirm_shortfall: true,
+                                }
+                              : { ...evDraft, confirm_shortfall: true };
+                            await onEditEvent(editShortfall.eventId, payload);
                             setEditShortfall(null);
                             setEditingEvId(null);
                           } catch (err) {
@@ -1021,7 +1030,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [manualShortfall, setManualShortfall] = useState<{
     shortfalls: Shortfall[];
     message: string;
-    payload: Record<string, string | boolean>;
   } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
@@ -1075,6 +1083,12 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     }
   }, [open, prefill, pans.length]);
 
+  // Editing any form field while a shortfall notice is open clears the notice, so confirming
+  // always sends the values currently in the form.
+  useEffect(() => {
+    setManualShortfall(null);
+  }, [mForm]);
+
   useEffect(() => {
     if (!open) return;
     const q = searchQuery.trim();
@@ -1106,6 +1120,15 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     return null;
   }, [mForm.quantity, mForm.price]);
 
+  const buildManualPayload = () => {
+    const q = Number(mForm.quantity || "1");
+    const p = Number(mForm.price || "0");
+    const amt =
+      mForm.amount ||
+      (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
+    return { ...mForm, amount: amt };
+  };
+
   const sendManual = async (payload: Record<string, string | boolean>) => {
     setBusy(true);
     setFormErr(null);
@@ -1126,7 +1149,6 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         setManualShortfall({
           shortfalls: err.shortfalls,
           message: err.message,
-          payload,
         });
       } else {
         setFormErr(err instanceof Error ? err.message : "Failed to save event");
@@ -1139,12 +1161,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const submitManual = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualShortfall(null);
-    const q = Number(mForm.quantity || "1");
-    const p = Number(mForm.price || "0");
-    const amt =
-      mForm.amount ||
-      (Number.isFinite(q) && Number.isFinite(p) ? (q * p).toFixed(2) : "0.00");
-    await sendManual({ ...mForm, amount: amt });
+    await sendManual(buildManualPayload());
   };
 
   return (
@@ -1166,7 +1183,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
               type="search"
               value={searchQuery}
               onFocus={() => searchResults.length > 0 && setDropdownOpen(true)}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setManualShortfall(null);
+              }}
               placeholder="Type stock, MF, ISIN, or ticker…"
               className="w-full pl-8 pr-2.5 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[13px]"
             />
@@ -1414,7 +1434,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
             busy={busy}
             confirmLabel="Record anyway"
             onConfirm={() =>
-              sendManual({ ...manualShortfall.payload, confirm_shortfall: true })
+              sendManual({ ...buildManualPayload(), confirm_shortfall: true })
             }
             onCancel={() => setManualShortfall(null)}
           />

@@ -79,6 +79,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.mutations import (
     ShortfallRequiredError,
+    _plain_decimal,
     check_new_shortfalls,
     delete_events,
     edit_event,
@@ -2105,10 +2106,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                             acc_id,
                             inst_id,
                             trade_d.isoformat(),
-                            str(qty_d),
-                            str(px_d),
-                            str(amt_d),
-                            str(fees_d),
+                            _plain_decimal(qty_d),
+                            _plain_decimal(px_d),
+                            _plain_decimal(amt_d),
+                            _plain_decimal(fees_d),
                             dkey,
                             now,
                         ),

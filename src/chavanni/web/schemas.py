@@ -757,11 +757,12 @@ class ManualEventRequest(BaseModel):
     price: str = "1"
     amount: str
     fees: str = "0"
-    confirm_shortfall: bool = Field(
+    confirm_shortfall: StrictBool = Field(
         default=False,
         description=(
             "True records the entry even when it creates unmatched sale units (a shortfall). "
-            "Without it the API refuses with HTTP 409 and a structured shortfall body."
+            "Without it the API refuses with HTTP 409 and a structured shortfall body. "
+            "Only JSON true/false."
         ),
     )
 
@@ -989,7 +990,11 @@ class EventUpdateRequest(BaseModel):
     - quantity must be greater than zero on unit-based events (acquisitions and disposals);
     - a non-zero amount requires a price greater than zero; a derived price that would round to zero
       is refused when the amount is non-zero, and a derived amount that would round to zero while
-      quantity and price are non-zero is refused too.
+      quantity and price are non-zero is refused too;
+    - other unit-based events with a positive price and amount (such as REDEMPTION, SWITCH_IN,
+      SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE, RSU_VEST or priced OPENING_LOT/TRANSFER_IN) must
+      keep |quantity x price - amount| <= 2% of max(quantity x price, amount) plus the tolerance
+      above, and a PATCH checks that only when quantity, price or amount actually changes.
 
     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
@@ -1011,7 +1016,7 @@ class EventUpdateRequest(BaseModel):
         default=None,
         description=(
             "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places; "
-            "> 0 on BUY/SELL. A value numerically equal to the stored one counts as not sent."
+            "> 0 on unit-based events. A value numerically equal to the stored one counts as not sent."
         ),
     )
     price: str | None = Field(
@@ -1052,12 +1057,12 @@ class EventUpdateRequest(BaseModel):
             "other event type, even when empty."
         ),
     )
-    confirm_shortfall: bool = Field(
+    confirm_shortfall: StrictBool = Field(
         default=False,
         description=(
             "True accepts an edit that creates new unmatched disposal units (for example a larger "
             "sale or a back-dated change that leaves a later sale short). Otherwise HTTP 409 with "
-            "the shortfall rows; nothing is written."
+            "the shortfall rows; nothing is written. Only JSON true/false."
         ),
     )
 

@@ -1219,7 +1219,9 @@ def compute_holdings(
             continue
         cash_by_inst[inst_id].append(state)
 
-    inst_ids = sorted(set(lots_by_inst.keys()) | set(cash_by_inst.keys()))
+    inst_ids = sorted(
+        set(lots_by_inst.keys()) | set(cash_by_inst.keys()) | set(unmatched_by_inst.keys())
+    )
     results: list[HoldingSummary] = []
 
     for inst_id in inst_ids:
@@ -1267,6 +1269,9 @@ def compute_holdings(
                     account_ids=tuple(sorted({s.account_id for s in states})),
                     owner_pans=tuple(sorted({s.owner_pan for s in states if s.owner_pan})),
                     scheme_basis="other",
+                    quality_note=(
+                        UNMATCHED_SALE_NOTE if unmatched_by_inst.get(inst_id) else None
+                    ),
                     unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
                 )
             )
@@ -1274,7 +1279,61 @@ def compute_holdings(
 
         inst_lots = lots_by_inst[inst_id]
         units = sum((lot.remaining_units for lot in inst_lots), ZERO)
+        unmatched = tuple(unmatched_by_inst.get(inst_id, ()))
         if units <= Decimal("0.0001"):
+            if not unmatched:
+                continue
+            # Sold out, but taxable sales remain unmatched: keep the row visible on Holdings and
+            # in MCP without inventing a cost, market value or gain for units that are not held.
+            unmatched_accounts = {sale.account_id for sale in unmatched}
+            results.append(
+                HoldingSummary(
+                    instrument_id=inst_id,
+                    isin=inst.isin,
+                    amfi_code=inst.amfi_code,
+                    ticker=inst.ticker,
+                    name=inst.name,
+                    kind=inst.effective_kind,
+                    bucket=inst.bucket,
+                    amc=inst.amc,
+                    category=inst.category,
+                    sub_category=inst.sub_category,
+                    plan_type=inst.plan_type,
+                    sector=inst.sector,
+                    market_cap=inst.market_cap,
+                    ter=inst.ter,
+                    units=ZERO,
+                    avg_cost=None,
+                    cost_basis=None,
+                    latest_price=None,
+                    price_date=None,
+                    price_source=None,
+                    prev_close=None,
+                    market_value=None,
+                    day_change=None,
+                    day_change_pct=None,
+                    unrealized_gain=None,
+                    unrealized_gain_pct=None,
+                    xirr_pct=None,
+                    xirr_annualised=True,
+                    account_ids=tuple(sorted(unmatched_accounts)),
+                    owner_pans=tuple(
+                        sorted(
+                            {
+                                ledger.accounts[a].owner_pan
+                                for a in unmatched_accounts
+                                if a in ledger.accounts and ledger.accounts[a].owner_pan
+                            }
+                        )
+                    ),
+                    scheme_basis=scheme_basis_on(ledger, inst_id, ledger.as_of),
+                    cost_known=True,
+                    acquired_known=True,
+                    cost_unknown_units=ZERO,
+                    quality_note=UNMATCHED_SALE_NOTE,
+                    unmatched_sales=unmatched,
+                )
+            )
             continue
         # A holding's cost is only known when every open lot's cost is; never total a guess.
         unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]
@@ -1284,6 +1343,8 @@ def compute_holdings(
             (lot.quality_note for lot in inst_lots if lot.quality_note and not (lot.cost_known and lot.acquired_known)),
             None,
         )
+        if unmatched and quality_note is None:
+            quality_note = UNMATCHED_SALE_NOTE
         cost_basis: Decimal | None = (
             sum((lot.remaining_cost + lot.remaining_fees for lot in inst_lots), ZERO) if cost_known else None
         )
@@ -1350,7 +1411,7 @@ def compute_holdings(
                 acquired_known=acquired_known,
                 cost_unknown_units=sum((lot.remaining_units for lot in unknown_cost_lots), ZERO),
                 quality_note=quality_note,
-                unmatched_sales=tuple(unmatched_by_inst.get(inst_id, ())),
+                unmatched_sales=unmatched,
             )
         )
 

@@ -47,7 +47,7 @@ export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
         type="button"
         disabled={busy}
         onClick={onConfirm}
-        className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-warning)] text-white font-semibold disabled:opacity-50"
+        className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-warning)] text-[var(--cv-warning-ink)] font-semibold disabled:opacity-50"
       >
         {busy ? "Saving…" : confirmLabel}
       </button>

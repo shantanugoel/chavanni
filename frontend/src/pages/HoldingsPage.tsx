@@ -1,6 +1,6 @@
 import type { ColumnDef } from "@tanstack/react-table";
 import { ChevronRight, Download, Pencil, Plus, Trash2, Upload } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
@@ -111,9 +111,14 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   const [editShortfall, setEditShortfall] = useState<{
     shortfalls: Shortfall[];
     message: string;
-    payload: Partial<EventFormValues>;
     eventId: number;
   } | null>(null);
+
+  // Any change to the edit form while a shortfall notice is open clears the notice, so
+  // confirming always sends the values currently in the form.
+  useEffect(() => {
+    setEditShortfall(null);
+  }, [editDraft]);
 
   const totalValue = useMemo(
     () => holdings.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0),
@@ -818,7 +823,6 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     setEditShortfall({
                       shortfalls: err.shortfalls,
                       message: err.message,
-                      payload,
                       eventId: editingEv.id,
                     });
                   } else {
@@ -928,14 +932,14 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     try {
                       const original = eventFormValues(editingEv);
                       const payload = {
-                        ...editShortfall.payload,
+                        ...changedEventFields(original, editDraft),
                         confirm_shortfall: true,
                       };
                       await onEditEvent(editShortfall.eventId, payload);
                       setActionMsg(
                         eventEditSavedMessage(
                           original,
-                          { ...original, ...editShortfall.payload },
+                          editDraft,
                           editShortfall.eventId,
                           editingEv.instrument_name
                         )

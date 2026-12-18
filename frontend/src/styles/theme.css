@@ -27,6 +27,7 @@
   --cv-loss: #b83b2e;
   --cv-loss-soft: #fceeed;
   --cv-warning: #a86207;
+  --cv-warning-ink: #ffffff;
   --cv-warning-soft: #fef4e4;
   --cv-error: #b3261e;
   --cv-error-soft: #fdeceb;
@@ -55,6 +56,7 @@
   --cv-loss: #ee7b70;
   --cv-loss-soft: #2e1816;
   --cv-warning: #eab052;
+  --cv-warning-ink: #161816;
   --cv-warning-soft: #2c2111;
   --cv-error: #f28b82;
   --cv-error-soft: #311918;

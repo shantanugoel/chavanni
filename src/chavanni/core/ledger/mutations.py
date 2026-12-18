@@ -147,6 +147,9 @@ _MIN_TOLERANCE = Decimal("0.01")
 # precision the client sent: |q x p - a| <= q x 0.00005 + p x 0.0005 + 0.01.
 _PRICE_ROUNDING_ALLOWANCE = Decimal("0.00005")
 _UNIT_ROUNDING_ALLOWANCE = Decimal("0.0005")
+# Unit-based events other than BUY/SELL may carry stamp duty, exit load or statement rounding in
+# the amount, so their quantity x price check allows a looser 2% of the larger side (issue #15).
+_OTHER_EVENT_PERCENT_TOLERANCE = Decimal("0.02")
 
 _PLAIN_DECIMAL_RE = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$", re.ASCII)
 # Exponent forms, including PEP 515 underscores anywhere in the mantissa or exponent.
@@ -290,15 +293,48 @@ def validate_event_values(
     price_derived: bool = False,
     amount_derived: bool = False,
     type_changed: bool = False,
+    check_other_pricing: bool = True,
 ) -> None:
     """Shared semantic checks for manual entry, Chavanni CSV rows and event edits (issue #15).
 
     Unit-based events need a positive quantity. BUY and SELL keep quantity x price = amount within
-    the fixed #74 rounding tolerance, and a non-zero amount needs a positive price.
+    the fixed #74 rounding tolerance, and a non-zero amount needs a positive price. Other
+    unit-based events whose price and amount are both positive keep quantity x price = amount
+    within 2% of the larger side plus the #74 tolerance (statement stamp duty, exit load and
+    rounding are looser than broker trades). ``check_other_pricing=False`` skips only that check,
+    for a PATCH that changes neither quantity, price nor amount of an imported row.
     """
     ev_type = event_type.strip().upper()
     _require_positive_quantity(ev_type, quantity)
+    if amount_derived and amount == ZERO and quantity > ZERO and price > ZERO:
+        raise ValueError("The amount would round to zero. Increase the quantity or price.")
     if ev_type not in _BUY_SELL_EVENT_TYPES:
+        if (
+            check_other_pricing
+            and ev_type in QUANTITY_REQUIRED_EVENT_TYPES
+            and price > ZERO
+            and amount > ZERO
+        ):
+            try:
+                with localcontext() as ctx:
+                    ctx.prec = 100
+                    expected_amount = quantity * price
+                    tolerance = (
+                        _OTHER_EVENT_PERCENT_TOLERANCE * max(expected_amount, amount)
+                        + _buy_sell_tolerance(quantity, price)
+                    )
+                    agrees = abs(expected_amount - amount) <= tolerance
+            except DecimalException as exc:
+                raise ValueError(
+                    "The numbers are too large to calculate. Check the quantity, price and amount."
+                ) from exc
+            if not agrees:
+                raise ValueError(
+                    "The amount doesn't match quantity × price for "
+                    f"{ev_type} (more than 2% apart). Check the quantity, price and amount so "
+                    "they match the statement; a small difference for stamp duty, exit load or "
+                    "rounding is fine."
+                )
         return
     if price_derived and price == ZERO and amount > ZERO:
         raise ValueError(
@@ -306,8 +342,6 @@ def validate_event_values(
         )
     if amount > ZERO and price == ZERO:
         raise ValueError("The price must be greater than zero when the amount is not zero.")
-    if amount_derived and amount == ZERO and quantity > ZERO and price > ZERO:
-        raise ValueError("The amount would round to zero. Increase the quantity or price.")
     try:
         with localcontext() as ctx:
             ctx.prec = 100
@@ -683,6 +717,7 @@ def edit_event(
         price_derived=price_derived,
         amount_derived=amount_derived,
         type_changed=type_changed and not (qty_changed or px_changed or amt_changed),
+        check_other_pricing=(qty_changed or px_changed or amt_changed),
     )
 
     try:

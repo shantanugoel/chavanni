@@ -17,6 +17,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ledger.mutations import (
+    QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
     parse_event_date,
     parse_event_decimal,
@@ -122,9 +123,13 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
 
         try:
             t_date = parse_event_date(row.get("trade_date", ""))
-            qty = parse_event_decimal("quantity", row.get("quantity", "").strip() or "1")
+            qty_raw = row.get("quantity", "").strip()
+            if not qty_raw and ev_type in QUANTITY_REQUIRED_EVENT_TYPES:
+                raise ValueError("Fill in the quantity: it is missing or blank.")
+            qty = parse_event_decimal("quantity", qty_raw or "0")
             price = parse_event_decimal("price", row.get("price", "").strip() or "0")
             amount_raw = row.get("amount", "").strip()
+            amount_derived = not amount_raw
             if amount_raw:
                 amount = parse_event_decimal("amount", amount_raw)
             else:
@@ -138,7 +143,13 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                     ) from exc
                 amount = check_event_decimal_bounds("amount", amount)
             fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
-            validate_event_values(ev_type, qty, price, amount)
+            validate_event_values(
+                ev_type,
+                qty,
+                price,
+                amount,
+                amount_derived=amount_derived,
+            )
         except ValueError as exc:
             raise IngestionError(f"Chavanni CSV row {row_num}: {exc}") from exc
 

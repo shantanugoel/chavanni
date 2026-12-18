@@ -8,7 +8,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN
+from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, UNMATCHED_DISPOSAL
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -532,6 +532,8 @@ class HoldingSummary:
             out.append(COST_UNKNOWN)
         if not self.acquired_known:
             out.append(PURCHASE_DATE_UNKNOWN)
+        if self.unmatched_sales:
+            out.append(UNMATCHED_DISPOSAL)
         return tuple(out)
 
 
