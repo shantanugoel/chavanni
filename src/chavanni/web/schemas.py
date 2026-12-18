@@ -418,12 +418,20 @@ class OverviewResponse(BaseModel):
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."
     )
     net_worth_quality: QualityDto
+    day_change_quality: QualityDto
     invested_quality: QualityDto
     gain_quality: QualityDto
     xirr_quality: QualityDto
     twr_quality: QualityDto
     price_dates: list[str] = Field(default_factory=list, description="Distinct latest price dates of holdings in scope.")
-    statement_dates: dict[str, str] = Field(default_factory=dict, description="Latest imported statement date per source kind.")
+    statement_dates: dict[str, str] = Field(
+        default_factory=dict,
+        description="Latest statement date (coverage end or snapshot date) per source kind, in scope.",
+    )
+    import_dates: dict[str, str] = Field(
+        default_factory=dict,
+        description="Latest import date per source kind, in scope (not the statement date).",
+    )
     look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
     pending_bonus_note: str | None = Field(
         default=None,
@@ -518,6 +526,14 @@ class HoldingDto(BaseModel):
         default=None,
         description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
     )
+
+
+class HoldingsSummaryResponse(BaseModel):
+    """Aggregate data-quality state for the Holdings page ribbon (same model as Overview)."""
+
+    invested_quality: QualityDto
+    market_value_quality: QualityDto
+    gain_quality: QualityDto
 
 
 class LotDto(BaseModel):

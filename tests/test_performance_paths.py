@@ -16,7 +16,7 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ledger.cache import LedgerCache
-from chavanni.core.ledger.engine import latest_price, load_ledger, replay_checkpoints, replay_lots
+from chavanni.core.ledger.engine import load_ledger, price_on, replay_checkpoints, replay_lots
 from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.seed_demo import seed_demo_data
 
@@ -57,16 +57,9 @@ def _reference_value_on(ledger: Ledger, d: date) -> tuple[Decimal, Decimal]:
         cost = lot.remaining_cost + lot.remaining_fees
         if lot.cost_known:  # "invested" counts only what is known to have been paid (#13)
             cost_total += cost
-        pt = latest_price(ledger, lot.instrument_id, d, max_step_back_days=45)
+        pt = price_on(ledger, lot.instrument_id, d)
         if pt is not None:
             val += lot.remaining_units * pt.price
-        elif lot.instrument_id in trade_px:
-            td, tpx = trade_px[lot.instrument_id]
-            ca_crosses = any(
-                ca.action_kind in ("SPLIT", "BONUS", "DEMERGER") and td < ca.ex_date <= d
-                for ca in ledger.corporate_actions.get(lot.instrument_id, [])
-            )
-            val += cost if ca_crosses else (lot.remaining_units * tpx)
         else:
             val += cost
     for state in rep.cash_balances.values():

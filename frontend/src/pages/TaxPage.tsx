@@ -10,6 +10,7 @@ import { QualityBadge } from "../components/common/QualityBadge";
 import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { formatIndianNumber, Money } from "../components/money/Money";
 import { maskPan, maskPanText, panById } from "../lib/pan";
+import { qualitySummaryText } from "../lib/quality";
 
 type PanDto = components["schemas"]["PanDto"];
 type GainsResponse = components["schemas"]["GainsResponse"];
@@ -188,7 +189,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   {r.holding_days}d · {r.term}
                   {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
-                <QualityBadge quality={r.quality} compact />
+                <QualityBadge quality={r.quality} subject={`Sale of ${r.instrument_name} on ${r.sell_date}`} compact />
                 {r.scheme_basis_source === "user" && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
                     Class set by you
@@ -536,6 +537,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   };
 
   const incompleteRows = gains?.incomplete_rows ?? [];
+  const taxUnknown = gains?.tax_quality.state === "unknown";
+  const gainsUnknown = gains?.gains_quality.state === "unknown";
   const limitNum = Number(gains?.ltcg_112a_exemption_limit || 0);
   const usedNum = Number(gains?.ltcg_112a_exemption_used || 0);
   const pctUsed = limitNum > 0 ? Math.min(100, (usedNum / limitNum) * 100) : 0;
@@ -673,55 +676,65 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         </button>
       </div>
 
-      {selectedPan && tab !== "income" && gains && gains.gains_quality.state !== "exact" && (
-        <div role="status" className="flex flex-wrap items-center gap-2">
-          <QualityBadge quality={gains.gains_quality} />
-          <QualityBadge quality={gains.tax_quality} />
-        </div>
-      )}
-
-      {selectedPan && tab !== "income" && gains && gains.estimate_note && gains.guessed_class_count > 0 && (
+      {selectedPan && tab !== "income" && gains && gains.tax_quality.state !== "exact" && (
         <div
           role="status"
-          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
+          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed text-[var(--cv-ink)]"
         >
-          <strong className="text-[var(--cv-warning)]">{gains.estimate_note}</strong>{" "}
-          Chavanni doesn&apos;t have an AMFI category for the fund, or the category doesn&apos;t settle
-          the class, so it used the class with more tax. A missing category is filled in the next time
-          the fund list is fetched, and the section, rate and totals below may change then. If you
-          know the class, open the fund from a sale row below to set it on the same panel as on the
-          holding page.
+          {qualitySummaryText(gains.tax_quality, privacy)}
         </div>
       )}
 
       {/* Exemption Summary Strip (when single PAN & gains/harvest tabs) */}
       {selectedPan && tab !== "income" && gains && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="cv-card p-4 space-y-1.5">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
+          <div className="cv-card p-4 space-y-1.5 min-w-0">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
               <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
               <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
-            <div className="text-[19px] font-semibold flex items-center gap-1.5">
+            <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gains.gains_quality.state === "unknown" ? null : gains.ltcg_112a_gain}
+                value={gainsUnknown || taxUnknown ? null : gains.ltcg_112a_gain}
                 privacy={privacy}
                 signed
                 showArrow
               />
-              <QualityBadge quality={gains.gains_quality} compact />
+              <QualityBadge
+                quality={gains.tax_quality}
+                subject="Equity LTCG (112A)"
+                compact
+              />
             </div>
             <div className="h-2 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden">
-              <div className={`h-full transition-all ${barTone}`} style={{ width: `${pctUsed}%` }} />
+              <div
+                className={`h-full transition-all ${barTone}`}
+                style={{ width: `${gainsUnknown || taxUnknown ? 0 : pctUsed}%` }}
+              />
             </div>
-            {gains.ltcg_112a_headroom == null ? (
-              <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                Tax-free room left: <Money value={null} privacy={privacy} />
+            {taxUnknown || gains.ltcg_112a_headroom == null ? (
+              <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1">
+                <span>
+                  Tax-free room left: <Money value={null} privacy={privacy} />
+                </span>
+                <QualityBadge
+                  quality={gains.tax_quality}
+                  subject="Tax-free 112A room"
+                  compact
+                />
               </div>
             ) : (
               <>
-                <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />{" "}
+                <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1">
+                  <span>
+                    Tax-free room left:{" "}
+                    <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                  </span>
+                  <QualityBadge
+                    quality={gains.tax_quality}
+                    subject="Tax-free 112A room"
+                    compact
+                  />
                 </div>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
                   {gainsHeadroomNum > limitNum
@@ -734,51 +747,65 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             )}
           </div>
 
-          <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
+          <div className="cv-card p-4 space-y-1 min-w-0">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
               <span>{taxLabels?.stcg_111a_label ?? "Equity STCG (111A)"}</span>
               <InfoTip term="SEC_111A" explanation={taxLabels?.stcg_111a_note} />
             </div>
-            <div className="text-[19px] font-semibold">
+            <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gains.gains_quality.state === "unknown" ? null : gains.stcg_111a_gain}
+                value={gainsUnknown || taxUnknown ? null : gains.stcg_111a_gain}
                 privacy={privacy}
                 signed
                 showArrow
               />
+              <QualityBadge
+                quality={gains.gains_quality}
+                subject="Equity STCG (111A)"
+                compact
+              />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Est. tax: <Money value={gains.estimated_stcg_111a_tax} privacy={privacy} />
+              Est. tax:{" "}
+              <Money
+                value={taxUnknown ? null : gains.estimated_stcg_111a_tax}
+                privacy={privacy}
+              />
             </div>
           </div>
 
-          <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
+          <div className="cv-card p-4 space-y-1 min-w-0">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
               <span>{taxLabels?.debt_50aa_label ?? "Debt / 50AA (Slab)"}</span>
               <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
             </div>
-            <div className="text-[19px] font-semibold">
+            <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
-                value={gains.gains_quality.state === "unknown" ? null : gains.stcg_slab_gain}
+                value={gainsUnknown || taxUnknown ? null : gains.stcg_slab_gain}
                 privacy={privacy}
                 signed
                 showArrow
+              />
+              <QualityBadge
+                quality={gains.gains_quality}
+                subject="Debt / 50AA gains"
+                compact
               />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
               {taxLabels?.ltcg_112_label ?? "Other LTCG (112)"}:{" "}
-              <Money value={gains.ltcg_112_gain} privacy={privacy} />
+              <Money value={taxUnknown ? null : gains.ltcg_112_gain} privacy={privacy} />
             </div>
           </div>
 
-          <div className="cv-card p-4 space-y-1">
+          <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112){" "}
+              Est. CG Tax (112A+111A+112)
             </div>
-            <div className="text-[19px] font-semibold flex items-center gap-1.5">
+            <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
                 value={
-                  gains.tax_quality.state === "unknown"
+                  taxUnknown
                     ? null
                     : Number(gains.estimated_ltcg_112a_tax) +
                       Number(gains.estimated_stcg_111a_tax) +
@@ -786,10 +813,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 }
                 privacy={privacy}
               />
-              <QualityBadge quality={gains.tax_quality} compact />
+              <QualityBadge
+                quality={gains.tax_quality}
+                subject="Estimated capital gains tax"
+                compact
+              />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Taxable 112A: <Money value={gains.ltcg_112a_taxable} privacy={privacy} />
+              Taxable 112A:{" "}
+              <Money value={taxUnknown ? null : gains.ltcg_112a_taxable} privacy={privacy} />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
               <span>Losses set off lowest-taxed first</span>
@@ -798,7 +830,6 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               </span>
               <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} />
             </div>
-
           </div>
         </div>
       )}
@@ -1046,7 +1077,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         )}
                       </div>
                     </div>
-                    <QualityBadge quality={r.quality} />
+                    <QualityBadge
+                      quality={r.quality}
+                      subject={`Sale of ${r.instrument_name} on ${r.sell_date}`}
+                    />
                     {r.status === "needs_earlier_purchase" ? (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
@@ -1101,7 +1135,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               {harvest.ltcg_112a_headroom == null ? (
                 <>
                   Tax-free room left: <Money value={null} privacy={privacy} />.{" "}
-                  <QualityBadge quality={harvest.quality} />
+                  <QualityBadge
+                    quality={harvest.quality}
+                    subject="Tax harvesting and 112A room"
+                  />
                 </>
               ) : harvestHeadroomNum <= 0 ? (
                 <>
@@ -1123,8 +1160,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   your cost basis higher.
                 </>
               )}
-              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
-                <p className="mt-1.5 text-[var(--cv-warning)]">{harvest.estimate_note}</p>
+              {harvest.quality.state !== "exact" && (
+                <p className="mt-1.5 text-[var(--cv-warning)] whitespace-pre-line">
+                  {qualitySummaryText(harvest.quality, privacy)}
+                </p>
               )}
             </div>
           </div>
@@ -1166,7 +1205,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           <td className="font-semibold">
                             {c.instrument_name}
                             <div className="mt-0.5">
-                              <QualityBadge quality={c.quality} compact />
+                              <QualityBadge
+                                quality={c.quality}
+                                subject={`Harvest candidate ${c.instrument_name}`}
+                                compact
+                              />
                             </div>
                           </td>
                           <td className="font-mono-code text-[11px]">
@@ -1223,7 +1266,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           <td className="font-semibold">
                             {c.instrument_name}
                             <div className="mt-0.5">
-                              <QualityBadge quality={c.quality} compact />
+                              <QualityBadge
+                                quality={c.quality}
+                                subject={`Harvest candidate ${c.instrument_name}`}
+                                compact
+                              />
                             </div>
                           </td>
                           <td>{c.term}</td>

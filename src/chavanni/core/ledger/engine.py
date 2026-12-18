@@ -30,6 +30,7 @@ from chavanni.core.ledger.models import (
     CorporateAction,
     FyInterestSplit,
     HoldingSummary,
+    ImportCoverage,
     Instrument,
     Ledger,
     LedgerEvent,
@@ -394,6 +395,25 @@ def load_ledger(
             prev_d = import_latest_dates.get(r["source_kind"])
             if prev_d is None or d > prev_d:
                 import_latest_dates[r["source_kind"]] = d
+    import_coverage: list[ImportCoverage] = []
+    for r in conn.execute(
+        """
+        SELECT f.source_kind, c.account_id, c.coverage_start, c.coverage_end, f.imported_at
+        FROM import_file_coverage c JOIN import_files f ON f.id = c.import_file_id
+        WHERE f.status = 'committed'
+        """
+    ):
+        import_coverage.append(
+            ImportCoverage(
+                source_kind=r["source_kind"],
+                account_id=int(r["account_id"]),
+                coverage_start=(
+                    date.fromisoformat(r["coverage_start"]) if r["coverage_start"] else None
+                ),
+                coverage_end=date.fromisoformat(r["coverage_end"]) if r["coverage_end"] else None,
+                import_date=to_ist_date(r["imported_at"]) if r["imported_at"] else None,
+            )
+        )
 
     return Ledger(
         as_of=effective_as_of,
@@ -408,6 +428,7 @@ def load_ledger(
         snapshots=snapshots,
         mf_holdings=mf_holdings,
         import_latest_dates=import_latest_dates,
+        import_coverage=import_coverage,
         memo={
             "_source_events": {ev.id: ev for ev in live_events},
             "_settlement_matches": settled.matches,
@@ -1544,9 +1565,9 @@ def latest_price(
     instrument_id: int,
     on_date: date | None = None,
     *,
-    max_step_back_days: int = 30,
+    max_step_back_days: int | None = 30,
 ) -> PricePoint | None:
-    """Deterministic step-back price lookup. Returns None if no price within window."""
+    """Deterministic step-back price lookup. Returns None if no price within window (None = any age)."""
     target = on_date or ledger.as_of
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
@@ -1556,9 +1577,96 @@ def latest_price(
     if idx < 0:
         return None
     pt = series[idx]
-    if target - pt.as_of > timedelta(days=max_step_back_days):
+    if max_step_back_days is not None and target - pt.as_of > timedelta(days=max_step_back_days):
         return None
     return pt
+
+
+def _trade_price_on(
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+) -> tuple[date, Decimal] | None:
+    """Latest trade price on or before target, from live accounts in scope (same date: last row)."""
+    key = ("trade_price_series", instrument_id, pan)
+    pairs = ledger.memo.get(key)
+    if pairs is None:
+        built: list[tuple[date, Decimal]] = []
+        for ev in ledger.events:
+            if ev.instrument_id != instrument_id or ev.price <= ZERO:
+                continue
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is None or acc.status == "superseded":
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            built.append((ev.trade_date, ev.price))
+        built.sort(key=lambda x: x[0])
+        # Keep one price per date, the last event row on that date.
+        by_day: dict[date, Decimal] = {}
+        for d, px in built:
+            by_day[d] = px
+        pairs = sorted(by_day.items())
+        ledger.memo[key] = pairs
+    days = [p[0] for p in pairs]
+    idx = bisect_right(days, target) - 1
+    return pairs[idx] if idx >= 0 else None
+
+
+def price_on(
+    ledger: Ledger,
+    instrument_id: int,
+    on_date: date,
+    *,
+    pan: str | None = None,
+) -> PricePoint | None:
+    """One price for a past date (TWR and the wealth chart).
+
+    The newest stored or trade price on or before `on_date`, however old; a stored price wins on
+    the same date. Split/consolidation and bonus ex-dates after the price's date and on or before
+    `on_date` adjust the per-unit price. A demerger in between keeps main's behaviour (a trade
+    price across it is not used; a stored price is left unadjusted). None only when there is no
+    price at all on or before the date.
+    """
+    target = on_date
+    series = ledger.prices_by_inst.get(instrument_id) or []
+    stored: PricePoint | None = None
+    if series:
+        dates = _price_dates(ledger, instrument_id, series)
+        idx = bisect_right(dates, target) - 1
+        if idx >= 0:
+            stored = series[idx]
+    trade = _trade_price_on(ledger, instrument_id, target, pan)
+    chosen: PricePoint | None
+    is_trade = False
+    if stored is not None and (trade is None or stored.as_of >= trade[0]):
+        chosen = stored
+    elif trade is not None:
+        chosen = PricePoint(
+            instrument_id=instrument_id,
+            as_of=trade[0],
+            source="trade",
+            price=trade[1],
+            prev_close=None,
+            currency="INR",
+        )
+        is_trade = True
+    else:
+        chosen = None
+    if chosen is None:
+        return None
+    price = chosen.price
+    for ca in ledger.corporate_actions.get(instrument_id, []):
+        if ca.ex_date <= chosen.as_of or ca.ex_date > target:
+            continue
+        if ca.action_kind == "SPLIT":
+            if ca.ratio_den > ZERO and ca.ratio_num > ZERO:
+                price = price * ca.ratio_den / ca.ratio_num
+        elif ca.action_kind == "BONUS":
+            if ca.ratio_den > ZERO and ca.ratio_den + ca.ratio_num > ZERO:
+                price = price * ca.ratio_den / (ca.ratio_den + ca.ratio_num)
+        elif ca.action_kind == "DEMERGER":
+            if is_trade:
+                return None
+    return replace(chosen, price=price)
 
 
 def previous_distinct_price(
@@ -1636,9 +1744,81 @@ def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
     return scheme_class_on(ledger, instrument_id, on_date).basis
 
 
+def open_lot_tax_context(
+    ledger: Ledger,
+    lot: OpenLot,
+    *,
+    price: Decimal | None = None,
+    on_date: date | None = None,
+    scheme_basis: str | None = None,
+) -> tuple[object | None, str | None, ClassDecision]:
+    """One place for an open lot's term decision, scheme class and "not verified" note.
+
+    Used by Holdings, Lots, MCP, tax harvesting and the data-quality model so a lot's tax reading
+    and quality reason are the same everywhere (#17, #68, #21).
+    """
+    from chavanni.core.tax.fund_class import GUESSED_NOTE
+    from chavanni.core.tax.rules import (
+        guessed_term_unknown_note,
+        open_lot_term,
+        split_term_unknown_note,
+    )
+
+    day = on_date or ledger.as_of
+    cls = scheme_class_on(ledger, lot.instrument_id, day)
+    basis = scheme_basis if scheme_basis is not None else cls.basis
+    inst = ledger.instruments[lot.instrument_id]
+    mv = lot.remaining_units * price if price is not None else None
+    cost = lot.cost_with_fees if lot.cost_known else None
+    decision = (
+        open_lot_term(
+            kind=inst.effective_kind,
+            scheme_basis=basis,
+            acq_date=lot.acq_date,
+            on_date=day,
+            split_date=lot.split_date,
+            market_value=mv,
+            cost=cost,
+            guessed=cls.guessed,
+        )
+        if lot.acquired_known
+        else None
+    )
+    if decision is not None:
+        not_verified = decision.not_verified_note
+        if not_verified is None and cls.guessed:
+            not_verified = GUESSED_NOTE
+    elif lot.split_date is not None and lot.acquired_known:
+        not_verified = split_term_unknown_note(lot.split_date)
+    elif cls.guessed and lot.acquired_known:
+        not_verified = guessed_term_unknown_note()
+    else:
+        not_verified = None
+    return decision, not_verified, cls
+
+
 # An instrument whose open units sum to no more than this is treated as sold out (dust left by
 # fractional redemptions). Holdings and the unmatched-sales read model share this one rule.
 HELD_UNITS_MIN = Decimal("0.0001")
+
+
+def has_scope_events(
+    ledger: Ledger, *, pan: str | None = None, bucket: str | None = None
+) -> bool:
+    """Whether there is any live ledger event in this PAN and bucket scope (not just holdings)."""
+    for ev in ledger.events:
+        if ev.trade_date > ledger.as_of:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        return True
+    return False
 
 
 def held_instrument_ids(rep: ReplayResult, *, pan: str | None = None) -> set[int]:
@@ -1843,7 +2023,7 @@ def compute_holdings(
         )
         avg_cost = cost_basis / units if cost_basis is not None and units > ZERO else None
 
-        pt = latest_price(ledger, inst_id, ledger.as_of)
+        pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
         basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
         valued_units = units + pending_units

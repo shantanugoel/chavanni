@@ -316,14 +316,13 @@ def test_one_unknown_cost_lot_changes_the_total_state_reason_and_value(tmp_path:
             assert all(r["value"] == hs[isin]["market_value"] for r in q["reasons"])
 
         ov = client.get(f"/api/overview?pan_id={_pid(conn)}").json()
-        # Net worth is still given (both holdings are priced): incomplete, not unknown.
-        assert ov["net_worth_quality"]["state"] == "incomplete"
-        reasons = {r["code"]: r for r in ov["net_worth_quality"]["reasons"]}
-        assert reasons["cost_unknown"]["count"] == 2
-        assert reasons["cost_unknown"]["value"] == "27750.00"
-        assert reasons["purchase_date_unknown"]["count"] == 2
-        assert reasons["purchase_date_unknown"]["value"] == "27750.00"
-        # Invested cannot be given because no cost is known: unknown.
+        # Net worth counts priced units in full; cost_unknown affects only cost/gain/returns.
+        assert ov["net_worth_quality"]["state"] == "exact"
+        assert "cost_unknown" not in {r["code"] for r in ov["net_worth_quality"]["reasons"]}
+        assert "purchase_date_unknown" not in {
+            r["code"] for r in ov["net_worth_quality"]["reasons"]
+        }
+        # Invested cannot be given because no cost is known: unknown, with the affected value.
         assert ov["invested_quality"]["state"] == "unknown"
         assert "affected value" in ov["invested_quality"]["note"]
 
@@ -344,12 +343,11 @@ def test_partially_known_costs_show_incomplete_with_count_and_known_value(tmp_pa
         _manual(client)  # HDFC, known cost
         _price(conn, _inst_id(conn, HDFC), "120")
         ov = client.get(f"/api/overview?pan_id={_pid(conn)}").json()
-        assert ov["net_worth_quality"]["state"] == "incomplete"
-        cost = next(r for r in ov["net_worth_quality"]["reasons"] if r["code"] == "cost_unknown")
+        assert ov["net_worth_quality"]["state"] == "exact"
+        assert ov["invested_quality"]["state"] == "incomplete"
+        cost = next(r for r in ov["invested_quality"]["reasons"] if r["code"] == "cost_unknown")
         assert cost["count"] == 1
         assert cost["value"] == "9750.00"
-        assert ov["invested_quality"]["state"] == "incomplete"
-        assert ov["invested_quality"]["reasons"][0]["value"] == "9750.00"
     conn.close()
 
 
@@ -432,7 +430,9 @@ def test_fmv_2018_missing_for_pre_feb_2018_equity_without_a_value(tmp_path: Path
         row = gains["rows"][0]
         assert row["quality"]["state"] == "incomplete"
         assert any(r["code"] == "fmv_2018_missing" for r in row["quality"]["reasons"])
-        assert gains["gains_quality"]["state"] == "incomplete"
+        assert gains["gains_quality"]["state"] == "exact"
+        assert gains["tax_quality"]["state"] == "incomplete"
+        assert any(r["code"] == "fmv_2018_missing" for r in gains["tax_quality"]["reasons"])
 
         # Entering the 31-Jan-2018 value clears it.
         with write_tx(conn):
@@ -579,8 +579,8 @@ def test_quality_links_never_contain_a_pan() -> None:
         instrument_id=42,
     )
     payload2 = quality_payload(q2, pan_id="p123456789012", instrument_id=42)
-    assert "p123456789012" not in payload2["link_path"]
-    assert payload2["link_path"] == "/inbox"
+    assert payload2["link_path"] is None
+    assert "p123456789012" not in json.dumps(payload2)
 
 
 def test_quality_payload_shape_is_identical_for_web_and_mcp(tmp_path: Path) -> None:
@@ -638,8 +638,11 @@ def test_split_shares_not_verified_rule_maps_to_holding_period_unverified(tmp_pa
         assert any(r["code"] == "holding_period_unverified" for r in row["quality"]["reasons"])
         reason = next(r for r in row["quality"]["reasons"] if r["code"] == "holding_period_unverified")
         assert "Not verified" in reason["note"] and "split" in reason["note"].lower()
-        assert gains["gains_quality"]["state"] == "estimated"
+        assert gains["gains_quality"]["state"] == "exact"
         assert gains["tax_quality"]["state"] == "estimated"
+        assert "holding_period_unverified" in {
+            r["code"] for r in gains["tax_quality"]["reasons"]
+        }
         mcp_g = _mcp(cfg, "get_realized_gains", {"pan": PAN, "fy": FY, "include_rows": True})
         assert mcp_g["rows"][0]["quality"] == row["quality"]
         assert mcp_g["tax_quality"] == gains["tax_quality"]

@@ -485,7 +485,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               <h1 className="text-[30px] sm:text-[36px] font-semibold tracking-tight leading-none text-[var(--cv-ink)]">
                 <Money value={data.net_worth} privacy={privacy} />
               </h1>
-              <QualityBadge quality={data.net_worth_quality} />
+              <QualityBadge quality={data.net_worth_quality} subject="Net worth" />
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] font-semibold">
                 <span className="text-[var(--cv-ink-muted)] font-normal">1D</span>
                 <Money
@@ -495,6 +495,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   showArrow
                   pct={data.day_change_pct}
                 />
+                <QualityBadge quality={data.day_change_quality} subject="Day change" compact />
               </span>
             </div>
             {data.holdings_count > 0 && (
@@ -541,15 +542,12 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Invested Capital
             </div>
-            <div className="text-[19px] font-semibold text-[var(--cv-ink)]">
+            <div className="text-[19px] font-semibold text-[var(--cv-ink)] flex flex-wrap items-center gap-1.5">
               <Money value={data.total_invested} privacy={privacy} />
+              <QualityBadge quality={data.invested_quality} subject="Invested capital" compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
-              {data.invested_quality.state === "exact" ? (
-                "Cost basis across active lots"
-              ) : (
-                <QualityBadge quality={data.invested_quality} compact />
-              )}
+              Cost basis across active lots
             </div>
           </div>
 
@@ -568,7 +566,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
               <span>Mark-to-market above cost</span>
-              <QualityBadge quality={data.gain_quality} compact />
+              <QualityBadge quality={data.gain_quality} subject="Unrealized P&L" compact />
             </div>
           </div>
 
@@ -579,7 +577,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="TWR" ratePct={data.twr_pct} annualised={data.twr_annualised} />
-              <QualityBadge quality={data.twr_quality} compact />
+              <QualityBadge quality={data.twr_quality} subject="Portfolio TWR" compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.benchmark_twr_pct !== null ? (
@@ -617,7 +615,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
             <div className="pt-0.5 flex items-center gap-1.5 flex-wrap">
               <ReturnBadge kind="XIRR" ratePct={data.xirr_pct} annualised={data.xirr_annualised} />
-              <QualityBadge quality={data.xirr_quality} compact />
+              <QualityBadge quality={data.xirr_quality} subject="XIRR" compact />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
@@ -1312,19 +1310,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                         </span>
                       </td>
                       <td className="num">
-                        {row.cost_basis === null ? (
-                          <span className="inline-flex items-center gap-1">
-                            <Money value={null} privacy={privacy} />
-                            {row.quality.state !== "exact" && <QualityBadge quality={row.quality} compact />}
-                          </span>
-                        ) : (
+                        <span className="inline-flex items-center justify-end gap-1 flex-wrap">
                           <Money value={row.cost_basis} privacy={privacy} />
-                        )}
-                        {row.cost_basis !== null && row.quality.state !== "exact" && (
-                          <div className="mt-0.5">
-                            <QualityBadge quality={row.quality} compact />
-                          </div>
-                        )}
+                          <QualityBadge
+                            quality={row.quality}
+                            subject={`${row.label} allocation`}
+                            compact
+                          />
+                        </span>
                       </td>
                       <td className="num font-semibold">
                         <Money value={row.market_value} privacy={privacy} />
@@ -1362,13 +1355,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       />
                     </td>
                   </tr>
-                  {(data.cost_unknown_count > 0 || data.unpriced_count > 0) && (
-                    <tr>
-                      <td colSpan={5} className="text-[11.5px] font-normal">
-                        <QualityBadge quality={data.invested_quality} compact />
-                      </td>
-                    </tr>
-                  )}
+                  <tr>
+                    <td colSpan={5} className="text-[11.5px] font-normal">
+                      <QualityBadge
+                        quality={data.invested_quality}
+                        subject="Asset allocation total"
+                        compact
+                      />
+                    </td>
+                  </tr>
                 </tfoot>
               </table>
             </div>

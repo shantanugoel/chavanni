@@ -64,6 +64,10 @@ export interface InfoTipProps {
   /** Optional link to the screen that fixes the issue being explained. */
   linkPath?: string | null;
   linkLabel?: string | null;
+  /** Accessible name for the trigger button (for example "Explain Net worth: Incomplete"). */
+  ariaLabel?: string;
+  /** Move inside the app without a reload (keeps PAN scope and privacy mode). */
+  onNavigate?: (path: string) => void;
   children?: React.ReactNode;
 }
 
@@ -82,6 +86,8 @@ export const InfoTip: React.FC<InfoTipProps> = ({
   explanation,
   linkPath = null,
   linkLabel = null,
+  ariaLabel,
+  onNavigate,
   children,
 }) => {
   const [open, setOpen] = useState(false);
@@ -93,6 +99,8 @@ export const InfoTip: React.FC<InfoTipProps> = ({
   // Set when a tap starts on an open popover's button: focus and click follow the same tap, so the
   // click alone can't tell an opening tap from a closing one.
   const closingTapRef = useRef(false);
+  // Set before focus returns to the trigger after Escape; the focus handler must not reopen it.
+  const skipFocusOpenRef = useRef(false);
   const cancelHide = () => {
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
@@ -161,6 +169,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       if (e.key !== "Escape") return;
       e.stopPropagation();
       const wasInLink = !!tipRef.current?.contains(document.activeElement);
+      if (wasInLink) skipFocusOpenRef.current = true;
       setOpen(false);
       if (wasInLink) buttonRef.current?.focus();
     };
@@ -196,9 +205,13 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       <button
         ref={buttonRef}
         type="button"
-        aria-label={title ? `Explain ${title}` : "More information"}
+        aria-label={ariaLabel || (title ? `Explain ${title}` : "More information")}
         aria-describedby={open ? tipId : undefined}
         onFocus={() => {
+          if (skipFocusOpenRef.current) {
+            skipFocusOpenRef.current = false;
+            return;
+          }
           cancelHide();
           setOpen(true);
         }}
@@ -243,19 +256,26 @@ export const InfoTip: React.FC<InfoTipProps> = ({
               e.stopPropagation();
               if (!(e.target as HTMLElement).closest("a")) setOpen(false);
             }}
-            className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed overflow-y-auto whitespace-pre-line"
+            className="fixed z-[100] w-64 sm:w-72 max-w-[calc(100vw-16px)] p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed flex flex-col overflow-hidden whitespace-pre-line"
           >
             {title && (
-              <span className="block text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
+              <span className="block shrink-0 text-[11px] font-semibold text-[var(--cv-accent)] mb-0.5">
                 {title}
               </span>
             )}
-            <span className="block text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line">{body}</span>
+            <span className="block min-h-0 overflow-y-auto text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line">{body}</span>
             {linkPath && (
               <a
                 ref={linkRef}
                 href={linkPath}
-                onClick={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (onNavigate) {
+                    e.preventDefault();
+                    setOpen(false);
+                    onNavigate(linkPath);
+                  }
+                }}
                 onBlur={(e) => {
                   const next = e.relatedTarget as Node | null;
                   if (next && (wrapperRef.current?.contains(next) || tipRef.current?.contains(next))) {
@@ -266,6 +286,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
                     e.stopPropagation();
+                    skipFocusOpenRef.current = true;
                     setOpen(false);
                     buttonRef.current?.focus();
                   } else if (e.key === "Tab" && e.shiftKey) {
@@ -273,7 +294,7 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                     buttonRef.current?.focus();
                   }
                 }}
-                className="mt-1.5 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
+                className="mt-1.5 shrink-0 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
               >
                 {linkLabel || "Open the fix"} →
               </a>

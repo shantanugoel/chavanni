@@ -1036,7 +1036,14 @@ def test_removing_the_brokers_sale_brings_the_typed_price_back(tmp_path: Path, h
             )
             r = env.client.delete(f"/api/events/{sell_id}", headers=ORIGIN)
             assert r.status_code == 200, r.text
-        _assert_same(_portfolio_view(env), expected)
+        after = _portfolio_view(env)
+        # Deleting the broker event does not delete the statement file, so its statement coverage
+        # date is unaffected; compare the portfolio figures, not provenance dates.
+        for view in (after, expected):
+            for period in view["overview"].values():
+                period.pop("statement_dates", None)
+                period.pop("import_dates", None)
+        _assert_same(after, expected)
 
 
 def test_a_priced_row_keeps_the_place_of_the_unpriced_one_in_the_order() -> None:

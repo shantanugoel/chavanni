@@ -38,10 +38,12 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     event_facts,
     fy_bounds,
+    has_scope_events,
     held_instrument_ids,
     indian_fy,
     latest_price,
     load_ledger,
+    open_lot_tax_context,
     replay_lots,
     scheme_class_on,
 )
@@ -49,15 +51,19 @@ from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
+    UNITS_MISMATCH,
     event_quality,
+    figure_quality,
     gains_report_quality,
     harvest_candidate_quality,
     holding_quality,
     incomplete_row_quality,
     lot_quality,
+    mismatch_reasons,
     provenance_dates,
     quality_payload,
     realized_row_quality,
+    reasons_except,
     reconcile_row_quality,
     returns_quality,
     total_quality,
@@ -85,11 +91,6 @@ from chavanni.core.tax.gains import (
     TaxHarvestReport,
     realized_gains,
     tax_harvesting,
-)
-from chavanni.core.tax.rules import (
-    guessed_term_unknown_note,
-    open_lot_term,
-    split_term_unknown_note,
 )
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
@@ -123,6 +124,14 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
     the remaining events.
     """
     accounts = {i: a for i, a in ledger.accounts.items() if a.owner_pan in allowed_pans}
+    coverage = [c for c in ledger.import_coverage if c.account_id in accounts]
+    latest_imports: dict[str, date] = {}
+    for cov in coverage:
+        if cov.import_date is None:
+            continue
+        prev = latest_imports.get(cov.source_kind)
+        if prev is None or cov.import_date > prev:
+            latest_imports[cov.source_kind] = cov.import_date
     return dataclasses.replace(
         ledger,
         pans={p: info for p, info in ledger.pans.items() if p in allowed_pans},
@@ -132,6 +141,8 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             eid: e for eid, e in ledger.settlement_remainders.items() if e.account_id in accounts
         },
         snapshots=[sn for sn in ledger.snapshots if sn.account_id in accounts],
+        import_coverage=coverage,
+        import_latest_dates=latest_imports,
         memo={_RESTRICTED_KEY: True},
     )
 
@@ -207,6 +218,17 @@ def _quality_payload_for(q, ledger: Ledger, pan: str | None = None, instrument_i
         pan_id=_pan_id_for(ledger, pan),
         instrument_id=instrument_id,
     )
+
+
+def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
+    """The live Settings limits, in calendar days, the way the freshness chips read them."""
+    prefs = get_app_settings(conn)
+    return {
+        "amfi_nav": int(prefs.get("staleness_nav_days", cfg.staleness_days.get("amfi_nav", 3))),
+        "nse_bhavcopy": int(
+            prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
+        ),
+    }
 
 
 def _resolve_pan(ledger: Ledger, pan: str | None) -> str | None:
@@ -433,6 +455,7 @@ def _format_harvest_candidate(
     *,
     ledger: Ledger | None = None,
     pan_id: str | None = None,
+    staleness_days=None,
 ) -> dict[str, Any]:
     out = {
         "lot_id": c.lot_id,
@@ -451,7 +474,9 @@ def _format_harvest_candidate(
     }
     if ledger is not None:
         out["quality"] = quality_payload(
-            harvest_candidate_quality(ledger, c, pan_id=pan_id),
+            harvest_candidate_quality(
+                ledger, c, pan_id=pan_id, staleness_days=staleness_days
+            ),
             pan_id=pan_id,
             instrument_id=c.instrument_id,
         )
@@ -541,6 +566,7 @@ def create_mcp_server(
         conn = _open_ro()
         try:
             ledger = _ledger(conn, eff_date)
+            staleness = _staleness_limits(conn, cfg)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -571,19 +597,43 @@ def create_mcp_server(
                 replay=rep,
                 reconcile_rows=rec_rows,
                 pan=eff_pan,
+                bucket=bucket,
                 pan_id=ov_pid or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
+                staleness_days=staleness,
             )
             for h in hs
         }
-        is_empty = not hs
-        net_quality = total_quality(
-            hq.values(), figure_known=net_worth is not None, empty=is_empty, pan_id=ov_pid
+        has_events = has_scope_events(ledger, pan=eff_pan, bucket=bucket)
+        scope_mismatches = mismatch_reasons(ledger, rec_rows, pan=eff_pan)
+        is_empty = not hs and not has_events and not scope_mismatches
+        total_parts = reasons_except(hq.values(), {UNITS_MISMATCH}) + scope_mismatches
+        net_quality = figure_quality(
+            "net_worth",
+            total_parts,
+            figure_known=net_worth is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
         )
-        invested_quality = total_quality(
-            hq.values(), figure_known=invested is not None, empty=is_empty, pan_id=ov_pid
+        day_quality = figure_quality(
+            "day_change",
+            total_parts,
+            figure_known=day_summary.change is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
         )
-        gain_quality = total_quality(
-            hq.values(), figure_known=gain is not None, empty=is_empty, pan_id=ov_pid
+        invested_quality = figure_quality(
+            "invested",
+            hq.values(),
+            figure_known=invested is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
+        )
+        gain_quality = figure_quality(
+            "unrealized_gain",
+            total_parts,
+            figure_known=gain is not None,
+            empty=is_empty,
+            pan_id=ov_pid,
         )
         mcp_left_out = returns_left_out(ledger, rep, pan=eff_pan, bucket=bucket)
         xirr_quality = returns_quality(
@@ -594,6 +644,7 @@ def create_mcp_server(
             figure_known=xirr_res.rate_pct is not None,
             empty=is_empty,
             pan_id=ov_pid,
+            has_events=has_events,
         )
         twr_quality = returns_quality(
             mcp_left_out,
@@ -603,8 +654,9 @@ def create_mcp_server(
             figure_known=twr_res.twr_pct is not None,
             empty=is_empty,
             pan_id=ov_pid,
+            has_events=has_events,
         )
-        prov = provenance_dates(ledger, hs)
+        prov = provenance_dates(ledger, hs, pan=eff_pan)
         return {
             "as_of": eff_date.isoformat(),
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
@@ -642,12 +694,14 @@ def create_mcp_server(
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,
             "xirr_annualised": xirr_res.annualised,
             "net_worth_quality": quality_payload(net_quality, pan_id=ov_pid),
+            "day_change_quality": quality_payload(day_quality, pan_id=ov_pid),
             "invested_quality": quality_payload(invested_quality, pan_id=ov_pid),
             "gain_quality": quality_payload(gain_quality, pan_id=ov_pid),
             "xirr_quality": quality_payload(xirr_quality, pan_id=ov_pid),
             "twr_quality": quality_payload(twr_quality, pan_id=ov_pid),
             "price_dates": prov["price_dates"],
             "statement_dates": prov["statement_dates"],
+            "import_dates": prov["import_dates"],
             "look_through_dates": prov["look_through_dates"],
             "pending_bonus_note": (
                 " ".join(h.pending_bonus_note for h in hs if h.pending_bonus_note) or None
@@ -665,6 +719,7 @@ def create_mcp_server(
         conn = _open_ro()
         try:
             ledger = _ledger(conn, eff_date)
+            staleness = _staleness_limits(conn, cfg)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -715,8 +770,10 @@ def create_mcp_server(
                         replay=rep,
                         reconcile_rows=rec_rows,
                         pan=eff_pan,
+                        bucket=bucket,
                         pan_id=_pan_id_for(ledger, eff_pan)
                         or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
+                        staleness_days=staleness,
                     ),
                     pan_id=_pan_id_for(ledger, eff_pan)
                     or (_pan_id_for(ledger, h.owner_pans[0]) if len(h.owner_pans) == 1 else None),
@@ -792,6 +849,7 @@ def create_mcp_server(
         conn = _open_ro()
         try:
             ledger = _ledger(conn, eff_date)
+            staleness = _staleness_limits(conn, cfg)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -811,39 +869,15 @@ def create_mcp_server(
             if not inst.matches_bucket(bucket):
                 continue
             acc = ledger.accounts[lot.account_id]
-            px = latest_price(ledger, lot.instrument_id)
+            px = latest_price(ledger, lot.instrument_id, max_step_back_days=None)
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis_now = scheme_class_on(ledger, lot.instrument_id, eff_date)
             basis = basis_now.basis
             # An unknown purchase date has no term; an unknown cost no cost or gain. A split lot's
             # term depends on whether it is at a gain, so with no price or cost it has none. Never a
-            # guess.
-            decision = (
-                open_lot_term(
-                    kind=inst.effective_kind,
-                    scheme_basis=basis,
-                    acq_date=lot.acq_date,
-                    on_date=eff_date,
-                    split_date=lot.split_date,
-                    market_value=mv,
-                    cost=lot.cost_with_fees if lot.cost_known else None,
-                    guessed=basis_now.guessed,
-                )
-                if lot.acquired_known
-                else None
-            )
-            lot_rule_note = (
-                (decision.not_verified_note or (GUESSED_NOTE if basis_now.guessed else None))
-                if decision
-                else (
-                    split_term_unknown_note(lot.split_date)
-                    if lot.split_date is not None and lot.acquired_known
-                    else (
-                        guessed_term_unknown_note()
-                        if basis_now.guessed and lot.acquired_known
-                        else None
-                    )
-                )
+            # guess. One helper is shared with Holdings, tax harvesting and the quality model.
+            decision, lot_rule_note, _basis_ctx = open_lot_tax_context(
+                ledger, lot, price=px.price if px is not None else None, on_date=eff_date
             )
             if decision is None:
                 days_to_ltcg: int | None = None
@@ -872,22 +906,7 @@ def create_mcp_server(
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
                     "holding_from": decision.holding_from.isoformat() if decision else None,
-                    "rule_note": (
-                        (
-                            decision.not_verified_note
-                            or (GUESSED_NOTE if basis_now.guessed else None)
-                        )
-                        if decision
-                        else (
-                            split_term_unknown_note(lot.split_date)
-                            if lot.split_date is not None and lot.acquired_known
-                            else (
-                                guessed_term_unknown_note()
-                                if basis_now.guessed and lot.acquired_known
-                                else None
-                            )
-                        )
-                    ),
+                    "rule_note": lot_rule_note,
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,
@@ -904,15 +923,21 @@ def create_mcp_server(
                             ledger,
                             lot,
                             price=px.price if px is not None else None,
+                            price_date=px.as_of if px is not None else None,
+                            kind=inst.effective_kind,
+                            price_source=px.source if px is not None else None,
                             scheme_basis=basis,
                             pan_id=_pan_id_for(ledger, lot.owner_pan),
+                            classification_guessed=basis_now.guessed,
                             rule_note=lot_rule_note,
+                            staleness_days=staleness,
                         ),
                         pan_id=_pan_id_for(ledger, lot.owner_pan),
                         instrument_id=lot.instrument_id,
                     ),
                 }
             )
+        out.sort(key=lambda r: (r["acq_date"] or r["recorded_on"] or "", r["instrument_name"]))
         return out
 
     @mcp.tool()
@@ -1004,7 +1029,9 @@ def create_mcp_server(
                 "status": r.status,
                 "scope": r.scope,
                 "quality": quality_payload(
-                    reconcile_row_quality(r, pan_id=_pan_id_for(ledger, r.owner_pan)),
+                    reconcile_row_quality(
+                        r, ledger=ledger, pan_id=_pan_id_for(ledger, r.owner_pan)
+                    ),
                     pan_id=_pan_id_for(ledger, r.owner_pan),
                 ),
                 "breakdown": [
@@ -1073,24 +1100,21 @@ def create_mcp_server(
             r.pan: gains_report_quality(ledger, r, pan_id=rep_pan_ids.get(r.pan), tax=True)
             for r in reps
         }
-        fam_empty = not any(r.rows or r.incomplete_rows for r in reps)
         fam_figure_known = any(r.rows for r in reps) or not any(r.incomplete_rows for r in reps)
         fam_pan_id = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
         fam_gains_q = total_quality(
             rep_gains_q.values(),
+            figure="realized_gains",
             figure_known=fam_figure_known,
-            empty=fam_empty,
+            empty=not reps,
             pan_id=fam_pan_id,
-            link_path="/tax",
-            link_label="Review gains",
         )
         fam_tax_q = total_quality(
             rep_tax_q.values(),
+            figure="tax_totals",
             figure_known=fam_figure_known,
-            empty=fam_empty,
+            empty=not reps,
             pan_id=fam_pan_id,
-            link_path="/tax",
-            link_label="Review tax",
         )
         out: dict[str, Any] = {
             "fy": target_fy,
@@ -1205,6 +1229,7 @@ def create_mcp_server(
         conn = _open_ro()
         try:
             ledger = _ledger(conn)
+            staleness = _staleness_limits(conn, cfg)
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
@@ -1224,15 +1249,21 @@ def create_mcp_server(
                 "excluded_sales_count": res.excluded_sales_count,
                 "totals_complete": res.totals_complete,
                 "gain_candidates": [
-                    _format_harvest_candidate(c, eff_pan, ledger=ledger, pan_id=h_pid)
+                    _format_harvest_candidate(
+                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+                    )
                     for c in res.gain_harvest_candidates[:safe_limit]
                 ],
                 "loss_candidates": [
-                    _format_harvest_candidate(c, eff_pan, ledger=ledger, pan_id=h_pid)
+                    _format_harvest_candidate(
+                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+                    )
                     for c in res.loss_harvest_candidates[:safe_limit]
                 ],
                 "quality": quality_payload(
-                    gains_report_quality(ledger, h_gains, pan_id=h_pid, tax=True),
+                    gains_report_quality(
+                        ledger, h_gains, pan_id=h_pid, tax=True, figure="harvesting"
+                    ),
                     pan_id=h_pid,
                 ),
             }
@@ -1244,21 +1275,25 @@ def create_mcp_server(
         fam_gains_reps = [
             (p, realized_gains(ledger, target_fy, p, rep_replay)) for p in _ordered_pans(ledger)
         ]
-        fam_h_empty = not any(r.rows or r.incomplete_rows for _, r in fam_gains_reps)
         fam_h_figure = any(r.rows for _, r in fam_gains_reps) or not any(
             r.incomplete_rows for _, r in fam_gains_reps
         )
         fam_h_pid = _pan_id_for(ledger, _effective_scope_pan(ledger, eff_pan))
         fam_h_quality = total_quality(
             (
-                gains_report_quality(ledger, r, pan_id=_pan_id_for(ledger, p), tax=True)
+                gains_report_quality(
+                    ledger,
+                    r,
+                    pan_id=_pan_id_for(ledger, p),
+                    tax=True,
+                    figure="harvesting",
+                )
                 for p, r in fam_gains_reps
             ),
+            figure="harvesting",
             figure_known=fam_h_figure,
-            empty=fam_h_empty,
+            empty=not fam_gains_reps,
             pan_id=fam_h_pid,
-            link_path="/tax",
-            link_label="Review tax",
         )
         gain_pairs = sorted(
             ((p, c) for p, res in results for c in res.gain_harvest_candidates),
@@ -1294,13 +1329,21 @@ def create_mcp_server(
             ],
             "gain_candidates": [
                 _format_harvest_candidate(
-                    c, p, ledger=ledger, pan_id=_pan_id_for(ledger, p)
+                    c,
+                    p,
+                    ledger=ledger,
+                    pan_id=_pan_id_for(ledger, p),
+                    staleness_days=staleness,
                 )
                 for p, c in gain_pairs[:safe_limit]
             ],
             "loss_candidates": [
                 _format_harvest_candidate(
-                    c, p, ledger=ledger, pan_id=_pan_id_for(ledger, p)
+                    c,
+                    p,
+                    ledger=ledger,
+                    pan_id=_pan_id_for(ledger, p),
+                    staleness_days=staleness,
                 )
                 for p, c in loss_pairs[:safe_limit]
             ],
@@ -1328,7 +1371,7 @@ def create_mcp_server(
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=eff_pan, bucket="all")
         lt = compute_look_through(ledger, pan=eff_pan, holdings_list=holdings_list)
-        prov = provenance_dates(ledger, holdings_list)
+        prov = provenance_dates(ledger, holdings_list, pan=eff_pan)
         mf_schemes_total = len(lt.mf_schemes)
         mf_schemes_with_holdings = sum(1 for sid, _, _ in lt.mf_schemes if ledger.mf_holdings.get(sid))
         return {

@@ -191,6 +191,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/holdings/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Holdings Summary
+         * @description Quality of the Holdings ribbon totals, from the same model/table as Overview.
+         */
+        get: operations["get_holdings_summary_api_holdings_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/unmatched-sales": {
         parameters: {
             query?: never;
@@ -2108,6 +2128,15 @@ export interface components {
              */
             pending_bonus_note?: string | null;
         };
+        /**
+         * HoldingsSummaryResponse
+         * @description Aggregate data-quality state for the Holdings page ribbon (same model as Overview).
+         */
+        HoldingsSummaryResponse: {
+            invested_quality: components["schemas"]["QualityDto"];
+            market_value_quality: components["schemas"]["QualityDto"];
+            gain_quality: components["schemas"]["QualityDto"];
+        };
         /** IgnoredInstrumentDto */
         IgnoredInstrumentDto: {
             /** Instrument Id */
@@ -2931,6 +2960,7 @@ export interface components {
              */
             returns_left_out?: components["schemas"]["ReturnsLeftOutDto"][];
             net_worth_quality: components["schemas"]["QualityDto"];
+            day_change_quality: components["schemas"]["QualityDto"];
             invested_quality: components["schemas"]["QualityDto"];
             gain_quality: components["schemas"]["QualityDto"];
             xirr_quality: components["schemas"]["QualityDto"];
@@ -2942,9 +2972,16 @@ export interface components {
             price_dates?: string[];
             /**
              * Statement Dates
-             * @description Latest imported statement date per source kind.
+             * @description Latest statement date (coverage end or snapshot date) per source kind, in scope.
              */
             statement_dates?: {
+                [key: string]: string;
+            };
+            /**
+             * Import Dates
+             * @description Latest import date per source kind, in scope (not the statement date).
+             */
+            import_dates?: {
                 [key: string]: string;
             };
             /**
@@ -4162,6 +4199,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HoldingDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_holdings_summary_api_holdings_summary_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HoldingsSummaryResponse"];
                 };
             };
             /** @description Validation Error */

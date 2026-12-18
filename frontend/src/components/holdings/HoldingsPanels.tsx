@@ -5,7 +5,8 @@ import type { components } from "../../api/schema";
 import { panOptionLabel } from "../../lib/pan";
 import { LedgerChart } from "../../charts/LedgerChart";
 import { InfoTip } from "../common/InfoTip";
-import { QualityBadge } from "../common/QualityBadge";
+import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
+import type { QualityLike } from "../../lib/quality";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { ApiError, type Shortfall } from "../../lib/api";
@@ -239,6 +240,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     message: string;
     eventId: number;
   } | null>(null);
+  const taxClassRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -263,6 +265,71 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     detail !== null &&
     Number(detail.holding.units) === 0 &&
     Number(detail.holding.pending_bonus_units || 0) === 0;
+  const canHandlePanelFix = (q: QualityLike): boolean => {
+    if (!detail) return false;
+    const codes = new Set((q.reasons ?? []).map((r) => r.code));
+    if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
+      return detail.lots.some(
+        (l) =>
+          l.event_id !== null &&
+          (l.quality.reasons ?? []).some(
+            (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
+          )
+      );
+    }
+    if (codes.has("classification_guessed")) {
+      return detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf";
+    }
+    if (codes.has("disposal_value_unknown")) {
+      return detail.events.some(
+        (e) => e.event_type === "TRANSFER_OUT" && Number(e.amount) === 0
+      );
+    }
+    return false;
+  };
+  const handlePanelFix = (q: QualityLike): boolean => {
+    if (!detail) return false;
+    const codes = new Set((q.reasons ?? []).map((r) => r.code));
+    if (codes.has("cost_unknown") || codes.has("purchase_date_unknown")) {
+      const lot = detail.lots.find(
+        (l) =>
+          l.event_id !== null &&
+          (l.quality.reasons ?? []).some(
+            (r) => r.code === "cost_unknown" || r.code === "purchase_date_unknown"
+          )
+      );
+      if (lot?.event_id != null) {
+        setMutErr(null);
+        setEditingEvId(null);
+        setCostEntryEvId(lot.event_id);
+        return true;
+      }
+      return false;
+    }
+    if (codes.has("classification_guessed")) {
+      if (detail.holding.kind !== "mutual_fund" && detail.holding.kind !== "etf") return false;
+      taxClassRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      (taxClassRef.current as HTMLElement | null)?.focus();
+      return true;
+    }
+    if (codes.has("disposal_value_unknown")) {
+      const ev = detail.events.find(
+        (e) => e.event_type === "TRANSFER_OUT" && Number(e.amount) === 0
+      );
+      if (!ev) return false;
+      setMutErr(null);
+      setCostEntryEvId(null);
+      setEditingEvId(ev.id);
+      setEvDraft(eventFormValues(ev));
+      return true;
+    }
+    return false;
+  };
+  const panelQualityUi = {
+    privacy,
+    fix: (q: QualityLike) => handlePanelFix(q),
+    hideLink: (q: QualityLike) => !canHandlePanelFix(q),
+  };
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
     return (tokens: ReturnType<typeof import("../../charts/theme").readChartTokens>) => {
@@ -304,6 +371,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   }, [detail]);
 
   return (
+    <QualityUiContext.Provider value={panelQualityUi}>
     <RightPanel
       open={detail !== null}
       title={detail?.holding.name || ""}
@@ -331,7 +399,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 ) : detail.holding.market_value === null ? (
                   <span className="inline-flex items-center gap-1">
                     <Money value={null} privacy={privacy} decimals={2} />
-                    <QualityBadge quality={detail.holding.quality} compact />
+                    <QualityBadge quality={detail.holding.quality} subject="Market value" compact />
                   </span>
                 ) : (
                   <Money value={detail.holding.market_value} privacy={privacy} decimals={2} />
@@ -350,7 +418,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 ) : detail.holding.unrealized_gain === null ? (
                   <span className="inline-flex items-center gap-1">
                     <Money value={null} privacy={privacy} decimals={2} />
-                    <QualityBadge quality={detail.holding.quality} compact />
+                    <QualityBadge quality={detail.holding.quality} subject="Unrealized P&L" compact />
                   </span>
                 ) : (
                   <Money
@@ -376,7 +444,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 ) : detail.holding.cost_basis === null ? (
                   <span className="inline-flex items-center gap-1">
                     <Money value={null} privacy={privacy} decimals={2} />
-                    <QualityBadge quality={detail.holding.quality} compact />
+                    <QualityBadge quality={detail.holding.quality} subject="Cost basis" compact />
                   </span>
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
@@ -425,13 +493,15 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
           )}
 
           {(detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf") && (
-            <TaxClassPanel
-              instrumentId={detail.holding.instrument_id}
-              privacy={privacy}
-              pans={pans}
-              selectedPan={selectedPan}
-              onChanged={onTaxClassChanged}
-            />
+            <div ref={taxClassRef} tabIndex={-1} className="outline-none">
+              <TaxClassPanel
+                instrumentId={detail.holding.instrument_id}
+                privacy={privacy}
+                pans={pans}
+                selectedPan={selectedPan}
+                onChanged={onTaxClassChanged}
+              />
+            </div>
           )}
 
           {unmatchedSales.length > 0 && (
@@ -443,7 +513,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 <span>
                   {unmatchedSectionTitle(unmatchedSales)} ({unmatchedSales.length})
                 </span>
-                <QualityBadge quality={detail.holding.quality} compact />
+                <QualityBadge quality={detail.holding.quality} subject={detail.holding.name} compact />
               </div>
               <ul className="space-y-1">
                 {unmatchedSales.map((sale) => (
@@ -546,14 +616,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                       </td>
                       <td className="num">
                         {l.remaining_cost === null ? (
-                          <QualityBadge quality={l.quality} compact />
+                          <span className="text-[var(--cv-ink-muted)]">—</span>
                         ) : (
-                          <span className="inline-flex flex-col items-end gap-0.5">
-                            <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
-                            {l.quality.state !== "exact" && <QualityBadge quality={l.quality} compact />}
-                          </span>
+                          <Money value={l.remaining_cost} privacy={privacy} decimals={2} />
                         )}
-                        {l.event_id !== null && (l.quality_reasons?.length ?? 0) > 0 && (
+                        {l.event_id !== null && (!l.cost_known || !l.acquired_known) && (
                           <button
                             type="button"
                             onClick={() => {
@@ -568,29 +635,31 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                         )}
                       </td>
                       <td>
-                        {l.term_status ? (
-                          <span
-                            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[3px] ${
-                              l.term_status === "LTCG"
-                                ? "bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                                : "bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
-                            }`}
-                          >
-                            {l.term_status}
-                          </span>
-                        ) : (
-                          <span
-                            className="text-[10.5px] text-[var(--cv-ink-muted)]"
-                            title={l.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
-                          >
-                            Unknown
-                          </span>
-                        )}
-                        {(l.quality.reasons ?? []).some((q) => q.code === "holding_period_unverified") && (
-                          <div className="mt-0.5">
-                            <QualityBadge quality={l.quality} compact />
-                          </div>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {l.term_status ? (
+                            <span
+                              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[3px] ${
+                                l.term_status === "LTCG"
+                                  ? "bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                                  : "bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                              }`}
+                            >
+                              {l.term_status}
+                            </span>
+                          ) : (
+                            <span
+                              className="text-[10.5px] text-[var(--cv-ink-muted)]"
+                              title={l.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+                            >
+                              Unknown
+                            </span>
+                          )}
+                          <QualityBadge
+                            quality={l.quality}
+                            subject={`${l.instrument_name} lot`}
+                            compact
+                          />
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -855,16 +924,18 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                           : ev.quantity}
                       </td>
                       <td className="num">
-                        {ev.quality && ev.quality.state !== "exact" && !(ev.quality.reasons ?? []).some((q) => q.code === "cost_unknown") ? (
-                          <span className="inline-flex flex-col items-end gap-0.5">
-                            {ev.cost_known && <Money value={ev.amount} privacy={privacy} decimals={2} />}
-                            <QualityBadge quality={ev.quality} compact />
-                          </span>
-                        ) : ev.cost_known ? (
-                          <Money value={ev.amount} privacy={privacy} decimals={2} />
-                        ) : (
-                          <QualityBadge quality={ev.quality} compact />
-                        )}
+                        <span className="inline-flex flex-col items-end gap-0.5">
+                          {ev.cost_known ? (
+                            <Money value={ev.amount} privacy={privacy} decimals={2} />
+                          ) : (
+                            <span className="text-[var(--cv-ink-muted)]">—</span>
+                          )}
+                          <QualityBadge
+                            quality={ev.quality}
+                            subject={`${ev.event_type} on ${ev.trade_date}`}
+                            compact
+                          />
+                        </span>
                       </td>
                       <td>
                         {confirmDeleteEvId === ev.id ? (
@@ -1048,6 +1119,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
         </div>
       )}
     </RightPanel>
+    </QualityUiContext.Provider>
   );
 };
 
