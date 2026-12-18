@@ -81,6 +81,27 @@ class MetaResponse(BaseModel):
     as_of: str
 
 
+class TaxLabelsResponse(BaseModel):
+    """Rate and exemption labels for the selected FY, taken from the dated rule table."""
+
+    fy: str
+    rule_version: str
+    status: str = Field(description="Evidence status of the FY labels: verified | not_verified.")
+    rule_ref: str
+    stcg_111a_label: str
+    stcg_111a_rate_label: str
+    stcg_111a_note: str
+    ltcg_112a_label: str
+    ltcg_112a_rate_label: str
+    ltcg_112a_exemption_label: str
+    ltcg_112a_note: str
+    ltcg_112_label: str
+    ltcg_112_rate_label: str
+    ltcg_112_note: str
+    debt_50aa_label: str
+    debt_50aa_note: str
+
+
 class FreshnessChipDto(BaseModel):
     source_kind: str
     label: str
@@ -864,6 +885,14 @@ class IncomeEventDto(BaseModel):
     taxable_amount: str
     exempt_amount: str
     tax_bucket: str
+    rule_section: str | None
+    rule_status: str | None
+
+
+class IncomeRuleNoteDto(BaseModel):
+    section: str
+    status: str = Field(description="Evidence status of the rule: verified | not_verified.")
+    note: str
 
 
 class InstrumentIncomeDto(BaseModel):
@@ -881,6 +910,7 @@ class MonthlyIncomePointDto(BaseModel):
     month_key: str
     label: str
     taxable_dividend: str
+    exempt_dividend: str
     taxable_interest: str
     exempt_interest: str
     total: str
@@ -891,8 +921,18 @@ class IncomeResponse(BaseModel):
     pan: str | None
     total_income: str
     taxable_dividend: str
+    exempt_dividend: str
     taxable_interest: str
     exempt_interest: str
+    not_verified: bool = Field(
+        description=(
+            "True when the s.115BBDA threshold was applied and that rule is labelled not verified."
+        )
+    )
+    dividend_115bbda_taxable: str = Field(
+        description="Domestic-company dividend excess over ₹10 lakh per PAN treated as taxable."
+    )
+    rule_notes: list[IncomeRuleNoteDto]
     monthly_series: list[MonthlyIncomePointDto]
     by_instrument: list[InstrumentIncomeDto]
     events: list[IncomeEventDto]

@@ -15,6 +15,13 @@ from chavanni.core.tax.gains import _csv_safe
 
 INCOME_EVENT_TYPES = frozenset({"DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"})
 
+# See docs/tax-rules.md#dividends-and-interest (FA20 s.7, verified 2026-12-17).
+DIVIDEND_TAXABLE_FROM = date(2020, 4, 1)
+# FA16 inserted s.115BBDA with effect from 1 April 2017 (AY 2017-18, FY 2016-17 income).
+DIVIDEND_115BBDA_FROM = date(2016, 4, 1)
+# s.115BBDA threshold: domestic-company dividends above ₹10 lakh per owner per year.
+DIVIDEND_115BBDA_THRESHOLD = Decimal("1000000")
+
 FY_MONTHS_ORDER = [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3]
 MONTH_LABELS = {
     1: "Jan",
@@ -33,6 +40,13 @@ MONTH_LABELS = {
 
 
 @dataclass(frozen=True, slots=True)
+class IncomeRuleNote:
+    section: str
+    status: str  # verified | not_verified
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
 class IncomeEventRow:
     event_id: int
     trade_date: date
@@ -46,7 +60,9 @@ class IncomeEventRow:
     amount: Decimal
     taxable_amount: Decimal
     exempt_amount: Decimal
-    tax_bucket: str  # taxable_ifos | exempt | epf_split
+    tax_bucket: str
+    rule_section: str | None = None
+    rule_status: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,6 +82,7 @@ class MonthlyIncomePoint:
     month_key: str  # YYYY-MM
     label: str  # Apr 26
     taxable_dividend: Decimal
+    exempt_dividend: Decimal
     taxable_interest: Decimal
     exempt_interest: Decimal
     total: Decimal
@@ -77,11 +94,29 @@ class IncomeReport:
     pan: str | None
     total_income: Decimal
     taxable_dividend: Decimal
+    exempt_dividend: Decimal
     taxable_interest: Decimal
     exempt_interest: Decimal
+    not_verified: bool
+    dividend_115bbda_taxable: Decimal
+    rule_notes: list[IncomeRuleNote]
     monthly_series: list[MonthlyIncomePoint]
     by_instrument: list[InstrumentIncomeRow]
     events: list[IncomeEventRow]
+
+
+def _is_domestic_company_dividend(inst: object) -> bool:
+    """A dividend from a domestic company (s.10(34) before 1 April 2020)."""
+    # See docs/tax-rules.md#dividends-and-interest
+    kind = getattr(inst, "kind", "")
+    currency = getattr(inst, "currency", None) or "INR"
+    return kind == "equity" and currency.upper() == "INR"
+
+
+def _is_mutual_fund_idcw(inst: object) -> bool:
+    """Income from mutual fund units (s.10(35) before 1 April 2020)."""
+    # See docs/tax-rules.md#dividends-and-interest
+    return getattr(inst, "kind", "") in ("mutual_fund", "etf")
 
 
 def _q2(v: Decimal) -> Decimal:
@@ -127,15 +162,58 @@ def _compute_income(
         else:
             epf_taxable_ratio[key] = ZERO
 
+    # Pre-allocate the s.115BBDA annual threshold per owner PAN across all of that owner's
+    # domestic-company dividends in this FY, before any bucket display filter. The threshold is
+    # per owner and per FY, never a household total (issue #64).
+    # See docs/tax-rules.md#dividends-and-interest
+    company_dividend_events: list[tuple[date, int, Decimal, str | None]] = []
+    for ev in ledger.events:
+        if ev.event_type not in ("DIVIDEND", "DIVIDEND_REINVEST"):
+            continue
+        if ev.trade_date < fy_start or ev.trade_date > fy_end:
+            continue
+        if ev.trade_date >= DIVIDEND_TAXABLE_FROM:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded":
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments[ev.instrument_id]
+        if not _is_domestic_company_dividend(inst):
+            continue
+        if ev.amount <= ZERO:
+            continue
+        company_dividend_events.append((ev.trade_date, ev.id, _q2(ev.amount), acc.owner_pan))
+    company_dividend_events.sort(key=lambda item: (item[0], item[1]))
+    remaining_115bbda: dict[str, Decimal] = {}
+    allocation_115bbda: dict[int, tuple[Decimal, Decimal]] = {}
+    threshold_applies = fy_start >= DIVIDEND_115BBDA_FROM
+    for _trade_date, event_id, amount, owner_pan in company_dividend_events:
+        if not threshold_applies:
+            allocation_115bbda[event_id] = (ZERO, amount)
+            continue
+        owner_key = owner_pan or ""
+        remaining = remaining_115bbda.get(owner_key, DIVIDEND_115BBDA_THRESHOLD)
+        exempt_part = min(amount, remaining)
+        taxable_part = amount - exempt_part
+        remaining_115bbda[owner_key] = remaining - exempt_part
+        allocation_115bbda[event_id] = (taxable_part, exempt_part)
+
     events_out: list[IncomeEventRow] = []
     inst_acc: dict[int, dict[str, Decimal | int]] = {}
     month_buckets: dict[tuple[int, int], dict[str, Decimal]] = defaultdict(
-        lambda: {"div": ZERO, "tax_int": ZERO, "ex_int": ZERO}
+        lambda: {"div": ZERO, "ex_div": ZERO, "tax_int": ZERO, "ex_int": ZERO}
     )
 
     tot_div = ZERO
+    tot_ex_div = ZERO
     tot_tax_int = ZERO
     tot_ex_int = ZERO
+    tot_115bbda = ZERO
+    saw_pre_2020_company = False
+    saw_pre_2020_mf = False
+    saw_115bbda = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -153,14 +231,54 @@ def _compute_income(
         if ev.amount <= ZERO:
             continue
         amt = _q2(ev.amount)
+        rule_section: str | None = None
+        rule_status: str | None = None
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest
-            tax_amt = amt
-            ex_amt = ZERO
-            tax_bucket = "taxable_ifos"
+            if ev.trade_date >= DIVIDEND_TAXABLE_FROM:
+                tax_amt = amt
+                ex_amt = ZERO
+                tax_bucket = "taxable_ifos"
+                rule_section = "IFOS"
+                rule_status = "verified"
+            elif _is_domestic_company_dividend(inst):
+                taxable_part, exempt_part = allocation_115bbda.get(ev.id, (ZERO, amt))
+                if taxable_part > ZERO:
+                    tax_amt = taxable_part
+                    ex_amt = exempt_part
+                    tax_bucket = "not_verified_115bbda"
+                    rule_section = "10(34) / 115BBDA" if ex_amt > ZERO else "115BBDA"
+                    rule_status = "not_verified"
+                    saw_pre_2020_company = True
+                    saw_115bbda = True
+                    tot_115bbda += tax_amt
+                else:
+                    tax_amt = ZERO
+                    ex_amt = amt
+                    tax_bucket = "exempt_s10_34"
+                    rule_section = "10(34)"
+                    rule_status = "verified"
+                    saw_pre_2020_company = True
+            elif _is_mutual_fund_idcw(inst):
+                tax_amt = ZERO
+                ex_amt = amt
+                tax_bucket = "exempt_s10_35"
+                rule_section = "10(35)"
+                rule_status = "verified"
+                saw_pre_2020_mf = True
+            else:
+                # Foreign-company dividends were never exempt under s.10(34), which covers only
+                # dividends referred to in s.115-O. Unknown instruments are treated as taxable.
+                tax_amt = amt
+                ex_amt = ZERO
+                tax_bucket = "taxable_ifos"
+                rule_section = "IFOS"
+                rule_status = "verified"
             tot_div += tax_amt
+            tot_ex_div += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
+            month_buckets[(ev.trade_date.year, ev.trade_date.month)]["ex_div"] += ex_amt
         elif inst.kind == "ppf":
             # See docs/tax-rules.md#dividends-and-interest
             tax_amt = ZERO
@@ -207,6 +325,8 @@ def _compute_income(
                 taxable_amount=tax_amt,
                 exempt_amount=ex_amt,
                 tax_bucket=tax_bucket,
+                rule_section=rule_section,
+                rule_status=rule_status,
             )
         )
 
@@ -245,6 +365,7 @@ def _compute_income(
         yr = start_yr if m >= 4 else start_yr + 1
         b = month_buckets[(yr, m)]
         d_val = _q2(b["div"])
+        ed_val = _q2(b["ex_div"])
         ti_val = _q2(b["tax_int"])
         ei_val = _q2(b["ex_int"])
         monthly.append(
@@ -252,19 +373,62 @@ def _compute_income(
                 month_key=f"{yr}-{m:02d}",
                 label=f"{MONTH_LABELS[m]} {yr % 100:02d}",
                 taxable_dividend=d_val,
+                exempt_dividend=ed_val,
                 taxable_interest=ti_val,
                 exempt_interest=ei_val,
-                total=_q2(d_val + ti_val + ei_val),
+                total=_q2(d_val + ed_val + ti_val + ei_val),
+            )
+        )
+
+    rule_notes: list[IncomeRuleNote] = []
+    if saw_pre_2020_company:
+        company_note = (
+            "Company dividends received before 1 April 2020 are exempt under s.10(34) of the "
+            "Income-tax Act, 1961."
+        )
+        if threshold_applies:
+            company_note += (
+                " The excess above ₹10,00,000 for one PAN in a financial year is taxable under "
+                "s.115BBDA."
+            )
+        company_note += " See docs/tax-rules.md#dividends-and-interest."
+        rule_notes.append(IncomeRuleNote(section="10(34)", status="verified", note=company_note))
+    if saw_pre_2020_mf:
+        rule_notes.append(
+            IncomeRuleNote(
+                section="10(35)",
+                status="verified",
+                note=(
+                    "Mutual fund IDCW received before 1 April 2020 is exempt under s.10(35) of "
+                    "the Income-tax Act, 1961. See docs/tax-rules.md#dividends-and-interest."
+                ),
+            )
+        )
+    if saw_115bbda:
+        rule_notes.append(
+            IncomeRuleNote(
+                section="115BBDA",
+                status="not_verified",
+                note=(
+                    "Company dividends above ₹10,00,000 for one PAN in a financial year: the "
+                    "excess is treated as taxable at 10% under s.115BBDA. Not verified: later "
+                    "amendments to whom s.115BBDA applies were not checked. See "
+                    "docs/tax-rules.md#dividends-and-interest."
+                ),
             )
         )
 
     return IncomeReport(
         fy=fy,
         pan=pan,
-        total_income=_q2(tot_div + tot_tax_int + tot_ex_int),
+        total_income=_q2(tot_div + tot_ex_div + tot_tax_int + tot_ex_int),
         taxable_dividend=_q2(tot_div),
+        exempt_dividend=_q2(tot_ex_div),
         taxable_interest=_q2(tot_tax_int),
         exempt_interest=_q2(tot_ex_int),
+        not_verified=saw_115bbda,
+        dividend_115bbda_taxable=_q2(tot_115bbda),
+        rule_notes=rule_notes,
         monthly_series=monthly,
         by_instrument=by_inst,
         events=events_out,

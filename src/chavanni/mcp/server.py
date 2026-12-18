@@ -997,8 +997,15 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "total_income": f"{rep.total_income:.2f}",
             "taxable_dividend": f"{rep.taxable_dividend:.2f}",
+            "exempt_dividend": f"{rep.exempt_dividend:.2f}",
             "taxable_interest": f"{rep.taxable_interest:.2f}",
             "exempt_interest": f"{rep.exempt_interest:.2f}",
+            "not_verified": rep.not_verified,
+            "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
+            "rule_notes": [
+                {"section": n.section, "status": n.status, "note": n.note}
+                for n in rep.rule_notes
+            ],
             "by_instrument": [
                 {
                     "instrument_name": r.instrument_name,

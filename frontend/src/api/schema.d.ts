@@ -350,6 +350,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tax-labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Tax Labels */
+        get: operations["get_tax_labels_api_tax_labels_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gains": {
         parameters: {
             query?: never;
@@ -1735,6 +1752,10 @@ export interface components {
             exempt_amount: string;
             /** Tax Bucket */
             tax_bucket: string;
+            /** Rule Section */
+            rule_section: string | null;
+            /** Rule Status */
+            rule_status: string | null;
         };
         /** IncomeResponse */
         IncomeResponse: {
@@ -1746,16 +1767,42 @@ export interface components {
             total_income: string;
             /** Taxable Dividend */
             taxable_dividend: string;
+            /** Exempt Dividend */
+            exempt_dividend: string;
             /** Taxable Interest */
             taxable_interest: string;
             /** Exempt Interest */
             exempt_interest: string;
+            /**
+             * Not Verified
+             * @description True when the s.115BBDA threshold was applied and that rule is labelled not verified.
+             */
+            not_verified: boolean;
+            /**
+             * Dividend 115Bbda Taxable
+             * @description Domestic-company dividend excess over ₹10 lakh per PAN treated as taxable.
+             */
+            dividend_115bbda_taxable: string;
+            /** Rule Notes */
+            rule_notes: components["schemas"]["IncomeRuleNoteDto"][];
             /** Monthly Series */
             monthly_series: components["schemas"]["MonthlyIncomePointDto"][];
             /** By Instrument */
             by_instrument: components["schemas"]["InstrumentIncomeDto"][];
             /** Events */
             events: components["schemas"]["IncomeEventDto"][];
+        };
+        /** IncomeRuleNoteDto */
+        IncomeRuleNoteDto: {
+            /** Section */
+            section: string;
+            /**
+             * Status
+             * @description Evidence status of the rule: verified | not_verified.
+             */
+            status: string;
+            /** Note */
+            note: string;
         };
         /**
          * IncompleteGainRowDto
@@ -2140,6 +2187,8 @@ export interface components {
             label: string;
             /** Taxable Dividend */
             taxable_dividend: string;
+            /** Exempt Dividend */
+            exempt_dividend: string;
             /** Taxable Interest */
             taxable_interest: string;
             /** Exempt Interest */
@@ -2819,6 +2868,47 @@ export interface components {
              * @default all
              */
             rows_filter: string;
+        };
+        /**
+         * TaxLabelsResponse
+         * @description Rate and exemption labels for the selected FY, taken from the dated rule table.
+         */
+        TaxLabelsResponse: {
+            /** Fy */
+            fy: string;
+            /** Rule Version */
+            rule_version: string;
+            /**
+             * Status
+             * @description Evidence status of the FY labels: verified | not_verified.
+             */
+            status: string;
+            /** Rule Ref */
+            rule_ref: string;
+            /** Stcg 111A Label */
+            stcg_111a_label: string;
+            /** Stcg 111A Rate Label */
+            stcg_111a_rate_label: string;
+            /** Stcg 111A Note */
+            stcg_111a_note: string;
+            /** Ltcg 112A Label */
+            ltcg_112a_label: string;
+            /** Ltcg 112A Rate Label */
+            ltcg_112a_rate_label: string;
+            /** Ltcg 112A Exemption Label */
+            ltcg_112a_exemption_label: string;
+            /** Ltcg 112A Note */
+            ltcg_112a_note: string;
+            /** Ltcg 112 Label */
+            ltcg_112_label: string;
+            /** Ltcg 112 Rate Label */
+            ltcg_112_rate_label: string;
+            /** Ltcg 112 Note */
+            ltcg_112_note: string;
+            /** Debt 50Aa Label */
+            debt_50aa_label: string;
+            /** Debt 50Aa Note */
+            debt_50aa_note: string;
         };
         /** TwrPointDto */
         TwrPointDto: {
@@ -3561,6 +3651,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PossibleDoubleCountDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_tax_labels_api_tax_labels_get: {
+        parameters: {
+            query?: {
+                fy?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaxLabelsResponse"];
                 };
             };
             /** @description Validation Error */
