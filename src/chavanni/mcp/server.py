@@ -24,6 +24,7 @@ from chavanni.core.analytics.returns import day_change_summary, portfolio_totals
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -335,7 +336,9 @@ def _format_harvest_candidate(c: HarvestCandidate, owner_pan: str | None) -> dic
     }
 
 
-def create_mcp_server(config: Config | None = None) -> MCPServer:
+def create_mcp_server(
+    config: Config | None = None, *, ledger_cache: LedgerCache | None = None
+) -> MCPServer:
     cfg = config or Config.load()
     mcp = MCPServer("Chavanni")
     # Over HTTP every request carries a token scope, set by the middleware. `create_http_mcp_asgi`
@@ -349,10 +352,17 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
 
     def _ledger(conn, as_of: date | None = None) -> Ledger:
         """Load the ledger, limited to the PANs the request's token may read (stdio: all)."""
-        ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
+        shared = ledger_cache is not None
+        if ledger_cache is not None:
+            # Inside the web app, share the same cache (and invalidation) as /api endpoints.
+            ledger = ledger_cache.get(as_of)
+        else:
+            ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
         scope = _TOKEN_SCOPE.get()
         if scope is None or scope.allowed_pan_ids is None:
-            return ledger
+            # MCP tools memoise derived indexes; give them a fresh memo so the cached Ledger is
+            # never changed by a read tool.
+            return dataclasses.replace(ledger, memo={}) if shared else ledger
         wanted = set(scope.allowed_pan_ids)
         allowed = {
             str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted
