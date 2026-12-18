@@ -32,8 +32,8 @@ from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
-    is_bonus_credit,
 )
+from chavanni.core.tax.bonus_stripping import harvest_loss_ignored_note
 from chavanni.core.tax.fund_class import (
     GUESSED_NOTE,
     SOURCE_AMFI,
@@ -82,8 +82,15 @@ class RealizedGainRow:
     tax_rate_pct: Decimal | None
     rule_version: str
     # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as
-    # listed or not listed, shares that went through a split, or a fund whose tax class is a guess.
+    # listed or not listed, shares that went through a split, or a fund whose tax class is a guess;
+    # also when bonus stripping applies (#62).
     rule_note: str | None = None
+    # Bonus-stripping loss ignored on this row, the adjustment carried into its cost, and the
+    # bonus-stripping note (e.g. unallocated loss, or unknown cost) (#62).
+    bonus_stripping_loss_ignored: Decimal = ZERO
+    bonus_stripping_cost_adjustment: Decimal = ZERO
+    bonus_stripping_unallocated_loss: Decimal = ZERO
+    bonus_stripping_note: str | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
     # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
@@ -182,6 +189,7 @@ class IncompleteGainRow:
     reasons: tuple[str, ...]
     note: str | None
     basis_source: str = SOURCE_AMFI
+    bonus_stripping_note: str | None = None
     split_date: date | None = None
 
     @property
@@ -279,6 +287,8 @@ class HarvestSuggestion:
     total_gain: Decimal
     warnings: tuple[HarvestWarning, ...] = ()
     rule_notes: tuple[str, ...] = ()
+    bonus_stripping_adjustment: Decimal = ZERO
+    bonus_stripping_note: str | None = None
     # (acquisition date, latest split date) of the sold lots, for the shared data-quality model.
     sold_lots: tuple[tuple[date, date | None], ...] = ()
 
@@ -373,57 +383,99 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
     One line covers every reason a counted sale is marked not verified: a guessed fund class, split
-    shares, or a gold bond treated as not listed. A gold bond sale's note says nothing about splits.
+    shares, a gold bond treated as not listed, and bonus stripping. A sale with more than one reason
+    is counted in every group it belongs to.
     """
-    flagged = [r for r in rows if r.rule_note and r.term != "EXEMPT"]
-    if not flagged:
-        return None
-    sales = {r.sell_event_id for r in flagged}
-    guessed = {r.sell_event_id for r in flagged if r.basis_source == SOURCE_GUESS}
-    split = {
-        r.sell_event_id
-        for r in flagged
-        if r.sell_event_id not in guessed and "split" in (r.rule_note or "").lower()
-    }
-    other = sales - guessed - split
-    n = len(sales)
-    sale_word = "sale" if n == 1 else "sales"
-    if guessed and not split and not other:
-        return (
-            f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
-            "A gain uses the class with more tax; a loss after 12 months is counted under section "
-            "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
-        )
-    if not guessed and not split:
-        return (
-            f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
-            "official source settles (each sale has its own note). With another reading the tax "
-            "could be higher, and any tax-free room smaller."
-        )
-    if not guessed:
-        return (
-            f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
-            "official source settles (split shares; each sale has its own note). With another "
-            "reading the tax could be higher, and any tax-free room smaller. "
-            "(docs/tax-rules.md#corporate-actions-and-transfers)"
-        )
+    def base_note(r: RealizedGainRow) -> str:
+        note = r.rule_note or ""
+        bonus = r.bonus_stripping_note or ""
+        if bonus and note.endswith(bonus):
+            return note[: -len(bonus)].strip()
+        return note
+
+    flagged: list[tuple[RealizedGainRow, str]] = []
+    bonus_sales: set[int] = set()
+    for r in rows:
+        if r.term == "EXEMPT":
+            continue
+        base = base_note(r)
+        if base:
+            flagged.append((r, base))
+        if (
+            r.bonus_stripping_note
+            or r.bonus_stripping_loss_ignored != ZERO
+            or r.bonus_stripping_cost_adjustment != ZERO
+            or r.bonus_stripping_unallocated_loss != ZERO
+        ):
+            bonus_sales.add(r.sell_event_id)
+
     parts: list[str] = []
-    if guessed:
-        parts.append(f"{len(guessed)} whose fund class is a guess")
-    if split:
-        parts.append(f"{len(split)} of split shares")
-    if other:
-        parts.append(f"{len(other)} whose holding period no official source settles")
-    return (
-        f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
-        f"official source settles: {'; '.join(parts)}. A guessed class uses the class with more "
-        "tax at a gain and counts a loss after 12 months under section 112; with another reading "
-        "the tax could be higher and any tax-free room smaller (each sale has its own note). "
-        "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
-    )
+    if flagged:
+        sales = {r.sell_event_id for r, _base in flagged}
+        guessed = {
+            r.sell_event_id
+            for r, _base in flagged
+            if r.basis_source == SOURCE_GUESS
+        }
+        split = {
+            r.sell_event_id
+            for r, base in flagged
+            if "split" in base.lower()
+        }
+        other = sales - guessed - split
+        n = len(sales)
+        sale_word = "sale" if n == 1 else "sales"
+        if guessed and not split and not other:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
+                "A gain uses the class with more tax; a loss after 12 months is counted under section "
+                "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
+            )
+        elif not guessed and not split:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+                "official source settles (each sale has its own note). With another reading the tax "
+                "could be higher, and any tax-free room smaller."
+            )
+        elif not guessed:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
+                "official source settles (split shares; each sale has its own note). With another "
+                "reading the tax could be higher, and any tax-free room smaller. "
+                "(docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+        else:
+            bits: list[str] = []
+            if guessed:
+                bits.append(f"{len(guessed)} whose fund class is a guess")
+            if split:
+                bits.append(f"{len(split)} of split shares")
+            if other:
+                bits.append(f"{len(other)} whose holding period no official source settles")
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
+                f"official source settles: {'; '.join(bits)}. A guessed class uses the class with more "
+                "tax at a gain and counts a loss after 12 months under section 112; with another reading "
+                "the tax could be higher and any tax-free room smaller (each sale has its own note). "
+                "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+    if bonus_sales:
+        m = len(bonus_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
+            "bonus stripping, whose spreading or transfer treatment no official source settles "
+            "(docs/tax-rules.md#bonus-stripping)."
+        )
+    return " ".join(parts) if parts else None
+
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
+
+
+def _join_notes(*notes: str | None) -> str | None:
+    kept = [n for n in notes if n]
+    return " ".join(kept) if kept else None
 
 
 def _csv_safe(val: object) -> str:
@@ -727,7 +779,8 @@ def realized_gains(
                         )
                         if missing
                     ),
-                    note=SALE_PRICE_NOTE,
+                    note=_join_notes(SALE_PRICE_NOTE, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
                 )
             )
             continue
@@ -787,7 +840,8 @@ def realized_gains(
                         else basis == "equity_oriented"
                     ),
                     reasons=reasons,
-                    note=m.quality_note,
+                    note=_join_notes(m.quality_note, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
                 )
             )
             continue
@@ -839,6 +893,8 @@ def realized_gains(
         sell_fee_q = _q2(m.allocated_sell_fees)
         cost_q = _q2(cost_of_acq)
         gain_q = sale_q - sell_fee_q - cost_q
+        if m.bonus_stripping_loss_ignored > ZERO:
+            gain_q = ZERO
         rows.append(
             RealizedGainRow(
                 sell_event_id=m.sell_event_id,
@@ -869,7 +925,14 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
-                rule_note=_note_with_guess(decision.not_verified_note, cls.source),
+                rule_note=_join_notes(
+                    _note_with_guess(decision.not_verified_note, cls.source),
+                    m.bonus_stripping_note,
+                ),
+                bonus_stripping_loss_ignored=_q2(m.bonus_stripping_loss_ignored),
+                bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
+                bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
+                bonus_stripping_note=m.bonus_stripping_note,
             )
         )
 
@@ -1042,6 +1105,9 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
             "Expenditure Wholly & Exclusively",
             "Total Deductions",
             "Balance (Capital Gain)",
+            "Bonus Stripping Cost Adjustment",
+            "Bonus Stripping Loss Ignored",
+            "Bonus Stripping Unallocated Loss",
             "Lot ID",
             "Sell Event ID",
             "Rule Version",
@@ -1077,6 +1143,9 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 f"{r.transfer_expenses:.2f}",
                 f"{total_deductions:.2f}",
                 f"{r.gain:.2f}",
+                f"{r.bonus_stripping_cost_adjustment:.2f}",
+                f"{r.bonus_stripping_loss_ignored:.2f}",
+                f"{r.bonus_stripping_unallocated_loss:.2f}",
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
@@ -1119,6 +1188,9 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 ir.acq_date.isoformat() if ir.acq_date else "",
                 ir.sell_date.isoformat(),
                 f"{ir.transfer_expenses:.2f}",
+                "",
+                "",
+                "",
                 "",
                 "",
                 ir.lot_id if ir.lot_id is not None else "",
@@ -1214,107 +1286,6 @@ def _metrics_from_rows(
     return _metrics_from_raw(_raw_groups(rows), limit)
 
 
-def _bonus_units_for_pan(
-    ledger: Ledger, rep: ReplayResult, pan: str, instrument_id: int
-) -> tuple[bool, tuple[date, ...], bool]:
-    """(held or due, known record dates, has an unknown record date) for a PAN and instrument.
-
-    Looks at every account of the PAN: corporate-action bonus lots, pending bonus credits not
-    yet allotted, and bonus credits from statements (recognised by `is_bonus_credit`).
-    """
-    held = False
-    known_dates: set[date] = set()
-    unknown_date = False
-    actions = {
-        ca.id: ca
-        for ca in ledger.corporate_actions.get(instrument_id, ())
-        if ca.action_kind == "BONUS"
-    }
-    events_by_id = {ev.id: ev for ev in ledger.events}
-    account_ids = {
-        aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan
-    }
-    for lot in rep.open_lots:
-        if lot.instrument_id != instrument_id or lot.owner_pan != pan:
-            continue
-        if lot.remaining_units <= ZERO:
-            continue
-        if lot.event_type == "BONUS":
-            held = True
-            action_id = None
-            if lot.lot_id < 0:
-                action_id = (-lot.lot_id) // 1_000_000
-            action = actions.get(action_id) if action_id is not None else None
-            if action is not None and action.record_date is not None:
-                known_dates.add(action.record_date)
-            else:
-                unknown_date = True
-        elif lot.event_type == "TRANSFER_IN":
-            source = events_by_id.get(lot.lot_id)
-            if source is not None and is_bonus_credit(source.detail):
-                held = True
-                unknown_date = True
-    for effect in rep.pending_bonus_credits:
-        if (
-            effect.instrument_id != instrument_id
-            or effect.account_id not in account_ids
-            or effect.credited_units <= ZERO
-        ):
-            continue
-        held = True
-        action = actions.get(effect.action_id)
-        if action is not None and action.record_date is not None:
-            known_dates.add(action.record_date)
-        else:
-            unknown_date = True
-    return held, tuple(sorted(known_dates)), unknown_date
-
-
-def _bonus_stripping_warning(
-    ledger: Ledger,
-    instrument_id: int,
-    rows: tuple[RealizedGainRow, ...],
-    sale_date: date,
-    bonus_info: tuple[bool, tuple[date, ...], bool],
-) -> HarvestWarning | None:
-    """Warn about a loss on a purchase near a bonus record date (bonus stripping)."""
-    held, known_dates, unknown_date = bonus_info
-    if not held:
-        return None
-    loss_rows = [row for row in rows if row.gain < ZERO]
-    if not loss_rows:
-        return None
-    for record in known_dates:
-        if record > sale_date:
-            continue
-        if any(
-            add_months(record, -3) <= row.acq_date <= record
-            and record <= sale_date <= add_months(record, 9)
-            for row in loss_rows
-        ):
-            return HarvestWarning(
-                code="bonus_stripping",
-                message=(
-                    "Possible bonus-stripping rule: this sale includes a loss on units bought near "
-                    f"the bonus record date {record.isoformat()} while bonus units are still held or "
-                    "due. A loss on units bought within 3 months before that date and sold within 9 "
-                    "months after it can be ignored and added to the bonus units' cost; check the "
-                    "dates and whether you still hold the bonus units."
-                ),
-            )
-    if unknown_date:
-        return HarvestWarning(
-            code="bonus_stripping",
-            message=(
-                "Possible bonus-stripping rule: this sale includes a loss while bonus units of this "
-                "share are still held or due, but the bonus record date is not known. Check whether "
-                "the purchase was within 3 months before that date and the sale within 9 months "
-                "after it; such a loss can be ignored and added to the bonus units' cost."
-            ),
-        )
-    return None
-
-
 def _make_warnings(
     ledger: Ledger,
     instrument,
@@ -1322,7 +1293,6 @@ def _make_warnings(
     sale_date: date,
     *,
     has_short_term: bool,
-    bonus_info: tuple[bool, tuple[date, ...], bool],
 ) -> tuple[HarvestWarning, ...]:
     warnings: list[HarvestWarning] = []
     if instrument.effective_kind == "mutual_fund":
@@ -1344,11 +1314,6 @@ def _make_warnings(
                 ),
             )
         )
-    bonus = _bonus_stripping_warning(
-        ledger, instrument.id, rows, sale_date, bonus_info
-    )
-    if bonus is not None:
-        warnings.append(bonus)
     return tuple(warnings)
 
 
@@ -1388,6 +1353,34 @@ class _Position:
     gain_chosen: bool = False
 
 
+def _trial_sale_event(
+    position: _Position,
+    eval_date: date,
+    qty: Decimal,
+    event_id: int,
+) -> LedgerEvent:
+    price = position.price.price
+    return LedgerEvent(
+        id=event_id,
+        event_type="SELL",
+        account_id=position.account_id,
+        instrument_id=position.instrument_id,
+        trade_date=eval_date,
+        settle_date=None,
+        quantity=qty,
+        price=price,
+        amount=_q2(qty * price),
+        fees=ZERO,
+        currency="INR",
+        related_event_id=None,
+        source_kind="manual",
+        import_file_id=None,
+        dedup_key="harvest-option",
+        occurrence_index=0,
+        detail={},
+    )
+
+
 class _TrialEvaluator:
     """Evaluate a trial sale for one account and instrument, replaying only those events."""
 
@@ -1403,6 +1396,7 @@ class _TrialEvaluator:
         state_metrics: _TrialMetrics,
         limit: Decimal,
         trial_event_id: int,
+        extra_events: list[LedgerEvent] | None = None,
     ) -> None:
         self.ledger = ledger
         self.fy = fy
@@ -1414,12 +1408,23 @@ class _TrialEvaluator:
         self.limit = limit
         self.trial_event_id = trial_event_id
         self.cache: dict[Decimal, _TrialMetrics] = {ZERO: state_metrics}
+        # Bonus stripping works per PAN and instrument across all of a person's accounts, so
+        # the trial replay needs every account's events for this instrument, not just this one.
+        pan_accounts = {
+            aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan
+        }
         self.mini_events = [
             ev
             for ev in ledger.events
-            if ev.account_id == position.account_id
+            if ev.account_id in pan_accounts
             and ev.instrument_id == position.instrument_id
         ]
+        if extra_events:
+            accepted_ids = {ev.id for ev in extra_events}
+            deduped = [
+                ev for ev in self.mini_events if ev.id not in accepted_ids
+            ]
+            self.mini_events = [*deduped, *extra_events]
         self.actions = {
             position.instrument_id: list(
                 ledger.corporate_actions.get(position.instrument_id, ())
@@ -1454,26 +1459,7 @@ class _TrialEvaluator:
         if qty <= ZERO:
             return self.state_metrics, ()
         pos = self.pos
-        price = pos.price.price
-        event = LedgerEvent(
-            id=self.trial_event_id,
-            event_type="SELL",
-            account_id=pos.account_id,
-            instrument_id=pos.instrument_id,
-            trade_date=self.eval_date,
-            settle_date=None,
-            quantity=qty,
-            price=price,
-            amount=_q2(qty * price),
-            fees=ZERO,
-            currency="INR",
-            related_event_id=None,
-            source_kind="manual",
-            import_file_id=None,
-            dedup_key="harvest-option",
-            occurrence_index=0,
-            detail={},
-        )
+        event = _trial_sale_event(pos, self.eval_date, qty, self.trial_event_id)
         draft = replace(
             self.ledger,
             events=[*self.mini_events, event],
@@ -1915,6 +1901,32 @@ def _search_fast_loss(
     return step * first, m
 
 
+def _harvest_ignored_loss_note(
+    ledger: Ledger, rep: ReplayResult, lot, eval_date: date, price: Decimal
+) -> str | None:
+    """Why a trial sale of this loss lot would be ignored by the bonus-stripping rule."""
+    if lot.remaining_units <= ZERO or not (lot.cost_known and lot.acquired_known):
+        return None
+    inst = ledger.instruments.get(lot.instrument_id)
+    if inst is None:
+        return None
+    market_value = lot.remaining_units * price
+    cost = lot.cost_with_fees
+    if (
+        grandfathering_applies(lot.acq_date, lot.split_date)
+        and lot.instrument_id in ledger.nav_2018
+    ):
+        cost = max(cost, min(ledger.nav_2018[lot.instrument_id] * lot.remaining_units, market_value))
+    return harvest_loss_ignored_note(
+        ledger,
+        rep,
+        lot,
+        on_date=eval_date,
+        market_value=market_value,
+        cost=cost,
+    )
+
+
 def tax_harvesting(
     ledger: Ledger,
     fy: str,
@@ -2125,8 +2137,13 @@ def tax_harvesting(
         all_nonnegative = bool(unit_costs) and all(uc <= pt.price for uc in unit_costs)
         fast_gain = False
         fast_loss = False
+        has_bonus_actions = any(
+            ca.action_kind == "BONUS"
+            for ca in ledger.corporate_actions.get(instrument_id, ())
+        )
         simple_lots = (
             bool(prefix_lots)
+            and not has_bonus_actions
             and not cls.guessed
             and all(
                 lot.cost_known
@@ -2206,21 +2223,13 @@ def tax_harvesting(
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
     split_by_lot = {lot.lot_id: lot.split_date for lot in rep.open_lots}
     limit = gains.ltcg_112a_exemption_limit
-    bonus_cache: dict[int, tuple[bool, tuple[date, ...], bool]] = {}
-
-    def bonus_info_for(instrument_id: int) -> tuple[bool, tuple[date, ...], bool]:
-        if instrument_id not in bonus_cache:
-            bonus_cache[instrument_id] = _bonus_units_for_pan(
-                ledger, rep, pan, instrument_id
-            )
-        return bonus_cache[instrument_id]
-
     def process_pass(mode: str) -> list[tuple[_Position, Decimal, _TrialMetrics, tuple[RealizedGainRow, ...], _TrialEvaluator, list[RealizedGainRow]]]:
         state_rows = list(base_rows)
         state_raw = defaultdict(Decimal, base_raw)
         state_metrics = before_zero
         state_headroom = gains.ltcg_112a_headroom if gains.totals_complete else None
         accepted: list[tuple[_Position, Decimal, _TrialMetrics, tuple[RealizedGainRow, ...], _TrialEvaluator, list[RealizedGainRow]]] = []
+        accepted_events: list[LedgerEvent] = []
         for pos in positions:
             if mode == "gain" and pos.loss_chosen:
                 continue
@@ -2240,6 +2249,7 @@ def tax_harvesting(
                 pos.saw_gain_sale = True
                 pos.saw_lt112a_gain = True
                 continue
+            event_id = trial_event_id + len(accepted)
             evaluator = _TrialEvaluator(
                 ledger=ledger,
                 fy=fy,
@@ -2249,7 +2259,8 @@ def tax_harvesting(
                 state_raw=state_raw,
                 state_metrics=state_metrics,
                 limit=limit,
-                trial_event_id=trial_event_id,
+                trial_event_id=event_id,
+                extra_events=accepted_events,
             )
             if mode == "loss" and pos.fast_loss:
                 best = _search_fast_loss(evaluator, pos, state_metrics)
@@ -2286,6 +2297,7 @@ def tax_harvesting(
             else:
                 pos.gain_chosen = True
             accepted.append((pos, qty, full_metrics, sale_rows, evaluator, state_rows))
+            accepted_events.append(_trial_sale_event(pos, eval_date, qty, event_id))
             state_rows = [*state_rows, *sale_rows]
             for group_key, value in _raw_groups(list(sale_rows)).items():
                 state_raw[group_key] += value
@@ -2312,14 +2324,26 @@ def tax_harvesting(
     ) -> HarvestSuggestion:
         inst = pos.instrument
         has_short = any(r.term == "STCG" for r in sale_rows)
-        bonus_info = bonus_info_for(pos.instrument_id)
         warnings = _make_warnings(
             ledger,
             inst,
             sale_rows,
             eval_date,
             has_short_term=has_short,
-            bonus_info=bonus_info,
+        )
+        base_rule_notes: list[str] = []
+        bonus_notes: list[str] = []
+        for r in sale_rows:
+            bonus_note = r.bonus_stripping_note
+            rule_note = r.rule_note
+            if bonus_note and rule_note:
+                rule_note = rule_note.removesuffix(bonus_note).strip() or None
+            if rule_note:
+                base_rule_notes.append(rule_note)
+            if bonus_note:
+                bonus_notes.append(bonus_note)
+        bonus_adjustment = _q2(
+            sum((r.bonus_stripping_cost_adjustment for r in sale_rows), ZERO)
         )
         return HarvestSuggestion(
             account_id=pos.account_id,
@@ -2339,8 +2363,10 @@ def tax_harvesting(
             long_term_gain=metrics.sale_long_gain,
             total_gain=metrics.sale_short_gain + metrics.sale_long_gain,
             warnings=warnings,
-            rule_notes=tuple(
-                dict.fromkeys(r.rule_note for r in sale_rows if r.rule_note)
+            rule_notes=tuple(dict.fromkeys(base_rule_notes)),
+            bonus_stripping_adjustment=bonus_adjustment,
+            bonus_stripping_note=(
+                " ".join(dict.fromkeys(bonus_notes)) if bonus_notes else None
             ),
             sold_lots=tuple(
                 (r.acq_date, split_by_lot.get(r.lot_id)) for r in sale_rows
@@ -2369,6 +2395,13 @@ def tax_harvesting(
             if key not in acc_units:
                 continue
         else:
+            if pos.may_loss:
+                for lot in pos.prefix_lots:
+                    ignored_note = _harvest_ignored_loss_note(
+                        ledger, rep, lot, eval_date, pos.price.price
+                    )
+                    if ignored_note:
+                        add_reason(key, "bonus_stripping", ignored_note)
             if pos.gain_room_unknown:
                 add_reason(
                     key,
@@ -2439,6 +2472,7 @@ def tax_harvesting(
                 and not pos.saw_dependent
                 and not pos.saw_intraday
                 and not pos.gain_room_unknown
+                and not any(r.code == "bonus_stripping" for r in acc_reasons.get(key, []))
             ):
                 add_reason(
                     key,

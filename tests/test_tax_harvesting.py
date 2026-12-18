@@ -881,7 +881,7 @@ def test_guessed_short_term_loss_is_allowed_when_class_does_not_matter():
     assert loss.instrument_id == guessed and loss.total_gain < ZERO
 
 
-def test_warnings_no_exit_load_on_shares_short_term_and_bonus_unknown_date():
+def test_warnings_no_exit_load_on_shares_short_term_and_bonus_pending_ignored():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "260000", day="2026-05-01", short_term=True)  # ST gain 160k
@@ -895,6 +895,9 @@ def test_warnings_no_exit_load_on_shares_short_term_and_bonus_unknown_date():
     assert "short_term_part" in codes
     assert all("docs/" not in w.message for w in loss.warnings)
 
+    # Bonus units due but not credited yet, with no record date entered (the ex-date is used):
+    # the rule ignores this loss, so it is not offered as a usable loss; the left-out reason says
+    # why and the old "warning only" text is gone.
     b2 = Book()
     acc2 = b2.account()
     _existing_gain(b2, acc2, "160000", day="2026-05-01", short_term=True)  # gain to offset
@@ -908,14 +911,22 @@ def test_warnings_no_exit_load_on_shares_short_term_and_bonus_unknown_date():
     )
     b2.price(bonus_inst, TODAY.isoformat(), "520")
     _, r2 = _result(b2)
-    (loss2,) = r2.loss_suggestions
-    assert loss2.total_gain == D("-48000.00")
-    bonus_warn = [w for w in loss2.warnings if w.code == "bonus_stripping"]
-    assert bonus_warn and "record date is not known" in bonus_warn[0].message
+    assert r2.loss_suggestions == []
+    (entry,) = r2.left_out
+    assert _left_reasons(entry) == {"bonus_stripping"}
+    note = entry.reasons[0].message
+    assert "ignored under s.94(8)" in note and "ex-date 2026-12-10" in note
+    assert "no record date was entered" in note
+    assert all(
+        w.code != "bonus_stripping"
+        for s in r2.gain_suggestions + r2.loss_suggestions
+        for w in s.warnings
+    )
 
 
-def test_bonus_statement_credit_and_other_account_trigger_warning():
-    # Statement bonus credit (not a corporate action).
+def test_statement_bonus_credit_without_action_allows_the_loss_and_has_no_warning():
+    # A statement bonus credit with no corporate action has no record/ex date, so the rule cannot
+    # be applied; the real calculation allows the loss and there is no warning-only text.
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)
@@ -936,29 +947,131 @@ def test_bonus_statement_credit_and_other_account_trigger_warning():
         },
     )
     b.price(inst, TODAY.isoformat(), "520")
-    _, r = _result(b)
+    ledger, r = _result(b)
     (loss,) = r.loss_suggestions
     assert loss.total_gain == D("-48000.00")
-    assert any(w.code == "bonus_stripping" for w in loss.warnings)
-
-    # Another account of the PAN holds the bonus units after this account sells.
-    b2 = Book()
-    acc_a = b2.account("TestBroker · A1")
-    acc_b = b2.account("TestBroker · B2")
-    _existing_gain(b2, acc_a, "160000", day="2026-05-01", short_term=True)
-    inst2 = b2.instrument("Bonus Other Account Ltd")
-    for acc in (acc_a, acc_b):
-        b2.buy(acc, inst2, "2026-10-20", "100", "100000")
-    b2.bonus(inst2, "2026-11-24", record_date="2026-11-20")
-    b2.price(inst2, TODAY.isoformat(), "400")
-    _, r2 = _result(b2)
-    suggestions = {
-        s.account_id: s for s in r2.loss_suggestions + r2.gain_suggestions
+    assert all(w.code != "bonus_stripping" for w in loss.warnings)
+    assert "bonus_stripping" not in {
+        x["code"] for x in quality_payload(harvest_suggestion_quality(ledger, loss))["reasons"]
     }
-    assert any(
-        any(w.code == "bonus_stripping" for w in s.warnings)
-        for s in suggestions.values()
+    _assert_recorded_matches(ledger, loss)
+
+
+def test_gain_suggestion_includes_bonus_stripping_cost_adjustment_and_quality_note_once():
+    b = Book()
+    acc = b.account()
+    inst = b.instrument("Adjusted Bonus Ltd")
+    b.buy(acc, inst, "2025-11-10", "100", "20000")
+    b.bonus(inst, "2025-12-01", record_date="2025-12-01", allotment_date="2025-12-10")
+    # Real sale inside the 9-month window while the bonus units are held: loss 10,000 ignored
+    # and added to the bonus lot's cost.
+    b.sell(acc, inst, "2026-05-01", "100", "10000")
+    b.price(inst, TODAY.isoformat(), "200")
+    ledger, r = _result(b)
+    (s,) = r.gain_suggestions
+    assert s.units == D("100")
+    assert s.bonus_stripping_adjustment == D("10000.00")
+    assert s.total_gain == D("10000.00")  # 20,000 sale less 10,000 adjusted cost
+    assert s.bonus_stripping_note is not None
+    assert "10,000.00" in s.bonus_stripping_note
+    assert not any(s.bonus_stripping_note in note for note in s.rule_notes)
+    quality = quality_payload(harvest_suggestion_quality(ledger, s))
+    assert quality["state"] == "estimated"
+    assert [x["code"] for x in quality["reasons"]] == ["bonus_stripping"]
+    assert quality["reasons"][0]["label"] == "Bonus stripping"
+    assert quality["note"].count(s.bonus_stripping_note) == 1
+    _assert_recorded_matches(ledger, s)
+
+
+def test_recording_matches_with_bonus_units_due_before_credit():
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "260000", day="2026-05-01", short_term=True)  # ST gain 160k
+    inst = b.instrument("Due Bonus Ltd")
+    b.buy(acc, inst, "2025-11-10", "100", "20000")
+    b.bonus(inst, "2025-12-01", record_date="2025-12-01", allotment_date="2026-01-15")
+    # Sold before the bonus units were credited (due 15 Jan 2026), so the ignored loss is held on
+    # the pending bonus effect and becomes its cost when credited.
+    b.sell(acc, inst, "2026-01-10", "100", "10000")
+    b.price(inst, TODAY.isoformat(), "50")
+    ledger, r = _result(b)
+    (s,) = r.loss_suggestions
+    assert s.units == D("100")
+    assert s.bonus_stripping_adjustment == D("10000.00")
+    assert s.total_gain == D("-5000.00")  # 5,000 sale less 10,000 cost
+    quality = quality_payload(harvest_suggestion_quality(ledger, s))
+    assert [x["code"] for x in quality["reasons"]] == ["bonus_stripping"]
+    assert quality["note"].count(s.bonus_stripping_note) == 1
+    _assert_recorded_matches(ledger, s)
+
+
+def test_two_accounts_share_the_ignored_loss_and_each_records_exactly():
+    b = Book()
+    acc_a = b.account("TestBroker · A1")
+    acc_b = b.account("TestBroker · B2")
+    inst = b.instrument("Two Account Bonus Ltd")
+    b.buy(acc_b, inst, "2021-01-01", "100", "10000")
+    b.buy(acc_a, inst, "2025-11-10", "100", "20000")
+    b.bonus(inst, "2025-12-01", record_date="2025-12-01", allotment_date="2025-12-10")
+    # A's ignored loss of 10,000 is spread over both accounts' 100 bonus units (5,000 each).
+    b.sell(acc_a, inst, "2026-05-01", "100", "10000")
+    b.price(inst, TODAY.isoformat(), "200")
+    ledger, r = _result(b)
+    by_account = {s.account_id: s for s in r.gain_suggestions}
+    assert set(by_account) == {acc_a, acc_b}
+    a, bb = by_account[acc_a], by_account[acc_b]
+    assert a.units == D("100") and a.total_gain == D("15000.00")
+    assert a.bonus_stripping_adjustment == D("5000.00")
+    assert bb.units == D("200") and bb.total_gain == D("25000.00")  # 10,000 + 15,000
+    assert bb.bonus_stripping_adjustment == D("5000.00")
+    for suggestion in (a, bb):
+        quality = quality_payload(harvest_suggestion_quality(ledger, suggestion))
+        assert [x["code"] for x in quality["reasons"]] == ["bonus_stripping"]
+        assert quality["note"].count(suggestion.bonus_stripping_note) == 1
+        _assert_recorded_matches(ledger, suggestion)
+
+
+def test_recording_matches_with_bonus_adjustment_and_split():
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "300000")  # LTCG 200,000 so a long-term loss saves tax
+    inst = b.instrument("Split Bonus Ltd")
+    b.buy(acc, inst, "2025-11-10", "100", "20000")
+    b.bonus(inst, "2025-12-01", record_date="2025-12-01", allotment_date="2025-12-10")
+    b.actions[inst].append(
+        CorporateAction(
+            id=9001,
+            instrument_id=inst,
+            action_kind="SPLIT",
+            ex_date=date(2026, 2, 1),
+            record_date=None,
+            ratio_num=D(2),
+            ratio_den=D(1),
+            detail={},
+            source="test",
+            allotment_date=None,
+        )
     )
+    # After the 2:1 split the original lot is 200 units (cost 20,000); selling all at 50 loses
+    # 10,000, ignored and added to the 200 bonus units' scaled cost. At 40 they show a 2,000
+    # long-term loss, which offsets part of the realised LTCG.
+    b.sell(acc, inst, "2026-05-01", "200", "10000")
+    b.price(inst, TODAY.isoformat(), "40")
+    ledger, r = _result(b)
+    (s,) = r.loss_suggestions
+    assert s.units == D("200")
+    assert s.bonus_stripping_adjustment == D("10000.00")
+    assert s.total_gain == D("-2000.00")
+    quality = quality_payload(harvest_suggestion_quality(ledger, s))
+    assert {x["code"] for x in quality["reasons"]} == {
+        "holding_period_unverified",
+        "bonus_stripping",
+    }
+    assert quality["note"].count(s.bonus_stripping_note) == 1
+    for note in s.rule_notes:
+        assert quality["note"].count(note) == 1
+        assert note not in s.bonus_stripping_note
+    _assert_recorded_matches(ledger, s)
 
 
 def test_closed_year_has_no_options_and_says_so():
@@ -1053,15 +1166,26 @@ def test_non_equity_gain_is_held_out_with_reason():
 def _assert_sequential_and_record(ledger: Ledger, fy: str, pan: str) -> None:
     report = tax_harvesting(ledger, fy, pan)
     initial_tax, initial_slab, _ = _metrics(ledger, fy, pan)
-    for s in report.gain_suggestions + report.loss_suggestions:
-        _assert_recorded_matches(ledger, s, pan, fy)
-    # One by one, each option must not raise the tax or slab-rate gain.
+    # One by one, each option must not raise the tax or slab-rate gain, and recording it as a
+    # real sale must reproduce its short/long/total gain to the paisa (including bonus stripping
+    # effects from earlier sales in the same list).
     for lst in (report.gain_suggestions, report.loss_suggestions):
         draft = ledger
         eid = max((e.id for e in ledger.events), default=0) + 1
         before_tax, before_slab = initial_tax, initial_slab
         for s in lst:
             draft = replace(draft, events=[*draft.events, _sale_event(s, eid)], memo={})
+            rep = replay_lots(draft, as_of=draft.as_of)
+            got = realized_gains(draft, fy, pan, replay=rep)
+            rows = [r for r in got.rows if r.sell_event_id == eid]
+            assert sum((r.units for r in rows), ZERO) == s.units, s
+            short = sum((r.gain for r in rows if r.term == "STCG"), ZERO)
+            long = sum((r.gain for r in rows if r.term == "LTCG"), ZERO)
+            assert (short, long, short + long) == (
+                s.short_term_gain,
+                s.long_term_gain,
+                s.total_gain,
+            ), s
             eid += 1
             tax, slab, _ = _metrics(draft, fy, pan)
             assert tax <= before_tax and slab <= before_slab, s
@@ -1215,6 +1339,43 @@ def _random_book(seed: int) -> tuple[Book, str]:
                 "900",
                 detail={"order_execution_time": "14:00:00"},
             )
+    # Bonus-stripping cases: a credited bonus with an ignored loss (possibly split and shared with
+    # another account) and bonus units due but not yet credited.
+    bp = b.instrument("Random Bonus Adjusted Ltd")
+    acc_ba = rng.choice(accounts)
+    acc_bb = rng.choice([a for a in accounts if a != acc_ba])
+    b.buy(acc_bb, bp, "2021-01-01", "100", "10000")
+    b.buy(acc_ba, bp, "2025-11-05", "100", "20000")
+    b.bonus(bp, "2025-12-01", record_date="2025-12-01", allotment_date="2025-12-10")
+    bonus_split = rng.random() < 0.35
+    if bonus_split:
+        b.actions[bp].append(
+            CorporateAction(
+                id=5000 + bp,
+                instrument_id=bp,
+                action_kind="SPLIT",
+                ex_date=date(2026, 2, 1),
+                record_date=None,
+                ratio_num=D(2),
+                ratio_den=D(1),
+                detail={},
+                source="test",
+                allotment_date=None,
+            )
+        )
+    b.sell(acc_ba, bp, "2026-05-01", "200" if bonus_split else "100", "10000")
+    b.price(bp, TODAY.isoformat(), "10" if bonus_split else rng.choice(["120", "200"]))
+
+    bpending = b.instrument("Random Bonus Due Ltd")
+    acc_p = rng.choice(accounts)
+    b.buy(acc_p, bpending, "2026-10-20", "100", "20000")
+    b.bonus(
+        bpending,
+        "2026-11-20",
+        record_date="2026-11-20",
+        allotment_date="2027-01-15",
+    )
+    b.price(bpending, TODAY.isoformat(), rng.choice(["100", "150"]))
     return b, PAN
 
 
@@ -1228,6 +1389,32 @@ def test_random_portfolios_record_every_suggestion_and_keep_total_tax(seed: int)
     for s in report.gain_suggestions + report.loss_suggestions:
         if s.instrument_id in elss_ids:
             assert s.units <= D("1000")
+    # The due-but-not-credited bonus in this seed must be ignored and explained, not suggested.
+    assert any(
+        any(r.code == "bonus_stripping" for r in e.reasons)
+        for e in report.left_out
+    )
+
+
+def test_random_bonus_cases_include_adjusted_suggestions_and_ignore_due_bonus_losses() -> None:
+    seen_adjusted = 0
+    for seed in range(12):
+        b, pan = _random_book(seed)
+        ledger = b.ledger()
+        _assert_sequential_and_record(ledger, FY, pan)
+        report = tax_harvesting(ledger, FY, pan)
+        suggestions = report.gain_suggestions + report.loss_suggestions
+        for s in suggestions:
+            if s.bonus_stripping_note or s.bonus_stripping_adjustment:
+                seen_adjusted += 1
+                quality = quality_payload(harvest_suggestion_quality(ledger, s))
+                assert "bonus_stripping" in [x["code"] for x in quality["reasons"]]
+                assert quality["note"].count(s.bonus_stripping_note) == 1
+        assert any(
+            any(r.code == "bonus_stripping" for r in e.reasons)
+            for e in report.left_out
+        )
+    assert seen_adjusted > 0
 
 
 def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
@@ -1248,6 +1435,13 @@ def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
                 cost = rng.randint(50, 250)
                 b.buy(acc, inst, dates[j], str(q), str(q * cost))
             b.price(inst, TODAY.isoformat(), str(rng.randint(50, 300)))
+        # A small bonus-stripping case: ignored loss adjusts the bonus lot's cost and may be split.
+        if seed % 2 == 0:
+            bi = b.instrument("Small Bonus")
+            b.buy(acc, bi, "2025-11-05", "20", "4000")
+            b.bonus(bi, "2025-12-01", record_date="2025-12-01", allotment_date="2025-12-10")
+            b.sell(acc, bi, "2026-05-01", "10", "500")
+            b.price(bi, TODAY.isoformat(), str(rng.choice([100, 200, 300])))
         ledger = b.ledger()
         report = tax_harvesting(ledger, FY, PAN)
         for mode, lst in (("loss", report.loss_suggestions), ("gain", report.gain_suggestions)):
@@ -1417,6 +1611,8 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> 
     assert len(api["gain_suggestions"]) == 2
     sug = next(s for s in api["gain_suggestions"] if s["instrument_name"] == "Test Tech Ltd")
     assert sug["units"] == "100.0000" and sug["total_gain"] == "50000.00"
+    assert sug["bonus_stripping_adjustment"] == "0.00"
+    assert sug["bonus_stripping_note"] is None
     assert sug["quality"]["state"] == "exact"
     for old in (
         "lot_id",

@@ -108,6 +108,12 @@ function HarvestSuggestionCard({
           <Money value={c.total_gain} privacy={privacy} signed showArrow />
         </div>
       </div>
+      {Number(c.bonus_stripping_adjustment || 0) > 0 && (
+        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          Includes <Money value={c.bonus_stripping_adjustment} privacy={privacy} decimals={2} />{" "}
+          tax cost added by the bonus-stripping rule (already in the gains above).
+        </div>
+      )}
       <div>
         <QualityBadge
           quality={c.quality}
@@ -304,6 +310,29 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 {r.scheme_basis_source === "user" && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
                     Class set by you
+                  </span>
+                )}
+                {r.bonus_stripping_loss_ignored !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored{" "}
+                    <Money value={r.bonus_stripping_loss_ignored} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_cost_adjustment !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Bonus cost +{" "}
+                    <Money value={r.bonus_stripping_cost_adjustment} privacy={privacy} decimals={2} />
+                  </span>
+                )}
+                {r.bonus_stripping_unallocated_loss !== "0.00" && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px]">
+                    Loss ignored, not added to a lot — check cost by hand (
+                    <Money
+                      value={r.bonus_stripping_unallocated_loss}
+                      privacy={privacy}
+                      decimals={2}
+                    />
+                    )
                   </span>
                 )}
                 {r.grandfathered && (
