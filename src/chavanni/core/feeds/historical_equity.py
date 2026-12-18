@@ -169,6 +169,8 @@ def sync_historical_equity_prices(
                 try:
                     resp = client.get(url)
                     if resp.status_code != 200:
+                        if resp.status_code == 429 or 500 <= resp.status_code < 600:
+                            had_network_error = True
                         continue
                     parsed = _parse_yahoo_chart_prices(resp.json())
                     if parsed:

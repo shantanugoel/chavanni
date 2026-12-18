@@ -39,12 +39,12 @@ Chavanni keeps your ledger, statements and PANs in your own SQLite database and 
 
 | Service | When | What it receives | Reveals your holdings? |
 | --- | --- | --- | --- |
-| AMFI (`portal.amfiindia.com`) | `sync-nav`; immediate refresh after an action that adds an unpriced fund (import, manual add, edit, undo) | A request for `NAVAll.txt`, the same file for everyone | No |
+| AMFI (`portal.amfiindia.com`) | `sync-nav`; immediate refresh after an action that adds an unpriced fund or ETF (import, manual add, edit, undo) | A request for `NAVAll.txt`, the same file for everyone | No |
 | NSE archives (`nsearchives.nseindia.com`, `niftyindices.com`) | `sync-bhavcopy`, `sync-equity-metadata`; immediate refresh after an action that adds an unpriced stock, ETF or SGB | Requests for the daily bhavcopy zip and the index constituent lists | No |
-| GitHub (`api.github.com` and release downloads) | `sync-mf-portfolios`, `sync-historical-nav`; immediate refresh after an action that adds an unpriced fund | Requests for the latest `captn3m0/india-mutual-funds-info` and `captn3m0/historical-mf-data` archives | No |
+| GitHub (`api.github.com` and release downloads) | `sync-mf-portfolios`, `sync-historical-nav`; immediate refresh after an action that adds an unpriced fund or ETF | Requests for the latest `captn3m0/india-mutual-funds-info` and `captn3m0/historical-mf-data` archives | No |
 | mfapi.in | `sync-benchmark` | A request for one fixed index fund (scheme `120716`, the Nifty 50 benchmark proxy). It is sent whether or not you hold that fund and whether per-holding lookups are on, the same request for every user, so it reveals nothing even if you hold it | No |
 | Yahoo Finance | `sync-benchmark` (fallback) | A request for the Nifty 50 index (`^NSEI`) | No |
-| **mfapi.in** | `sync-historical-nav` (also `sync-all`, and immediate refresh after an action that adds an unpriced fund) | **The AMFI scheme code of each mutual fund you hold**, one request per fund | **Yes**, unless per-holding lookups are off |
+| **mfapi.in** | `sync-historical-nav` (also `sync-all`, and immediate refresh after an action that adds an unpriced fund or ETF) | **The AMFI scheme code of each mutual fund or ETF you hold**, one request per fund | **Yes**, unless per-holding lookups are off |
 | **Yahoo Finance** | `sync-historical-equity` (also `sync-all`, and immediate refresh after an action that adds an unpriced stock, ETF or SGB) | **The ticker of each stock, ETF and SGB you hold**, one request per ticker | **Yes**, unless per-holding lookups are off |
 
 Every service also sees your IP address and the time of each request. No request carries a PAN, a name, an amount or a quantity.
