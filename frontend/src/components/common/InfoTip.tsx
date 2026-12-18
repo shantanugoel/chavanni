@@ -88,9 +88,26 @@ export const InfoTip: React.FC<InfoTipProps> = ({
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const tipRef = useRef<HTMLSpanElement>(null);
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const hideTimerRef = useRef<number | null>(null);
   // Set when a tap starts on an open popover's button: focus and click follow the same tap, so the
   // click alone can't tell an opening tap from a closing one.
   const closingTapRef = useRef(false);
+  const cancelHide = () => {
+    if (hideTimerRef.current !== null) {
+      window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  };
+  const scheduleHide = () => {
+    cancelHide();
+    // A small delay lets a mouse user cross the gap from the badge to the fix link in the popup.
+    hideTimerRef.current = window.setTimeout(() => {
+      hideTimerRef.current = null;
+      setOpen(false);
+    }, 150);
+  };
+  useEffect(() => cancelHide, []);
   const tipId = useId();
   const entry = term ? GLOSSARY[term] : undefined;
   const title = label || entry?.term || "";
@@ -143,7 +160,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
+      const wasInLink = !!tipRef.current?.contains(document.activeElement);
       setOpen(false);
+      if (wasInLink) buttonRef.current?.focus();
     };
     // Safari doesn't focus a tapped button, so blur alone can't close the popover there.
     const onPress = (e: PointerEvent) => {
@@ -164,10 +183,13 @@ export const InfoTip: React.FC<InfoTipProps> = ({
       ref={wrapperRef}
       className="relative inline-flex items-center gap-1 align-middle"
       onPointerEnter={(e) => {
-        if (e.pointerType === "mouse") setOpen(true);
+        if (e.pointerType === "mouse") {
+          cancelHide();
+          setOpen(true);
+        }
       }}
       onPointerLeave={(e) => {
-        if (e.pointerType === "mouse") setOpen(false);
+        if (e.pointerType === "mouse") scheduleHide();
       }}
     >
       {children}
@@ -176,13 +198,26 @@ export const InfoTip: React.FC<InfoTipProps> = ({
         type="button"
         aria-label={title ? `Explain ${title}` : "More information"}
         aria-describedby={open ? tipId : undefined}
-        onFocus={() => setOpen(true)}
-        onBlur={() => setOpen(false)}
+        onFocus={() => {
+          cancelHide();
+          setOpen(true);
+        }}
+        onBlur={(e) => {
+          if (e.relatedTarget && tipRef.current?.contains(e.relatedTarget as Node)) return;
+          scheduleHide();
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Tab" && !e.shiftKey && open && linkPath && linkRef.current) {
+            e.preventDefault();
+            linkRef.current.focus();
+          }
+        }}
         onPointerDown={(e) => {
           closingTapRef.current = open && e.pointerType !== "mouse";
         }}
         onClick={(e) => {
           e.stopPropagation();
+          cancelHide();
           setOpen(!closingTapRef.current);
           closingTapRef.current = false;
         }}
@@ -197,10 +232,16 @@ export const InfoTip: React.FC<InfoTipProps> = ({
             id={tipId}
             role="tooltip"
             onMouseDown={(e) => e.preventDefault()}
+            onPointerEnter={(e) => {
+              if (e.pointerType === "mouse") cancelHide();
+            }}
+            onPointerLeave={(e) => {
+              if (e.pointerType === "mouse") scheduleHide();
+            }}
             onClick={(e) => {
               // A popover this tall covers its own button, so the second tap lands here.
               e.stopPropagation();
-              setOpen(false);
+              if (!(e.target as HTMLElement).closest("a")) setOpen(false);
             }}
             className="fixed z-[100] w-64 sm:w-72 p-2.5 rounded-[8px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[var(--cv-ink)] shadow-[var(--cv-shadow-raised)] text-left normal-case tracking-normal font-normal leading-relaxed overflow-y-auto whitespace-pre-line"
           >
@@ -212,8 +253,26 @@ export const InfoTip: React.FC<InfoTipProps> = ({
             <span className="block text-[11.5px] text-[var(--cv-ink-muted)] whitespace-pre-line">{body}</span>
             {linkPath && (
               <a
+                ref={linkRef}
                 href={linkPath}
                 onClick={(e) => e.stopPropagation()}
+                onBlur={(e) => {
+                  const next = e.relatedTarget as Node | null;
+                  if (next && (wrapperRef.current?.contains(next) || tipRef.current?.contains(next))) {
+                    return;
+                  }
+                  scheduleHide();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setOpen(false);
+                    buttonRef.current?.focus();
+                  } else if (e.key === "Tab" && e.shiftKey) {
+                    e.preventDefault();
+                    buttonRef.current?.focus();
+                  }
+                }}
                 className="mt-1.5 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"
               >
                 {linkLabel || "Open the fix"} →
