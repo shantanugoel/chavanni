@@ -10,7 +10,7 @@ type PanDto = components["schemas"]["PanDto"];
 
 export const CLASS_LABELS: Record<string, string> = {
   equity_oriented: "Equity-oriented fund",
-  specified_mf: "Specified mutual fund (s.50AA)",
+  specified_mf: "Specified fund (s.50AA)",
   other: "Other fund",
 };
 

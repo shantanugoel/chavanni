@@ -27,7 +27,7 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
 PAN = "AAAPZ9999Q"
-PAN_2 = "BBBPZ8888R"
+PAN_2 = "BBBBB2222B"
 ORIGIN = {"Origin": "https://localhost"}
 _n = count(1)
 
