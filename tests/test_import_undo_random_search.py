@@ -1,26 +1,37 @@
 """Random sequences of imports, undos and the user's own changes, against a fresh database.
 
 A sequence mixes Zerodha tradebooks of two PANs (some filed to a demat account by
-`account_overrides`), a Chavanni CSV of a third account whose trades are within two days of the
-Zerodha ones, CDSL files (broker trades settle; off-market credits ask a question, answered add or
-skip), previews made before or after the PAN is confirmed, manual adds, edits and deletes of rows
-(also rows two files share), instrument removals (snapshots cleared or not), undos and re-imports.
-After every step the live database must equal a fresh database into which only the surviving actions
-were done in order, with the same PAN confirmations and answers.
+`account_overrides`, some with identical rows within the file), a Chavanni CSV of a third account
+whose trades are within two days of the Zerodha ones (with identical transfers within the file),
+CDSL files (broker trades settle; credits, debits and bonuses that nothing explains ask a question,
+answered add or skip; two same-day credits with equal values differ only by narration), CAS
+statements, previews made before or after the PAN is confirmed, forced re-parses of a file, manual
+adds, edits and deletes of rows (also rows two files share, rows edited to equal values and changed
+again), instrument removals (snapshots cleared or not), ignoring and un-ignoring instruments,
+corporate actions between imports, undos and re-imports. After every step the live database must
+equal a fresh database into which only the surviving actions were done in order, with the same PAN
+confirmations and answers.
 
-Where that expected result is not defined by the actions alone, the sequence stops or the step is
-skipped: a conflict or depository question nobody was asked in a replay (the undo must then tell the
-user what it did, which each such undo is checked for); a file whose commit or whose replay is
-refused because it was filed to an account chosen after its preview. A blind preview that would
-show other rows than the one made after confirming the PAN is made again with the PAN, as the app
-does. A change is found by the row's identity and values; where its file had replaced another
-file's row, only that file's row is meant. All PANs, names and statements are made up.
+The sequence keeps its own account of which row each change was made on: every row of a database
+has an origin (which row of which file, or which entry or edit of the user), and the sequence names
+a row by that, with a record of which rows of one file are the same row as another file's (a
+duplicate found at import). A change goes in the fresh database to the row of the same name, or one
+the same as it, or, for an edit that was not done there, the row it was made on; without such a
+row it is not done. It never looks at a row's values and never uses the app's code to find a row.
+
+Where an undo had to decide something nobody was asked about, the sequence goes on: the expected
+result is a fresh database in which each decision that undo listed was answered the way the list
+says (units added, both kept, replaced), and what the undo said is checked word by word. The
+sequence stops only at a file whose commit or whose replay is refused because it was filed to an
+account chosen after its preview. A blind preview that would show other rows than the one made
+after confirming the PAN is made again with the PAN, as the app does. All PANs, names and
+statements are made up.
 """
 
 from __future__ import annotations
 
-import json
 import random
+import re
 import shutil
 from collections import Counter
 from contextlib import nullcontext
@@ -50,6 +61,8 @@ from chavanni.core.ledger.mutations import (
     delete_events,
     edit_event,
     insert_manual_event,
+    list_ignored_instruments,
+    remove_ignored_instrument,
     remove_instrument_events,
 )
 from test_import_undo_shared_rows import (
@@ -83,8 +96,9 @@ SLOTS = [
 
 CHAV_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
 
-# What the replays of the sequence being run left unasked (see `_Replay.unasked`).
-UNASKED: list[tuple[int, str]] = []
+# What the replays of the sequence being run decided where nobody was asked: (file id, row or group,
+# kind) of each, in the order the undo told them (see `_Replay.unasked` and `.decisions`).
+UNASKED: list[tuple[int, str, str]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -93,14 +107,16 @@ def _record_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
     real = pl._apply_replay
 
     def apply(conn, replay, scope, now):  # type: ignore[no-untyped-def]
-        UNASKED.extend(replay.unasked)
+        UNASKED.extend((f, k, d.kind) for (f, k), d in zip(replay.unasked, replay.decisions, strict=True))
         return real(conn, replay, scope, now)
 
     monkeypatch.setattr(pl, "_apply_replay", apply)
 
 
-def zerodha_bytes(rng: random.Random, idx: int) -> bytes:
-    slots = rng.sample(SLOTS, rng.randint(1, 5))
+def zerodha_bytes(rng: random.Random, idx: int, pool: list = SLOTS) -> bytes:  # type: ignore[type-arg]
+    slots = rng.sample(pool, rng.randint(1, min(5, len(pool))))
+    if rng.random() < 0.2:  # the same row twice within the file
+        slots.append(rng.choice(slots))
     body = "".join(
         f"{sym},{isin},{day},NSE,EQ,{side},{qty},{px + rng.choice([0, 0, 5])},\n"
         for sym, isin, day, side, qty, px in slots
@@ -116,19 +132,38 @@ def chavanni_bytes(rng: random.Random, pan: str, idx: int) -> bytes:
             f"TESTBROKER{pan[:3]},{pan},equity,{isin},{sym},{sym} Ltd,{side.upper()},{d},"
             f"{qty},{px},{qty * px},0\n"
         )
+    if rng.random() < 0.2:
+        rows.append(rng.choice(rows))
+    if rng.random() < 0.25:  # two identical transfers in
+        line = f"TESTBROKER{pan[:3]},{pan},equity,{INFY},INFY,INFY Ltd,TRANSFER_IN,2026-04-12,4,0,0,0\n"
+        rows += [line, line]
     return (CHAV_HEADER + "".join(rows)).encode() + b"\n" * idx
 
 
+CREDITS = [
+    ("24-11-2026", "Market Purchase", 7),
+    ("26-11-2026", "Market Purchase", 3),
+    ("27-11-2026", "Off-Market Transfer", 4),
+]
+# What the depository shows of a broker's sale of 3 on 23-11-2026, and one that nothing explains.
+DEBITS = [("24-11-2026", "Market Sale", 3), ("25-11-2026", "Delivery of shares", 2)]
+NARRATIONS = ["Market Purchase", "Off-Market Transfer", "Bonus Issue"]
+
+
 def cdsl_bytes(rng: random.Random, idx: int) -> bytes:
-    credits = [
-        ("24-11-2026", "Market Purchase", 7),
-        ("26-11-2026", "Market Purchase", 3),
-        ("27-11-2026", "Off-Market Transfer", 4),
-    ]
-    picked = rng.sample(credits, rng.randint(1, 3))
-    txns = [(day, REL, "CR", f"{qty}.000", kind) for day, kind, qty in picked]
-    held = sum(qty for _, _, qty in picked)
-    return cdsl(txns, [(REL, "RELIANCE", f"{held}.000")]) + b"\n" * idx
+    txns = [(day, REL, "CR", f"{qty}.000", kind) for day, kind, qty in rng.sample(CREDITS, rng.randint(0, 3))]
+    if rng.random() < 0.4:  # two credits of one day with equal values, told apart by narration only
+        for narration in rng.sample(NARRATIONS, 2):
+            txns.append(("27-11-2026", REL, "CR", "4.000", narration))
+    for day, kind, qty in rng.sample(DEBITS, rng.randint(0, 2)):
+        txns.append((day, REL, "DR", f"{qty}.000", kind))
+    if not txns:
+        txns = [("24-11-2026", REL, "CR", "7.000", "Market Purchase")]
+    held = sum(Decimal(t[3]) * (1 if t[2] == "CR" else -1) for t in txns)
+    raw = cdsl(txns, [(REL, "RELIANCE", f"{max(held, Decimal(0))}")])
+    if rng.random() < 0.5:  # no settlement id: equal rows of one day have one key
+        raw = re.sub(rb'"2026\d{3}"', b'""', raw)
+    return raw + b"\n" * idx
 
 
 MF = "INF204K01UN9"
@@ -224,12 +259,22 @@ def make_files(rng: random.Random) -> dict[str, dict]:
     for i in range(rng.randint(0, 2)):
         pan = rng.choice([PAN, PAN2])
         files[f"c{i}"] = dict(kind="chavanni", raw=chavanni_bytes(rng, pan, i), pan=pan, link=False)
-    for i in range(rng.randint(0, 2)):
+    # Tradebooks of the one company the depository files are about: what explains their rows.
+    broker_of_cdsl = rng.random() < 0.5
+    if broker_of_cdsl:
+        for i in range(rng.randint(1, 2)):
+            files[f"r{i}"] = dict(
+                kind="zerodha", raw=zerodha_bytes(rng, 10 + i, [x for x in SLOTS if x[0] == "RELIANCE"]), pan=PAN, link=False
+            )
+    for i in range(rng.randint(1 if broker_of_cdsl else 0, 2)):
         files[f"d{i}"] = dict(kind="cdsl", raw=cdsl_bytes(rng, i), pan=PAN, link=False)
     return files
 
 
-def setup(path: Path):
+def setup(path: Path, primary: str = PAN):
+    """A new database. The Zerodha account ZERODHA-PRIMARY is made here, for one PAN, in every database of
+    a sequence: which PAN's rows are in it would else depend on whose file came first, even one later
+    undone, and same-day rows of equal quantity are ordered by what the account is called."""
     cfg, conn = _setup(path)
     now = datetime.now(UTC).isoformat()
     for isin, name in ((HDFC, "HDFC Bank"), (INFY, "Infosys"), (REL, "Reliance"), (ACME, "Acme")):
@@ -243,10 +288,10 @@ def setup(path: Path):
         "VALUES ('mutual_fund', ?, 'AMFI', 'Made Up Flexi Cap Fund - Direct Plan - Growth')",
         (MF,),
     )
-    for pan, label, primary in ((PAN, "Primary", 1), (PAN2, "Member", 0)):
+    for pan, label, is_primary in ((PAN, "Primary", 1), (PAN2, "Member", 0)):
         conn.execute(
             "INSERT OR IGNORE INTO pans (pan, label, is_primary, created_at) VALUES (?, ?, ?, ?)",
-            (pan, label, primary, now),
+            (pan, label, is_primary, now),
         )
     conn.execute(
         "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
@@ -254,6 +299,11 @@ def setup(path: Path):
         (DEMAT, PAN, now, now),
     )
     manual_account(conn)
+    conn.execute(
+        "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, "
+        "owner_confirmed_at, status, created_at) VALUES ('demat', 'Zerodha', 'ZERODHA-PRIMARY', ?, 'single', ?, 'active', ?)",
+        (primary, now, now),
+    )
     return cfg, conn
 
 
@@ -271,21 +321,26 @@ def manual_account(conn) -> int:  # type: ignore[no-untyped-def]
     )
 
 
-def do_import(conn, cfg, spec, name, how) -> int:  # type: ignore[no-untyped-def]
+def do_import(conn, cfg, spec, name, how, *, reparse=False, decided=None):  # type: ignore[no-untyped-def]
+    """Import (or, with `reparse`, import again) the file; returns its id and the preview committed."""
     with parsed(spec):
-        return _do_import(conn, cfg, spec, name, how)
+        return _do_import(conn, cfg, spec, name, how, reparse, decided or {})
 
 
-def _do_import(conn, cfg, spec, name, how) -> int:  # type: ignore[no-untyped-def]
-    """`how`: choice (conflicts), preview ('blind' | 'confirmed'), answer ('add' | 'skip')."""
+def _do_import(conn, cfg, spec, name, how, reparse, decided):  # type: ignore[no-untyped-def]
+    """`how`: choice (conflicts), preview ('blind' | 'confirmed'), answer ('add' | 'skip').
+
+    `decided` holds what an undo decided where nobody was asked, by row (a conflict) or group: it is
+    answered that way here, as the undo did.
+    """
     raw = spec["raw"]
 
     def attempt(preview_mode: str):  # type: ignore[no-untyped-def]
         confirmations = None
         if preview_mode == "confirmed":
-            probe = preview_import(conn, raw, name)
+            probe = preview_import(conn, raw, name, force_reparse=reparse)
             confirmations = {a.account_key: spec["pan"] for a in probe.unconfirmed_accounts}
-        prev = preview_import(conn, raw, name, pan_confirmations=confirmations)
+        prev = preview_import(conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse)
         link = None
         if spec["link"]:
             demat = conn.execute("SELECT id FROM accounts WHERE external_id = ?", (DEMAT,)).fetchone()
@@ -294,12 +349,12 @@ def _do_import(conn, cfg, spec, name, how) -> int:  # type: ignore[no-untyped-de
         for d in prev.diff_events:
             if d.status == "conflict":
                 c = how["choice"]
-                resolutions[d.row_index] = (
+                resolutions[d.row_index] = decided.get(str(d.row_index)) or (
                     ["replace_existing", "keep_both", "skip"][d.row_index % 3] if c == "mixed" else c
                 )
             elif d.status == "question":
-                resolutions[d.row_index] = how["answer"]
-        return commit_import(
+                resolutions[d.row_index] = decided.get(d.group_key) or how["answer"]
+        result = commit_import(
             conn,
             cfg,
             prev,
@@ -307,7 +362,9 @@ def _do_import(conn, cfg, spec, name, how) -> int:  # type: ignore[no-untyped-de
             pan_confirmations={a.account_key: spec["pan"] for a in prev.unconfirmed_accounts},
             conflict_resolutions=resolutions or None,
             account_overrides=link,
+            force_reparse=reparse,
         )
+        return result.import_file_id, prev
 
     mode = how.setdefault("effective", how["preview"])  # what the live run did; the oracle repeats it
     if mode == "blind":
@@ -319,12 +376,14 @@ def _do_import(conn, cfg, spec, name, how) -> int:  # type: ignore[no-untyped-de
         def shape(p):  # type: ignore[no-untyped-def]
             return [(d.status, d.row_index, d.reason) for d in p.diff_events]
 
-        blind = preview_import(conn, raw, name)
+        blind = preview_import(conn, raw, name, force_reparse=reparse)
         confirmations = {a.account_key: spec["pan"] for a in blind.unconfirmed_accounts}
-        if shape(blind) != shape(preview_import(conn, raw, name, pan_confirmations=confirmations)):
+        if shape(blind) != shape(
+            preview_import(conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse)
+        ):
             mode = how["effective"] = "confirmed"
             STATS["blind_redone"] += 1
-    return attempt(mode).import_file_id
+    return attempt(mode)
 
 
 ACTIVE = """SELECT le.* FROM ledger_events le WHERE le.event_type != 'REVERSAL' AND NOT EXISTS (
@@ -332,61 +391,42 @@ ACTIVE = """SELECT le.* FROM ledger_events le WHERE le.event_type != 'REVERSAL' 
   ORDER BY le.id"""
 
 
-# Did the row's file replace a row of the same identity when it was last committed?
-REPLACED_BY_ITS_FILE = """SELECT 1 FROM ledger_events r JOIN ledger_events old ON old.id = r.related_event_id
-  WHERE r.event_type = 'REVERSAL'
-  AND json_extract(r.detail, '$.replaced_by_import_file_id') = ?
-  AND r.id > COALESCE((SELECT json_extract(summary, '$.ledger_id_floor') FROM import_files WHERE id = ?), 0)
-  AND old.account_id = ? AND old.dedup_key = ?"""
+class Book:
+    """Which row is which in one database: the name of a row, from its origin.
 
-
-def root_of(conn, row):  # type: ignore[no-untyped-def]
-    for _ in range(20):
-        base = json.loads(row["detail"] or "{}").get("edited_from_event_id")
-        if base is None:
-            return row
-        row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (base,)).fetchone()
-    return row
-
-
-def identity(conn, row):  # type: ignore[no-untyped-def]
-    """What a row is called in the sequence, whatever its id and its edits are."""
-    r = root_of(conn, row)
-    pan, external = conn.execute(
-        "SELECT owner_pan, external_id FROM accounts WHERE id = ?", (r["account_id"],)
-    ).fetchone()
-    if r["source_kind"] == "manual":
-        isin = conn.execute("SELECT isin FROM instruments WHERE id = ?", (r["instrument_id"],)).fetchone()[0]
-        return ("M", isin, r["quantity"], r["trade_date"], pan)
-    # Which account a PAN's Zerodha rows are in (PRIMARY or ZERODHA-xxxx) depends on who came first
-    # and is never undone; whether they are in the linked demat account is a choice made per file.
-    return ("I", pan, r["source_kind"], r["dedup_key"], external == DEMAT)
-
-
-def values_of(row):  # type: ignore[no-untyped-def]
-    return (row["event_type"], row["trade_date"], row["quantity"], row["price"], row["amount"])
-
-
-def find_active(conn, ident, values, only_files):  # type: ignore[no-untyped-def]
-    """The first active row called `ident` with these values (one of `only_files`, if there are any).
-
-    A change goes to the row the user made it on: where that row's file had replaced another file's
-    row, to that file's row only (undone, the replaced row is back as it was, without the change).
+    A row of a file is ("c", commit, row of its statement), the commit being the import of the file
+    (each time it is imported again after an undo, and each forced re-parse, is another one); a row
+    the user entered ("a", n) and a row an edit made ("e", n), n counting the user's entries and
+    edits in the sequence. What an origin means is read here, from the commit it names and from what
+    the sequence did itself.
     """
-    for row in conn.execute(ACTIVE):
-        if (
-            identity(conn, row) == ident
-            and values_of(row) == values
-            and (not only_files or row["import_file_id"] in only_files)
-        ):
-            return row
-    return None
+
+    def __init__(self, conn) -> None:  # type: ignore[no-untyped-def]
+        self.conn = conn
+        self.commits: dict[int, tuple] = {}  # commit number -> which import (or re-parse) it was
+        self.hand: dict[str, tuple] = {}  # origin of an entry or edit -> its name
+
+    def committed(self, file_id: int, which: tuple) -> None:
+        for (seq,) in self.conn.execute("SELECT seq FROM import_commits WHERE import_file_id = ?", (file_id,)):
+            self.commits.setdefault(int(seq), which)
+
+    def handle(self, row) -> tuple:  # type: ignore[no-untyped-def]
+        origin = row["origin"]
+        assert origin, f"a row without an origin: {dict(row)}"
+        if origin[0] == "c":
+            seq, index = origin[1:].split(":")
+            return ("c", self.commits[int(seq)], int(index))
+        return self.hand[origin]
+
+    def entered(self, event_id: int, name: tuple) -> None:
+        row = self.conn.execute("SELECT origin FROM ledger_events WHERE id = ?", (event_id,)).fetchone()
+        self.hand[row[0]] = name
 
 
-def manual_add(conn, isin, day, qty, px) -> None:  # type: ignore[no-untyped-def]
+def manual_add(conn, isin, day, qty, px) -> int:  # type: ignore[no-untyped-def]
     inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()
     with write_tx(conn):
-        insert_manual_event(
+        return insert_manual_event(
             conn,
             account_id=manual_account(conn),
             instrument_id=int(inst[0]),
@@ -400,6 +440,28 @@ def manual_add(conn, isin, day, qty, px) -> None:  # type: ignore[no-untyped-def
         )
 
 
+SPLITS = [(HDFC, "2026-04-11"), (INFY, "2026-04-13"), (REL, "2026-11-24")]
+
+
+def rows(conn) -> list[tuple]:  # type: ignore[no-untyped-def]
+    """The active rows, for reading a difference: id, origin, instrument, type, source, date, units, price, file."""
+    return [
+        (r["id"], r["origin"], r["instrument_id"], r["event_type"], r["source_kind"], r["trade_date"],
+         r["quantity"], r["price"], r["import_file_id"])
+        for r in conn.execute(ACTIVE)
+    ]
+
+
+def split(conn, isin: str, ex_date: str) -> None:  # type: ignore[no-untyped-def]
+    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()
+    with write_tx(conn):
+        conn.execute(
+            "INSERT OR IGNORE INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES (?, 'SPLIT', ?, '2', '1', 'manual', ?)",
+            (int(inst[0]), ex_date, datetime.now(UTC).isoformat()),
+        )
+
+
 def state(conn) -> dict:  # type: ignore[no-untyped-def]
     st = _state(conn)
     ledger = load_ledger(conn)
@@ -410,16 +472,48 @@ def state(conn) -> dict:  # type: ignore[no-untyped-def]
     return st
 
 
+# What an undo's decision says the file's row or group was answered, for the fresh database.
+ANSWERED = {
+    "units_added": "add",
+    "bonus_added": "add",
+    "units_removed": "add",
+    "sale_price_unknown": "add",
+    "kept_both": "keep_both",
+    "replaced": "replace_existing",
+}
+EDIT_DATES = ["2024-02-15", "2024-02-15", "2025-01-20"]
+
+
 class Run:
     def __init__(self, tmp: Path, files: dict, rng: random.Random) -> None:
         self.tmp, self.files, self.rng = tmp, files, rng
-        self.cfg, self.conn = setup(tmp / "live")
+        self.primary = random.Random(rng.random()).choice([PAN, PAN2])
+        self.cfg, self.conn = setup(tmp / "live", self.primary)
+        self.book = Book(self.conn)
         self.ops: list[tuple] = []
         self.log: list[str] = []
         self.live: dict[str, dict] = {}
+        self.insts: list[dict] = []  # every import of a file, undone or not
         self.manual_n = 0
+        self.entries = 0  # the user's entries and edits so far
         self.focus = 0.4  # how often a change is to an opening balance
         self.name_of: dict[int, str] = {}  # import file id of the live database -> file name
+        self.parent: dict[tuple, tuple] = {}  # rows of files that are one row: union-find on names
+        self.edited_from: dict[tuple, tuple] = {}  # an edit's name -> the name of the row it was made on
+        self.decided: dict[tuple[str, str], str] = {}  # (file, row or group) -> what an undo answered
+
+    # Which rows are the same row: one file's row that another file's row already held.
+    def _root(self, h: tuple) -> tuple:
+        while self.parent.setdefault(h, h) != h:
+            h = self.parent[h]
+        return h
+
+    def same_as(self, h: tuple) -> set[tuple]:
+        root = self._root(h)
+        return {x for x in list(self.parent) if self._root(x) == root} | {h}
+
+    def same_row(self, a: tuple, b: tuple) -> None:
+        self.parent[self._root(a)] = self._root(b)
 
     def imp(self, name: str) -> None:
         how = dict(
@@ -428,72 +522,119 @@ class Run:
             answer=self.rng.choice(["add", "skip"]),
         )
         self.log.append(f"import {name} {how['choice']}/{how['preview']}/{how['answer']}")
-        fid = do_import(self.conn, self.cfg, self.files[name], f"{name}.csv", how)
-        inst = dict(name=name, how=how, fid=fid, alive=True)
+        self.decided = {k: v for k, v in self.decided.items() if k[0] != name}
+        fid, prev = do_import(self.conn, self.cfg, self.files[name], f"{name}.csv", how)
+        inst = dict(name=name, how=how, fid=fid, alive=True, id=len(self.insts), reparsed=0)
+        self.insts.append(inst)
+        self.noted(fid, (inst["id"], 0), prev)
         self.name_of[fid] = name
         STATS[f"imports of {self.files[name]['kind']}"] += 1
         self.live[name] = inst
         self.ops.append(("imp", inst))
 
+    def noted(self, fid: int, which: tuple, prev) -> None:  # type: ignore[no-untyped-def]
+        """Remember the commit and which of its rows another row already held."""
+        self.book.committed(fid, which)
+        for d in prev.diff_events:
+            if d.held_event_id is not None:
+                held = self.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (d.held_event_id,)).fetchone()
+                self.same_row(("c", which, d.row_index), self.book.handle(held))
+
+    def reparse(self) -> None:
+        if not self.live:
+            return
+        name = self.rng.choice(sorted(self.live))
+        inst = self.live[name]
+        self.log.append(f"reparse {name}")
+        fid, prev = do_import(
+            self.conn,
+            self.cfg,
+            self.files[name],
+            f"{name}.csv",
+            inst["how"],
+            reparse=True,
+            decided=self.decisions_about(name),
+        )
+        assert fid == inst["fid"]
+        inst["reparsed"] += 1
+        self.noted(fid, (inst["id"], inst["reparsed"]), prev)
+        STATS["reparses"] += 1
+        self.ops.append(("reparse", inst, inst["reparsed"]))
+
+    def decisions_about(self, name: str) -> dict[str, str]:
+        return {key: answer for (file, key), answer in self.decided.items() if file == name}
+
     def undo(self, name: str):  # type: ignore[no-untyped-def]
         inst = self.live.pop(name)
         self.log.append(f"undo {name}")
+        UNASKED.clear()
         result = reverse_import(self.conn, inst["fid"])
         inst["alive"] = False
         self.ops.append(("undo", inst))
+        self.decided = {k: v for k, v in self.decided.items() if k[0] != name}
+        for file_id, key, kind in UNASKED:
+            self.decided[(self.name_of[file_id], key)] = ANSWERED[kind]
+            STATS[f"decided: {kind}"] += 1
         return result
 
     def add(self) -> None:
         isin, day = self.rng.choice([(HDFC, "2026-04-10"), (INFY, "2026-04-12"), (ACME, "2026-04-11")])
         self.manual_n += 1
         qty = str(3 + self.manual_n)
-        manual_add(self.conn, isin, day, qty, "1000.00")
-        self.ops.append(("add", (isin, day, qty, "1000.00")))
+        event_id = manual_add(self.conn, isin, day, qty, "1000.00")
+        self.entries += 1
+        self.book.entered(event_id, ("a", self.entries))
+        self.ops.append(("add", self.entries, (isin, day, qty, "1000.00")))
         self.log.append(f"manual add {isin[-4:]} {qty}")
 
+    def edit_args(self, row) -> dict:  # type: ignore[no-untyped-def]
+        """Often the same values for many rows, so that rows come to be equal and are changed again."""
+        fixed = self.rng.random() < 0.65
+        if row["event_type"] in ("OPENING_LOT", "TRANSFER_IN"):
+            # What a user enters on a balance that came without cost or date.
+            args: dict[str, object] = {
+                "amount": "7000" if fixed else str(self.rng.randint(5, 9) * 1000),
+                "cost_known": True,
+            }
+            if self.rng.random() < 0.6:
+                args["acquired_on"] = self.rng.choice(EDIT_DATES)
+            return args
+        if fixed:
+            return {"quantity": "5", "price": "1500.50", "confirm_shortfall": True}
+        return {
+            "quantity": str(self.rng.randint(1, 9)),
+            "price": f"{self.rng.randint(900, 1900)}.50",
+            "confirm_shortfall": True,
+        }
+
     def change(self, what: str) -> None:
-        kinds = ("BUY", "SELL", "OPENING_LOT", "TRANSFER_IN")
+        kinds = ("BUY", "SELL", "OPENING_LOT", "TRANSFER_IN", "TRANSFER_OUT")
         rows = [r for r in self.conn.execute(ACTIVE) if r["event_type"] in kinds]
         if not rows:
             return
         balances = [r for r in rows if r["event_type"] == "OPENING_LOT"]
         # Often a statement's opening balance: what a user enters cost and date on.
         row = self.rng.choice(balances if balances and self.rng.random() < self.focus else rows)
-        ident = identity(self.conn, row)
-        values = values_of(row)
-        # Where the row's file replaced another file's row, the change is made on this file's row.
-        only = (
-            {self.name_of[row["import_file_id"]]}
-            if row["import_file_id"] is not None
-            and self.conn.execute(
-                REPLACED_BY_ITS_FILE,
-                (row["import_file_id"], row["import_file_id"], row["account_id"], row["dedup_key"]),
-            ).fetchone()
-            else set()
-        )
+        target = self.book.handle(row)
         args: dict[str, object] = {}
+        edited_id = None
         try:
             if what == "edit":
-                args = {
-                    "quantity": str(self.rng.randint(1, 9)),
-                    "price": f"{self.rng.randint(900, 1900)}.50",
-                    "confirm_shortfall": True,
-                }
-                if row["event_type"] in ("OPENING_LOT", "TRANSFER_IN"):
-                    # What a user enters on a balance that came without cost or date.
-                    args = {"amount": "7000", "cost_known": True}
-                    if self.rng.random() < 0.6:
-                        args["acquired_on"] = "2024-02-15"
-                edit_event(self.conn, int(row["id"]), **args)
+                args = self.edit_args(row)
+                edited_id = int(edit_event(self.conn, int(row["id"]), **args)["id"])
             elif delete_events(self.conn, [int(row["id"])], confirm_shortfall=True) != 1:
                 return
         except ValueError:  # refused: the change is not made
             return
         STATS[f"{what} of {row['event_type'].lower()}" + (" with a date" if "acquired_on" in args else "")] += 1
-        if only:
-            STATS[f"{what} of a row that replaced another's"] += 1
-        self.ops.append((what, ident, args, values, only))
-        self.log.append(f"{what} {ident[1:3]}")
+        self.entries += 1
+        if edited_id is not None:
+            self.book.entered(edited_id, ("e", self.entries))
+            self.edited_from[("e", self.entries)] = target
+            if target[0] == "e":
+                STATS["edit of an edit"] += 1
+        self.ops.append((what, self.entries, target, args))
+        self.log.append(f"{what} {target}")
 
     def remove(self) -> None:
         iid, isin = self.rng.choice(
@@ -508,6 +649,24 @@ class Run:
         self.ops.append(("remove", isin, pan, clear, ignore))
         self.log.append(f"remove {isin[-4:]} {pan and pan[:3]} clear={clear} ignore={ignore}")
 
+    def unignore(self) -> None:
+        ignored = [int(i["instrument_id"]) for i in list_ignored_instruments(self.conn)]
+        if not ignored:
+            return
+        iid = self.rng.choice(ignored)
+        isin = self.conn.execute("SELECT isin FROM instruments WHERE id = ?", (iid,)).fetchone()[0]
+        assert remove_ignored_instrument(self.conn, iid)
+        STATS["unignored"] += 1
+        self.ops.append(("unignore", isin))
+        self.log.append(f"unignore {isin[-4:]}")
+
+    def corporate_action(self) -> None:
+        isin, day = self.rng.choice(SPLITS)
+        split(self.conn, isin, day)
+        STATS["splits"] += 1
+        self.ops.append(("split", isin, day))
+        self.log.append(f"split {isin[-4:]} {day}")
+
     def previews(self, conn) -> dict:  # type: ignore[no-untyped-def]
         """What every file not imported would show as new or duplicate, rows in order."""
         shown = {}
@@ -519,35 +678,60 @@ class Run:
             shown[name] = [(d.row_index, d.status) for d in p.diff_events]
         return shown
 
+    def row_of(self, conn, book: Book, name: tuple):  # type: ignore[no-untyped-def]
+        """The active row a change made on `name` goes to here: the row of that name or one that is
+        the same row; for an edit that was not done here, the row it was made on; else none."""
+        wanted = self.same_as(name)
+        for row in conn.execute(ACTIVE):
+            if book.handle(row) in wanted:
+                return row
+        if name[0] == "e" and name not in book.hand.values():
+            return self.row_of(conn, book, self.edited_from[name])
+        return None
+
     def fresh(self, previews: bool = False) -> dict:
         """The surviving actions, done in order on a new database."""
-        cfg, conn = setup(self.tmp / "fresh")
-        fresh_ids: dict[str, int] = {}
+        cfg, conn = setup(self.tmp / "fresh", self.primary)
+        book = Book(conn)
         for op in self.ops:
-            if op[0] == "imp":
+            if op[0] in ("imp", "reparse"):
                 if op[1]["alive"]:
-                    fresh_ids[op[1]["name"]] = do_import(
-                        conn, cfg, self.files[op[1]["name"]], op[1]["name"] + ".csv", op[1]["how"]
+                    name = op[1]["name"]
+                    fid, _ = do_import(
+                        conn,
+                        cfg,
+                        self.files[name],
+                        name + ".csv",
+                        op[1]["how"],
+                        reparse=op[0] == "reparse",
+                        decided=self.decisions_about(name),
                     )
+                    book.committed(fid, (op[1]["id"], op[2] if op[0] == "reparse" else 0))
             elif op[0] == "add":
-                manual_add(conn, *op[1])
+                book.entered(manual_add(conn, *op[2]), ("a", op[1]))
             elif op[0] in ("edit", "delete"):
-                present = {fresh_ids[n] for n in op[4] if n in fresh_ids}
-                if op[4] and not present:  # the file the change was made on is gone, and it with it
-                    continue
-                row = find_active(conn, op[1], op[3], present)
+                row = self.row_of(conn, book, op[2])
                 if row is None:  # no surviving import held the row then
                     continue
-                if op[0] == "edit":
-                    edit_event(conn, int(row["id"]), **op[2])
-                else:
-                    delete_events(conn, [int(row["id"])], confirm_shortfall=True)
+                try:
+                    if op[0] == "edit":
+                        book.entered(int(edit_event(conn, int(row["id"]), **op[3])["id"]), ("e", op[1]))
+                    else:
+                        delete_events(conn, [int(row["id"])], confirm_shortfall=True)
+                except ValueError:  # refused here: the change is not made
+                    continue
             elif op[0] == "remove":
                 inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (op[1],)).fetchone()
                 remove_instrument_events(
                     conn, int(inst[0]), pan=op[2], clear_snapshots=op[3], ignore_future_imports=op[4]
                 )
+            elif op[0] == "unignore":
+                inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (op[1],)).fetchone()
+                remove_ignored_instrument(conn, int(inst[0]))
+            elif op[0] == "split":
+                split(conn, op[1], op[2])
         result = state(conn)
+        self.fresh_rows = rows(conn)
         if previews:
             result["previews"] = self.previews(conn)
         conn.close()
@@ -555,52 +739,103 @@ class Run:
         return result
 
 
-def decisions_missing(result) -> str | None:  # type: ignore[no-untyped-def]
+# What each kind of decision says, in words, and what the file it is about must have had.
+SAYS = {
+    "units_added": (
+        "cost unknown",
+        "edit it there to enter their cost and purchase date",
+        (b"Market Purchase", b"Off-Market Transfer"),
+    ),
+    "bonus_added": ("bonus units", "cost and purchase date", (b"Bonus Issue",)),
+    "units_removed": ("taken out", "delete the row in Holdings → Ledger events", (b"Delivery of shares",)),
+    "sale_price_unknown": (
+        "sale price unknown",
+        "change its type to SELL and enter the sale price",
+        (b"Market Sale",),
+    ),
+    "kept_both": ("Kept both", "delete one of the two rows in Holdings → Ledger events", ()),
+    "replaced": ("replaced", "choosing to keep both rows", ()),
+}
+
+
+def decisions_missing(result, files: dict, names: dict[int, str]) -> str | None:  # type: ignore[no-untyped-def]
     """What the undo said it decided must be exactly what the replay left unasked, in words."""
-    asked = sorted(file for file, _ in UNASKED)
-    told = sorted(d.import_file_id for d in result.decisions)
+    asked = sorted((file, kind) for file, _, kind in UNASKED)
+    told = sorted((d.import_file_id, d.kind) for d in result.decisions)
     if asked != told:
         return f"the undo left {asked} unasked but told the user about {told}"
     for d in result.decisions:
         if not (d.filename and d.instrument and d.what_was_done and d.if_wrong):
             return f"a decision without words: {d}"
+        said, way_out, narrations = SAYS[d.kind]
+        if said not in d.what_was_done or way_out not in d.if_wrong or d.filename not in d.what_was_done:
+            return f"a {d.kind} decision in the wrong words: {d}"
+        raw = files[names[d.import_file_id]]["raw"]
+        if narrations and not any(n in raw for n in narrations):
+            return f"a {d.kind} decision about a file with none of {narrations}: {d}"
     return None
 
 
+LAST: Run | None = None  # the sequence run last, to look at when it failed
 STATS: Counter[str] = Counter()  # for the wide search: what the sequences did and where they stopped
+USER_CHANGES = ["add", "edit", "delete", "remove", "reparse", "unignore", "corporate_action"]
+USER_WEIGHTS = [3, 7, 3, 2, 2, 2, 1]
+
+
+def _difference(live: dict, fresh: dict) -> str:
+    """The first thing that differs: what only the live database has, and what only the fresh one has."""
+    key = next(k for k in live if live[k] != fresh[k])
+    only_live = [x for x in live[key] if x not in fresh[key]]
+    only_fresh = [x for x in fresh[key] if x not in live[key]]
+    return f"[{key}: only live {only_live[:4]} only fresh {only_fresh[:4]}]"[:900]
 
 
 def run_sequence(seed: int, tmp: Path) -> str | None:
-    """None when every step matched (or the sequence reached something with no defined result)."""
+    """None when every step matched (or the sequence reached a refusal that has no expected result)."""
     rng = random.Random(seed)
     files = make_files(rng)
     run = Run(tmp, files, rng)
+    global LAST
+    LAST = run
     cas_files = sorted(n for n, f in files.items() if f["kind"] == "cas")
     # Often only the statements of the one fund: balances, what replaces them, and what a user
     # enters on them.
     only_cas = bool(cas_files) and rng.random() < 0.5
     if only_cas:
         run.focus = 0.8
+    # Or only the depository files and the tradebooks of their company: what explains what.
+    depository = sorted(n for n in files if n[0] in "rd")
+    only_depository = not only_cas and bool(depository) and random.Random(seed).random() < 0.4
     forced_undos = 0  # after an instrument is removed, two undos in a row
+    # In that case the tradebooks come first and the depository files after them, so that the
+    # trades explain the depository rows and undoing the trades leaves them to be decided.
+    first = [n for n in depository if n[0] == "r"] + [n for n in depository if n[0] == "d"] if only_depository else []
+    if first and rng.random() < 0.7:
+        first.append(rng.choice([n for n in first if n[0] == "r"] or first))  # undone as the next step
     STATS["sequences"] += 1
     try:
         for _ in range(rng.randint(8, 18)):
-            names = cas_files if only_cas else sorted(files)
+            names = cas_files if only_cas else depository if only_depository else sorted(files)
             undone = False
-            if forced_undos and run.live:
+            if first:
+                k = first.pop(0)
+                if k in run.live:
+                    pass  # undone below
+                else:
+                    run.imp(k)
+                    k = None
+            elif forced_undos and run.live:
                 forced_undos -= 1
                 k = rng.choice(sorted(run.live))
-            elif rng.random() < 0.30:
-                y = rng.random()
-                if y < 0.25:
-                    run.add()
-                elif y < 0.5:
-                    run.change("edit")
-                elif y < 0.75:
-                    run.change("delete")
-                else:
+            elif rng.random() < 0.35:
+                what = rng.choices(USER_CHANGES, USER_WEIGHTS)[0]
+                if what == "remove":
                     run.remove()
                     forced_undos = 2 if rng.random() < 0.5 else 0
+                elif what in ("edit", "delete"):
+                    run.change(what)
+                else:
+                    getattr(run, what)()
                 k = None
             else:
                 k = rng.choice(names)
@@ -613,19 +848,18 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
                 result = run.undo(k)
                 undone = True
                 STATS["undos"] += 1
-                problem = decisions_missing(result)
+                problem = decisions_missing(result, files, run.name_of)
                 if problem:
                     return f"{problem}: {run.log}"
-                if UNASKED:  # a question nobody was asked: the expected result is not defined
-                    STATS["unasked"] += 1
-                    return None
+                if UNASKED:  # the expected result answers each the way the undo said
+                    STATS["undos with decisions"] += 1
             STATS["steps"] += 1
             live, fresh = state(run.conn), run.fresh(previews=undone)
             if undone:
                 live["previews"] = run.previews(run.conn)
                 STATS["previews compared"] += len(live["previews"])
             if live != fresh:
-                return f"differs in {[k for k in live if live[k] != fresh[k]]}: {run.log}"
+                return f"differs in {[k for k in live if live[k] != fresh[k]]}: {run.log} {_difference(live, fresh)}"
         return None
     except IngestionError as exc:
         # A file filed to a demat account after its preview is refused rather than guessed (the
@@ -647,8 +881,15 @@ def test_random_imports_undos_and_user_changes_match_fresh_database(tmp_path: Pa
     assert run_sequence(seed, tmp_path) is None
 
 
-# Sequences in which an undo had to decide something nobody was asked about, one of each kind.
-DECIDED = [(20006, "replaced"), (20034, "kept_both"), (20234, "units_added")]
+# Sequences in which an undo had to decide something nobody was asked about, one of each kind the
+# search can reach (a bonus group is always asked when its file is imported: see test_import_undo_origins).
+DECIDED = [
+    (111, "replaced"),
+    (791, "kept_both"),
+    (316, "units_added"),
+    (6343, "units_removed"),
+    (2334, "sale_price_unknown"),
+]
 
 
 @pytest.mark.parametrize(("seed", "kind"), DECIDED)
@@ -665,8 +906,4 @@ def test_an_undo_says_what_it_decided_where_nobody_was_asked(
 
     monkeypatch.setattr(Run, "undo", undo)
     assert run_sequence(seed, tmp_path) is None
-    said = [d for d in told if d.kind == kind]
-    assert said, f"no {kind} decision in {[d.kind for d in told]}"
-    for d in said:  # in plain words: what was done, and what to do if it is wrong
-        assert d.filename in d.what_was_done or d.instrument in d.what_was_done
-        assert d.if_wrong.endswith(".")
+    assert [d for d in told if d.kind == kind], f"no {kind} decision in {[d.kind for d in told]}"

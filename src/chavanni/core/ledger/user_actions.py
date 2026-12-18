@@ -5,10 +5,10 @@ writes one record here in the same transaction. An undo of an import replays the
 and these records, in the order they happened; it never works out what the user did from the
 reversals and copies in the ledger, and it adds no records of its own.
 
-The row an action was made on is described by what the row is (`describe_row`), never by its id:
-an undo can put a row back with a new id, and the replayed ledger has ids of its own. The same
-description decides, in an undo, whether a row of the live ledger and a row of the replay are
-the same row (`row_identity`).
+The row an action was made on is named by its `origin` (`ledger_events.origin`), never by its
+values or its id: an import row is `c<commit>:<place>`, a row entered by hand `a<number>` and a
+row made by an edit `e<number>` (the numbers are `user_actions.seq`). Two rows never share an
+origin, so equal rows are told apart, and an undo that puts a row back keeps it.
 
 Each record, and each saved import (`import_commits`), carries a checksum over everything that
 decides how an undo uses it, so a damaged record is found before it is used or skipped.
@@ -25,9 +25,8 @@ from chavanni.core.ledger.settlement import _VOLATILE_DETAIL_KEYS
 
 ACTION_KINDS = ("edit", "delete", "remove", "add")
 
-# What a row is, apart from where it came from: the file and the id are not part of it, and neither
-# is anything in `detail` (a mark, a link to another row). A row two imports share is one row.
-_IDENTITY_FIELDS = (
+# The values of a row that make it the row it is (apart from where it came from).
+_VALUE_FIELDS = (
     "account_id",
     "instrument_id",
     "source_kind",
@@ -41,7 +40,7 @@ _IDENTITY_FIELDS = (
 )
 # The columns an added row is saved with, to put it back as it was.
 _ADDED_ROW_FIELDS = (
-    *_IDENTITY_FIELDS,
+    *_VALUE_FIELDS,
     "settle_date",
     "dedup_key",
     "occurrence_index",
@@ -50,23 +49,13 @@ _ADDED_ROW_FIELDS = (
 )
 
 
-def describe_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
-    """The row as a user sees it: values, account, instrument and source, never ids of rows.
+def row_values(row: sqlite3.Row | dict[str, Any]) -> tuple[object, ...]:
+    """What a row holds, for telling a live row from its replayed copy (the origin says which).
 
-    A row made by an edit has no stable key (each edit makes a new one), so it has none here.
+    A row made by an edit has a new random key each time, so it has none here.
     """
-    described = {name: row[name] for name in _IDENTITY_FIELDS}
-    described["dedup_key"] = None if row["source_kind"] == "manual_edit" else row["dedup_key"]
-    return described
-
-
-def identity_of(described: dict[str, Any]) -> tuple[object, ...]:
-    return tuple(sorted(described.items()))
-
-
-def row_identity(row: sqlite3.Row | dict[str, Any]) -> tuple[object, ...]:
-    """Two rows with this identity are the same row, whichever ledger or file holds them."""
-    return identity_of(describe_row(row))
+    key = None if row["source_kind"] == "manual_edit" else row["dedup_key"]
+    return (*(row[name] for name in _VALUE_FIELDS), key)
 
 
 def detail_of_row(text: object) -> dict[str, Any]:
@@ -114,7 +103,7 @@ def commits_so_far(conn: sqlite3.Connection) -> int:
 
 def record_user_action(
     conn: sqlite3.Connection, kind: str, instrument_id: int, content: dict[str, Any]
-) -> None:
+) -> int:
     """Save one user action, inside the transaction that does it.
 
     It is placed after the last import saved so far (`import_commits` numbers never repeat, so
@@ -138,54 +127,30 @@ def record_user_action(
             action_checksum(seq, after, kind, instrument_id, sha),
         ),
     )
+    return seq
 
 
-def replaced_files(conn: sqlite3.Connection, row: sqlite3.Row) -> list[int]:
-    """The files whose same row this row's file took the place of when it was last committed.
-
-    A file that replaced a row holds its own version, and a change to that version goes with the
-    file: if the file is undone, the row it replaced comes back as it was.
-    """
-    if row["import_file_id"] is None:
-        return []
-    return sorted(
-        {
-            int(r[0])
-            for r in conn.execute(
-                """
-                SELECT old.import_file_id
-                FROM ledger_events rev
-                JOIN ledger_events old ON old.id = rev.related_event_id
-                WHERE rev.event_type = 'REVERSAL'
-                  AND json_extract(rev.detail, '$.replaced_by_import_file_id') = ?
-                  AND rev.id > COALESCE((SELECT json_extract(summary, '$.ledger_id_floor')
-                                         FROM import_files WHERE id = ?), 0)
-                  AND old.account_id = ? AND old.dedup_key = ?
-                  AND old.import_file_id IS NOT NULL
-                """,
-                (row["import_file_id"], row["import_file_id"], row["account_id"], row["dedup_key"]),
-            )
-        }
-    )
+def added_origin(conn: sqlite3.Connection) -> str:
+    """The origin of the row the next `add` will make: its action's number."""
+    return f"a{next_seq(conn, 'user_actions')}"
 
 
-def record_row_action(
-    conn: sqlite3.Connection, kind: str, row: sqlite3.Row, **args: object
-) -> None:
-    """Save an edit or a delete of one row: the row as described, and what was done to it."""
-    record_user_action(
-        conn,
-        kind,
-        int(row["instrument_id"]),
-        {"row": describe_row(row), "args": args, "replaces": replaced_files(conn, row)},
+def record_row_action(conn: sqlite3.Connection, kind: str, row: sqlite3.Row, **args: object) -> int:
+    """Save an edit or a delete of one row: its origin, and what was done to it. Returns its number."""
+    return record_user_action(
+        conn, kind, int(row["instrument_id"]), {"origin": row["origin"], "args": args}
     )
 
 
 def record_added_row(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
-    """Save a row the user entered by hand, whole, so an undo can put it back as it was."""
-    record_user_action(
+    """Save a row the user entered by hand, whole, so an undo can put it back as it was.
+
+    The row was written with `added_origin(conn)` just before.
+    """
+    seq = record_user_action(
         conn,
         "add",
         int(row["instrument_id"]),
-        {"row": {name: row[name] for name in _ADDED_ROW_FIELDS}},
+        {"origin": row["origin"], "row": {name: row[name] for name in _ADDED_ROW_FIELDS}},
     )
+    assert row["origin"] == f"a{seq}"

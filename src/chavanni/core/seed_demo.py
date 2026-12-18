@@ -13,7 +13,7 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.parsers.cas_pdf import PARSER_VERSION as CAS_PARSER_VERSION
 from chavanni.core.ingest.parsers.cdsl_dpc9 import PARSER_VERSION as CDSL_DPC9_PARSER_VERSION
 from chavanni.core.ingest.parsers.zerodha import PARSER_VERSION as ZERODHA_PARSER_VERSION
-from chavanni.core.ledger.user_actions import record_added_row
+from chavanni.core.ledger.user_actions import added_origin, record_added_row
 
 
 def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
@@ -249,10 +249,10 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 """
                 INSERT INTO ledger_events (
                     event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
-                    currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, 0, ?, ?)
+                    currency, source_kind, import_file_id, dedup_key, occurrence_index, detail, created_at, origin
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, 0, ?, ?, ?)
                 """,
-                (ev_type, acc_ids[acc_key], inst_ids[inst_key], td.isoformat(), qty, px, amt, fees, src, imp_id, dk, d_json, now),
+                (ev_type, acc_ids[acc_key], inst_ids[inst_key], td.isoformat(), qty, px, amt, fees, src, imp_id, dk, d_json, now, added_origin(conn) if imp_id is None else None),
             ).lastrowid
             if imp_id is None:  # entered by hand, as far as an undo is concerned
                 record_added_row(conn, conn.execute("SELECT * FROM ledger_events WHERE id = ?", (event_id,)).fetchone())

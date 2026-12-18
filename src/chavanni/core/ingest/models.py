@@ -160,6 +160,8 @@ class DiffEvent:
     conflicting_event_id: int | None = None
     # A duplicate the preview matched to ledger rows; the commit checks they are still there.
     held_duplicate: bool = False
+    # The active ledger row a duplicate is the same row as (the one it matched by dedup key).
+    held_event_id: int | None = None
     # Depository rows (issue #14): how many units broker trades already settle, and for a
     # `question` row what the user is asked (credit | bonus | debit | market_sale).
     settled_quantity: Decimal = Decimal("0")
@@ -288,7 +290,7 @@ class UndoDecision:
     import_file_id: int  # the surviving file the choice is about
     filename: str
     instrument: str
-    kind: str  # units_added | kept_both | replaced
+    kind: str  # units_added | bonus_added | units_removed | sale_price_unknown | kept_both | replaced
     what_was_done: str
     if_wrong: str
 

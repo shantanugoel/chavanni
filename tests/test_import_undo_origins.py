@@ -1,0 +1,453 @@
+"""A row is told from another by where it came from, never by what it holds (#55, #89).
+
+Every repro of the two reviews of 70a53ab is here: rows with equal values (two credits of one
+day, two identical rows of a file, two rows edited to the same values), and shared rows, edited,
+deleted and replaced, then an undo of another file. Each must leave exactly the rows the user left.
+All PANs, names and statements are made up.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, COST_KNOWN_KEY
+from test_import_undo_shared_rows import (
+    INFY,
+    PAN,
+    RELIANCE,
+    _setup,
+    cdsl,
+    tradebook,
+    zerodha,
+)
+
+CHAV_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+
+
+def _import(conn, cfg, raw: bytes, name: str, *, resolution: str | None = None, answer: str = "add") -> int:  # type: ignore[no-untyped-def]
+    """Import a file the way the app does: answer every depository question, name the conflicts."""
+    prev = preview_import(conn, raw, name)
+    answers = {g.group_key: answer for g in prev.depository_groups if g.needs_answer}
+    resolutions = (
+        {d.row_index: resolution for d in prev.diff_events if d.status == "conflict"} if resolution else None
+    )
+    return commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions=resolutions,
+        depository_answers=answers,
+    ).import_file_id
+
+
+def _active(conn: sqlite3.Connection, isin: str) -> list[dict]:
+    """The rows of an instrument that count, oldest first, with their detail read."""
+    rows = []
+    for r in conn.execute(
+        "SELECT le.* FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id "
+        "WHERE i.isin = ? AND le.event_type != 'REVERSAL' AND NOT EXISTS ("
+        "SELECT 1 FROM ledger_events v WHERE v.event_type = 'REVERSAL' AND v.related_event_id = le.id) "
+        "ORDER BY le.id",
+        (isin,),
+    ):
+        rows.append({**dict(r), "detail": json.loads(r["detail"] or "{}")})
+    return rows
+
+
+def _one(conn: sqlite3.Connection, isin: str, predicate) -> int:  # type: ignore[no-untyped-def]
+    found = [r["id"] for r in _active(conn, isin) if predicate(r)]
+    assert len(found) == 1, found
+    return int(found[0])
+
+
+def _transfer_in(pan: str, isin: str, day: str, qty: int, rows: int = 1) -> bytes:
+    line = f"BROKERX,{pan},equity,{isin},INFY,Infosys Ltd,TRANSFER_IN,{day},{qty},0,0,0\n"
+    return (CHAV_HEADER + line * rows).encode()
+
+
+def _two_credits_of_one_day(first: str, second: str, isin: str = INFY) -> bytes:
+    """Two credits with equal values and no settlement id (so one key), told apart by narration."""
+    raw = cdsl(
+        [
+            ("11-11-2025", isin, "CR", "10.000", first),
+            ("11-11-2025", isin, "CR", "10.000", second),
+        ],
+        [(isin, "INFY", "20.000")],
+    )
+    return raw.replace(b'"2026000"', b'""').replace(b'"2026001"', b'""')
+
+
+def _setup_ledger(tmp_path: Path):  # type: ignore[no-untyped-def]
+    return _setup(tmp_path)
+
+
+def _described(row: dict) -> str:
+    return str(row["detail"].get("description") or "")
+
+
+# --------------------------------------------------------------------------------------
+# Equal values, told apart by origin
+# --------------------------------------------------------------------------------------
+
+
+def test_delete_of_one_of_two_equal_credits_deletes_that_one_after_another_undo(tmp_path: Path) -> None:
+    """A market-purchase credit a broker trade settles and an off-market credit with the same
+    values: the user deletes the second; undoing an unrelated import must not delete the first."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, zerodha(("INFY", INFY, "2025-11-10", "buy", "10", "1800.00", "T1")), "buy.csv")
+    _import(conn, cfg, _two_credits_of_one_day("Market Purchase", "Off Market Transfer"), "credits.csv")
+    other = _import(conn, cfg, zerodha(("INFY", INFY, "2025-12-01", "buy", "5", "1900.00", "T2")), "other.csv")
+    off_market = _one(conn, INFY, lambda r: _described(r) == "Off Market Transfer")
+    assert delete_events(conn, [off_market]) == 1
+    reverse_import(conn, other)
+    rows = _active(conn, INFY)
+    assert sorted((r["event_type"], _described(r)) for r in rows) == [
+        ("BUY", ""),
+        ("TRANSFER_IN", "Market Purchase"),
+    ]
+    conn.close()
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_change_to_the_off_market_credit_beside_a_bonus_credit_stays_on_it(tmp_path: Path, change: str) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, _two_credits_of_one_day("Bonus Issue", "Off Market Transfer"), "credits.csv")
+    other = _import(conn, cfg, zerodha(("INFY", INFY, "2025-12-01", "buy", "5", "1900.00", "T2")), "other.csv")
+    bonus = {r["id"]: r for r in _active(conn, INFY)}
+    bonus_before = next(r["detail"] for r in bonus.values() if _described(r) == "Bonus Issue")
+    off_market = _one(conn, INFY, lambda r: _described(r) == "Off Market Transfer")
+    if change == "edit":
+        edit_event(conn, off_market, amount="15000.00", cost_known=True, acquired_on="2020-01-10")
+    else:
+        delete_events(conn, [off_market])
+    reverse_import(conn, other)
+    rows = [r for r in _active(conn, INFY) if r["event_type"] == "TRANSFER_IN"]
+    assert [bonus_before] == [r["detail"] for r in rows if _described(r) == "Bonus Issue"]
+    entered = [r for r in rows if _described(r) == "Off Market Transfer"]
+    if change == "edit":
+        assert [(r["amount"], r["detail"][COST_KNOWN_KEY], r["detail"][ACQUIRED_ON_KEY]) for r in entered] == [
+            ("15000.00", True, "2020-01-10")
+        ]
+    else:
+        assert entered == []
+    conn.close()
+
+
+def test_two_identical_transfers_given_different_purchase_dates_keep_their_own_cost(tmp_path: Path) -> None:
+    """Two identical zero-cost transfers get different purchase dates; a second edit of the
+    second gives it a cost. An undo of an unrelated file must leave the cost on the second."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, _transfer_in(PAN, INFY, "2025-06-01", 10, rows=2), "transfers.csv")
+    extra = _import(conn, cfg, zerodha(("INFY", INFY, "2025-12-01", "buy", "5", "1900.00", "T2")), "extra.csv")
+    first, second = [r["id"] for r in _active(conn, INFY) if r["event_type"] == "TRANSFER_IN"]
+    edit_event(conn, first, acquired_on="2020-01-10")
+    second = edit_event(conn, second, acquired_on="2025-05-10")["id"]
+    edit_event(conn, second, price="1800", amount="18000", cost_known=True)
+    reverse_import(conn, extra)
+    lots = sorted(
+        (r["detail"][ACQUIRED_ON_KEY], r["amount"], r["detail"][COST_KNOWN_KEY])
+        for r in _active(conn, INFY)
+        if r["event_type"] == "TRANSFER_IN"
+    )
+    assert lots == [("2020-01-10", "0", False), ("2025-05-10", "18000", True)]
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Rows two files hold, rows an edit made, rows a replacement took the place of
+# --------------------------------------------------------------------------------------
+
+ROW_A = b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1500.00,\n"
+ROW_B = b"INFY,INE009A01021,2025-01-10,NSE,EQ,buy,10,1600.00,\n"
+
+
+def _a_and_b(tmp_path: Path):  # type: ignore[no-untyped-def]
+    cfg, conn = _setup_ledger(tmp_path)
+    a = _import(conn, cfg, tradebook(ROW_A), "a.csv")
+    b = _import(conn, cfg, tradebook(ROW_B), "b.csv", resolution="keep_both")
+    return cfg, conn, a, b
+
+
+def _price(conn: sqlite3.Connection, price: str) -> int:
+    return _one(conn, INFY, lambda r: r["price"] == price)
+
+
+def test_deleting_the_edited_row_of_b_leaves_the_edited_row_of_a_after_b_is_undone(tmp_path: Path) -> None:
+    _cfg, conn, a, b = _a_and_b(tmp_path)
+    edit_event(conn, _price(conn, "1500.00"), price="1550")
+    edit_event(conn, _price(conn, "1600.00"), price="1550")
+    b_row = _one(conn, INFY, lambda r: r["import_file_id"] == b)
+    delete_events(conn, [b_row])
+    reverse_import(conn, b)
+    assert [(r["import_file_id"], r["price"]) for r in _active(conn, INFY)] == [(a, "1550")]
+    conn.close()
+
+
+def test_a_second_edit_of_the_row_of_b_does_not_land_on_the_row_of_a(tmp_path: Path) -> None:
+    _cfg, conn, a, b = _a_and_b(tmp_path)
+    edit_event(conn, _price(conn, "1500.00"), price="1550")
+    b_row = edit_event(conn, _price(conn, "1600.00"), price="1550")["id"]
+    edit_event(conn, b_row, price="3200")
+    reverse_import(conn, b)
+    assert [(r["import_file_id"], r["price"]) for r in _active(conn, INFY)] == [(a, "1550")]
+    conn.close()
+
+
+def test_the_edited_rows_of_two_files_keep_their_files_through_an_unrelated_undo(tmp_path: Path) -> None:
+    cfg, conn, a, b = _a_and_b(tmp_path)
+    c = _import(conn, cfg, tradebook(b"INFY,INE009A01021,2025-02-10,NSE,EQ,buy,5,1700.00,\n"), "c.csv")
+    edit_event(conn, _price(conn, "1500.00"), price="1550")
+    b_row = edit_event(conn, _price(conn, "1600.00"), price="1550")["id"]
+    edit_event(conn, b_row, price="1800")
+    reverse_import(conn, c)
+    held = sorted((r["import_file_id"], r["price"]) for r in _active(conn, INFY))
+    assert held == [(a, "1550"), (b, "1800")]
+    reverse_import(conn, a)  # a's own row goes with it: b's must stay as it was
+    assert [(r["import_file_id"], r["price"]) for r in _active(conn, INFY)] == [(b, "1800")]
+    conn.close()
+
+
+def test_a_row_that_replaced_another_files_edited_row_is_not_that_row(tmp_path: Path) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    row_a = b"RELIANCE,INE002A01018,2025-01-10,NSE,EQ,buy,10,1000.00,\n"
+    row_b = b"RELIANCE,INE002A01018,2025-01-10,NSE,EQ,buy,10,1050.05,\n"
+    _import(conn, cfg, tradebook(row_a), "a.csv")
+    edit_event(conn, _one(conn, RELIANCE, lambda r: True), price="1050")
+    b = _import(conn, cfg, tradebook(row_b), "b.csv", resolution="replace_existing")
+    b_row = edit_event(conn, _one(conn, RELIANCE, lambda r: True), price="1050")["id"]
+    delete_events(conn, [b_row])
+    reverse_import(conn, b)  # a's edited row comes back as it was
+    assert [(r["quantity"], r["price"]) for r in _active(conn, RELIANCE)] == [("10", "1050")]
+    conn.close()
+
+
+def test_a_row_kept_beside_an_edited_row_is_kept_again_after_an_undo(tmp_path: Path) -> None:
+    """z1 and c2 hold the same trade and the user kept both, then edited c2's row. z3 repeats z1's
+    trade (a duplicate). Undo z1: z3's row is the one that clashes with c2's, which was beside it."""
+    cfg, conn = _setup_ledger(tmp_path)
+    trade = ("RELIANCE", RELIANCE, "2026-01-10", "buy", "10", "2500.00", "T1")
+    z1 = _import(conn, cfg, zerodha(trade), "z1.csv")
+    chav = (
+        CHAV_HEADER
+        + f"BROKERX,{PAN},equity,{RELIANCE},RELIANCE,Reliance Ltd,BUY,2026-01-10,10,2500,25000,0\n"
+    ).encode()
+    _import(conn, cfg, chav, "c2.csv", resolution="keep_both")
+    assert len(_active(conn, RELIANCE)) == 2
+    kept = _one(conn, RELIANCE, lambda r: r["source_kind"] != "zerodha_tradebook")
+    edit_event(conn, kept, fees="10")
+    _import(conn, cfg, zerodha(trade, ("RELIANCE", RELIANCE, "2026-02-10", "buy", "1", "2600.00", "T9")), "z3.csv")
+    result = reverse_import(conn, z1)
+    assert sum(int(r["quantity"]) for r in _active(conn, RELIANCE) if r["event_type"] == "BUY") == 21
+    assert [d.kind for d in result.decisions] == ["kept_both"]
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# What a later undo has to read is all there
+# --------------------------------------------------------------------------------------
+
+
+def _overlapping_with_actions(tmp_path: Path):  # type: ignore[no-untyped-def]
+    cfg, conn = _setup_ledger(tmp_path)
+    f1 = tradebook(
+        b"RELIANCE,INE002A01018,2025-03-10,NSE,EQ,buy,10,1000.00,\n",
+        b"RELIANCE,INE002A01018,2025-03-11,NSE,EQ,buy,5,1010.00,\n",
+    )
+    f2 = tradebook(
+        b"RELIANCE,INE002A01018,2025-03-11,NSE,EQ,buy,5,1010.00,\n",
+        b"RELIANCE,INE002A01018,2025-03-12,NSE,EQ,buy,8,1020.00,\n",
+    )
+    a = _import(conn, cfg, f1, "f1.csv")
+    b = _import(conn, cfg, f2, "f2.csv")
+    return cfg, conn, a, b
+
+
+def _dump(conn: sqlite3.Connection) -> list[str]:
+    return list(conn.iterdump())
+
+
+@pytest.mark.parametrize("kind", ["edit", "delete", "remove", "add"])
+def test_a_deleted_record_of_what_the_user_did_refuses_the_undo(tmp_path: Path, kind: str) -> None:
+    from datetime import UTC, date, datetime
+    from decimal import Decimal
+
+    from chavanni.core.db.connect import write_tx
+    from chavanni.core.ledger.mutations import insert_manual_event
+
+    _cfg, conn, a, _b = _overlapping_with_actions(tmp_path)
+    inst = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (RELIANCE,)).fetchone()[0])
+    acc = int(conn.execute("SELECT id FROM accounts ORDER BY id LIMIT 1").fetchone()[0])
+    edit_event(conn, _price_of(conn, "1020.00"), quantity="12")
+    delete_events(conn, [_price_of(conn, "1000.00")])
+    with write_tx(conn):
+        insert_manual_event(
+            conn,
+            account_id=acc,
+            instrument_id=inst,
+            event_type="BUY",
+            trade_date=date(2025, 3, 20),
+            quantity=Decimal("2"),
+            price=Decimal("1000"),
+            amount=Decimal("2000"),
+            fees=Decimal("0"),
+            now=datetime.now(UTC).isoformat(),
+        )
+    remove_instrument_events(conn, inst, pan=None)
+    conn.execute("DELETE FROM user_actions WHERE kind = ?", (kind,))
+    before = _dump(conn)
+    with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
+        reverse_import(conn, a)
+    assert _dump(conn) == before
+    conn.close()
+
+
+def _price_of(conn: sqlite3.Connection, price: str) -> int:
+    return _one(conn, RELIANCE, lambda r: r["price"] == price)
+
+
+def test_the_last_record_of_what_the_user_did_can_not_be_deleted_without_notice(tmp_path: Path) -> None:
+    """Numbers are never reused, so a record deleted from the end leaves a gap too."""
+    _cfg, conn, a, _b = _overlapping_with_actions(tmp_path)
+    edit_event(conn, _price_of(conn, "1020.00"), quantity="12")
+    conn.execute("DELETE FROM user_actions")
+    with pytest.raises(IngestionError, match="damaged.*Nothing was changed"):
+        reverse_import(conn, a)
+    conn.close()
+
+
+def test_a_file_whose_rows_were_all_duplicates_still_has_its_saved_copy(tmp_path: Path) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    row = b"RELIANCE,INE002A01018,2025-03-10,NSE,EQ,buy,10,1000.00,\n"
+    a = _import(conn, cfg, tradebook(row), "f1.csv")
+    again = _import(conn, cfg, tradebook(row) + b"\n", "f2.csv")  # every row is f1's
+    assert conn.execute("SELECT count(*) FROM ledger_events WHERE import_file_id = ?", (again,)).fetchone()[0] == 0
+    conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (again,))
+    before = _dump(conn)
+    with pytest.raises(IngestionError, match="no saved copy.*Nothing was changed"):
+        reverse_import(conn, a)
+    assert _dump(conn) == before
+    conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# What an undo says it decided, for each kind of question nobody was asked
+# --------------------------------------------------------------------------------------
+
+
+def _explained_depository_file(narration: str, direction: str, sell: bool):  # type: ignore[no-untyped-def]
+    """Broker trades and a depository row they explain; undo the trades that explain it."""
+    buy = zerodha(("RELIANCE", RELIANCE, "2025-11-01", "buy", "10", "2000.00", "B1"))
+    sale = zerodha(("RELIANCE", RELIANCE, "2025-11-24", "sell", "5", "2500.00", "S1"))
+    purchase = zerodha(("RELIANCE", RELIANCE, "2025-11-22", "buy", "5", "2100.00", "B2"))
+    held = "10.000" if direction == "DR" else "15.000"
+    depository = cdsl([("24-11-2025", RELIANCE, direction, "5.000", narration)], [(RELIANCE, "RELIANCE", held)])
+    return buy, (sale if sell else purchase), depository
+
+
+def test_an_unexplained_market_sale_says_the_sale_price_is_unknown_and_the_way_out_works(tmp_path: Path) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    buy, sale, depository = _explained_depository_file("Market Sale", "DR", sell=True)
+    _import(conn, cfg, buy, "buy.csv")
+    sold = _import(conn, cfg, sale, "sale.csv")
+    _import(conn, cfg, depository, "depository.csv")  # the broker's sale explains it: nobody is asked
+    result = reverse_import(conn, sold)
+    [said] = result.decisions
+    assert said.kind == "sale_price_unknown" and said.filename == "depository.csv"
+    assert "5 units of" in said.what_was_done and "sale price unknown" in said.what_was_done
+    assert "type to SELL" in said.if_wrong and "Holdings → Ledger events" in said.if_wrong
+    # What it says to do works: change the row to a SELL with the price.
+    row = _one(conn, RELIANCE, lambda r: r["event_type"] == "TRANSFER_OUT")
+    edit_event(conn, row, event_type="SELL", price="2500")
+    assert [(r["event_type"], r["quantity"]) for r in _active(conn, RELIANCE)] == [("BUY", "10"), ("SELL", "5.000")]
+    conn.close()
+
+
+def test_an_unexplained_debit_says_the_units_were_taken_out_and_the_way_out_works(tmp_path: Path) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    buy, sale, depository = _explained_depository_file("Delivery of shares", "DR", sell=True)
+    _import(conn, cfg, buy, "buy.csv")
+    sold = _import(conn, cfg, sale, "sale.csv")
+    _import(conn, cfg, depository, "depository.csv")
+    result = reverse_import(conn, sold)
+    [said] = result.decisions
+    assert said.kind == "units_removed" and said.filename == "depository.csv"
+    assert "5 units of" in said.what_was_done and "taken out" in said.what_was_done
+    assert "delete the row in Holdings → Ledger events" in said.if_wrong
+    delete_events(conn, [_one(conn, RELIANCE, lambda r: r["event_type"] == "TRANSFER_OUT")])
+    assert [(r["event_type"], r["quantity"]) for r in _active(conn, RELIANCE)] == [("BUY", "10")]
+    conn.close()
+
+
+def test_an_unexplained_credit_says_the_cost_is_unknown_and_the_way_out_works(tmp_path: Path) -> None:
+    cfg, conn = _setup_ledger(tmp_path)
+    buy, purchase, depository = _explained_depository_file("Market Purchase", "CR", sell=False)
+    _import(conn, cfg, buy, "buy.csv")
+    bought = _import(conn, cfg, purchase, "purchase.csv")
+    _import(conn, cfg, depository, "depository.csv")
+    result = reverse_import(conn, bought)
+    [said] = result.decisions
+    assert said.kind == "units_added" and "cost unknown" in said.what_was_done
+    assert "edit it there to enter their cost and purchase date" in said.if_wrong
+    row = _one(conn, RELIANCE, lambda r: r["event_type"] == "TRANSFER_IN")
+    edit_event(conn, row, amount="10500", cost_known=True, acquired_on="2025-11-22")
+    entered = _active(conn, RELIANCE)[-1]
+    assert (entered["amount"], entered["detail"][COST_KNOWN_KEY]) == ("10500", True)
+    conn.close()
+
+
+def test_the_words_for_bonus_units_say_they_were_added_at_zero_cost() -> None:
+    """A bonus credit is never settled by trades, so an undo cannot reach this through the app;
+    the words, and the way out they give (edit the row to enter a cost), are checked here."""
+    from chavanni.core.ingest.pipeline import _group_decision
+
+    class _Commit:
+        import_file_id = 7
+
+    said = _group_decision(_Commit(), "bonus.csv", "Infosys", __import__("decimal").Decimal("5.000"), "bonus")  # type: ignore[arg-type]
+    assert said.kind == "bonus_added"
+    assert "5 bonus units of Infosys were added at zero cost" in said.what_was_done
+    assert "edit the row in Holdings → Ledger events to enter their cost and purchase date" in said.if_wrong
+
+
+def test_a_change_made_on_an_edit_that_was_not_done_again_goes_back_to_the_row_it_started_from(
+    tmp_path: Path,
+) -> None:
+    """In a replay an edit's own row may not be there (the edit was not done again); a change made
+    on it then goes to the row that edit was made on, and back along the edits, as far as a row is
+    there. An edit that was done and whose row is gone is not looked behind. No sequence of the
+    app's actions reaches this by itself, so the replay's lookup is driven directly."""
+    import chavanni.core.ingest.pipeline as pl
+
+    cfg, conn = _setup_ledger(tmp_path)
+    fid = _import(conn, cfg, zerodha(("INFY", INFY, "2025-12-01", "buy", "5", "1900.00", "T1")), "one.csv")
+    live = _active(conn, INFY)[0]
+    replay = pl._Replay(conn, fid, [live["instrument_id"]], "2026-01-01T00:00:00+00:00")
+    at = pl._insert_row_copy(
+        replay.db,
+        conn.execute("SELECT * FROM ledger_events WHERE id = ?", (live["id"],)).fetchone(),
+        related_event_id=None,
+        detail=live["detail"],
+        import_file_id=None,
+    )
+    replay._edited_from = {5: live["origin"], 7: "e5", 9: "e7"}
+    # Neither edit was done here: each goes back to the row the chain started from.
+    assert [replay._resolve(o) for o in (live["origin"], "e5", "e7", "e9")] == [at] * 4
+    # The first edit is done here: the row it made is the one found, for it and for the edits on it.
+    edit_event(replay.db, at, quantity="4", origin="e5")
+    edited = replay._resolve("e5")
+    assert edited is not None and edited != at
+    assert replay._resolve("e7") == edited and replay._resolve("e9") == edited
+    # Done and deleted here: nothing, and no looking behind it.
+    delete_events(replay.db, [edited], confirm_shortfall=True, record=False)
+    assert [replay._resolve(o) for o in ("e5", "e7", "e9")] == [None] * 3
+    replay.db.close()
+    conn.close()

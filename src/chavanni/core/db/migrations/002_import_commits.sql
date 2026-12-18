@@ -25,7 +25,7 @@ CREATE INDEX IF NOT EXISTS idx_import_commits_file ON import_commits(import_file
 -- What the user did, in the order it happened: one row for every edit, delete, removal of an
 -- instrument and entry by hand. `after_commit` is the highest `import_commits.seq` ever used when it
 -- was done, which places it among the commits (those numbers never repeat). `content` says what
--- was done and to which row, described by what the row is, never by its id. Undo replays these
+-- was done and to which row, named by the row's `origin`, never by its id. Undo replays these
 -- with the commits and adds none.
 CREATE TABLE IF NOT EXISTS user_actions (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -42,3 +42,14 @@ CREATE INDEX IF NOT EXISTS idx_user_actions_instrument ON user_actions(instrumen
 -- Undo reads every ledger row of the instruments a file touches.
 CREATE INDEX IF NOT EXISTS idx_ledger_events_instrument
     ON ledger_events(instrument_id, trade_date);
+
+-- Where a ledger row came from, written with the row and kept by every copy an undo makes:
+--   `c<commit>:<place>`  a row of an import: the `import_commits.seq` and the row's place in the
+--                        statement it saved,
+--   `a<number>`          a row entered by hand: the `user_actions.seq` of its `add`,
+--   `e<number>`          a row made by an edit: the `user_actions.seq` of the `edit`.
+-- A user action names the origin of the row it was made on. Reversals have none. Two rows never
+-- share an origin, whatever their values are.
+ALTER TABLE ledger_events ADD COLUMN origin TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_ledger_events_origin ON ledger_events(origin);

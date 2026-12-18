@@ -146,6 +146,12 @@ DAMAGE = {
         "content",
         "json_set(content, '$.statement.events[0].occurrence_index', 'zero')",
     ),
+    # Whatever `instruments` holds, a record whose checksum does not match is refused, never read.
+    "instruments is a broken object": ("instruments", "'{not_list'"),
+    "instruments is an object": ("instruments", "'{\"a\": 1}'"),
+    "instruments is text": ("instruments", "'\"RELIANCE\"'"),
+    "instruments is a list of text": ("instruments", "'[\"a\", 1]'"),
+    "instruments is empty text": ("instruments", "''"),
     "instruments names no instrument": ("instruments", "'[99999]'"),
     "instruments is empty": ("instruments", "'[]'"),
     "an answer is not an answer": ("content", "json_set(content, '$.answers.X', 'bogus_answer')"),

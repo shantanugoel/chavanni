@@ -27,6 +27,7 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.quality import is_bonus_credit
+from chavanni.core.ledger.user_actions import added_origin, record_added_row
 from chavanni.core.tax.gains import realized_gains
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
@@ -718,9 +719,9 @@ def _setup_scenario(conn) -> None:
         INSERT INTO ledger_events (
             event_type, account_id, instrument_id, trade_date, settle_date,
             quantity, price, amount, fees, currency, source_kind,
-            import_file_id, dedup_key, occurrence_index, detail, created_at
+            import_file_id, dedup_key, occurrence_index, detail, created_at, origin
         ) VALUES ('OPENING_LOT', ?, ?, '2025-04-01', '2025-04-01', '10', '0', '0', '0',
-                  'INR', 'cas_cdsl', NULL, ?, 0, ?, ?)
+                  'INR', 'cas_cdsl', NULL, ?, 0, ?, ?, ?)
         """,
         (
             acc_id,
@@ -728,10 +729,9 @@ def _setup_scenario(conn) -> None:
             f"opening-{SGB}",
             '{"demat_opening_balance": true, "cost_known": false, "acquired_known": false}',
             now,
+            added_origin(conn),
         ),
     )
-    from chavanni.core.ledger.user_actions import record_added_row
-
     # (a row with no file is a row entered by hand, as far as an undo is concerned)
     record_added_row(
         conn, conn.execute("SELECT * FROM ledger_events WHERE dedup_key = ?", (f"opening-{SGB}",)).fetchone()
