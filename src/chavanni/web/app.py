@@ -88,6 +88,7 @@ from chavanni.core.ledger.fmv_2018 import (
     clear_user_fmv_2018,
     fmv_2018_source_label,
     fmv_2018_value_allowed,
+    format_fmv_value,
     set_user_fmv_2018,
 )
 from chavanni.core.ledger.models import (
@@ -2192,7 +2193,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             price_history=px_hist,
             corporate_actions=cas,
             pending_bonus=pending,
-            fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
+            fmv_2018_01_31=format_fmv_value(fmv18) if fmv18 is not None else None,
             fmv_2018_source=fmv18_source,
             fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
             fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
@@ -2643,7 +2644,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
         return Fmv2018Response(
             instrument_id=instrument_id,
-            fmv=_s(fmv) if fmv is not None else None,
+            fmv=format_fmv_value(fmv) if fmv is not None else None,
             source=source,
             source_label=fmv_2018_source_label(source),
             entered_by_user=source == FMV_USER_SOURCE,

@@ -150,6 +150,17 @@ def fmv_2018_value_allowed(ledger, instrument_id: int) -> tuple[bool, str | None
         "REIT/InvIT units."
     )
 
+def format_fmv_value(value: Decimal) -> str:
+    """Plain decimal text for a per-share value, keeping every entered decimal (at least 2)."""
+    text = format(value, "f")
+    whole, dot, frac = text.partition(".")
+    if not dot:
+        return f"{whole}.00"
+    if len(frac) < 2:
+        return f"{whole}.{frac.ljust(2, '0')}"
+    return text
+
+
 def fmv_2018_source_label(source: str | None) -> str | None:
     """Plain-language source of a stored 31-Jan-2018 value."""
     if not source:

@@ -717,6 +717,38 @@ def test_user_entry_is_a_separate_row_and_removing_restores_stored_official_valu
     conn.close()
 
 
+def test_entered_value_is_returned_exactly_without_rounding_to_two_decimals(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with _client(cfg, conn) as client:
+        r = client.put(
+            f"/api/instruments/{inst}/fmv-2018",
+            json={"fmv": "150.1255"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["fmv"] == "150.1255"
+        assert client.get(f"/api/instruments/{inst}/fmv-2018").json()["fmv"] == "150.1255"
+        detail = client.get(f"/api/holdings/{inst}?pan_id={_pid(conn)}").json()
+        assert detail["fmv_2018_01_31"] == "150.1255"
+        # Saving the same value back (Edit then Save) keeps it exact.
+        r = client.put(
+            f"/api/instruments/{inst}/fmv-2018",
+            json={"fmv": detail["fmv_2018_01_31"]},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200
+        assert r.json()["fmv"] == "150.1255"
+        assert conn.execute(
+            "SELECT fmv FROM nav_2018_01_31 WHERE instrument_id = ? AND source = 'user'",
+            (inst,),
+        ).fetchone()["fmv"] == "150.1255"
+    conn.close()
+
+
 def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     with _client(cfg, conn) as client:

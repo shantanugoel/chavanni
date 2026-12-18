@@ -767,7 +767,9 @@ class Fmv2018Request(BaseModel):
 
 class Fmv2018Response(BaseModel):
     instrument_id: int
-    fmv: str | None = Field(description="Per share/unit 31-Jan-2018 value, or null when none is known.")
+    fmv: str | None = Field(
+        description="Per share/unit 31-Jan-2018 value, or null when none is known; entered precision is kept."
+    )
     source: str | None
     source_label: str | None = Field(description="Plain words; user entries say Entered by you.")
     entered_by_user: bool
