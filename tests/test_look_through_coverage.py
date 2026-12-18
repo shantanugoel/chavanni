@@ -1601,7 +1601,8 @@ def test_a_foreign_fund_named_only_by_its_industry_is_not_a_company(tmp_path: Pa
             ("Privately placed / Unlisted", "Sample Global Innovation S USD ACC", "LU1547288214",
              "Overseas Mutual Fund", 80),
             ("Foreign Securities", "Royal Gold Inc", "US7802871084", "Metals & Mining", 15),
-            ("Foreign Securities", "SPDR Gold Shares", "US78463V1070", None, 5),
+            ("Foreign Securities", "SPDR Gold Shares", "US78463V1070", None, 2),
+            ("", "ISHARES MSCI INTERNATIONAL", "US46434V4564", "Financial Services", 3),
         ],
     )
     assert {u.name for u in lt.underlying_stocks} == {"Royal Gold Inc"}

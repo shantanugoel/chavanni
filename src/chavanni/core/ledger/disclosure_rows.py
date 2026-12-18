@@ -44,6 +44,7 @@ _FOREIGN_NAME_NON_SHARE_RE = re.compile(
     r"\b(?:debt|bonds?|notes?|treasury|bills?|funds?|etfs?|etcs?|units?|"
     r"certificates?\s+of\s+deposit|commercial\s+papers?|government\s+securit(?:y|ies)|gilts?|"
     r"reits?|debentures?|margin|derivatives?|futures|options|"
+    r"ishares|proshares|spdr|xtrackers|ucits|sicav|isf|jpmorgan\s+f-\w+|"
     r"physical\s+(?:gold|silver)|(?:gold|silver)\s+(?:shares|trust|bullion))\b",
     re.IGNORECASE,
 )
