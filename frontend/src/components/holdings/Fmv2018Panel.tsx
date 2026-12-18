@@ -207,16 +207,16 @@ export const Fmv2018Panel: React.FC<Fmv2018PanelProps> = ({
             {splitOn === null ? (
               <>
                 Enter the value of one share <strong>as counted in the transactions below</strong>.
-                If those units are already counted after a later split, divide the old price by it:
-                after a 1:10 split, ₹1,500.00 becomes ₹150.00. If they are counted before the split,
+                If those units are already counted after a split that happened after January 2018,
+                divide the old price by it: after a 1:10 split, ₹1,500.00 becomes ₹150.00. If they are counted before the split,
                 for example because you sold them before it, do not divide.
               </>
             ) : (
               <>
                 This value is used only for sales before the {splitOn}. Enter the 31 Jan 2018 price of one
                 share <strong>as counted in those sales</strong>; do not divide it by this{" "}
-                {splitOn.split(" ")[0]}. Divide it by an earlier split only if those units are
-                already counted after that one.
+                {splitOn.split(" ")[0]}. Divide it by an earlier split after January 2018 only if
+                those units are already counted after that one.
               </>
             )}
           </p>
