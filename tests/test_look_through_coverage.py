@@ -180,6 +180,7 @@ def _sync_feed(tmp_path: Path, schemes: list[tuple[str, str, str, str]], rows: l
     """Write a captn3m0-schema portfolio db.zst and return its path (local feed for sync tests)."""
     import zstandard as zstd
 
+    tmp_path.mkdir(parents=True, exist_ok=True)
     db_path = tmp_path / "ext_port.db"
     zst_path = tmp_path / "portfolio.db.zst"
     ext = sqlite3.connect(str(db_path))
@@ -835,6 +836,7 @@ def test_isin_security_type_rule_and_foreign_and_in9_shares(tmp_path: Path) -> N
     assert isin_security_kind("INE000A02010") == "not_share"  # debenture
     assert isin_security_kind("IN0020200153") == "not_share"  # government security
     assert isin_security_kind("INF204KB17I5") == "not_share"  # fund units
+    assert isin_security_kind("INF179K01VX0") == "not_share"  # fund units despite 01 type
     assert isin_security_kind("US02079K3059") == "foreign"
     assert isin_security_kind("") == "missing"
 
@@ -1273,4 +1275,220 @@ def test_overview_title_caps_at_99_9_when_something_is_uncovered_and_indian_grou
     conc = next(n for n in notes if n.note_key.startswith("concentration:"))
     assert "₹4,93,98,115.20" in conc.body
     assert "₹49,398,115.20" not in conc.body
+    conn.close()
+
+
+# ----------------------------------------------------------------------------------------------
+# Second fix round: real feed row shapes, replacement, duplicates and negative rows
+# ----------------------------------------------------------------------------------------------
+
+
+def test_sync_replaces_old_rows_for_same_fund_month_source(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    fund = _inst(
+        conn, kind="mutual_fund", isin="INF000A97001", name="Corrected File Fund",
+        category="Equity Scheme", sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "100")
+    _price(conn, fund, "10")  # 1000
+    schemes = [("MF1", "Sample AMC", "Corrected File Fund", "INF000A97001")]
+
+    def row(name: str, isin: str, weight: object, section: str = "Equity & Equity and Related") -> tuple[object, ...]:
+        return ("MF1", "2026-12", "2026-12-31", section, "Listed", name, isin, None, 1, 1, weight, None)
+
+    # a. HDFC 50, TCS 20 with no ISIN, Infosys unreadable.
+    zst_a = _sync_feed(tmp_path / "a", schemes, [
+        row("HDFC Bank Ltd", HDFC, 50),
+        row("TCS Ltd", "", 20),
+        row("Infosys Ltd", INFY, "n/a"),
+    ])
+    sync_mf_portfolios(conn, local_zst_path=zst_a)
+    lt = _report(conn)
+    assert lt.covered_value == Decimal("700.00")
+    assert lt.uncovered_value == Decimal("300.00")
+    tcs_rows = [u for u in lt.underlying_stocks if u.name == "TCS Ltd"]
+    assert len(tcs_rows) == 1 and tcs_rows[0].total_value == Decimal("200.00")
+
+    # b. TCS now has its ISIN: old blank row is replaced, not added to.
+    zst_b = _sync_feed(tmp_path / "b", schemes, [
+        row("HDFC Bank Ltd", HDFC, 50),
+        row("TCS Ltd", TCS, 20),
+        row("Infosys Ltd", INFY, "n/a"),
+    ])
+    sync_mf_portfolios(conn, local_zst_path=zst_b)
+    lt = _report(conn)
+    assert lt.covered_value == Decimal("700.00")
+    assert lt.uncovered_value == Decimal("300.00")
+    tcs_rows = [u for u in lt.underlying_stocks if u.name == "TCS Ltd"]
+    assert len(tcs_rows) == 1 and tcs_rows[0].total_value == Decimal("200.00")
+    assert {u.isin for u in lt.underlying_stocks} == {HDFC, TCS}
+
+    # c. Infosys 30 now readable: all three stored, fully covered and exact.
+    zst_c = _sync_feed(tmp_path / "c", schemes, [
+        row("HDFC Bank Ltd", HDFC, 50),
+        row("TCS Ltd", TCS, 20),
+        row("Infosys Ltd", INFY, 30),
+    ])
+    sync_mf_portfolios(conn, local_zst_path=zst_c)
+    lt = _report(conn)
+    assert lt.covered_value == Decimal("1000.00")
+    assert lt.uncovered_value == Decimal("0.00")
+    assert lt.coverage_quality.state == "exact"
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    assert set(by_isin) == {HDFC, TCS, INFY}
+    assert by_isin[HDFC].total_value == Decimal("500.00")
+    assert by_isin[TCS].total_value == Decimal("200.00")
+    assert by_isin[INFY].total_value == Decimal("300.00")
+
+    # d. Infosys dropped from corrected file disappears; remaining 70% is covered.
+    zst_d = _sync_feed(tmp_path / "d", schemes, [
+        row("HDFC Bank Ltd", HDFC, 50),
+        row("TCS Ltd", TCS, 20),
+    ])
+    sync_mf_portfolios(conn, local_zst_path=zst_d)
+    lt = _report(conn)
+    assert {u.isin for u in lt.underlying_stocks} == {HDFC, TCS}
+    assert lt.covered_value == Decimal("700.00")
+    assert lt.uncovered_value == Decimal("300.00")
+    assert any(r.code == "partial_disclosure" for r in lt.coverage_quality.reasons)
+
+    # e. An empty/unusable sync for the month leaves the old rows alone.
+    zst_e = _sync_feed(tmp_path / "e", schemes, [
+        row("Infosys Ltd", INFY, "n/a"),
+        row("ITC Ltd", ITC, ""),
+    ])
+    sync_mf_portfolios(conn, local_zst_path=zst_e)
+    lt = _report(conn)
+    assert {u.isin for u in lt.underlying_stocks} == {HDFC, TCS}
+    assert lt.covered_value == Decimal("700.00")
+    conn.close()
+
+
+def test_real_feed_row_shapes_classified_and_duplicates_negative_rows(tmp_path: Path) -> None:
+    from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
+
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    mf_acc = _account(conn, external_id="MF-1", kind="mf_folio")
+    specs = [
+        ("F1", "INF000A98001", "Equity Scheme", "Flexi Cap Fund", "Shape One"),
+        ("F2", "INF000A98002", "Equity Scheme", "Flexi Cap Fund", "Shape Two"),
+        ("F3", "INF000A98003", "Equity Scheme", "Flexi Cap Fund", "Shape Three"),
+        ("F4", "INF000A98004", "Equity Scheme", "Flexi Cap Fund", "Shape Four"),
+        ("F5", "INF000A98005", "Equity Scheme", "Flexi Cap Fund", "Shape Five"),
+    ]
+    inst_ids = {}
+    for key, isin, cat, sub, name in specs:
+        inst = _inst(conn, kind="mutual_fund", isin=isin, name=name, category=cat, sub_category=sub)
+        inst_ids[key] = inst
+        _event(conn, mf_acc, inst, "100")
+        _price(conn, inst, "10")  # 1000 each
+    # Make one ETF too, matched by ISIN from the feed.
+    etf = _inst(
+        conn, kind="etf", isin="INF000A98006", name="Shape ETF",
+        category="Exchange Traded Funds (ETFs)", sub_category="Equity ETF",
+    )
+    _event(conn, mf_acc, etf, "100")
+    _price(conn, etf, "10")
+    schemes = [
+        ("F1", "AMC", "Shape One", "INF000A98001"),
+        ("F2", "AMC", "Shape Two", "INF000A98002"),
+        ("F3", "AMC", "Shape Three", "INF000A98003"),
+        ("F4", "AMC", "Shape Four", "INF000A98004"),
+        ("F5", "AMC", "Shape Five", "INF000A98005"),
+        ("F6", "AMC", "Shape ETF", "INF000A98006"),
+    ]
+
+    def h(scheme: str, section: str, sub: str, name: str, isin: str, weight: object) -> tuple[object, ...]:
+        return (scheme, "2026-12", "2026-12-31", section, sub, name, isin, None, 1, 1, weight, None)
+
+    rows = [
+        # F1: Indian shares (INE 01, IN9 01), foreign shares under Foreign Securities headings,
+        # mutual fund unit INF... (even with type 01), ETF units, trust units, debenture, government
+        # security and a negative share row.
+        h("F1", "Equity & Equity related", "(a) Listed / awaiting listing on Stock Exchanges", "HDFC Bank Ltd", HDFC, 30),
+        h("F1", "Equity Shares", "", "Bharti Airtel partly paid", "IN9397D01014", 5),
+        h("F1", "Foreign Securities and /or overseas ETF", "", "Alphabet Inc.", "US02079K3059", 10),
+        h("F1", "Foreign Securities", "", "Nvidia Corporation", "US67066G1040", 5),
+        h("F1", "International Exchange Traded Funds", "", "iShares NASDAQ 100 UCITS ETF", "IE00B53SZB19", 5),
+        h("F1", "Mutual Fund Units", "", "HDFC Liquid Fund", "INF179K01VX0", 5),
+        h("F1", "Equity & Equity related", "Listed", "India Grid Trust", "INE219X23014", 5),
+        h("F1", "Non-Convertible debentures / Bonds", "", "Sample Debentures", "INE000A02010", 5),
+        h("F1", "Government Securities", "", "Government of India 2030", "IN0020200153", 5),
+        h("F1", "Equity & Equity related", "Listed", "Negative Share Co", "INE000A01098", -5),
+        # F2: duplicate same ISIN added together (55 + 5 = 60), negative payable no ISIN, and a
+        # listed government security 45 -> total listed 100, covered 1000.
+        h("F2", "Equity & Equity related", "Listed", "HDFC Bank Ltd", HDFC, 55),
+        h("F2", "Equity & Equity related", "Listed", "HDFC Bank Ltd", HDFC, 5),
+        h("F2", "Other Current Assets / (Liabilities)", "", "Net Receivables / (Payables)", "", -5),
+        h("F2", "Government Securities", "", "Government of India 2030", "IN0020200153", 45),
+        # F3: no-ISIN cash-like name under an equity heading is cash, not a company.
+        h("F3", "Equity & Equity related", "Listed", "HDFC Bank Ltd", HDFC, 50),
+        h("F3", "Equity & Equity related", "Listed", "Call, Cash & Other Assets", "", 50),
+        # F4: no-ISIN company under an equity heading is a company.
+        h("F4", "Equity & Equity related", "Listed", "HDFC Bank Ltd", HDFC, 60),
+        h("F4", "Equity & Equity related", "Listed", "Unlisted Company With No Isin", "", 40),
+        # F5: no-ISIN row with no equity section and a non-cash name is unidentified: its weight is
+        # uncovered, never a company.
+        h("F5", "", "", "Mystery Holding", "", 40),
+        h("F5", "Equity & Equity related", "Listed", "HDFC Bank Ltd", HDFC, 60),
+        # F6 ETF: opens up with an ordinary share row.
+        h("F6", "Equity & Equity related", "Listed", "Infosys Ltd", INFY, 100),
+    ]
+    zst = _sync_feed(tmp_path / "shapes", schemes, rows)
+    res = sync_mf_portfolios(conn, local_zst_path=zst)
+    assert res["matched_schemes"] == 6
+    lt = _report(conn)
+    by_isin = {u.isin: u for u in lt.underlying_stocks}
+    # F1: HDFC300 + Bharti50 + Alphabet100 + Nvidia50 = 500 company value; positive non-shares
+    # 25% minus negative share 5% = 20%, covered 70% = 700.
+    assert by_isin[HDFC].total_value == (
+        Decimal("300.00") + Decimal("600.00") + Decimal("500.00") + Decimal("600.00") + Decimal("600.00")
+    )
+    assert by_isin["IN9397D01014"].total_value == Decimal("50.00")
+    assert by_isin["US02079K3059"].total_value == Decimal("100.00")
+    assert by_isin["US67066G1040"].total_value == Decimal("50.00")
+    assert by_isin[INFY].total_value == Decimal("1000.00")
+    assert "INF179K01VX0" not in by_isin
+    assert "IE00B53SZB19" not in by_isin
+    assert "INE219X23014" not in by_isin
+    assert "INE000A02010" not in by_isin
+    assert "IN0020200153" not in by_isin
+    assert "INE000A01098" not in by_isin
+    names = {u.name for u in lt.underlying_stocks}
+    assert "HDFC Liquid Fund" not in names
+    assert "Call, Cash & Other Assets" not in names
+    assert "Net Receivables / (Payables)" not in names
+    assert "Mystery Holding" not in names
+    assert "Unlisted Company With No Isin" in names
+    f1 = next(f for f in lt.funds if f.instrument_id == inst_ids["F1"])
+    assert f1.status == "partial"
+    assert f1.covered_value == Decimal("700.00")
+    assert f1.uncovered_value == Decimal("300.00")
+    assert f1.not_in_shares_value == Decimal("200.00")  # +25% -5% of 1000
+    assert f1.trust_units_value == Decimal("50.00")
+    f2 = next(f for f in lt.funds if f.instrument_id == inst_ids["F2"])
+    assert f2.status == "covered"
+    assert f2.covered_value == Decimal("1000.00")
+    assert f2.share_weight_pct == Decimal("60.0")
+    assert f2.not_in_shares_weight_pct == Decimal("40.0")
+    assert f2.not_in_shares_value == Decimal("400.00")
+    f3 = next(f for f in lt.funds if f.instrument_id == inst_ids["F3"])
+    assert f3.share_weight_pct == Decimal("50.0")
+    assert f3.not_in_shares_weight_pct == Decimal("50.0")
+    f4 = next(f for f in lt.funds if f.instrument_id == inst_ids["F4"])
+    assert f4.share_weight_pct == Decimal("100.0")
+    assert "Unlisted Company With No Isin" in names
+    f5 = next(f for f in lt.funds if f.instrument_id == inst_ids["F5"])
+    assert f5.status == "partial"
+    assert f5.covered_value == Decimal("600.00")
+    assert f5.uncovered_value == Decimal("400.00")
+    assert f5.share_weight_pct == Decimal("60.0")
+    f6 = next(f for f in lt.funds if f.instrument_id == etf)
+    assert f6.status == "covered"
+    assert f6.covered_value == Decimal("1000.00")
     conn.close()

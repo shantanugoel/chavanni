@@ -27,6 +27,11 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
+from chavanni.core.ledger.disclosure_rows import (
+    classify_listed_row,
+    isin_security_kind,
+)
+from chavanni.core.ledger.disclosure_rows import valid_isin as _valid_isin
 from chavanni.core.ledger.engine import (
     compute_holdings,
     replay_lots,
@@ -299,34 +304,6 @@ def effective_stocks(weights_fraction: list[Decimal]) -> Decimal | None:
         return (Decimal("1") / denom).quantize(Decimal("0.1"))
 
 
-_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
-
-
-def _valid_isin(isin: str | None) -> str | None:
-    code = (isin or "").strip().upper()
-    return code if _ISIN_RE.fullmatch(code) else None
-
-
-def isin_security_kind(isin: str | None) -> str:
-    """Classify an ISIN: share | trust | not_share | foreign | missing.
-
-    Indian ISIN characters 8-9 are the security type: 01 is a share (both INE... and IN9... partly
-    paid / DVR), 23 is an InvIT unit and 25 a REIT unit. Anything else (debentures, commercial
-    paper, government securities, fund units) is not a share. Non-IN country codes are foreign.
-    """
-    code = _valid_isin(isin)
-    if code is None:
-        return "missing"
-    if not code.startswith("IN"):
-        return "foreign"
-    security_type = code[7:9]
-    if security_type == "01":
-        return "share"
-    if security_type in ("23", "25"):
-        return "trust"
-    return "not_share"
-
-
 def _month_key(month: str | None) -> str | None:
     """A stored YYYY-MM month, or None when its own format can't be read."""
     text = str(month or "").strip()
@@ -393,19 +370,21 @@ def _is_bond_like(name: str | None, ticker: str | None = None) -> bool:
 
 
 def _is_company_share(h: HoldingSummary) -> bool:
-    """A direct holding is a company share from its ISIN type; name checks only without ISIN."""
+    """A direct holding follows the same listed-row rule; no-ISIN direct shares keep the name check."""
     if h.kind != "equity":
         return False
     kind = isin_security_kind(h.isin)
     if kind == "share":
         return True
-    if kind in ("trust", "not_share"):
+    if kind in ("trust", "fund_unit", "not_share"):
         return False
     if kind == "foreign":
-        return True  # direct kind equity: the feed says this is an equity holding
-    # No readable ISIN: keep the name check only for these holdings.
+        return classify_listed_row(h.isin, h.name, "", None) == "share"
+    # No readable ISIN: a direct equity holding is a company unless its name says otherwise.
     if _is_reit_or_invit(h.name, h.ticker) or _is_bond_like(h.name, h.ticker):
         return False
+    if classify_listed_row(h.isin, h.name, "equity", None) != "share":
+        return False  # cash-like name
     return True
 
 
@@ -413,12 +392,16 @@ def _direct_non_company_class(h: HoldingSummary) -> str:
     kind = isin_security_kind(h.isin)
     if kind == "trust":
         return "trust units"
+    if kind == "fund_unit":
+        return "fund units"
     if kind == "not_share":
         return "not a share"
     if kind == "missing" and _is_reit_or_invit(h.name, h.ticker):
         return "trust units"
     if _is_bond_like(h.name, h.ticker):
         return "bond"
+    if classify_listed_row(h.isin, h.name, "equity", None) == "not_share":
+        return "cash / non-share"
     return "other"
 
 
@@ -481,33 +464,13 @@ def _fund_opens_lookthrough(asset_class: str) -> bool:
     return asset_class not in ("gold", "debt", "unknown")
 
 
-def _classify_disclosure_row(row: MfHoldingRow, *, fund_is_equity: bool) -> str:
-    """Return 'share', 'trust' or 'not_share' for one listed disclosure row."""
+def _classify_disclosure_row(row: MfHoldingRow, *, fund_is_equity: bool = True) -> str:
+    """Return 'share', 'trust', 'not_share' or 'unidentified' for one listed disclosure row."""
     if row.is_hedged:
         return "not_share"
-    isin_kind = isin_security_kind(row.holding_isin)
-    if isin_kind == "share":
-        return "share"
-    if isin_kind == "trust":
-        return "trust"
-    if isin_kind == "not_share":
-        return "not_share"
-    if isin_kind == "foreign":
-        asset = (row.asset_type or "").strip().lower()
-        if asset == "equity":
-            return "share"
-        if asset in ("", "other", "unknown"):
-            return "share" if fund_is_equity else "not_share"
-        return "not_share"
-    # No readable ISIN: name checks only here, then the feed asset type if it says non-equity.
-    if _is_reit_or_invit(row.holding_name):
-        return "trust"
-    if _is_bond_like(row.holding_name):
-        return "not_share"
-    asset = (row.asset_type or "").strip().lower()
-    if asset and asset not in ("equity", "other", "unknown"):
-        return "not_share"
-    return "share"
+    return classify_listed_row(
+        row.holding_isin, row.holding_name, row.asset_type, row.weight
+    )
 
 
 def _disclosure_row_kind(row: MfHoldingRow, *, fund_is_equity: bool = True) -> str:
@@ -868,7 +831,7 @@ def _analyze_base(
         listed_weight = ZERO
         for r in rows:
             w = r.weight
-            if not w.is_finite() or w < ZERO:
+            if not w.is_finite():
                 bad_weight = True
                 break
             listed_weight += w
@@ -880,7 +843,7 @@ def _analyze_base(
             detail = (
                 f"The disclosure weights add up to {listed_weight:.2f}%"
                 if not bad_weight
-                else "The disclosure has a negative or invalid weight."
+                else "The disclosure has an invalid weight."
             )
             if not bad_weight and listed_weight > HUNDRED + WEIGHT_ROUNDING_TOLERANCE:
                 detail += ", above 100% beyond rounding, so it cannot be trusted."
@@ -898,20 +861,6 @@ def _analyze_base(
             )
             continue
 
-        fully_listed = (HUNDRED - listed_weight) <= WEIGHT_ROUNDING_TOLERANCE
-        if fully_listed:
-            covered_fund_value = value
-            uncovered_fund_value = ZERO
-            displayed_listed_weight = HUNDRED
-            weight_scale = HUNDRED / listed_weight
-        else:
-            uncovered_fund_value = _money(value * (HUNDRED - listed_weight) / HUNDRED)
-            if uncovered_fund_value > value:
-                uncovered_fund_value = value
-            covered_fund_value = value - uncovered_fund_value
-            displayed_listed_weight = listed_weight
-            weight_scale = Decimal("1")
-
         ordered_rows = sorted(
             rows,
             key=lambda r: (
@@ -926,8 +875,9 @@ def _analyze_base(
         share_groups: dict[tuple[object, ...], dict[str, object]] = {}
         trust_weight = ZERO
         other_not_share_weight = ZERO
+        unidentified_weight = ZERO
         for idx, row in enumerate(ordered_rows):
-            if row.weight <= ZERO:
+            if row.weight == ZERO:
                 continue
             row_kind = _classify_disclosure_row(
                 row, fund_is_equity=(asset_class == "equity")
@@ -960,8 +910,37 @@ def _analyze_base(
                     slot["weight"] = Decimal(slot["weight"]) + row.weight
             elif row_kind == "trust":
                 trust_weight += row.weight
-            else:
+            elif row_kind == "not_share":
                 other_not_share_weight += row.weight
+            else:
+                unidentified_weight += row.weight
+
+        identified_weight = listed_weight - unidentified_weight
+        fully_listed = (
+            identified_weight > ZERO
+            and (HUNDRED - identified_weight) <= WEIGHT_ROUNDING_TOLERANCE
+        )
+        if identified_weight <= ZERO:
+            covered_fund_value = ZERO
+            uncovered_fund_value = value
+            displayed_listed_weight = ZERO
+            weight_scale = Decimal("1")
+        elif fully_listed:
+            covered_fund_value = value
+            uncovered_fund_value = ZERO
+            displayed_listed_weight = HUNDRED
+            weight_scale = HUNDRED / identified_weight
+        else:
+            uncovered_fund_value = _money(
+                value * (HUNDRED - identified_weight) / HUNDRED
+            )
+            if uncovered_fund_value < ZERO:
+                uncovered_fund_value = ZERO
+            if uncovered_fund_value > value:
+                uncovered_fund_value = value
+            covered_fund_value = value - uncovered_fund_value
+            displayed_listed_weight = identified_weight
+            weight_scale = Decimal("1")
 
         sorted_share_keys = sorted(share_groups.keys(), key=repr)
         slice_weights: list[Decimal] = []
@@ -969,10 +948,10 @@ def _analyze_base(
         for key in sorted_share_keys:
             slice_weights.append(Decimal(share_groups[key]["weight"]))
             slice_kinds.append(("share", key))
-        if trust_weight > ZERO:
+        if trust_weight != ZERO:
             slice_weights.append(trust_weight)
             slice_kinds.append(("trust", None))
-        if other_not_share_weight > ZERO:
+        if other_not_share_weight != ZERO:
             slice_weights.append(other_not_share_weight)
             slice_kinds.append(("not_share", None))
         allocated = _allocate_cents(covered_fund_value, slice_weights)
@@ -1018,9 +997,16 @@ def _analyze_base(
         else:
             status = "partial"
             reason_code = PARTIAL_DISCLOSURE
-            reason_detail = (
-                f"The disclosure lists only {_pct(listed_weight):.1f}% of this fund."
-            )
+            if unidentified_weight > ZERO:
+                reason_detail = (
+                    "The disclosure has rows it cannot identify; "
+                    f"{_pct(max(identified_weight, ZERO)):.1f}% of this fund is listed in "
+                    "rows it can classify."
+                )
+            else:
+                reason_detail = (
+                    f"The disclosure lists only {_pct(identified_weight):.1f}% of this fund."
+                )
             uncovered_value += uncovered_fund_value
             uncovered.append(
                 _make_uncovered(

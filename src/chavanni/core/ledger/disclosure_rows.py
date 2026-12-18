@@ -1,0 +1,113 @@
+"""What one listed mutual-fund disclosure row is (issue #19).
+
+One pure function, used by the portfolio sync's sector backfill, look-through companies, the
+single-stock list and the overlap matrix, decides a listed row's kind:
+
+- Indian ISIN: `INE…` / `IN9…` with security type `01` is a share; `INE…` with `23` (InvIT) or
+  `25` (REIT) is a trust unit; `INF…` is fund units and never a share, whatever characters 8-9
+  say; every other Indian ISIN is not a share.
+- Foreign ISIN: a share unless the row's name or section says it is something else (debt, bond,
+  note, treasury, bill, fund, ETF, units, certificate of deposit, etc.). A mixed heading such as
+  "Foreign Securities and /or overseas ETF" does not turn a named company such as Alphabet into a
+  fund.
+- No ISIN: a cash-like name is cash whatever the section; otherwise it is a share only when the
+  section says equity or shares; an explicitly named debt/fund/trust row is a listed non-share;
+  anything else is unidentified, and its weight goes to the uncovered part, never to a company.
+- A negative weight (payable, short position) is always a listed non-share with its sign, never a
+  company.
+"""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{10}$")
+_CASH_LIKE_RE = re.compile(
+    r"\b(?:cash|receivables?|payables?|treps|repos?|cblo|margin|net\s+current\s+assets?|"
+    r"derivatives?|futures?)\b",
+    re.IGNORECASE,
+)
+_NON_SHARE_RE = re.compile(
+    r"\b(?:debt|bonds?|notes?|treasury|bills?|funds?|etfs?|units?|"
+    r"certificates?\s+of\s+deposit|commercial\s+papers?|"
+    r"government\s+securit(?:y|ies)|g-?secs?|gilts?|reits?|invits?|"
+    r"gold|silver|debentures?|ncds?|margin|derivatives?|futures?|options?)\b",
+    re.IGNORECASE,
+)
+_EQUITY_SECTION_RE = re.compile(r"\b(?:equity|equities|shares?)\b", re.IGNORECASE)
+_MIXED_SECURITIES_ETF_RE = re.compile(
+    r"foreign\s+securit(?:y|ies).*etf|overseas.*foreign\s+securities", re.IGNORECASE
+)
+
+
+def valid_isin(isin: str | None) -> str | None:
+    code = (isin or "").strip().upper()
+    return code if _ISIN_RE.fullmatch(code) else None
+
+
+def isin_security_kind(isin: str | None) -> str:
+    """Classify an ISIN: share | trust | fund_unit | not_share | foreign | missing."""
+    code = valid_isin(isin)
+    if code is None:
+        return "missing"
+    if not code.startswith("IN"):
+        return "foreign"
+    if code.startswith("INF"):
+        return "not_share"
+    security_type = code[7:9]
+    if (code.startswith("INE") or code.startswith("IN9")) and security_type == "01":
+        return "share"
+    if code.startswith("INE") and security_type in ("23", "25"):
+        return "trust"
+    return "not_share"
+
+
+def _section_says_equity(section: str) -> bool:
+    return bool(_EQUITY_SECTION_RE.search(section or ""))
+
+
+def _section_says_non_share(section: str) -> bool:
+    text = (section or "").strip()
+    if not text:
+        return False
+    if _section_says_equity(text):
+        return False
+    if _MIXED_SECURITIES_ETF_RE.search(text):
+        return False
+    return bool(_NON_SHARE_RE.search(text))
+
+
+def classify_listed_row(
+    isin: str | None,
+    name: str | None,
+    section: str | None,
+    weight: Decimal | None = None,
+) -> str:
+    """Return 'share', 'trust', 'not_share' or 'unidentified' for one disclosure row."""
+    if weight is not None and weight < Decimal("0"):
+        return "not_share"
+    row_name = name or ""
+    sec = section or ""
+    kind = isin_security_kind(isin)
+    if kind == "share":
+        return "share"
+    if kind == "trust":
+        return "trust"
+    if kind in ("not_share", "fund_unit"):
+        return "not_share"
+    if kind == "foreign":
+        if _CASH_LIKE_RE.search(row_name) or _NON_SHARE_RE.search(row_name):
+            return "not_share"
+        if _NON_SHARE_RE.search(sec) and not _section_says_equity(sec):
+            if not _MIXED_SECURITIES_ETF_RE.search(sec):
+                return "not_share"
+        return "share"
+    # No readable ISIN.
+    if _CASH_LIKE_RE.search(row_name):
+        return "not_share"
+    if _section_says_equity(sec):
+        return "share"
+    if _NON_SHARE_RE.search(row_name) or _NON_SHARE_RE.search(sec):
+        return "not_share"
+    return "unidentified"
