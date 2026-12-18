@@ -10,7 +10,7 @@ from datetime import date
 from decimal import Decimal, localcontext
 
 from chavanni.core.ledger.engine import fy_bounds, replay_lots
-from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.models import ZERO, Instrument, Ledger
 from chavanni.core.tax.gains import _csv_safe
 
 INCOME_EVENT_TYPES = frozenset({"DIVIDEND", "DIVIDEND_REINVEST", "INTEREST"})
@@ -105,18 +105,24 @@ class IncomeReport:
     events: list[IncomeEventRow]
 
 
-def _is_domestic_company_dividend(inst: object) -> bool:
-    """A dividend from a domestic company (s.10(34) before 1 April 2020)."""
-    # See docs/tax-rules.md#dividends-and-interest
-    kind = getattr(inst, "kind", "")
-    currency = getattr(inst, "currency", None) or "INR"
-    return kind == "equity" and currency.upper() == "INR"
+def _dividend_payer(inst: Instrument) -> str:
+    """Who paid a dividend: indian_company | indian_fund | foreign | unknown.
 
-
-def _is_mutual_fund_idcw(inst: object) -> bool:
-    """Income from mutual fund units (s.10(35) before 1 April 2020)."""
-    # See docs/tax-rules.md#dividends-and-interest
-    return getattr(inst, "kind", "") in ("mutual_fund", "etf")
+    Only dividends of Indian companies (s.10(34)) and Indian mutual funds, including ETFs
+    (s.10(35)), were exempt before 1 April 2020. That needs an Indian ISIN, or an AMFI code for a
+    fund. Currency is no proof: manual entries and CSV rows are always stored in rupees.
+    See docs/tax-rules.md#dividends-and-interest
+    """
+    isin = (inst.isin or "").strip().upper()
+    if (inst.currency or "INR").upper() != "INR" or (isin and not isin.startswith("IN")):
+        return "foreign"
+    if inst.effective_kind == "equity" and isin.startswith(("INE", "IN9")):
+        return "indian_company"
+    if inst.effective_kind in ("mutual_fund", "etf") and (
+        isin.startswith("INF") or (not isin and inst.amfi_code)
+    ):
+        return "indian_fund"
+    return "unknown"
 
 
 def _q2(v: Decimal) -> Decimal:
@@ -180,7 +186,7 @@ def _compute_income(
         if pan and acc.owner_pan != pan:
             continue
         inst = ledger.instruments[ev.instrument_id]
-        if not _is_domestic_company_dividend(inst):
+        if _dividend_payer(inst) != "indian_company":
             continue
         if ev.amount <= ZERO:
             continue
@@ -214,6 +220,7 @@ def _compute_income(
     saw_pre_2020_company = False
     saw_pre_2020_mf = False
     saw_115bbda = False
+    saw_unknown_payer = False
 
     for ev in ledger.events:
         if ev.event_type not in INCOME_EVENT_TYPES:
@@ -242,7 +249,7 @@ def _compute_income(
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
                 rule_status = "verified"
-            elif _is_domestic_company_dividend(inst):
+            elif (payer := _dividend_payer(inst)) == "indian_company":
                 taxable_part, exempt_part = allocation_115bbda.get(ev.id, (ZERO, amt))
                 if taxable_part > ZERO:
                     tax_amt = taxable_part
@@ -260,7 +267,7 @@ def _compute_income(
                     rule_section = "10(34)"
                     rule_status = "verified"
                     saw_pre_2020_company = True
-            elif _is_mutual_fund_idcw(inst):
+            elif payer == "indian_fund":
                 tax_amt = ZERO
                 ex_amt = amt
                 tax_bucket = "exempt_s10_35"
@@ -268,13 +275,14 @@ def _compute_income(
                 rule_status = "verified"
                 saw_pre_2020_mf = True
             else:
-                # Foreign-company dividends were never exempt under s.10(34), which covers only
-                # dividends referred to in s.115-O. Unknown instruments are treated as taxable.
+                # Foreign dividends were never exempt: s.10(34) covers only dividends referred to
+                # in s.115-O. A payer that can't be told is taxed too, so tax isn't understated.
                 tax_amt = amt
                 ex_amt = ZERO
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
-                rule_status = "verified"
+                rule_status = "not_verified" if payer == "unknown" else "verified"
+                saw_unknown_payer = saw_unknown_payer or payer == "unknown"
             tot_div += tax_amt
             tot_ex_div += ex_amt
             month_buckets[(ev.trade_date.year, ev.trade_date.month)]["div"] += tax_amt
@@ -404,6 +412,18 @@ def _compute_income(
                 ),
             )
         )
+    if saw_unknown_payer:
+        rule_notes.append(
+            IncomeRuleNote(
+                section="IFOS",
+                status="not_verified",
+                note=(
+                    "Some dividends received before 1 April 2020 are treated as taxable because "
+                    "the instrument has no Indian ISIN, so the app can't tell whether an Indian "
+                    "company or fund paid them. If one did, they may be exempt."
+                ),
+            )
+        )
     if saw_115bbda:
         rule_notes.append(
             IncomeRuleNote(
@@ -426,7 +446,7 @@ def _compute_income(
         exempt_dividend=_q2(tot_ex_div),
         taxable_interest=_q2(tot_tax_int),
         exempt_interest=_q2(tot_ex_int),
-        not_verified=saw_115bbda,
+        not_verified=saw_115bbda or saw_unknown_payer,
         dividend_115bbda_taxable=_q2(tot_115bbda),
         rule_notes=rule_notes,
         monthly_series=monthly,

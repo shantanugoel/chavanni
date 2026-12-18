@@ -1775,7 +1775,7 @@ export interface components {
             exempt_interest: string;
             /**
              * Not Verified
-             * @description True when the s.115BBDA threshold was applied and that rule is labelled not verified.
+             * @description True when any figure rests on a rule_notes entry with status not_verified: the s.115BBDA excess, or a pre-April-2020 dividend whose payer is unknown.
              */
             not_verified: boolean;
             /**

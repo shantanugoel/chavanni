@@ -318,7 +318,8 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             ltcg_112_note=(
                 f"Long-term gains outside s.112A were taxed at {l112_rate} after indexation for "
                 "transfers before 23 July 2024; listed securities other than units are capped at "
-                "10% of the gain. See docs/tax-rules.md#section-112-ltcg."
+                "10% of the gain. The estimate here uses the gain without indexation. "
+                "See docs/tax-rules.md#section-112-ltcg."
             ),
             debt_50aa_label="Debt / other (Slab)",
             debt_50aa_note=(
@@ -357,7 +358,8 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             ltcg_112_note=(
                 f"Long-term gains outside s.112A were taxed at {l112_rate} after indexation for "
                 "transfers before 23 July 2024; listed securities other than units are capped at "
-                "10% of the gain. See docs/tax-rules.md#section-112-ltcg."
+                "10% of the gain. The estimate here uses the gain without indexation. "
+                "See docs/tax-rules.md#section-112-ltcg."
             ),
             debt_50aa_label=(
                 "Debt / 50AA (Slab)" if start >= 2023 else "Debt / other (Slab)"
@@ -411,7 +413,8 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
             ltcg_112_rate_label=l112_rate,
             ltcg_112_note=(
                 "FA24 split s.112 at 23 July 2024: 20% with indexation before, 12.5% without "
-                "indexation on or after. See docs/tax-rules.md#section-112-ltcg."
+                "indexation on or after. The estimate here uses the gain without indexation in "
+                "both cases. See docs/tax-rules.md#section-112-ltcg."
             ),
             debt_50aa_label="Debt / 50AA (Slab)",
             debt_50aa_note=(

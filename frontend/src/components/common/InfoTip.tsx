@@ -50,7 +50,7 @@ export const GLOSSARY = {
   IFOS: {
     term: "IFOS (Income from Other Sources)",
     explanation:
-      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS.",
+      "Dividends, SGB semi-annual interest, and taxable EPF interest (> ₹2.5 L/yr employee contribution) are taxed at your normal income tax slab under IFOS. Dividends from Indian companies and funds received before 1 April 2020 follow the rules shown for that year.",
   },
 } as const;
 

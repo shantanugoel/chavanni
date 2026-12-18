@@ -56,11 +56,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   gains,
   harvest,
   income,
-  taxLabels,
+  taxLabels: loadedTaxLabels,
   privacy,
   themeKey,
   onEditEvent,
 }) => {
+  // Labels still loading for a newly picked year must not show the previous year's rates.
+  const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
   const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
   const [costEntryBusy, setCostEntryBusy] = useState(false);
@@ -80,6 +82,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             privacy ? "₹••••" : `₹${Number(value || 0).toLocaleString("en-IN")}`,
         },
         legend: {
+          type: "scroll" as const,
           top: 0,
           right: 0,
           textStyle: { color: tokens.inkMuted, fontSize: 11 },
@@ -309,8 +312,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              Dividends: <Money value={income.taxable_dividend} privacy={privacy} /> · Interest:{" "}
-              <Money value={income.taxable_interest} privacy={privacy} />
+              Dividends: <Money value={income.taxable_dividend} privacy={privacy} decimals={2} /> ·
+              Interest: <Money value={income.taxable_interest} privacy={privacy} decimals={2} />
             </div>
           </div>
           <div className="cv-card p-4 space-y-1">
@@ -366,7 +369,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 </li>
               ))}
             </ul>
-            {income.not_verified && (
+            {Number(income.dividend_115bbda_taxable) > 0 && (
               <p className="text-[11.5px] text-[var(--cv-warning)]">
                 Company dividend excess treated as taxable under s.115BBDA:{" "}
                 <Money value={income.dividend_115bbda_taxable} privacy={privacy} decimals={2} />.

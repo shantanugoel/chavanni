@@ -926,7 +926,8 @@ class IncomeResponse(BaseModel):
     exempt_interest: str
     not_verified: bool = Field(
         description=(
-            "True when the s.115BBDA threshold was applied and that rule is labelled not verified."
+            "True when any figure rests on a rule_notes entry with status not_verified: the "
+            "s.115BBDA excess, or a pre-April-2020 dividend whose payer is unknown."
         )
     )
     dividend_115bbda_taxable: str = Field(

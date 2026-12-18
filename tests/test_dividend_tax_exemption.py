@@ -590,3 +590,40 @@ def test_year_picker_reaches_back_to_the_first_active_transaction(
     assert got[-1] == "2019-20"
     assert got == sorted(got, reverse=True) and len(got) == len(set(got))
     conn.close()
+
+
+@pytest.mark.parametrize(
+    ("kind", "isin", "currency", "name", "section", "taxable", "status"),
+    [
+        # Manual entries and CSV rows store every instrument in INR, so only the ISIN tells.
+        ("equity", "US0378331005", "INR", "Foreign Co", "IFOS", "1200000.00", "verified"),
+        ("equity", "INE111A01011", "USD", "Foreign Listing", "IFOS", "1200000.00", "verified"),
+        ("etf", "US78462F1030", "USD", "Foreign ETF", "IFOS", "1200000.00", "verified"),
+        ("equity", None, "INR", "Unknown Co", "IFOS", "1200000.00", "not_verified"),
+        ("mutual_fund", None, "INR", "Unknown Fund", "IFOS", "1200000.00", "not_verified"),
+        ("equity", "INE111A01011", "INR", "Company Ltd", "10(34) / 115BBDA", "200000.00", "not_verified"),
+        ("equity", "IN9111A01011", "INR", "Company Ltd DVR", "10(34) / 115BBDA", "200000.00", "not_verified"),
+        # An Indian ETF stored as equity is still a fund, so s.115BBDA doesn't apply to it.
+        ("equity", "INF732E01037", "INR", "Nippon India ETF Liquid BeES", "10(35)", "0.00", "verified"),
+    ],
+)
+def test_exemption_needs_an_indian_payer(
+    tmp_path: Path, kind: str, isin: str | None, currency: str, name: str, section: str,
+    taxable: str, status: str,
+) -> None:
+    cfg, conn = _db(tmp_path)
+    with write_tx(conn):
+        acc = _account(conn, PAN_A)
+        inst = _instrument(conn, kind, name, isin=isin, currency=currency)
+        _event(conn, acc, inst, "DIVIDEND", "2019-08-10", "1200000.00")
+    ledger = load_ledger(conn)
+    conn.close()
+    for bucket in (None, "etfs", "stocks", "mutual_funds"):
+        inc = compute_income(ledger, "2019-20", pan=PAN_A, bucket=bucket)
+        if not inc.events:
+            continue
+        assert inc.taxable_dividend == Decimal(taxable)
+        assert inc.taxable_dividend + inc.exempt_dividend == Decimal("1200000.00")
+        assert (inc.events[0].rule_section, inc.events[0].rule_status) == (section, status)
+        assert inc.not_verified is (status == "not_verified")
+        assert any(n.status == "not_verified" for n in inc.rule_notes) is inc.not_verified
