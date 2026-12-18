@@ -27,6 +27,7 @@ PARSER_VERSION = "cdsl-dpc9-v2"
 ISIN_RE = re.compile(r"^IN[A-Z0-9]{10}$")
 PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 BOID_RE = re.compile(r"^\d{16}$")
+DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
 DPID_RE = re.compile(r"^\d{8}$")
 DPC9_ID_RE = re.compile(r"^(?:[A-Za-z]{1,5}[-_]?)?\d[\w./-]*$")
 PERIOD_RANGE_RE = re.compile(
@@ -52,21 +53,24 @@ def _bo_norm(value: str) -> str:
 
 
 def _is_bo_token(value: str) -> bool:
-    raw = str(value or "").strip()
-    if not raw or PAN_RE.match(raw.upper()) or ISIN_RE.match(raw.upper()):
-        return False
-    if _parse_cdsl_date(raw) is not None:
-        return False
-    norm = normalize_demat_id(raw)
-    if len(norm) < 12 or len(norm) > 20 or not any(ch.isdigit() for ch in norm):
-        return False
-    return raw == norm or any(ch in raw for ch in "-_ /")
+    """A full demat number: 16 digits (CDSL), or IN and 14 digits (NSDL).
+
+    Nothing looser: share names ("3M INDIA LIMITED"), addresses and phone numbers also have digits.
+    """
+    return bool(DEMAT_NUMBER_RE.match(normalize_demat_id(value)))
+
+
+def _ends_open(text: str) -> bool:
+    """Whether the last line has no line end, so its last field may have lost characters."""
+    return not text.endswith(("\n", "\r"))
 
 
 def _parse_cdsl_date(val: str) -> date | None:
     s = val.strip()
     if not s:
         return None
+    if re.match(r"^\d{4}-", s) and not re.match(r"^\d{4}-\d{2}-\d{2}", s):
+        return None  # cut off: "2026-10-3" may have been the 31st
     for fmt in ("%d%m%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%d-%b-%Y"):
         try:
             return datetime.strptime(s[:11].strip(), fmt).date()
@@ -229,7 +233,8 @@ def _parse_dpc9_hybrid_fields(
     if len(nums) >= 3 and "." not in parts[first_num_idx]:
         nums = nums[1:]
     qty = nums[0][1]
-    if qty <= Decimal("0"):
+    # A row that ends in its quantity was cut off: the number may have lost digits.
+    if qty <= Decimal("0") or nums[0][0] == len(parts) - 1:
         return None
     price = nums[1][1] if len(nums) >= 2 else Decimal("0")
 
@@ -296,8 +301,10 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     raw_events: list[tuple[str, str, str, date, Decimal, Decimal, str, dict[str, Any]]] = []
     warnings: list[str] = []
 
-    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+    lines = text.splitlines()
+    for line_no, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
+        value_open = line_no == len(lines) and _ends_open(text)
         if not line:
             continue
         parts = [p.strip() for p in line.split("~")]
@@ -372,10 +379,10 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 isin = parts[1].upper()
                 name = parts[2] or isin
                 units = _dec(parts[3])
-                if units is None:
+                if units is None or len(parts) < 5:
                     warnings.append(f"Line {line_no}: skipped DPC9 holding row with invalid units.")
                     continue
-                val = _dec(parts[4]) if len(parts) >= 5 and parts[4] else None
+                val = _dec(parts[4]) if parts[4] and not (value_open and len(parts) == 5) else None
                 snap_d = (
                     (_parse_cdsl_date(parts[5]) if len(parts) >= 6 and parts[5] else None)
                     or cur_stmt_date
@@ -434,7 +441,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 drcr = parts[3].upper()
                 t_date = _parse_cdsl_date(parts[4])
                 qty_dec = _dec(parts[5])
-                if t_date is None or qty_dec is None or qty_dec == Decimal("0"):
+                if t_date is None or qty_dec is None or qty_dec == Decimal("0") or len(parts) < 7:
                     warnings.append(f"Line {line_no}: skipped malformed DPC9 05 transaction row.")
                     continue
                 qty = abs(qty_dec)
@@ -499,7 +506,7 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             isin_idx = next((i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None)
             if isin_idx is not None:
                 isin = parts[isin_idx].upper()
-                nums: list[Decimal] = []
+                nums: list[tuple[int, Decimal]] = []
                 texts: list[str] = []
                 snap_d = stmt_date_by_bo.get(row_bo, cur_stmt_date)
                 for i, p in enumerate(parts):
@@ -513,12 +520,17 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                         continue
                     dv = _dec(p)
                     if dv is not None:
-                        nums.append(abs(dv))
+                        nums.append((i, abs(dv)))
                     else:
                         texts.append(p)
-                if nums:
-                    units = nums[0]
-                    val = nums[1] if len(nums) >= 2 else None
+                last = len(parts) - 1
+                if not nums or nums[0][0] == last:
+                    warnings.append(f"Line {line_no}: skipped incomplete DPC9 07 holding row.")
+                else:
+                    units = nums[0][1]
+                    val = None
+                    if len(nums) >= 2 and not (value_open and nums[1][0] == last):
+                        val = nums[1][1]
                     name = max(texts, key=len) if texts else isin
                     _ensure_instrument(instruments, isin, name)
                     raw_snapshots.append((row_bo, isin, snap_d, units, val))
@@ -606,6 +618,18 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     )
 
 
+_QUANTITY_COLUMNS = (
+    "quantity",
+    "total holding quantity",
+    "holding quantity",
+    "current balance",
+    "free quantity",
+    "locked quantity",
+    "pledged quantity",
+    "earmarked quantity",
+)
+
+
 def _detect_csv_section(norm_cells: list[str]) -> str | None:
     if "isin" not in norm_cells:
         return None
@@ -630,6 +654,8 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi/Easiest UDiFF Transaction-cum-Holding CSV (SOT + SOH sections)."""
     text = data.decode("utf-8-sig", errors="replace")
     rows = list(csv.reader(io.StringIO(text)))
+    open_row = len(rows) if _ends_open(text) else None
+    open_number = open_row is not None and not text.endswith('"')
 
     cur_bo_id = _bo_norm("CDSL-DEMAT")
     pan_by_bo: dict[str, str] = {}
@@ -715,6 +741,16 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         isin = str(row_map.get("isin") or "").strip().upper()
         if not ISIN_RE.match(isin):
             # Might be a sub-header banner between sections
+            if line_no == open_row:
+                warnings.append(f"Row {line_no}: skipped an incomplete last row.")
+            continue
+
+        # The columns read in full. If the file was cut off, the last cell may have lost digits.
+        whole = set(headers[: len(cells) - 1])
+        if len(cells) >= len(headers) and not (line_no == open_row and open_number):
+            whole.update(headers)
+        if not whole.issuperset(h for h in _QUANTITY_COLUMNS if h in headers):
+            warnings.append(f"Row {line_no} ({isin}): skipped an incomplete row.")
             continue
         row_bo = _bo_norm(str(row_map.get("bo id") or row_map.get("boid") or cur_bo_id).strip() or cur_bo_id)
         _register_bo(row_bo)
@@ -774,10 +810,11 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
                     _dec(row_map.get("earmarked quantity")) or Decimal("0"),
                 ]
                 total_qty = sum(parts_qty, Decimal("0"))
-            mkt_val = _dec(
-                row_map.get("market value (inr)")
-                or row_map.get("market value")
-                or row_map.get("value")
+            value_column = next(
+                (h for h in ("market value (inr)", "market value", "value") if row_map.get(h)), None
+            )
+            mkt_val = (
+                _dec(row_map[value_column]) if value_column in whole else None
             )
             raw_snapshots.append((row_bo, isin, abs(total_qty), abs(mkt_val) if mkt_val is not None else None))
 
