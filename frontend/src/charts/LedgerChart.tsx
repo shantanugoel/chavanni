@@ -1,5 +1,6 @@
-import * as echarts from "echarts";
+import type { ECharts, EChartsOption } from "echarts";
 import React, { useEffect, useRef, useState } from "react";
+import { loadECharts } from "./echartsLoader";
 import { readChartTokens } from "./theme";
 
 export interface LedgerChartProps {
@@ -8,7 +9,7 @@ export interface LedgerChartProps {
   ariaSummary: string;
   height?: number;
   themeKey: string;
-  buildOption: (tokens: ReturnType<typeof readChartTokens>) => echarts.EChartsOption;
+  buildOption: (tokens: ReturnType<typeof readChartTokens>) => EChartsOption;
   tableHeaders: string[];
   tableRows: Array<Array<string | number>>;
   headerExtra?: React.ReactNode;
@@ -28,31 +29,45 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
   emptyMessage,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const chartRef = useRef<echarts.ECharts | null>(null);
+  const chartRef = useRef<ECharts | null>(null);
   const buildOptionRef = useRef(buildOption);
   buildOptionRef.current = buildOption;
   const [showTable, setShowTable] = useState(false);
+  const [chartError, setChartError] = useState(false);
 
   const isEmptyState = !showTable && tableRows.length === 0 && Boolean(emptyMessage);
 
   useEffect(() => {
     if (showTable || isEmptyState || !containerRef.current) return;
     const el = containerRef.current;
-    const chart = echarts.init(el, undefined, { renderer: "svg" });
-    chartRef.current = chart;
+    let cancelled = false;
+    let chart: ECharts | null = null;
+    let ro: ResizeObserver | null = null;
+    setChartError(false);
 
-    const tokens = readChartTokens();
-    chart.setOption(buildOptionRef.current(tokens), true);
+    loadECharts()
+      .then((echarts) => {
+        if (cancelled) return;
+        chart = echarts.init(el, undefined, { renderer: "svg" });
+        chartRef.current = chart;
 
-    const ro = new ResizeObserver(() => {
-      chart.resize();
-    });
-    ro.observe(el);
+        const tokens = readChartTokens();
+        chart.setOption(buildOptionRef.current(tokens), true);
+
+        ro = new ResizeObserver(() => {
+          chart?.resize();
+        });
+        ro.observe(el);
+      })
+      .catch(() => {
+        if (!cancelled) setChartError(true);
+      });
 
     return () => {
-      ro.disconnect();
-      chart.dispose();
-      chartRef.current = null;
+      cancelled = true;
+      ro?.disconnect();
+      chart?.dispose();
+      if (chartRef.current === chart) chartRef.current = null;
     };
   }, [showTable, isEmptyState, themeKey]);
 
@@ -126,6 +141,21 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
           className="flex items-center justify-center text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
         >
           {emptyMessage}
+        </div>
+      ) : chartError ? (
+        <div
+          role="alert"
+          style={{ minHeight: `${height}px` }}
+          className="flex flex-col items-center justify-center gap-2 text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
+        >
+          <span>This chart could not be loaded.</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-ink)]"
+          >
+            Reload page
+          </button>
         </div>
       ) : (
         <div

@@ -1,4 +1,3 @@
-import * as echarts from "echarts";
 import { AlertTriangle, ChevronDown, ChevronRight, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
@@ -546,10 +545,17 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
     return (tokens: ReturnType<typeof import("../../charts/theme").readChartTokens>) => {
-      const areaGrad = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: tokens.isDark ? "rgba(56,178,150,0.2)" : "rgba(15,92,77,0.16)" },
-        { offset: 1, color: tokens.isDark ? "rgba(56,178,150,0.0)" : "rgba(15,92,77,0.0)" },
-      ]);
+      const areaGrad = {
+        type: "linear" as const,
+        x: 0,
+        y: 0,
+        x2: 0,
+        y2: 1,
+        colorStops: [
+          { offset: 0, color: tokens.isDark ? "rgba(56,178,150,0.2)" : "rgba(15,92,77,0.16)" },
+          { offset: 1, color: tokens.isDark ? "rgba(56,178,150,0.0)" : "rgba(15,92,77,0.0)" },
+        ],
+      };
       return {
         tooltip: {
           trigger: "axis" as const,
