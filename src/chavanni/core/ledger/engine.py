@@ -17,6 +17,7 @@ from decimal import (
     InvalidOperation,
     localcontext,
 )
+from typing import cast
 
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.ledger.fmv_2018 import listed_fmv_for_isin
@@ -1944,6 +1945,32 @@ class _CutPlan:
     schedule: dict[tuple[object, date], date]
     groups: dict[object, _CutGroupMeta]
     links: dict[int, date]
+    # Statement days that only fit if recent sales had not settled yet: the sale days and the older
+    # units that would be missing if they had. No file proves either reading.
+    assumed: dict[tuple[object, date], tuple[tuple[date, ...], Decimal]] = field(
+        default_factory=dict
+    )
+
+
+# The longest run of weekdays without settlement the holiday rule accepts. Two in a row happen
+# (Diwali, or Good Friday and the banks' closing on 1 April); a longer run is no holiday.
+MAX_HOLIDAYS_IN_A_ROW = 2
+
+
+def _could_be_unsettled(trades: Iterable[LedgerEvent], links: Mapping[int, date], on: date) -> bool:
+    """Whether holidays alone could have kept every one of these trades out of a statement."""
+    for ev in trades:
+        if ev.id in links:
+            if links[ev.id] <= on:
+                return False  # the depository's rows show that it had settled
+            continue
+        day, weekdays = _weekday_settlement_date(ev.trade_date), 0
+        while day <= on:
+            weekdays += day.weekday() < 5
+            day += timedelta(days=1)
+        if weekdays > MAX_HOLIDAYS_IN_A_ROW:
+            return False
+    return True
 
 
 def _weekday_settlement_date(trade_date: date) -> date:
@@ -2160,6 +2187,7 @@ def _refine_statement_cut_schedule(
     plan: _CutPlan,
     schedule: dict[tuple[object, date], date],
     pre_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
+    post_sink: Mapping[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]],
 ) -> dict[tuple[object, date], date]:
     """Apply the holiday rule: an earlier broker-trade cut point that exactly explains the statement.
 
@@ -2195,9 +2223,11 @@ def _refine_statement_cut_schedule(
                 baseline = prev
 
             def _states(
-                t: date, _gkey=gkey, _sink=pre_sink
+                t: date, _gkey=gkey, _prev=prev, _D=baseline
             ) -> tuple[dict[int, Decimal], dict[int, Decimal]] | None:
-                return _sink.get((_gkey, t))
+                # At the previous statement's own cut point that balance comes first.
+                sink = post_sink if t == _prev and t < _D else pre_sink
+                return sink.get((_gkey, t))
 
             def _units(
                 t: date,
@@ -2259,9 +2289,20 @@ def _refine_statement_cut_schedule(
                     reverse=True,
                 )
                 for t in candidates:
+                    moved = [ev for ev in window if t <= ev.trade_date < baseline]
+                    if not _could_be_unsettled(moved, plan.links, D):
+                        break  # an earlier point would leave out the same trades and more
                     units_t = _units(t)
                     if units_t is not None and units_t == _statement_total(t):
                         target = t
+                        missing = _statement_total(baseline) - (_units(baseline) or ZERO)
+                        if missing > ZERO:
+                            plan.assumed[(gkey, D)] = (
+                                tuple(
+                                    sorted({ev.trade_date for ev in moved if ev.event_type == "SELL"})
+                                ),
+                                missing,
+                            )
                         break
             new_schedule[(gkey, D)] = target
             changed = changed or target != current
@@ -2958,6 +2999,11 @@ def _replay_core(
                         total_stt = _stt_from_detail(ev.detail)
                     if qty_to_close <= ZERO:
                         continue
+                    if broker_assigned and _account_role(ledger.accounts[aid]) == "broker":
+                        # The sold units may have come out of any demat, so each one's last
+                        # statement promises that many fewer units now.
+                        for demat_id, assigned in broker_assigned.items():
+                            broker_assigned[demat_id] = max(ZERO, assigned - qty_to_close)
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
                     sale_price_known = not is_market_sale(ev.event_type, ev.detail)
 
@@ -3215,7 +3261,7 @@ def _replay(
             pre_boundary_sink=pre_sink,
             post_boundary_sink=post_sink,
         )
-        refined = _refine_statement_cut_schedule(plan, schedule, pre_sink)
+        refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
         if refined == schedule:
             break
         schedule = refined
@@ -3223,6 +3269,7 @@ def _replay(
         opening_adjustments.clear()
         opening_adjustments.update(temp_adj)
     ledger.memo[("statement_schedule", cutoff)] = schedule
+    ledger.memo[("statement_assumed_unsettled", cutoff)] = plan.assumed
     ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
     return rep, cp
 
@@ -4024,7 +4071,21 @@ def compute_reconcile(
                 )
         return latest
 
-    def _with_missing_later(row: ReconcileRow, sns_list: list[StatementSnapshot]) -> ReconcileRow:
+    def _unsettled_note(snap: StatementSnapshot) -> str | None:
+        acc = ledger.accounts[snap.account_id]
+        owner = acc.owner_pan or f"account:{acc.id}"
+        found = assumed_unsettled.get(((snap.instrument_id, owner), snap.as_of))
+        if found is None:
+            return None
+        days, missing = found
+        sold = ", ".join(d.isoformat() for d in days)
+        return (
+            f"The {snap.as_of.isoformat()} statement fits only if the sale of {sold} had not settled "
+            f"yet because of a market holiday. If it had, {_plain_decimal_text(missing)} older units "
+            "are missing from your records. A later statement settles it."
+        )
+
+    def _with_open_questions(row: ReconcileRow, sns_list: list[StatementSnapshot]) -> ReconcileRow:
         notes: list[str] = []
         seen: set[tuple[int, date]] = set()
         for sn in sns_list:
@@ -4035,6 +4096,9 @@ def compute_reconcile(
             miss = _missing_later_cas(sn)
             if miss is not None and miss[1] not in notes:
                 notes.append(miss[1])
+            unsettled = _unsettled_note(sn)
+            if unsettled is not None and unsettled not in notes:
+                notes.append(unsettled)
         if not notes:
             return row
         extra = " ".join(notes)
@@ -4072,6 +4136,10 @@ def compute_reconcile(
     reconcile_cutoff = snap_dates[-1] if snap_dates else ledger.as_of
     boundary_schedule = ledger.memo.get(("statement_schedule", reconcile_cutoff), {})
     boundary_states = ledger.memo.get(("statement_boundary_checkpoints", reconcile_cutoff), {})
+    assumed_unsettled = cast(
+        "dict[tuple[object, date], tuple[tuple[date, ...], Decimal]]",
+        ledger.memo.get(("statement_assumed_unsettled", reconcile_cutoff), {}),
+    )
 
     depository_rows: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
@@ -4149,6 +4217,27 @@ def compute_reconcile(
                     if covered_labels
                     else ""
                 )
+                if status == "mismatch" and diff_units < ZERO and exact > 0:
+                    # An import skips a purchase the broker's tradebook already has, so the units
+                    # can be counted there instead. The records can't prove it is the same purchase.
+                    elsewhere = [
+                        (other, units)
+                        for other in live_accounts
+                        if _account_role(other) in ("demat", "broker")
+                        and (units := _computed(other.id, inst_id, sn.as_of)) > ZERO
+                    ]
+                    if elsewhere:
+                        status = "can't compare"
+                        note = (f"{note}. " if note else "") + (
+                            f"This folio has {_plain_decimal_text(-diff_units)} units less here than "
+                            "in the statement, but the same fund is also held in "
+                            + ", ".join(
+                                f"{other.institution} · {other.external_id} "
+                                f"({_plain_decimal_text(units)} units)"
+                                for other, units in elsewhere
+                            )
+                            + ". If that is the same purchase, nothing is missing."
+                        )
                 rows.append(
                     ReconcileRow(
                         account_id=acc.id,
@@ -4227,7 +4316,7 @@ def compute_reconcile(
                     + ", ".join(d.isoformat() for d in dates)
                     + "); each is compared at its own date and the other accounts' units are the same at every date."
                 )
-                rows.append(_with_missing_later(
+                rows.append(_with_open_questions(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(
@@ -4277,7 +4366,7 @@ def compute_reconcile(
                     + detail_text
                     + ") and the other accounts' units changed between them; statements of the same date would settle it."
                 )
-                rows.append(_with_missing_later(
+                rows.append(_with_open_questions(
                     ReconcileRow(
                         account_id=top.account_id,
                         account_label=" + ".join(pt.account_label for pt in parts),
@@ -4349,7 +4438,7 @@ def compute_reconcile(
             scope=kind,
             breakdown=parts,
         )
-        rows.append(_with_missing_later(row, sns) if kind == "pan" else row)
+        rows.append(_with_open_questions(row, sns) if kind == "pan" else row)
 
     rows.sort(
         key=lambda r: (
