@@ -35,7 +35,7 @@ from chavanni.core.ledger.engine import (
     latest_price,
     load_ledger,
     replay_lots,
-    scheme_basis_on,
+    scheme_class_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
@@ -46,6 +46,7 @@ from chavanni.core.settings import (
     get_app_settings,
     touch_mcp_token,
 )
+from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
@@ -226,6 +227,9 @@ def _format_gains_report(
         "estimated_ltcg_112a_tax": f"{rep.estimated_ltcg_112a_tax:.2f}",
         "estimated_ltcg_112_tax": f"{rep.estimated_ltcg_112_tax:.2f}",
         "rows_count": len(rep.rows),
+        # Sales whose tax class is a guess: their section, rate and every total above are not verified.
+        "guessed_class_count": rep.guessed_class_count,
+        "guessed_class_note": GUESSED_NOTE if rep.guessed_class_count else None,
         # Sales with an unknown cost/date/price or no matching purchase: listed, never in the totals.
         "excluded_sales_count": rep.excluded_sales_count,
         "totals_complete": rep.totals_complete,
@@ -265,6 +269,8 @@ def _format_gains_report(
                 "section": r.section,
                 "tax_rate_pct": str(r.tax_rate_pct) if r.tax_rate_pct is not None else None,
                 "grandfathered": r.grandfathered,
+                "scheme_basis": r.scheme_basis,
+                "scheme_basis_source": r.basis_source,
                 "rule_note": r.rule_note,
             }
             for r in rep.rows[:limit]
@@ -284,6 +290,8 @@ def _format_incomplete_row(r: IncompleteGainRow, masked_pan: str) -> dict[str, A
         "status": r.status,
         "reasons": list(r.reasons),
         "note": r.note,
+        "scheme_basis": r.scheme_basis,
+        "scheme_basis_source": r.basis_source,
         "acq_date": r.acq_date.isoformat() if r.acq_date else None,
         "sell_date": r.sell_date.isoformat(),
         "units": f"{r.units:.4f}",
@@ -306,6 +314,7 @@ def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str,
         "isin": r.isin,
         "kind": r.kind,
         "scheme_basis": r.scheme_basis,
+        "scheme_basis_source": r.basis_source,
         "buy_date": r.buy_date.isoformat(),
         "sell_date": r.sell_date.isoformat(),
         "units": f"{r.units:.4f}",
@@ -493,6 +502,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "xirr_pct": str(h.xirr_pct) if h.xirr_pct is not None else None,
                 "xirr_annualised": h.xirr_annualised,
                 "scheme_basis": h.scheme_basis,
+                "scheme_basis_source": h.scheme_basis_source,
+                "scheme_basis_note": GUESSED_NOTE if h.scheme_basis_source == SOURCE_GUESS else None,
                 "owner_pans": [mask_pan(p) for p in h.owner_pans],
                 "cost_known": h.cost_known,
                 "acquired_known": h.acquired_known,
@@ -584,7 +595,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             acc = ledger.accounts[lot.account_id]
             px = latest_price(ledger, lot.instrument_id)
             mv = (lot.remaining_units * px.price) if px is not None else None
-            basis = scheme_basis_on(ledger, lot.instrument_id, eff_date)
+            basis_now = scheme_class_on(ledger, lot.instrument_id, eff_date)
+            basis = basis_now.basis
             # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
             decision = (
                 open_lot_term(
@@ -625,6 +637,9 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,
+                    "scheme_basis": basis,
+                    "scheme_basis_source": basis_now.source,
+                    "scheme_basis_note": GUESSED_NOTE if basis_now.guessed else None,
                     "days_to_ltcg": days_to_ltcg,
                     "cost_known": lot.cost_known,
                     "acquired_known": lot.acquired_known,
@@ -784,6 +799,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "estimated_ltcg_112a_tax": f"{sum((r.estimated_ltcg_112a_tax for r in reps), ZERO):.2f}",
             "estimated_ltcg_112_tax": f"{sum((r.estimated_ltcg_112_tax for r in reps), ZERO):.2f}",
             "rows_count": sum(len(r.rows) for r in reps),
+            "guessed_class_count": sum(r.guessed_class_count for r in reps),
+            "guessed_class_note": GUESSED_NOTE if any(r.guessed_class_count for r in reps) else None,
             "excluded_sales_count": sum(r.excluded_sales_count for r in reps),
             "totals_complete": all(r.totals_complete for r in reps),
             "incomplete_rows": sorted(

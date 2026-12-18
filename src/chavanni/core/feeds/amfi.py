@@ -37,52 +37,6 @@ def _infer_plan_option(name: str) -> tuple[str, str]:
     return plan, option
 
 
-def _classify_basis(category: str | None, sub_category: str | None, scheme_name: str) -> str:
-    # Decides a fund's tax class. See docs/tax-rules.md#equity-oriented-fund and
-    # docs/tax-rules.md#section-50aa-specified-mutual-fund (known differences: difference 11, #21).
-    joined = f"{category or ''} {sub_category or ''} {scheme_name}".lower()
-    if any(
-        kw in joined
-        for kw in (
-            "equity",
-            "elss",
-            "flexi cap",
-            "large cap",
-            "mid cap",
-            "small cap",
-            "multi cap",
-            "focused",
-            "value",
-            "contra",
-            "sectoral",
-            "thematic",
-            "nifty",
-            "sensex",
-            "aggressive hybrid",
-            "arbitrage",
-        )
-    ):
-        return "equity_oriented"
-    if any(
-        kw in joined
-        for kw in (
-            "debt",
-            "liquid",
-            "overnight",
-            "money market",
-            "gilt",
-            "corporate bond",
-            "banking and psu",
-            "short duration",
-            "ultra short",
-            "low duration",
-            "dynamic bond",
-        )
-    ):
-        return "specified_mf"
-    return "other"
-
-
 def parse_nav_all(text: str) -> list[AmfiRow]:
     """Parse AMFI NAVAll.txt text into structured rows."""
     rows: list[AmfiRow] = []
@@ -281,12 +235,20 @@ def sync_amfi_nav(
                     UPDATE instruments SET
                         amfi_code = COALESCE(amfi_code, ?),
                         amc = COALESCE(amc, ?),
-                        category = COALESCE(category, ?),
-                        sub_category = COALESCE(sub_category, ?),
+                        category = COALESCE(?, category),
+                        sub_category = CASE WHEN ? IS NULL THEN sub_category ELSE ? END,
                         plan_type = COALESCE(plan_type, ?)
                     WHERE id = ?
                     """,
-                    (r.amfi_code, r.amc, r.category, r.sub_category, r.plan_type, matched_id),
+                    (
+                        r.amfi_code,
+                        r.amc,
+                        r.category,
+                        r.category,
+                        r.sub_category,
+                        r.plan_type,
+                        matched_id,
+                    ),
                 )
 
             conn.execute(
@@ -299,16 +261,6 @@ def sync_amfi_nav(
                 (matched_id, r.nav_date.isoformat(), str(r.nav)),
             )
             prices_upserted += 1
-
-            basis = _classify_basis(r.category, r.sub_category, r.scheme_name)
-            conn.execute(
-                """
-                INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)
-                VALUES (?, '1990-01-01', ?, 'amfi_nav')
-                ON CONFLICT(instrument_id, effective_from) DO NOTHING
-                """,
-                (matched_id, basis),
-            )
 
     # The NAV date of the file (latest date in it); some schemes in it carry older NAVs.
     data_date = max((r.nav_date for r in parsed), default=None)

@@ -724,7 +724,7 @@ def test_harvest_and_ltcg_alerts_skip_unknown_lots(tmp_path: Path) -> None:
         ).lastrowid
         inst = conn.execute("INSERT INTO instruments (kind, isin, name) VALUES ('equity', ?, 'HDFCBANK Ltd')", (HDFC,)).lastrowid
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
             (inst,),
         )
         # Statement date 31 Dec 2025: its "anniversary" is 22 days away, but that is not a purchase date.

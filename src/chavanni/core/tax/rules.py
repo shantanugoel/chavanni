@@ -12,6 +12,11 @@ from decimal import Decimal
 BUDGET_2024_CUTOFF = date(2024, 7, 23)
 # See docs/tax-rules.md#section-50aa-specified-mutual-fund
 SECTION_50AA_CUTOFF = date(2023, 4, 1)
+# The new "Specified Mutual Fund" definition (more than 65% in debt and money-market instruments)
+# governs every transfer from FY 2025-26 on, whatever the purchase date. Before it, the old one
+# (not more than 35% in domestic equity shares) applies.
+# See docs/tax-rules.md#section-50aa-specified-mutual-fund
+SPECIFIED_FUND_NEW_DEFINITION_FROM = date(2025, 4, 1)
 # See docs/tax-rules.md#grandfathering-31-jan-2018
 GRANDFATHERING_DATE = date(2018, 1, 31)
 

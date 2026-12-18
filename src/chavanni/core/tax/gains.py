@@ -15,6 +15,7 @@ from chavanni.core.ledger.engine import (
     latest_price,
     replay_lots,
     scheme_basis_on,
+    scheme_class_on,
 )
 from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, ReplayResult
 from chavanni.core.ledger.quality import (
@@ -24,6 +25,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
 )
+from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_AMFI, SOURCE_GUESS
 from chavanni.core.tax.rules import (
     GRANDFATHERING_DATE,
     add_months,
@@ -61,8 +63,18 @@ class RealizedGainRow:
     section: str  # 112A | 111A | 112 | 50AA | EXEMPT | SLAB
     tax_rate_pct: Decimal | None
     rule_version: str
-    # Set when the term rests on a reading the docs mark "not verified" (an SGB treated as not listed).
+    # Set when the term rests on a reading the docs mark "not verified": a gold bond treated as listed
+    # or not listed, or a fund whose tax class is a guess.
     rule_note: str | None = None
+    # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
+    basis_source: str = SOURCE_AMFI
+
+
+def _note_with_guess(note: str | None, source: str) -> str | None:
+    """Add the "class is a guess" note to a row's own note when its tax class is a guess."""
+    if source != SOURCE_GUESS:
+        return note
+    return f"{note} {GUESSED_NOTE}" if note else GUESSED_NOTE
 
 
 SALE_PRICE_NOTE = (
@@ -111,6 +123,7 @@ class SpeculativeGainRow:
     sale_fees: Decimal
     sale_stt: Decimal
     gain: Decimal
+    basis_source: str = SOURCE_AMFI
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +159,7 @@ class IncompleteGainRow:
     possibly_112a: bool
     reasons: tuple[str, ...]
     note: str | None
+    basis_source: str = SOURCE_AMFI
 
     @property
     def status(self) -> str:
@@ -196,6 +210,9 @@ class GainsReport:
     speculative_rows: list[SpeculativeGainRow] = field(default_factory=list)
     speculative_gain: Decimal = ZERO
     speculative_rows_count: int = 0
+    # Sales in `rows` (the whole PAN, whatever `rows_filter` is) whose tax class is a guess. Their
+    # section and rate, and so every total above, are "not verified".
+    guessed_class_count: int = 0
 
     @property
     def totals_complete(self) -> bool:
@@ -274,9 +291,10 @@ LOSS_SET_OFF_RULE_REF = "docs/tax-rules.md#loss-set-off"
 LOSS_SET_OFF_NOTE = (
     "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
     "different rates. Short-term results taxed at the same rate are netted first, and so are "
-    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed gains "
-    "first: equity LTCG (112A), then lower rates before higher ones, and slab-rate gains last. The "
-    "tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
+    "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed eligible "
+    "gains first (a long-term loss can't go against short-term gains): equity LTCG (112A), then "
+    "lower rates before higher ones, and slab-rate gains last. The tax on filing may be lower "
+    "(docs/tax-rules.md#loss-set-off)."
 )
 
 _SHORT_TERM = ("111A", "SLAB")
@@ -466,6 +484,7 @@ def realized_gains(
             continue
         inst = ledger.instruments[sm.instrument_id]
         acc = ledger.accounts[sm.account_id]
+        spec_class = scheme_class_on(ledger, sm.instrument_id, sm.trade_date)
         speculative_all.append(
             SpeculativeGainRow(
                 buy_event_id=sm.buy_event_id,
@@ -476,7 +495,8 @@ def realized_gains(
                 instrument_name=inst.name,
                 isin=inst.isin,
                 kind=inst.kind,
-                scheme_basis=scheme_basis_on(ledger, sm.instrument_id, sm.trade_date),
+                scheme_basis=spec_class.basis,
+                basis_source=spec_class.source,
                 buy_date=sm.trade_date,
                 sell_date=sm.trade_date,
                 units=sm.units,
@@ -508,7 +528,8 @@ def realized_gains(
 
         inst = ledger.instruments[m.instrument_id]
         acc = ledger.accounts[m.account_id]
-        basis = scheme_basis_on(ledger, m.instrument_id, m.sell_date)
+        cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
+        basis = cls.basis
 
         if not m.sale_price_known:
             # A depository "market sale" debit: a taxable sale, but the statement gives no price.
@@ -524,6 +545,7 @@ def realized_gains(
                     isin=inst.isin,
                     kind=inst.kind,
                     scheme_basis=basis,
+                    basis_source=cls.source,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=None,
@@ -580,6 +602,7 @@ def realized_gains(
                     isin=inst.isin,
                     kind=inst.kind,
                     scheme_basis=basis,
+                    basis_source=cls.source,
                     acq_date=m.acq_date if m.acquired_known else None,
                     sell_date=m.sell_date,
                     holding_days=known_decision.holding_days if known_decision else None,
@@ -649,6 +672,7 @@ def realized_gains(
                 isin=inst.isin,
                 kind=inst.kind,
                 scheme_basis=basis,
+                basis_source=cls.source,
                 acq_date=m.acq_date,
                 sell_date=m.sell_date,
                 holding_days=decision.holding_days,
@@ -665,7 +689,7 @@ def realized_gains(
                 section=decision.section,
                 tax_rate_pct=decision.rate_pct,
                 rule_version=decision.rule_version,
-                rule_note=decision.not_verified_note,
+                rule_note=_note_with_guess(decision.not_verified_note, cls.source),
             )
         )
 
@@ -680,7 +704,8 @@ def realized_gains(
         if ud.date < fy_start or ud.date > fy_end:
             continue
         inst = ledger.instruments[ud.instrument_id]
-        basis = scheme_basis_on(ledger, ud.instrument_id, ud.date)
+        ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
+        basis = ud_class.basis
         sale_consideration: Decimal | None = None
         transfer_expenses = ZERO
         stt = ZERO
@@ -704,6 +729,7 @@ def realized_gains(
                 isin=inst.isin,
                 kind=inst.kind,
                 scheme_basis=basis,
+                basis_source=ud_class.source,
                 acq_date=None,
                 sell_date=ud.date,
                 holding_days=None,
@@ -767,8 +793,11 @@ def realized_gains(
         speculative_rows=listed_speculative,
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
+        guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
     )
 
+
+_GUESSED_STATUS = " - tax class guessed, not verified"
 
 _STATUS_LABELS = {
     "needs_earlier_purchase": "Needs earlier purchase",
@@ -844,7 +873,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe(r.rule_version),
-                "Complete",
+                "Complete" + (_GUESSED_STATUS if r.basis_source == SOURCE_GUESS else ""),
             ]
         )
 
@@ -884,7 +913,7 @@ def export_schedule_112a_csv(report: GainsReport) -> str:
                 ir.lot_id if ir.lot_id is not None else "",
                 ir.sell_event_id,
                 "",
-                _STATUS_LABELS[ir.status],
+                _STATUS_LABELS[ir.status] + (_GUESSED_STATUS if ir.basis_source == SOURCE_GUESS else ""),
             ]
         )
 
@@ -920,8 +949,10 @@ def tax_harvesting(
         inst = ledger.instruments[lot.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
-        basis = scheme_basis_on(ledger, lot.instrument_id, eval_date)
-        if basis != "equity_oriented":
+        cls = scheme_class_on(ledger, lot.instrument_id, eval_date)
+        basis = cls.basis
+        # A guessed class is not a basis for suggesting a sale to use up the 112A exemption.
+        if basis != "equity_oriented" or cls.guessed:
             continue
         pt = latest_price(ledger, lot.instrument_id, eval_date)
         if pt is None:

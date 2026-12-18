@@ -128,8 +128,13 @@ def classify_asset_label(
     category: str | None = None,
     sub_category: str | None = None,
     ticker: str | None = None,
+    guessed: bool = False,
 ) -> str:
-    """Map an instrument kind and tax basis to a human-readable asset allocation label."""
+    """Map an instrument kind and tax basis to a human-readable asset allocation label.
+
+    `guessed` is true when the tax class is a guess: a guess says only what is safe for tax, not what
+    the fund holds, so it is never used to call a fund debt.
+    """
     text = f"{category or ''} {sub_category or ''} {name} {ticker or ''}".lower()
     if kind in ("epf", "ppf"):
         return "Provident & Fixed (EPF/PPF)"
@@ -142,7 +147,7 @@ def classify_asset_label(
     if kind == "mutual_fund":
         if scheme_basis == "equity_oriented":
             return "Equity Mutual Funds"
-        if scheme_basis == "specified_mf":
+        if scheme_basis == "specified_mf" and not guessed:
             return "Debt & Liquid MFs"
         if "gold" in text or "silver" in text:
             return "Gold & SGB"
@@ -561,6 +566,8 @@ class HoldingSummary:
     cost_unknown_units: Decimal = ZERO
     quality_note: str | None = None
     unmatched_sales: tuple[UnmatchedSale, ...] = ()
+    # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
+    scheme_basis_source: str = "amfi"
 
     @property
     def quality_reasons(self) -> tuple[str, ...]:

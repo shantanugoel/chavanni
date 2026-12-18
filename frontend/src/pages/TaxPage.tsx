@@ -176,8 +176,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                 </span>
                 {r.rule_note && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                    Not verified
-                    <InfoTip label="Holding period" explanation={r.rule_note} />
+                    {r.scheme_basis_source === "guess" ? "Fund class guessed · not verified" : "Not verified"}
+                    <InfoTip
+                      label={r.scheme_basis_source === "guess" ? "Fund class" : "Holding period"}
+                      explanation={r.rule_note}
+                    />
+                  </span>
+                )}
+                {r.scheme_basis_source === "user" && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[10px] font-semibold">
+                    Class set by you
                   </span>
                 )}
                 {r.grandfathered && (
@@ -680,6 +688,23 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           Gains, estimated tax and tax-free room below are incomplete until you resolve them
           {tab === "realized" ? " in the list below" : " on the Realized gains tab"}. The 112A CSV
           lists these sales with a status and no gain.
+        </div>
+      )}
+
+      {selectedPan && tab !== "income" && gains && gains.guessed_class_count > 0 && (
+        <div
+          role="status"
+          className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed"
+        >
+          <strong className="text-[var(--cv-warning)]">
+            {gains.guessed_class_count === 1
+              ? "1 sale rests on a guessed fund class — not verified."
+              : `${gains.guessed_class_count} sales rest on a guessed fund class — not verified.`}
+          </strong>{" "}
+          Chavanni doesn&apos;t know the AMFI category of the fund yet, so it picked the likeliest tax
+          class from its name and, when unsure, the one with more tax. The section, rate and totals
+          below may change once the category is known. If you know the class, set it on the
+          fund&apos;s holding page.
         </div>
       )}
 

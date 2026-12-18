@@ -12,6 +12,7 @@ import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
 import { costQualityReasons, unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
+import { TaxClassPanel } from "./TaxClassPanel";
 import {
   changedEventFields,
   derivedPriceHint,
@@ -189,6 +190,9 @@ export interface HoldingDetailPanelProps {
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
+  /** Reload every figure after the fund's tax class is saved or removed. */
+  onTaxClassChanged: () => Promise<void>;
+  pans?: PanDto[];
 }
 
 export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
@@ -202,6 +206,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onEditEvent,
   onDeleteEvent,
   onRemoveInstrument,
+  onTaxClassChanged,
+  pans,
 }) => {
   const [caFormOpen, setCaFormOpen] = useState(false);
   const [caError, setCaError] = useState<string | null>(null);
@@ -410,6 +416,15 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Use “Enter cost &amp; date” on a lot below.
               </p>
             </div>
+          )}
+
+          {(detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf") && (
+            <TaxClassPanel
+              instrumentId={detail.holding.instrument_id}
+              privacy={privacy}
+              pans={pans}
+              onChanged={onTaxClassChanged}
+            />
           )}
 
           {unmatchedSales.length > 0 && (

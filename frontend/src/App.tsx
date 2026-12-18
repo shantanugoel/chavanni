@@ -715,6 +715,8 @@ export const App: React.FC = () => {
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}
+        onTaxClassChanged={refreshData}
+        pans={pans}
       />
     ) : undefined;
 

@@ -108,7 +108,7 @@ def _instrument(
             (kind, isin, name, category),
         ).lastrowid
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'user')",
             (inst, basis),
         )
     return int(inst)

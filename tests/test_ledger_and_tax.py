@@ -44,7 +44,7 @@ def test_grandfathering_all_branches_and_post_2018_split(tmp_path: Path) -> None
             "INSERT INTO instruments (kind, isin, ticker, name) VALUES ('equity', 'INE009A01021', 'INFY', 'Infosys Ltd')"
         ).lastrowid
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
             (inst_id,),
         )
         # 31 Jan 2018 FMV = 1200 before 1:2 split -> 600 after 1:2 split
@@ -109,7 +109,7 @@ def test_section_50aa_debt_mf_and_sgb_exemption(tmp_path: Path) -> None:
             "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF179KB1HK0', 'HDFC Liquid Fund')"
         ).lastrowid
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'specified_mf', 'amfi')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'specified_mf', 'user')",
             (debt_id,),
         )
         # Acquired after 1 Apr 2023 and held > 3 years -> still STCG under Section 50AA
@@ -209,7 +209,7 @@ def test_epf_above_250k_taxable_interest_and_harvesting(tmp_path: Path) -> None:
             "INSERT INTO instruments (kind, isin, ticker, name) VALUES ('equity', 'INE040A01034', 'HDFCBANK', 'HDFC Bank')"
         ).lastrowid
         conn.execute(
-            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'test')",
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
             (eq_id,),
         )
         conn.execute(

@@ -70,40 +70,40 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         # 3. Instruments (8 MFs, 12 Direct Stocks, Gold ETF, SGB, EPF, PPF, Benchmark)
         inst_specs = [
             # Mutual Funds
-            ("PPFAS", "mutual_fund", "INF879O01027", "122639", None, "AMFI", "Parag Parikh Flexi Cap Fund - Direct Growth", "PPFAS Mutual Fund", "Equity Scheme", "Flexi Cap Fund", "direct", "growth", None, None, "0.63", "equity_oriented", Decimal("84.50")),
-            ("HDFC_MID", "mutual_fund", "INF179K01XQ0", "118989", None, "AMFI", "HDFC Mid-Cap Opportunities Fund - Direct Growth", "HDFC Mutual Fund", "Equity Scheme", "Mid Cap Fund", "direct", "growth", None, None, "0.76", "equity_oriented", Decimal("188.40")),
-            ("UTI_NIFTY", "mutual_fund", "INF789F01XA0", "120716", None, "AMFI", "UTI Nifty 50 Index Fund - Direct Growth", "UTI Mutual Fund", "Other Scheme", "Index Funds", "direct", "growth", None, None, "0.18", "equity_oriented", Decimal("164.20")),
-            ("ICICI_BAL", "mutual_fund", "INF109K01Z48", "120256", None, "AMFI", "ICICI Prudential Equity & Debt Fund - Direct Growth", "ICICI Prudential Mutual Fund", "Hybrid Scheme", "Aggressive Hybrid Fund", "direct", "growth", None, None, "0.98", "equity_oriented", Decimal("382.50")),
-            ("MIRAE_LARGE", "mutual_fund", "INF769K01BI1", "118834", None, "AMFI", "Mirae Asset Large & Midcap Fund - Direct Growth", "Mirae Asset Mutual Fund", "Equity Scheme", "Large & Mid Cap Fund", "direct", "growth", None, None, "0.56", "equity_oriented", Decimal("156.20")),
-            ("KOTAK_ELSS", "mutual_fund", "INF174K01369", "120166", None, "AMFI", "Kotak ELSS Tax Saver Fund - Regular Growth", "Kotak Mutual Fund", "Equity Scheme", "ELSS", "regular", "growth", None, None, "1.78", "equity_oriented", Decimal("112.80")),
-            ("AXIS_SMALL", "mutual_fund", "INF846K01K35", "125354", None, "AMFI", "Axis Small Cap Fund - Direct Growth", "Axis Mutual Fund", "Equity Scheme", "Small Cap Fund", "direct", "growth", None, None, "0.55", "equity_oriented", Decimal("104.30")),
-            ("HDFC_LIQ", "mutual_fund", "INF179KB1HK0", "119091", None, "AMFI", "HDFC Liquid Fund - Direct Growth", "HDFC Mutual Fund", "Debt Scheme", "Liquid Fund", "direct", "growth", None, None, "0.20", "specified_mf", Decimal("4980.00")),
+            ("PPFAS", "mutual_fund", "INF879O01027", "122639", None, "AMFI", "Parag Parikh Flexi Cap Fund - Direct Growth", "PPFAS Mutual Fund", "Equity Scheme", "Flexi Cap Fund", "direct", "growth", None, None, "0.63", Decimal("84.50")),
+            ("HDFC_MID", "mutual_fund", "INF179K01XQ0", "118989", None, "AMFI", "HDFC Mid-Cap Opportunities Fund - Direct Growth", "HDFC Mutual Fund", "Equity Scheme", "Mid Cap Fund", "direct", "growth", None, None, "0.76", Decimal("188.40")),
+            ("UTI_NIFTY", "mutual_fund", "INF789F01XA0", "120716", None, "AMFI", "UTI Nifty 50 Index Fund - Direct Growth", "UTI Mutual Fund", "Other Scheme", "Index Funds", "direct", "growth", None, None, "0.18", Decimal("164.20")),
+            ("ICICI_BAL", "mutual_fund", "INF109K01Z48", "120256", None, "AMFI", "ICICI Prudential Equity & Debt Fund - Direct Growth", "ICICI Prudential Mutual Fund", "Hybrid Scheme", "Aggressive Hybrid Fund", "direct", "growth", None, None, "0.98", Decimal("382.50")),
+            ("MIRAE_LARGE", "mutual_fund", "INF769K01BI1", "118834", None, "AMFI", "Mirae Asset Large & Midcap Fund - Direct Growth", "Mirae Asset Mutual Fund", "Equity Scheme", "Large & Mid Cap Fund", "direct", "growth", None, None, "0.56", Decimal("156.20")),
+            ("KOTAK_ELSS", "mutual_fund", "INF174K01369", "120166", None, "AMFI", "Kotak ELSS Tax Saver Fund - Regular Growth", "Kotak Mutual Fund", "Equity Scheme", "ELSS", "regular", "growth", None, None, "1.78", Decimal("112.80")),
+            ("AXIS_SMALL", "mutual_fund", "INF846K01K35", "125354", None, "AMFI", "Axis Small Cap Fund - Direct Growth", "Axis Mutual Fund", "Equity Scheme", "Small Cap Fund", "direct", "growth", None, None, "0.55", Decimal("104.30")),
+            ("HDFC_LIQ", "mutual_fund", "INF179KB1HK0", "119091", None, "AMFI", "HDFC Liquid Fund - Direct Growth", "HDFC Mutual Fund", "Debt Scheme", "Liquid Fund", "direct", "growth", None, None, "0.20", Decimal("4980.00")),
             # Direct Indian Stocks & Gold ETF
-            ("HDFCBANK", "equity", "INE040A01034", None, "HDFCBANK", "NSE", "HDFC Bank Ltd", None, "Equity", "Private Banks", None, None, "Financial Services", "Large Cap", None, "equity_oriented", Decimal("1785.00")),
-            ("INFY", "equity", "INE009A01021", None, "INFY", "NSE", "Infosys Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, "equity_oriented", Decimal("1920.00")),
-            ("TCS", "equity", "INE467B01029", None, "TCS", "NSE", "Tata Consultancy Services Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, "equity_oriented", Decimal("4190.00")),
-            ("RELIANCE", "equity", "INE002A01018", None, "RELIANCE", "NSE", "Reliance Industries Ltd", None, "Equity", "Oil & Gas", None, None, "Energy", "Large Cap", None, "equity_oriented", Decimal("1295.00")),
-            ("ICICIBANK", "equity", "INE090A01021", None, "ICICIBANK", "NSE", "ICICI Bank Ltd", None, "Equity", "Private Banks", None, None, "Financial Services", "Large Cap", None, "equity_oriented", Decimal("1310.00")),
-            ("BHARTIARTL", "equity", "INE397D01024", None, "BHARTIARTL", "NSE", "Bharti Airtel Ltd", None, "Equity", "Telecom", None, None, "Telecom", "Large Cap", None, "equity_oriented", Decimal("1685.00")),
-            ("LT", "equity", "INE018A01030", None, "LT", "NSE", "Larsen & Toubro Ltd", None, "Equity", "Engineering & Construction", None, None, "Industrials", "Large Cap", None, "equity_oriented", Decimal("3640.00")),
-            ("M&M", "equity", "INE101A01026", None, "M&M", "NSE", "Mahindra & Mahindra Ltd", None, "Equity", "Automobiles", None, None, "Automobile", "Large Cap", None, "equity_oriented", Decimal("3045.00")),
-            ("HAL", "equity", "INE066F01020", None, "HAL", "NSE", "Hindustan Aeronautics Ltd", None, "Equity", "Aerospace & Defense", None, None, "Industrials", "Mid Cap", None, "equity_oriented", Decimal("4420.00")),
-            ("SUNPHARMA", "equity", "INE044A01036", None, "SUNPHARMA", "NSE", "Sun Pharmaceutical Industries Ltd", None, "Equity", "Pharmaceuticals", None, None, "Healthcare", "Large Cap", None, "equity_oriented", Decimal("1860.00")),
-            ("ITC", "equity", "INE154A01025", None, "ITC", "NSE", "ITC Ltd", None, "Equity", "FMCG", None, None, "Consumer Staples", "Large Cap", None, "equity_oriented", Decimal("478.00")),
-            ("WIPRO", "equity", "INE075A01022", None, "WIPRO", "NSE", "Wipro Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, "equity_oriented", Decimal("262.00")),
-            ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, "equity_oriented", Decimal("2410.00")),
-            ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Gold ETF", "Commodity", None, None, "Gold", "Commodity", "0.79", "other", Decimal("64.80")),
+            ("HDFCBANK", "equity", "INE040A01034", None, "HDFCBANK", "NSE", "HDFC Bank Ltd", None, "Equity", "Private Banks", None, None, "Financial Services", "Large Cap", None, Decimal("1785.00")),
+            ("INFY", "equity", "INE009A01021", None, "INFY", "NSE", "Infosys Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, Decimal("1920.00")),
+            ("TCS", "equity", "INE467B01029", None, "TCS", "NSE", "Tata Consultancy Services Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, Decimal("4190.00")),
+            ("RELIANCE", "equity", "INE002A01018", None, "RELIANCE", "NSE", "Reliance Industries Ltd", None, "Equity", "Oil & Gas", None, None, "Energy", "Large Cap", None, Decimal("1295.00")),
+            ("ICICIBANK", "equity", "INE090A01021", None, "ICICIBANK", "NSE", "ICICI Bank Ltd", None, "Equity", "Private Banks", None, None, "Financial Services", "Large Cap", None, Decimal("1310.00")),
+            ("BHARTIARTL", "equity", "INE397D01024", None, "BHARTIARTL", "NSE", "Bharti Airtel Ltd", None, "Equity", "Telecom", None, None, "Telecom", "Large Cap", None, Decimal("1685.00")),
+            ("LT", "equity", "INE018A01030", None, "LT", "NSE", "Larsen & Toubro Ltd", None, "Equity", "Engineering & Construction", None, None, "Industrials", "Large Cap", None, Decimal("3640.00")),
+            ("M&M", "equity", "INE101A01026", None, "M&M", "NSE", "Mahindra & Mahindra Ltd", None, "Equity", "Automobiles", None, None, "Automobile", "Large Cap", None, Decimal("3045.00")),
+            ("HAL", "equity", "INE066F01020", None, "HAL", "NSE", "Hindustan Aeronautics Ltd", None, "Equity", "Aerospace & Defense", None, None, "Industrials", "Mid Cap", None, Decimal("4420.00")),
+            ("SUNPHARMA", "equity", "INE044A01036", None, "SUNPHARMA", "NSE", "Sun Pharmaceutical Industries Ltd", None, "Equity", "Pharmaceuticals", None, None, "Healthcare", "Large Cap", None, Decimal("1860.00")),
+            ("ITC", "equity", "INE154A01025", None, "ITC", "NSE", "ITC Ltd", None, "Equity", "FMCG", None, None, "Consumer Staples", "Large Cap", None, Decimal("478.00")),
+            ("WIPRO", "equity", "INE075A01022", None, "WIPRO", "NSE", "Wipro Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, Decimal("262.00")),
+            ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, Decimal("2410.00")),
+            ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Gold ETF", "Commodity", None, None, "Gold", "Commodity", "0.79", Decimal("64.80")),
             # SGB, EPF, PPF
-            ("SGB", "sgb", "IN0020200153", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, "other", Decimal("7850.00")),
-            ("EPF", "epf", None, None, "EPF-AARAV", "EPFO", "Employees' Provident Fund (Aarav)", "EPFO", "Provident Fund", "EPF", None, None, "Fixed Income", "Fixed Income", None, "other", Decimal("1.00")),
-            ("PPF", "ppf", None, None, "PPF-MEERA", "SBI", "Public Provident Fund (Meera)", "SBI", "Provident Fund", "PPF", None, None, "Fixed Income", "Fixed Income", None, "other", Decimal("1.00")),
+            ("SGB", "sgb", "IN0020200153", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
+            ("EPF", "epf", None, None, "EPF-AARAV", "EPFO", "Employees' Provident Fund (Aarav)", "EPFO", "Provident Fund", "EPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
+            ("PPF", "ppf", None, None, "PPF-MEERA", "SBI", "Public Provident Fund (Meera)", "SBI", "Provident Fund", "PPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
             # Benchmark
-            ("NIFTY50", "benchmark", None, None, "NIFTY50", "NSE", "Nifty 50 TRI Proxy", None, "Index", "Benchmark", None, None, None, None, None, "equity_oriented", Decimal("24650.00")),
+            ("NIFTY50", "benchmark", None, None, "NIFTY50", "NSE", "Nifty 50 TRI Proxy", None, "Index", "Benchmark", None, None, None, None, None, Decimal("24650.00")),
         ]
 
         inst_ids: dict[str, int] = {}
         latest_px: dict[str, Decimal] = {}
-        for key, kind, isin, amfi, ticker, exch, name, amc, cat, sub, plan, opt, sec, mcap, ter, basis, cur_px in inst_specs:
+        for key, kind, isin, amfi, ticker, exch, name, amc, cat, sub, plan, opt, sec, mcap, ter, cur_px in inst_specs:
             existing_inst = (
                 conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()
                 if isin
@@ -126,10 +126,6 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 iid = int(cur.lastrowid)
             inst_ids[key] = iid
             latest_px[key] = cur_px
-            conn.execute(
-                "INSERT OR IGNORE INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'seed')",
-                (iid, basis),
-            )
 
         # 31-Jan-2018 grandfathering FMVs for pre-2018 holdings
         conn.execute("INSERT OR IGNORE INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '24.85', 'amfi_seed')", (inst_ids["PPFAS"],))

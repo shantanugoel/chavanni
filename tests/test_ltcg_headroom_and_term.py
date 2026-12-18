@@ -62,7 +62,7 @@ def _instrument(conn: sqlite3.Connection, *, name: str, kind: str, basis: str) -
     inst = conn.execute("INSERT INTO instruments (kind, name) VALUES (?, ?)", (kind, name)).lastrowid
     conn.execute(
         "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
-        " VALUES (?, '1990-01-01', ?, 'test')",
+        " VALUES (?, '1990-01-01', ?, 'user')",
         (inst, basis),
     )
     return int(inst)

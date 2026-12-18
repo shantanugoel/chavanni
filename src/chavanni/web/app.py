@@ -62,6 +62,7 @@ from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
+    automatic_fund_class,
     compute_holdings,
     compute_reconcile,
     compute_unmatched_sales,
@@ -70,7 +71,7 @@ from chavanni.core.ledger.engine import (
     held_instrument_ids,
     indian_fy,
     replay_lots,
-    scheme_basis_on,
+    scheme_class_on,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -116,6 +117,15 @@ from chavanni.core.settings import (
     revoke_mcp_token,
     set_app_settings,
 )
+from chavanni.core.tax.class_override import (
+    ClassOverrideError,
+    check_overridable,
+    clear_user_override,
+    preview_override,
+    set_user_override,
+    user_override,
+)
+from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
@@ -158,6 +168,9 @@ from chavanni.web.schemas import (
     BreakdownSliceDto,
     BulkDeleteEventsRequest,
     BulkDeleteEventsResponse,
+    ChangedSaleDto,
+    ChangedYearDto,
+    ClassPreviewResponse,
     CommitImportRequest,
     CorporateActionDto,
     CorporateActionRequest,
@@ -179,6 +192,7 @@ from chavanni.web.schemas import (
     IncomeResponse,
     IncomeRuleNoteDto,
     IncompleteGainRowDto,
+    InstrumentClassificationResponse,
     InstrumentIncomeDto,
     InstrumentSearchDto,
     JobRunDto,
@@ -226,6 +240,8 @@ from chavanni.web.schemas import (
     SettledDepositoryRowDto,
     SignOutOthersResponse,
     SpeculativeGainRowDto,
+    TaxClassChoiceRequest,
+    TaxClassPeriodDto,
     TaxHarvestResponse,
     TaxLabelsResponse,
     TwrPointDto,
@@ -464,6 +480,7 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
         xirr_annualised=h.xirr_annualised,
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
+        scheme_basis_source=h.scheme_basis_source,
         **_holding_quality(h),
     )
 
@@ -473,6 +490,7 @@ def _sold_out_holding(
 ) -> HoldingSummary:
     """Summary for the detail panel of an instrument whose only record is unmatched sales."""
     inst = ledger.instruments[instrument_id]
+    sold_out_class = scheme_class_on(ledger, instrument_id, ledger.as_of)
     account_ids = sorted({sale.account_id for sale in sales})
     owner_pans = tuple(
         sorted(
@@ -514,7 +532,8 @@ def _sold_out_holding(
         xirr_annualised=True,
         account_ids=tuple(account_ids),
         owner_pans=owner_pans,
-        scheme_basis=scheme_basis_on(ledger, instrument_id, ledger.as_of),
+        scheme_basis=sold_out_class.basis,
+        scheme_basis_source=sold_out_class.source,
         cost_known=True,
         acquired_known=True,
         cost_unknown_units=ZERO,
@@ -1036,6 +1055,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 category=h.category,
                 sub_category=h.sub_category,
                 ticker=h.ticker,
+                guessed=h.scheme_basis_source == "guess",
             )
             entry = alloc_map.setdefault(
                 lbl,
@@ -1582,6 +1602,137 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return RemoveInstrumentResponse(**res)
 
+    def _classification_response(ledger: Ledger, instrument_id: int) -> InstrumentClassificationResponse:
+        inst = ledger.instruments[instrument_id]
+        auto = automatic_fund_class(ledger, instrument_id)
+        chosen = user_override(ledger, instrument_id)
+        effective = chosen or (auto.before, auto.from_fy2025)
+        return InstrumentClassificationResponse(
+            instrument_id=instrument_id,
+            can_override=inst.effective_kind in ("mutual_fund", "etf"),
+            automatic=TaxClassPeriodDto(before_fy2025_26=auto.before, from_fy2025_26=auto.from_fy2025),
+            automatic_source=auto.source,
+            automatic_note=auto.note,
+            user_override=(
+                TaxClassPeriodDto(before_fy2025_26=chosen[0], from_fy2025_26=chosen[1]) if chosen else None
+            ),
+            effective=TaxClassPeriodDto(before_fy2025_26=effective[0], from_fy2025_26=effective[1]),
+            effective_source="user" if chosen else auto.source,
+            classes=list(BASES),
+        )
+
+    def _classification_ledger(instrument_id: int) -> Ledger:
+        ledger = ledger_cache.get()
+        if instrument_id not in ledger.instruments:
+            raise HTTPException(status_code=404, detail="Instrument not found.")
+        return ledger
+
+    @app.get(
+        "/api/instruments/{instrument_id}/classification",
+        response_model=InstrumentClassificationResponse,
+        tags=["tax"],
+    )
+    def get_instrument_classification(
+        instrument_id: int, request: Request, conn: DbDep
+    ) -> InstrumentClassificationResponse:
+        require_full_session(request, conn, cfg)
+        return _classification_response(_classification_ledger(instrument_id), instrument_id)
+
+    @app.post(
+        "/api/instruments/{instrument_id}/classification/preview",
+        response_model=ClassPreviewResponse,
+        tags=["tax"],
+    )
+    def preview_instrument_classification(
+        instrument_id: int,
+        request: Request,
+        conn: DbDep,
+        body: TaxClassChoiceRequest | None = None,
+    ) -> ClassPreviewResponse:
+        """Which sales change, and by how much, if this choice were saved (no body: back to automatic)."""
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(instrument_id)
+        try:
+            preview = preview_override(
+                ledger, instrument_id, (body.before_fy2025_26, body.from_fy2025_26) if body else None
+            )
+        except ClassOverrideError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        ids = pan_ids(conn)
+        return ClassPreviewResponse(
+            instrument_id=instrument_id,
+            unchanged_sales=preview.unchanged_sales,
+            sales=[
+                ChangedSaleDto(
+                    pan_id=ids.get(c.pan, ""),
+                    fy=c.fy,
+                    sell_event_id=c.sell_event_id,
+                    lot_id=c.lot_id,
+                    sell_date=c.sell_date.isoformat(),
+                    acq_date=c.acq_date.isoformat(),
+                    units=f"{c.units:.4f}",
+                    gain=_s(c.gain) or "0.00",
+                    before_class=c.before_class,
+                    after_class=c.after_class,
+                    before_term=c.before_term,
+                    after_term=c.after_term,
+                    before_section=c.before_section,
+                    after_section=c.after_section,
+                    before_tax_rate_pct=_s(c.before_rate_pct, 1),
+                    after_tax_rate_pct=_s(c.after_rate_pct, 1),
+                )
+                for c in preview.sales
+            ],
+            years=[
+                ChangedYearDto(
+                    pan_id=ids.get(y.pan, ""),
+                    fy=y.fy,
+                    changed_sales=y.changed_sales,
+                    estimated_tax_before=_s(y.estimated_tax_before) or "0.00",
+                    estimated_tax_after=_s(y.estimated_tax_after) or "0.00",
+                    slab_gain_before=_s(y.slab_gain_before) or "0.00",
+                    slab_gain_after=_s(y.slab_gain_after) or "0.00",
+                )
+                for y in preview.years
+            ],
+        )
+
+    @app.put(
+        "/api/instruments/{instrument_id}/classification",
+        response_model=InstrumentClassificationResponse,
+        tags=["tax"],
+    )
+    def put_instrument_classification(
+        instrument_id: int, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+    ) -> InstrumentClassificationResponse:
+        """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(instrument_id)
+        try:
+            check_overridable(ledger, instrument_id)
+            set_user_override(conn, instrument_id, body.before_fy2025_26, body.from_fy2025_26)
+        except ClassOverrideError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _classification_response(ledger_cache.get(), instrument_id)
+
+    @app.delete(
+        "/api/instruments/{instrument_id}/classification",
+        response_model=InstrumentClassificationResponse,
+        tags=["tax"],
+    )
+    def delete_instrument_classification(
+        instrument_id: int, request: Request, conn: DbDep
+    ) -> InstrumentClassificationResponse:
+        """Go back to the automatic class."""
+        require_full_session(request, conn, cfg)
+        ledger = _classification_ledger(instrument_id)
+        try:
+            check_overridable(ledger, instrument_id)
+        except ClassOverrideError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        clear_user_override(conn, instrument_id)
+        return _classification_response(ledger_cache.get(), instrument_id)
+
     @app.get("/api/reconcile", response_model=list[ReconcileRowDto], tags=["reconcile"])
     def get_reconcile(
         request: Request,
@@ -1719,6 +1870,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     isin=r.isin,
                     kind=r.kind,
                     scheme_basis=r.scheme_basis,
+                    scheme_basis_source=r.basis_source,
                     acq_date=r.acq_date.isoformat(),
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
@@ -1750,6 +1902,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     isin=r.isin,
                     kind=r.kind,
                     scheme_basis=r.scheme_basis,
+                    scheme_basis_source=r.basis_source,
                     acq_date=r.acq_date.isoformat() if r.acq_date else None,
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
@@ -1781,6 +1934,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     isin=r.isin,
                     kind=r.kind,
                     scheme_basis=r.scheme_basis,
+                    scheme_basis_source=r.basis_source,
                     buy_date=r.buy_date.isoformat(),
                     sell_date=r.sell_date.isoformat(),
                     units=f"{r.units:.4f}",
@@ -1804,6 +1958,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             loss_set_off_note=LOSS_SET_OFF_NOTE,
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
+            guessed_class_count=rep.guessed_class_count,
             stcg_111a_gain=_s(rep.stcg_111a_gain) or "0.00",
             stcg_slab_gain=_s(rep.stcg_slab_gain) or "0.00",
             ltcg_112a_gain=_s(rep.ltcg_112a_gain) or "0.00",
@@ -2274,11 +2429,6 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                                 inst_name,
                             ),
                         ).lastrowid
-                    )
-                    basis = "equity_oriented" if kind in ("equity", "etf") else "other"
-                    conn.execute(
-                        "INSERT OR IGNORE INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', ?, 'manual')",
-                        (inst_id, basis),
                     )
                 else:
                     inst_id = int(inst["id"])
