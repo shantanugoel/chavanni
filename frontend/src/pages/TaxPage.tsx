@@ -5,6 +5,7 @@ import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
+import { NotVerifiedChip } from "../components/common/NotVerifiedChip";
 import { PanText } from "../components/common/PanText";
 import { QualityBadge } from "../components/common/QualityBadge";
 import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
@@ -173,13 +174,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
                 <span>
                   {r.holding_days}d · {r.term}
+                  {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
-                {r.rule_note && (
-                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                    Not verified
-                    <InfoTip label="Holding period" explanation={r.rule_note} />
-                  </span>
-                )}
+                {r.rule_note && <NotVerifiedChip note={r.rule_note} />}
                 {r.grandfathered && (
                   <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
                     2018 Grandfathered
@@ -705,7 +702,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             ) : (
               <>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />{" "}
+                  {gains.estimate_note && (
+                    <NotVerifiedChip note={gains.estimate_note} label="Tax-free room" />
+                  )}
                 </div>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
                   {gainsHeadroomNum > limitNum
@@ -747,7 +747,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112)
+              Est. CG Tax (112A+111A+112){" "}
+              {gains.estimate_note && (
+                <NotVerifiedChip note={gains.estimate_note} label="Estimated tax" />
+              )}
             </div>
             <div className="text-[19px] font-semibold">
               <Money
@@ -1114,6 +1117,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   your cost basis higher.
                 </>
               )}
+              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">{harvest.estimate_note}</p>
+              )}
             </div>
           </div>
 
@@ -1151,8 +1157,22 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ) : (
                       harvest.gain_harvest_candidates.map((c) => (
                         <tr key={c.lot_id}>
-                          <td className="font-semibold">{c.instrument_name}</td>
-                          <td className="font-mono-code text-[11px]">{c.acq_date}</td>
+                          <td className="font-semibold">
+                            {c.instrument_name}
+                            {c.rule_note && (
+                              <div className="mt-0.5">
+                                <NotVerifiedChip note={c.rule_note} />
+                              </div>
+                            )}
+                          </td>
+                          <td className="font-mono-code text-[11px]">
+                            {c.acq_date}
+                            {c.holding_from !== c.acq_date && (
+                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">
+                                from {c.holding_from}
+                              </span>
+                            )}
+                          </td>
                           <td className="num">
                             <Money value={c.market_value} privacy={privacy} />
                           </td>
@@ -1196,7 +1216,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ) : (
                       harvest.loss_harvest_candidates.map((c) => (
                         <tr key={c.lot_id}>
-                          <td className="font-semibold">{c.instrument_name}</td>
+                          <td className="font-semibold">
+                            {c.instrument_name}
+                            {c.rule_note && (
+                              <div className="mt-0.5">
+                                <NotVerifiedChip note={c.rule_note} />
+                              </div>
+                            )}
+                          </td>
                           <td>{c.term}</td>
                           <td className="num">
                             <Money value={c.market_value} privacy={privacy} />

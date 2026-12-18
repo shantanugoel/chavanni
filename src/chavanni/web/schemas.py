@@ -478,8 +478,24 @@ class LotDto(BaseModel):
     unit_cost: str | None = Field(description="None when the cost is unknown.")
     remaining_cost: str | None = Field(description="None when the cost is unknown.")
     remaining_fees: str | None
-    holding_days: int | None
-    term_status: str | None = Field(description="LTCG / STCG / EXEMPT; None when the purchase date is unknown.")
+    holding_days: int | None = Field(
+        description="Days since holding_from; None when the term is unknown."
+    )
+    holding_from: str | None = Field(
+        default=None,
+        description="Date holding_days counts from: acq_date, or the split date for a split lot at a gain. "
+        "None when the term is unknown.",
+    )
+    term_status: str | None = Field(
+        description="LTCG / STCG / EXEMPT. None when the purchase date is unknown, and for a lot that "
+        "went through a split when it has no price or its cost is unknown: its term depends on whether it "
+        "is at a gain."
+    )
+    rule_note: str | None = Field(
+        default=None,
+        description="Set when the term rests on a reading marked not verified (a split lot, an SGB), or "
+        "says why a split lot's term is unknown.",
+    )
     market_value: str | None
     unrealized_gain: str | None
     recorded_on: str | None = Field(
@@ -621,6 +637,9 @@ class RealizedGainRowDto(BaseModel):
     acq_date: str
     sell_date: str
     holding_days: int
+    holding_from: str = Field(
+        description="Date holding_days counts from: acq_date, or the split date for a gain on split shares."
+    )
     units: str
     actual_cost: str
     fmv_2018_total: str | None
@@ -636,7 +655,8 @@ class RealizedGainRowDto(BaseModel):
     rule_version: str
     rule_note: str | None = Field(
         default=None,
-        description="Set when the term rests on a reading marked not verified (an SGB treated as not listed).",
+        description="Set when the term rests on a reading marked not verified (an SGB treated as not "
+        "listed, or shares that went through a split).",
     )
 
 
@@ -743,6 +763,13 @@ class GainsResponse(BaseModel):
             "excluded_sales_count > 0: a left-out sale may hold a gain or a loss."
         ),
     )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
+        ),
+    )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
@@ -807,6 +834,10 @@ class HarvestCandidateDto(BaseModel):
     account_label: str
     acq_date: str
     holding_days: int
+    holding_from: str
+    rule_note: str | None = Field(
+        default=None, description="Set when the term rests on a reading marked not verified (a split lot)."
+    )
     units: str
     cost_basis: str
     market_value: str
@@ -825,6 +856,13 @@ class TaxHarvestResponse(BaseModel):
         description=(
             "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
             "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
         ),
     )
     stcg_realized: str

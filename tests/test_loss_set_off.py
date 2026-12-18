@@ -73,6 +73,7 @@ def _row(section: str, gain: str | Decimal, rate: str | None | Decimal = "defaul
         acq_date=date(2023, 4, 3),
         sell_date=date(2025, 6, 2),
         holding_days=791,
+        holding_from=date(2023, 4, 3),
         units=D("1"),
         actual_cost=D("0"),
         fmv_2018_total=None,
