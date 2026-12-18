@@ -7,6 +7,7 @@ test from the recorded ledger, not copied from the implementation.
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections import defaultdict
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -39,8 +40,8 @@ from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
 D = Decimal
-PAN = "AAAPZ9191Q"
-PAN2 = "BBBBZ9292B"
+PAN = "AAAPZ5454Q"
+PAN2 = "BBBBB2222B"
 FY = "2026-27"
 AS_OF = date(2026, 12, 15)
 
@@ -546,10 +547,11 @@ def test_elss_status_comes_only_from_the_classifier_and_unknown_is_said():
     assert [s.instrument_id for s in report.gain_suggestions] == [not_elss]
     assert not any(e.reason_code == "elss_locked" for e in report.left_out)
 
-    # No AMFI category: ELSS status is not known, so the fund is left out with that reason.
+    # No AMFI category: ELSS status is not known, even when the name says ELSS, so the fund is
+    # left out with that reason rather than guessing from the name.
     b2 = Book()
     acc2 = b2.account()
-    unknown = b2.instrument("Test Unknown Fund", kind="mutual_fund")
+    unknown = b2.instrument("Test ELSS Tax Saver Fund", kind="mutual_fund")
     b2.buy(acc2, unknown, "2021-01-10", "100", "100000")
     b2.price(unknown, "2026-12-15", "1500")
     report2 = tax_harvesting(b2.ledger(), FY, PAN)
@@ -726,12 +728,17 @@ def _random_book(seed: int) -> tuple[Book, str]:
     rng = random.Random(seed)
     b = Book(as_of=date(2026, 12, 15))
     accounts = [b.account(f"TestBroker · R{i}") for i in range(3)]
-    # A realised gain/loss first so losses have something to offset and headroom is non-trivial.
+    # Prior realised gains and losses so loss suggestions have something to offset and the
+    # headroom is non-trivial.
     gainer = b.instrument("00 Random Gainer Ltd")
+    loser = b.instrument("00 Random Loser Ltd")
     acc0 = accounts[0]
     if rng.random() < 0.8:
         b.buy(acc0, gainer, "2021-01-01", "100", "100000")
         b.sell(acc0, gainer, "2026-06-01", "100", str(D(rng.choice(["150000", "300000", "90000"]))))
+    if rng.random() < 0.8:
+        b.buy(acc0, loser, "2021-02-01", "100", "180000")
+        b.sell(acc0, loser, "2026-06-15", "100", str(D(rng.choice(["90000", "140000", "210000"]))))
     # Instruments: shares, a normal fund, an ELSS fund, a guessed fund, a debt fund.
     shares = [b.instrument(f"Random Share {i} Ltd") for i in range(3)]
     normal_fund = b.instrument(
@@ -931,6 +938,23 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path, mon
     assert api["gain_suggestions"] == strip_owner(payload["gain_suggestions"])
     assert api["loss_suggestions"] == strip_owner(payload["loss_suggestions"])
     assert api["left_out"] == strip_owner(payload["left_out"])
+
+    # The bucket filter is available in both the API and MCP, with the same rows.
+    api_bucket = client.get(f"/api/gains/harvest?fy={fy}&pan_id={pid}&bucket=stocks").json()
+    res_bucket = asyncio.run(
+        create_mcp_server(cfg).call_tool(
+            "get_tax_harvesting", {"pan": PAN, "fy": fy, "bucket": "stocks"}
+        )
+    )
+    sc_bucket = getattr(res_bucket, "structured_content", None)
+    payload_bucket = sc_bucket.get("result", sc_bucket) if isinstance(sc_bucket, dict) else res_bucket
+    assert api_bucket["rows_filter"] == payload_bucket["rows_filter"] == "stocks"
+    assert api_bucket["gain_suggestions"] == strip_owner(payload_bucket["gain_suggestions"])
+
+    # Reading harvesting options writes nothing to the ledger.
+    with sqlite3.connect(cfg.db_path) as raw:
+        events_after = raw.execute("SELECT * FROM ledger_events ORDER BY id").fetchall()
+    assert len(events_after) == 1
     (sug,) = api["gain_suggestions"]
     assert sug["units"] == "100.0000" and sug["total_gain"] == "50000.00"
     for old in (
@@ -950,3 +974,53 @@ def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path, mon
     assert "gain_harvest_candidates" not in api and "loss_harvest_candidates" not in api
     assert "not advice" in payload["option_note"].lower()
     assert "chartered accountant" in payload["option_note"].lower()
+
+
+def test_non_equity_fund_loss_is_covered_and_says_short_term():
+    b = Book()
+    acc = b.account()
+    debt = b.instrument(
+        "Test Liquid Fund",
+        kind="mutual_fund",
+        category="Debt Scheme",
+        sub_category="Liquid Fund",
+    )
+    b.buy(acc, debt, "2024-05-01", "1000", "200000")  # >12 months but specified: always STCG
+    b.price(debt, "2026-12-15", "100")
+    gainer = b.instrument("Realised ST Gainer Ltd")
+    b.buy(acc, gainer, "2026-04-10", "10", "100000")
+    b.sell(acc, gainer, "2026-05-10", "10", "250000")  # 1,50,000 short-term gain
+    ledger = b.ledger()
+    report = tax_harvesting(ledger, FY, PAN)
+    (loss,) = report.loss_suggestions
+    assert loss.instrument_id == debt and loss.units == D("1000")
+    assert (loss.short_term_gain, loss.long_term_gain, loss.total_gain) == (
+        D("-100000.00"),
+        D("0.00"),
+        D("-100000.00"),
+    )
+    assert any(w.code == "short_term_part" for w in loss.warnings)
+    assert any(w.code == "exit_load_unknown" for w in loss.warnings)
+    _assert_recorded_matches(ledger, loss)
+
+
+def test_one_suggestion_per_account_even_for_the_same_instrument():
+    b = Book()
+    acc1 = b.account("TestBroker · A1")
+    acc2 = b.account("TestBroker · A2")
+    inst = b.instrument("Test Shared Holding Ltd")
+    b.buy(acc1, inst, "2022-01-10", "100", "100000")
+    b.buy(acc2, inst, "2023-01-10", "100", "150000")
+    b.price(inst, "2026-12-15", "1600")
+    ledger = b.ledger()
+    report = tax_harvesting(ledger, FY, PAN)
+    assert len(report.gain_suggestions) == 2
+    by_acc = {s.account_id: s for s in report.gain_suggestions}
+    assert set(by_acc) == {acc1, acc2}
+    assert by_acc[acc1].total_gain == D("60000.00")
+    assert by_acc[acc2].total_gain == D("10000.00")
+    for s in report.gain_suggestions:
+        _assert_recorded_matches(ledger, s)
+    _, draft = _record_all(ledger, report.gain_suggestions)
+    after = realized_gains(draft, FY, PAN)
+    assert after.estimated_ltcg_112a_tax == D("0.00")

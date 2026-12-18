@@ -1262,19 +1262,18 @@ def _sale_warnings(
     sale_date: date,
     *,
     has_short_term: bool,
-    total_gain: Decimal,
     bonus_held: bool,
 ) -> tuple[HarvestWarning, ...]:
     warnings: list[HarvestWarning] = []
     if instrument.effective_kind == "mutual_fund":
         exit_msg = (
-            "Exit load is not known: Chavanni has no exit-load data for this fund, so the gain "
+            "Exit load is not known: Chavanni has no exit-load data for this fund, so the result "
             "does not include any exit load."
         )
     else:
         exit_msg = (
             "Exit load is not known for this holding: Chavanni has no exit-load data, so the "
-            "gain does not include any exit load."
+            "result does not include any exit load."
         )
     warnings.append(HarvestWarning("exit_load_unknown", exit_msg))
     if has_short_term:
@@ -1282,17 +1281,15 @@ def _sale_warnings(
             HarvestWarning(
                 code="short_term_part",
                 message=(
-                    "Part of this sale is short term, so short-term rules apply to that part "
-                    "rather than the Section 112A long-term exemption (docs/tax-rules.md#holding-periods)."
+                    "Part of this sale is short term, so short-term holding rules and set-off "
+                    "apply to that part (docs/tax-rules.md#holding-periods, "
+                    "docs/tax-rules.md#loss-set-off)."
                 ),
             )
         )
-    if total_gain < ZERO:
-        bonus = _bonus_stripping_warning(
-            ledger, instrument.id, rows, sale_date, bonus_held
-        )
-        if bonus is not None:
-            warnings.append(bonus)
+    bonus = _bonus_stripping_warning(ledger, instrument.id, rows, sale_date, bonus_held)
+    if bonus is not None:
+        warnings.append(bonus)
     return tuple(warnings)
 
 
@@ -1817,7 +1814,6 @@ def tax_harvesting(
                 chosen.rows,
                 eval_date,
                 has_short_term=chosen.has_short_term,
-                total_gain=chosen.total_gain,
                 bonus_held=chosen.bonus_held,
             )
             gain_suggestions.append(
@@ -1909,7 +1905,6 @@ def tax_harvesting(
                 chosen.rows,
                 eval_date,
                 has_short_term=chosen.has_short_term,
-                total_gain=chosen.total_gain,
                 bonus_held=chosen.bonus_held,
             )
             loss_suggestions.append(

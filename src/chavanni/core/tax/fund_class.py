@@ -707,7 +707,6 @@ _ELSS_HEADINGS = {
     if _resolver is _ELSS
     for _inner in _names
 }
-_ELSS_NAME = _w("elss", "tax saver", "tax saving")
 
 
 def is_fof_heading(category: str | None, sub_category: str | None) -> bool:
@@ -725,18 +724,21 @@ def elss_status(
 ) -> bool | None:
     """Whether an instrument is an ELSS fund: True, False, or None when it is not known.
 
-    Only what the fund classifier or the AMFI category/sub-category knows decides this. A known
-    AMFI heading settles it (an ELSS heading is True, every other heading False). With no known
-    heading the name can still say ELSS or tax saver; a fund whose name says neither is unknown
-    (None), never guessed to be safe to sell. Non-fund instruments are never ELSS.
+    Only the AMFI category/sub-category the classifier knows decides this. A known heading
+    settles it (an ELSS heading is True, every other heading False). With no known heading it is
+    unknown (None), never guessed from the name to be safe to sell or to be locked. Non-fund
+    instruments are never ELSS.
     """
+    _ = (name, ticker)
     if kind != "mutual_fund":
         return False
     key = heading_key(category, sub_category)
     if key in _HEADINGS:
         return key in _ELSS_HEADINGS
-    if name and _Name(name, ticker).has(_ELSS_NAME):
-        return True
+    if sub_category is None and category and " - " in category:
+        key = heading_key(*_split_heading(category))
+        if key in _HEADINGS:
+            return key in _ELSS_HEADINGS
     return None
 
 

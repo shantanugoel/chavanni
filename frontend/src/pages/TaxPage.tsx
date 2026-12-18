@@ -1154,8 +1154,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   <strong className="text-[var(--cv-accent)]">
                     <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
                   </strong>{" "}
-                  more Section 112A long-term gains in FY {selectedFy} fits within the remaining
-                  room without raising the estimated tax.{" "}
+                  of further Section 112A long-term gain in FY {selectedFy} fits within the
+                  remaining room without raising the estimated tax.{" "}
                   {harvestHeadroomNum > harvestLimitNum
                     ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
                     : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
@@ -1183,7 +1183,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               </span>
             </div>
             <div className="cv-card overflow-x-auto">
-              <table className="cv-ledger-table">
+              <table className="cv-ledger-table min-w-[720px]">
                 <thead>
                   <tr>
                     <th>Instrument / account</th>
@@ -1230,6 +1230,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           <div>{trimUnits(c.units)} units</div>
                           <div className="text-[11px] text-[var(--cv-ink-muted)]">
                             at <Money value={c.price} privacy={privacy} decimals={2} />
+                            {c.price_date !== c.sale_date ? ` (price ${c.price_date})` : ""}
                           </div>
                         </td>
                         <td className="num">
@@ -1262,7 +1263,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <p className="text-[12px] text-[var(--cv-warning)]">{harvest.loss_offset_note}</p>
             )}
             <div className="cv-card overflow-x-auto">
-              <table className="cv-ledger-table">
+              <table className="cv-ledger-table min-w-[720px]">
                 <thead>
                   <tr>
                     <th>Instrument / account</th>
@@ -1305,6 +1306,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           <div>{trimUnits(c.units)} units</div>
                           <div className="text-[11px] text-[var(--cv-ink-muted)]">
                             at <Money value={c.price} privacy={privacy} decimals={2} />
+                            {c.price_date !== c.sale_date ? ` (price ${c.price_date})` : ""}
                           </div>
                         </td>
                         <td className="num">
@@ -1329,7 +1331,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               Left out, with the reason ({harvest.left_out.length})
             </h2>
             <div className="cv-card overflow-x-auto">
-              <table className="cv-ledger-table">
+              <table className="cv-ledger-table min-w-[680px]">
                 <thead>
                   <tr>
                     <th>Instrument / account</th>
