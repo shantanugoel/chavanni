@@ -12,6 +12,7 @@ from decimal import Decimal
 from itertools import count
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
@@ -22,7 +23,7 @@ from chavanni.core.ledger.engine import load_ledger
 from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import SGB_MATURITY_UNKNOWN, TAX_RULE_UNSUPPORTED
 from chavanni.core.sgb import effective_sgb_details
-from chavanni.core.tax.gains import realized_gains
+from chavanni.core.tax.gains import loss_set_off_note, realized_gains
 from chavanni.core.tax.rules import (
     TAX_RULES,
     classify_disposal,
@@ -85,9 +86,8 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         "ltcg_112a_exemption_new": ("verified", "rates, exempt amounts, dates"),
         "ltcg_112a_fy2017_18_loss_bar": (
             "supported",
-            "the bar on setting off losses from 1 Feb to 31 Mar 2018",
+            "the bar on setting off long-term losses up to 31 Mar 2018",
         ),
-        "ltcg_112a_fy2017_18_loss_allowed": ("verified", "the set-off and carry-forward rules"),
         "holding_12m": ("verified", "the periods and the date of change"),
         "holding_listed_unit_pre_2024": ("verified", "the periods and the date of change"),
         "holding_listed_unit_from_2024": (
@@ -120,6 +120,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         "grandfathering_112a": (
             "verified",
             'the formula, the "highest price" rule, the no-trade fallback, NAV for unlisted units',
+        ),
+        "grandfathering_112a_dual_listing": (
+            "unverified",
+            "which exchange to use for a share listed on both NSE and BSE",
         ),
         "ltcg_112_pre_2024_indexed": (
             "verified",
@@ -186,6 +190,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         "dividend_payer_unknown": (
             "unverified",
             "a pre-April-2020 dividend whose payer cannot be identified is treated as taxable",
+        ),
+        "dividend_payer_unknown_from_2020": (
+            "verified",
+            "a dividend from 1 April 2020 is taxable at slab rates whoever paid it",
         ),
         "sgb_interest_taxable": ("verified", "SGB interest taxable"),
         "ppf_interest_exempt": ("supported", "PPF interest exempt under the PPF Scheme, 2019"),
@@ -1486,3 +1494,100 @@ def test_explain_table_all_asset_classes_dates_exchange_and_rule_dates_in_force(
                     )
                     if "holding_listed_unit_from_2024" in d.rule_ids:
                         assert d.rule_evidence == "supported"
+
+
+@pytest.mark.parametrize("sell", [date(2017, 4, 3), date(2017, 11, 1), date(2018, 1, 31), date(2018, 3, 28)])
+def test_long_term_equity_loss_in_fy_2017_18_is_never_set_off(tmp_path: Path, sell: date) -> None:
+    """The gains were exempt under s.10(38), so a loss in any month of the year sets off nothing."""
+    conn, acc = _plain_db(tmp_path, "bar.db")
+    with write_tx(conn):
+        loser = _equity(conn)
+        fund = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('mutual_fund', 'INF111A01012', 'Gold Fund')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'other', 'user')",
+            (fund,),
+        )
+        _trade(conn, acc, loser, "BUY", date(2015, 1, 5), "100", "100000")
+        _trade(conn, acc, loser, "SELL", sell, "100", "40000")
+        _trade(conn, acc, fund, "BUY", date(2013, 1, 5), "10", "100000")
+        _trade(conn, acc, fund, "SELL", date(2017, 12, 1), "10", "200000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2018, 3, 31)), "2017-18", _SGB_PAN)
+    conn.close()
+    row = next(r for r in rep.rows if r.gain < 0)
+    assert (row.section, row.term, row.loss_not_set_off) == ("10(38)", "EXEMPT", True)
+    assert "ltcg_112a_fy2017_18_loss_bar" in row.rule_ids
+    # 20% of the whole 1,00,000 gain: the 60,000 loss reduces nothing.
+    assert rep.estimated_ltcg_112_tax == Decimal("20000.00")
+    assert any("31 March 2018" in text for text in rep.estimate_leaves_out)
+
+
+def test_gold_bond_issue_entry_long_after_the_issue_date_is_not_an_original_subscription() -> None:
+    details = effective_sgb_details(SGB_LATER)
+    maturity = details.maturity_date
+    # An allotment shown a few days late is still the original subscription.
+    near = _sgb_classify(
+        isin=SGB_LATER, acq=details.issue_date + timedelta(days=7), sell=maturity, lot="SGB_ISSUE"
+    )
+    assert near.term == "EXEMPT"
+    for late_by in (8, 365, 2000):
+        late = _sgb_classify(
+            isin=SGB_LATER,
+            acq=details.issue_date + timedelta(days=late_by),
+            sell=maturity,
+            lot="SGB_ISSUE",
+        )
+        assert late.term != "EXEMPT", late_by
+        assert "sgb_taxable_post_2026" in late.rule_ids
+
+
+@pytest.mark.parametrize(
+    ("isin", "currency", "rule"),
+    [
+        ("INE111A01011", "INR", "dividend_taxable_from_2020"),
+        ("US0000000001", "USD", "dividend_foreign_taxable"),
+        (None, "INR", "dividend_payer_unknown_from_2020"),
+    ],
+)
+def test_dividend_after_april_2020_cites_the_rule_for_its_payer(
+    tmp_path: Path, isin: str | None, currency: str, rule: str
+) -> None:
+    conn, acc = _plain_db(tmp_path, "payer.db")
+    with write_tx(conn):
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name, currency) VALUES ('equity', ?, 'Payer', ?)",
+                (isin, currency),
+            ).lastrowid
+        )
+        _trade(conn, acc, inst, "DIVIDEND", date(2026, 6, 1), "1", "1000")
+    rep = compute_income(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", pan=_SGB_PAN)
+    conn.close()
+    (ev,) = rep.events
+    assert ev.rule_ids == (rule,)
+    assert ev.taxable_amount == Decimal("1000.00")
+    assert rep.not_verified is False
+
+
+def test_dual_listed_2018_value_makes_the_row_unverified_and_names_the_rule(tmp_path: Path) -> None:
+    conn, acc = _plain_db(tmp_path, "dual.db")
+    with write_tx(conn):
+        inst = _equity(conn, isin="INE002A01018")  # listed on both NSE and BSE
+        _trade(conn, acc, inst, "BUY", date(2016, 5, 2), "10", "1000")
+        _trade(conn, acc, inst, "SELL", date(2026, 7, 1), "10", "30000")
+    rep = realized_gains(load_ledger(conn, as_of=date(2026, 12, 1)), "2026-27", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert row.grandfathered is True and row.fmv_2018_source == "nse_bse_low"
+    assert "grandfathering_112a_dual_listing" in row.rule_ids
+    assert row.rule_evidence == "unverified"
+
+
+def test_loss_order_note_names_each_bucket_once() -> None:
+    note = loss_set_off_note("2025-26")
+    assert note.count("equity LTCG") == 1
+    assert "equity LTCG s.112A, then lower rates" in note

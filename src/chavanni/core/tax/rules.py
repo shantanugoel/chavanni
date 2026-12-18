@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from chavanni.core.sgb import SgbDetails
@@ -213,7 +213,13 @@ _RULES: tuple[TaxRule, ...] = (
         "grandfathering_112a", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None, "higher of actual cost and the lower of 31-Jan-2018 value and sale value",
         "verified", "grandfathering-31-jan-2018",
         "For equity acquired before 1 February 2018, cost is the higher of actual cost and the lower of the 31-Jan-2018 fair market value and the sale value.",
-        ("The 31-Jan-2018 value comes from the stored historical price; the sale value is used when it is lower.",),
+        ("The 31-Jan-2018 value comes from the exchange price list, the fund's NAV or your own entry; the sale value is used when it is lower.",),
+    ),
+    TaxRule(
+        "grandfathering_112a_dual_listing", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None, "lower of the NSE and BSE highs",
+        "unverified", "grandfathering-31-jan-2018",
+        "For a share listed on both NSE and BSE the app uses the lower of the two highest prices of 31 January 2018, which does not understate tax, because no official source says which exchange to use.",
+        (),
     ),
     TaxRule(
         "ltcg_112_pre_2024_indexed", "112", None, date(2017, 4, 1), date(2024, 7, 22), "20% after indexation, capped at 10% of the unindexed gain for listed securities other than units",
@@ -273,7 +279,7 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "sgb_taxable_post_2026", None, "70(1)(x)", date(2026, 4, 1), None, "taxable",
         "verified", "sgb-redemption-exemption",
-        "From 1 April 2026 a redemption is taxable unless the original subscriber held the bond from issue to maturity, so an early redemption, a bond bought on the exchange, or a bond whose first subscriber is not known is taxable.",
+        "From 1 April 2026 a redemption is taxable unless the original subscriber held the bond from issue to maturity, so an early redemption, a bond bought on the exchange or after its issue date, or a bond whose first subscriber is not known is taxable.",
         ("An opening balance or transfer does not record who first subscribed, so the bond is treated as taxable.", "Redemption at maturity by an original subscriber is the only exempt case."),
     ),
     TaxRule(
@@ -301,15 +307,9 @@ _RULES: tuple[TaxRule, ...] = (
         ("No checked Indian tax rules exist in the app for FY 2016-17 and earlier.",),
     ),
     TaxRule(
-        "ltcg_112a_fy2017_18_loss_bar", "10(38)", None, date(2018, 2, 1), date(2018, 3, 31), "loss not set off or carried forward",
+        "ltcg_112a_fy2017_18_loss_bar", "10(38)", None, date(2017, 4, 1), date(2018, 3, 31), "loss not set off or carried forward",
         "supported", "section-112a-exemption",
-        "Long-term capital losses on STT-paid listed equity from 1 February to 31 March 2018 cannot be set off or carried forward.",
-        (),
-    ),
-    TaxRule(
-        "ltcg_112a_fy2017_18_loss_allowed", "10(38)", None, date(2017, 4, 1), date(2018, 1, 31), "loss set off under the general rules",
-        "verified", "loss-set-off",
-        "A long-term capital loss on listed equity before 1 February 2018 can be set off under the general capital-loss rules, because only losses from 1 February to 31 March 2018 are barred.",
+        "Long-term capital losses on STT-paid listed equity up to 31 March 2018 cannot be set off or carried forward, because the gains were exempt under s.10(38).",
         (),
     ),
     TaxRule(
@@ -388,6 +388,12 @@ _RULES: tuple[TaxRule, ...] = (
         "dividend_payer_unknown", None, None, date(2017, 4, 1), date(2020, 3, 31), "taxable, not verified",
         "unverified", "dividends-and-interest",
         "A pre-April-2020 dividend whose payer cannot be identified is treated as taxable, which does not understate tax.",
+        (),
+    ),
+    TaxRule(
+        "dividend_payer_unknown_from_2020", None, None, date(2020, 4, 1), None, "slab rate",
+        "verified", "dividends-and-interest",
+        "The payer of this dividend cannot be identified, but from 1 April 2020 a dividend is taxable at slab rates whoever paid it.",
         (),
     ),
     TaxRule(
@@ -580,7 +586,7 @@ ESTIMATE_OMISSION_TEXTS: dict[str, str] = {
         "marked unsupported and shown at an unindexed upper limit where that is valid."
     ),
     "s10_38_loss_bar": (
-        "Long-term equity losses from 1 February to 31 March 2018 cannot be set off or carried forward."
+        "Long-term equity losses up to 31 March 2018 cannot be set off or carried forward."
     ),
     "tds_advance_tax": "TDS and advance tax paid are not netted against the estimate.",
 }
@@ -700,6 +706,8 @@ BEFORE_FY2017_18_NOTE = (
     "general estimate (docs/tax-rules.md#which-act-applies)."
 )
 SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
+# How late an original subscription may be recorded (a statement can show the credit some days later).
+SGB_ISSUE_ENTRY_GRACE = timedelta(days=7)
 
 
 def _split_note(split_date: date, *, gain: bool) -> str:
@@ -1031,7 +1039,9 @@ def classify_disposal(
                             incomplete_reason="sgb_maturity_unknown",
                             incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                         )
-                    if sell_date < maturity:
+                    # Bonds are allotted on the issue date. An entry dated well after it can't be the
+                    # original subscription, whatever it was recorded as.
+                    if sell_date < maturity or acq_date > issue + SGB_ISSUE_ENTRY_GRACE:
                         sgb_extra_rule = "sgb_taxable_post_2026"
                     else:
                         return TaxRuleDecision(
@@ -1171,18 +1181,6 @@ def classify_disposal(
         if long_term:
             if date(2017, 4, 1) <= sell_date <= date(2018, 3, 31):
                 if is_loss:
-                    if sell_date < date(2018, 2, 1):
-                        return TaxRuleDecision(
-                            rule_version=RULE_VERSION,
-                            section="112A",
-                            term="LTCG",
-                            rate_pct=LTCG_112A_RATE_BEFORE_BUDGET_2024,
-                            holding_days=days,
-                            ltcg_threshold_days=threshold,
-                            not_verified_note=not_verified_note,
-                            holding_from=acq_date,
-                            rule_ids=with_sgb([hold_rule, "ltcg_112a_fy2017_18_loss_allowed"]),
-                        )
                     return TaxRuleDecision(
                         rule_version=RULE_VERSION,
                         section="10(38)",

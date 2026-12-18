@@ -613,7 +613,7 @@ def loss_set_off_note(fy: str) -> str:
         "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
         "different rates. Short-term results taxed at the same rate are netted first, and so are "
         "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed eligible "
-        "gains first (a long-term loss can't go against short-term gains): equity LTCG "
+        "gains first (a long-term loss can't go against short-term gains): "
         f"equity LTCG {section_label('112A', fy) or '112A'}, then lower rates before higher ones, and "
         "slab-rate gains last. The tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
     )
@@ -879,10 +879,7 @@ def _omission_ids_for(
     if any(r.unsupported for r in rows):
         ids.append("indexation_before_2024")
     if fy == "2017-18" and any(
-        r.section == "10(38)"
-        and r.gain < ZERO
-        and date(2018, 2, 1) <= r.sell_date <= date(2018, 3, 31)
-        for r in rows
+        r.section == "10(38)" and r.gain < ZERO for r in rows
     ):
         ids.append("s10_38_loss_bar")
     return ids
@@ -1280,6 +1277,8 @@ def realized_gains(
         row_rule_ids = list(decision.rule_ids)
         if grandfathered and "grandfathering_112a" not in row_rule_ids:
             row_rule_ids.append("grandfathering_112a")
+        if dual_listing_note is not None:
+            row_rule_ids.append("grandfathering_112a_dual_listing")
         if cls.guessed and "holding_guessed_class" not in row_rule_ids:
             row_rule_ids.append("holding_guessed_class")
         if (

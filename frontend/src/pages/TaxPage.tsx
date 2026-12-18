@@ -1,12 +1,12 @@
 import type { ColumnDef } from "@tanstack/react-table";
 import { ArrowRight, ChevronDown, ChevronRight, Download, Sparkles, Users } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { PanText } from "../components/common/PanText";
-import { QualityBadge } from "../components/common/QualityBadge";
+import { QualityBadge, QualityUiContext } from "../components/common/QualityBadge";
 import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { formatIndianNumber, Money } from "../components/money/Money";
 import { maskPan, maskPanText, panById } from "../lib/pan";
@@ -453,6 +453,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
+  const qualityUi = useContext(QualityUiContext);
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
   const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
   const [costEntryBusy, setCostEntryBusy] = useState(false);
@@ -1718,12 +1719,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     ) : (
                       <div className="flex flex-wrap items-center gap-2">
                         {sgbProblem && (
-                          <a
-                            href={`#holdings?instrument=${r.instrument_id}`}
+                          <button
+                            type="button"
+                            onClick={() => qualityUi.navigate?.(`/holdings?instrument=${r.instrument_id}`)}
                             className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
                           >
                             Enter SGB details
-                          </a>
+                          </button>
                         )}
                         {needsCost && r.lot_event && (
                           <button

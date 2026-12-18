@@ -327,14 +327,20 @@ def _compute_income(
 
         if ev.event_type in ("DIVIDEND", "DIVIDEND_REINVEST"):
             # See docs/tax-rules.md#dividends-and-interest
+            payer = _dividend_payer(inst, ev)
             if ev.trade_date >= DIVIDEND_TAXABLE_FROM:
                 tax_amt = amt
                 ex_amt = ZERO
                 tax_bucket = "taxable_ifos"
                 rule_section = "IFOS"
                 rule_status = "verified"
-                rule_ids = ("dividend_taxable_from_2020",)
-            elif (payer := _dividend_payer(inst, ev)) == "indian_company":
+                rule_ids = (
+                    {
+                        "foreign": "dividend_foreign_taxable",
+                        "unknown": "dividend_payer_unknown_from_2020",
+                    }.get(payer, "dividend_taxable_from_2020"),
+                )
+            elif payer == "indian_company":
                 taxable_part, exempt_part = allocation_115bbda.get(ev.id, (ZERO, amt))
                 if taxable_part > ZERO:
                     tax_amt = taxable_part
