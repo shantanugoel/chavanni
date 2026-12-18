@@ -201,8 +201,9 @@ def main(argv: list[str] | None = None) -> None:
         from chavanni.core.db.atomic_restore import recover_restore_journal
 
         try:
-            recover_restore_journal(cfg)
-        except RestoreError as exc:
+            if recover_restore_journal(cfg):
+                cfg = Config.load()  # the recovery may have put another config.toml in place
+        except (RestoreError, ConfigError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc
 
@@ -448,6 +449,29 @@ def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
             print(f"Pre-migration backup: {used_backups[0]}")
 
 
+def _print_saved_state(saved: Path | None, *, verified: bool) -> None:
+    """Say what a restore saved of the state before it: one database file, or a whole bundle."""
+    if saved is None:
+        print("There was no existing database to save.")
+    elif saved.is_dir() and not (saved / "chavanni.db").exists():
+        print(
+            "There was no existing database to save. The other files from before the restore "
+            f"(master key, config, statements) were saved to {saved}"
+        )
+    elif not verified:
+        print(
+            "The previous database could not be read as a valid database; its files were copied "
+            f"unchecked to {saved}"
+        )
+    elif saved.is_dir():
+        print(
+            "The database, master key, config and statements as they were before the restore "
+            f"were saved as one pre-restore entry at {saved}"
+        )
+    else:
+        print(f"The database as it was before the restore was saved to {saved}")
+
+
 def _restore(cfg: Config, file: Path) -> None:
     try:
         res = restore_database(cfg, file)
@@ -462,18 +486,7 @@ def _restore(cfg: Config, file: Path) -> None:
     print(f"Restored {res.source} into {cfg.db_path} (schema version {res.restored_version}{upgraded}).")
     if getattr(res, "master_key_restored", False):
         print("The master key, config and statements were restored with the database.")
-    if res.saved_current is None:
-        print("There was no existing database to save.")
-    elif res.saved_current_verified:
-        print(
-            "The database, master key, config and statements as they were before the restore "
-            f"were saved as one pre-restore entry at {res.saved_current}"
-        )
-    else:
-        print(
-            "The previous database could not be read as a valid database; its files were copied "
-            f"unchecked to {res.saved_current}"
-        )
+    _print_saved_state(res.saved_current, verified=res.saved_current_verified)
 
 
 def _read_passphrase(prompt: str, *, confirm: bool = False) -> str:
@@ -512,18 +525,7 @@ def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
         f"Restored full backup {res.source} into {cfg.data_dir} "
         f"(schema version {res.restored_version})."
     )
-    if res.saved_current is None:
-        print("There was no existing database to save.")
-    elif res.saved_current_verified:
-        print(
-            "The database, master key, config and statements as they were before the restore "
-            f"were saved as one pre-restore entry at {res.saved_current}"
-        )
-    else:
-        print(
-            "The previous database could not be read as a valid database; its files were copied "
-            f"unchecked to {res.saved_current}"
-        )
+    _print_saved_state(res.saved_current, verified=res.saved_current_verified)
     if res.master_key_restored:
         print("The master key was restored; saved CAS passwords and other secrets work again.")
     if res.statements_restored:

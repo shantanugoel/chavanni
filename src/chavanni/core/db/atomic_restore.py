@@ -7,6 +7,10 @@ naming the files, and then only rename files. If a step fails or is interrupted 
 journal is rolled back immediately; if the process is killed, the next start (web, scheduler, CLI)
 sees the journal and rolls the unfinished restore back before opening the database. A committed
 journal is only cleaned up.
+
+Both the restore and the recovery hold the database lock exclusively, so a starting process never
+touches the journal of a restore that is still running, and two starting processes never recover the
+same journal together.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -30,7 +35,10 @@ from chavanni.core.db.connect import SCHEMA_VERSION
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
     REQUIRED_TABLES,
+    RESTORE_JOURNAL_FILENAME,
+    DatabaseInUseError,
     RestoreError,
+    _finish_running_jobs,
     _inspect,
     database_access_lock,
 )
@@ -40,11 +48,12 @@ from chavanni.core.permissions import (
     ensure_private_dir,
 )
 
-RESTORE_JOURNAL_FILENAME = ".restore-journal.json"
 JOURNAL_FORMAT = 1
 MANAGED_CONFIG_FILES = ("master.key", "config.toml", "installation_id")
 _ID_RE = re.compile(r"^[0-9a-f]{12,32}$")
 _DB_SUFFIXES = ("", "-wal", "-shm", "-journal")
+# How long a starting process waits for another one that is recovering the same journal.
+RECOVERY_WAIT_SECONDS = 5.0
 
 
 @dataclass(slots=True)
@@ -177,22 +186,17 @@ def _write_private_file(path: Path, data: bytes) -> None:
         os.close(fd)
 
 
-def _write_private_file_replace(path: Path, data: bytes) -> None:
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        _write_private_file(tmp, data)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _write_journal(config: Config, journal: dict[str, Any]) -> None:
     data = (json.dumps(journal, sort_keys=True) + "\n").encode("utf-8")
     target = config.data_dir / RESTORE_JOURNAL_FILENAME
-    tmp = config.data_dir / f".{RESTORE_JOURNAL_FILENAME}.{os.getpid()}.tmp"
-    _write_private_file(tmp, data)
-    os.replace(tmp, target)
+    tmp = config.data_dir / f"{RESTORE_JOURNAL_FILENAME}.tmp"
+    tmp.unlink(missing_ok=True)  # only the holder of the exclusive lock writes here
+    try:
+        _write_private_file(tmp, data)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     fsync_dir(config.data_dir)
 
 
@@ -211,13 +215,74 @@ def _read_config_files(config: Config) -> dict[str, bytes | None]:
     for name in MANAGED_CONFIG_FILES:
         path = config.config_dir / name
         try:
-            if path.is_file() and not path.is_symlink():
-                out[name] = path.read_bytes()
-            else:
-                out[name] = None
-        except OSError:
-            out[name] = None
+            out[name] = path.read_bytes() if path.exists() else None
+        except OSError as exc:
+            raise RestoreError(
+                f"Could not read {path} to save it before restoring ({exc}). Nothing was changed."
+            ) from exc
     return out
+
+
+def _live_db_file(config: Config, suffix: str) -> Path:
+    return config.db_path.with_name(config.db_path.name + suffix)
+
+
+def _refuse_links(config: Config) -> None:
+    """Refuse to restore over files that are symbolic links.
+
+    The restore moves files aside and back by renaming them. A renamed link can stop pointing at
+    its file, so neither the undo nor the saved copy could be trusted.
+    """
+    paths = [_live_db_file(config, suffix) for suffix in _DB_SUFFIXES]
+    paths.append(config.imports_dir)
+    paths += [config.config_dir / name for name in MANAGED_CONFIG_FILES]
+    for path in paths:
+        if path.is_symlink():
+            raise RestoreError(
+                f"{path} is a symbolic link, and a restore can only replace real files and folders. "
+                "Put the file or folder itself there, or link the whole data or config folder "
+                "instead, then run the restore again. Nothing was changed."
+            )
+
+
+def _current_statements(config: Config) -> list[tuple[str, Path]]:
+    """Every file under imports/, refusing what the saved copy could not bring back."""
+    root = config.imports_dir
+    if not root.exists():
+        return []
+    if not root.is_dir():
+        raise RestoreError(f"{root} is not a folder. Nothing was changed.")
+
+    def unreadable(exc: OSError) -> None:
+        raise RestoreError(
+            f"Could not read {exc.filename} to save it before restoring ({exc}). Nothing was changed."
+        ) from exc
+
+    found: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable, followlinks=False):
+        for name in (*dirnames, *filenames):
+            path = Path(dirpath) / name
+            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+                raise RestoreError(
+                    f"{path} is a link or special file, so it can't be saved before the restore. "
+                    "Move it out of the statements folder and try again. Nothing was changed."
+                )
+            if path.is_file():
+                rel = path.relative_to(root).as_posix()
+                try:
+                    safe_import_relpath(rel)
+                except RestoreError as exc:
+                    raise RestoreError(
+                        f"{path} has a name that can't be restored later. Rename it and try again. "
+                        "Nothing was changed."
+                    ) from exc
+                found.append((rel, path))
+    return found
+
+
+def _fsync_folders(root: Path) -> None:
+    for dirpath, _dirs, _files in os.walk(root, topdown=False):
+        fsync_dir(Path(dirpath))
 
 
 def _create_bundle(
@@ -225,7 +290,11 @@ def _create_bundle(
     temp_dir: Path,
     old_config: dict[str, bytes | None],
 ) -> bool:
-    """Fill a temporary pre-restore bundle; returns whether its database copy was verified."""
+    """Copy the current state into a pre-restore bundle; returns whether its database was verified.
+
+    Everything is copied, never moved: an undo doesn't depend on the bundle, and `backups/` may be
+    on another drive.
+    """
     temp_dir.mkdir(mode=PRIVATE_DIR_MODE, parents=False, exist_ok=False)
     os.chmod(temp_dir, PRIVATE_DIR_MODE)
     verified = True
@@ -255,6 +324,12 @@ def _create_bundle(
     for name, content in old_config.items():
         if content is not None:
             _write_private_file(temp_dir / name, content)
+    if config.imports_dir.exists():
+        ensure_private_dir(temp_dir / "imports")
+    for rel, path in _current_statements(config):
+        dest = temp_dir / "imports" / rel
+        ensure_private_dir(dest.parent)
+        _write_private_file(dest, path.read_bytes())
     manifest = {
         "format": 1,
         "verified": verified,
@@ -264,6 +339,7 @@ def _create_bundle(
         temp_dir / "bundle.json",
         (json.dumps(manifest, sort_keys=True) + "\n").encode("utf-8"),
     )
+    _fsync_folders(temp_dir)
     return verified
 
 
@@ -292,11 +368,6 @@ def _rollback_journal(config: Config, journal: dict[str, Any]) -> bool:
         rid = str(journal["id"])
         stage = config.data_dir / str(journal["stage_dir"])
         old_dir = stage / "old"
-        pre_restore = config.backups_dir / "pre-restore"
-        bundle_tmp = pre_restore / str(journal["bundle_tmp"]) if journal.get("bundle_tmp") else None
-        bundle_final = (
-            pre_restore / str(journal["bundle_final"]) if journal.get("bundle_final") else None
-        )
 
         # Config files first.
         for name in MANAGED_CONFIG_FILES:
@@ -310,42 +381,33 @@ def _rollback_journal(config: Config, journal: dict[str, Any]) -> bool:
             # If the old file existed and was not moved yet, it is still in place.
             new_tmp.unlink(missing_ok=True)
 
-        # Database files.
+        # Database files. While the old main file is still in the stage folder, a live main file is
+        # the new one and goes first with its side files. Once it is gone, side files next to the
+        # live path are old ones an earlier, interrupted rollback already put back. The main file
+        # comes back last, so that its presence means everything is back.
         old_db = old_dir / "chavanni.db"
         if old_db.exists():
-            for suffix in _DB_SUFFIXES:
-                target = config.db_path if suffix == "" else config.db_path.with_name(
-                    config.db_path.name + suffix
-                )
-                target.unlink(missing_ok=True)
-            for suffix in _DB_SUFFIXES:
-                src = old_db if suffix == "" else old_dir / ("chavanni.db" + suffix)
+            if config.db_path.exists():
+                for suffix in reversed(_DB_SUFFIXES):
+                    _live_db_file(config, suffix).unlink(missing_ok=True)
+            for suffix in reversed(_DB_SUFFIXES):
+                src = old_dir / ("chavanni.db" + suffix)
                 if src.exists():
-                    dst = config.db_path if suffix == "" else config.db_path.with_name(
-                        config.db_path.name + suffix
-                    )
-                    os.replace(src, dst)
+                    os.replace(src, _live_db_file(config, suffix))
         elif not bool(journal["had_old_db"]):
             for suffix in _DB_SUFFIXES:
-                target = config.db_path if suffix == "" else config.db_path.with_name(
-                    config.db_path.name + suffix
-                )
-                target.unlink(missing_ok=True)
+                _live_db_file(config, suffix).unlink(missing_ok=True)
 
         # Statements.
-        sources = []
-        if bundle_tmp is not None:
-            sources.append(bundle_tmp / "imports")
-        if bundle_final is not None:
-            sources.append(bundle_final / "imports")
-        sources.append(old_dir / "imports")
-        old_imports = next((p for p in sources if p.is_dir()), None)
-        if old_imports is not None:
+        old_imports = old_dir / "imports"
+        if old_imports.is_dir():
             _remove_path(config.imports_dir)
             os.replace(old_imports, config.imports_dir)
         elif not bool(journal["had_old_imports"]):
             _remove_path(config.imports_dir)
 
+        fsync_dir(config.config_dir)
+        fsync_dir(config.data_dir)
         _cleanup_temp_paths(config, journal)
         _remove_journal(config)
         config.tighten_permissions()
@@ -373,16 +435,13 @@ def _cleanup_committed(config: Config, journal: dict[str, Any]) -> None:
     _remove_journal(config)
 
 
-def recover_restore_journal(config: Config) -> bool:
-    """Finish or undo an interrupted restore before anything opens the database.
-
-    Returns True when a journal was found and handled, False when there was nothing to recover.
-    """
+def _read_journal(config: Config) -> dict[str, Any] | None:
+    """The journal on disk, or None when there is none."""
     path = config.data_dir / RESTORE_JOURNAL_FILENAME
-    if not path.is_file():
-        return False
     try:
         journal = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
     except (OSError, ValueError) as exc:
         raise RestoreError(
             f"An interrupted restore journal at {path} is damaged and could not be recovered "
@@ -401,6 +460,43 @@ def recover_restore_journal(config: Config) -> bool:
             f"An interrupted restore journal at {path} is damaged and could not be recovered. "
             "Nothing was opened."
         )
+    return journal
+
+
+def recover_restore_journal(config: Config) -> bool:
+    """Finish or undo an interrupted restore before anything opens the database.
+
+    Returns True when there was a journal and it has been dealt with (here or by another process
+    that was starting too), so `config.toml` may have changed; False when there was none.
+
+    The journal may also belong to a restore that is still running. Only the database lock tells the
+    two apart, so nothing is touched without holding it exclusively.
+    """
+    path = config.data_dir / RESTORE_JOURNAL_FILENAME
+    if not path.exists():
+        return False
+    deadline = time.monotonic() + RECOVERY_WAIT_SECONDS
+    while True:
+        try:
+            with database_access_lock(config, exclusive=True, recovering=True):
+                _recover_locked(config)
+            return True
+        except DatabaseInUseError as exc:
+            if not path.exists():
+                return True
+            if time.monotonic() >= deadline:
+                raise RestoreError(
+                    "A restore is running, or an interrupted one has to be undone while another "
+                    "Chavanni process has the database open. Wait for the restore to finish or stop "
+                    "the other process, then try again. Nothing was opened."
+                ) from exc
+            time.sleep(0.05)
+
+
+def _recover_locked(config: Config) -> None:
+    journal = _read_journal(config)
+    if journal is None:
+        return
     if journal.get("state") == "committed":
         try:
             _cleanup_committed(config, journal)
@@ -409,13 +505,20 @@ def recover_restore_journal(config: Config) -> bool:
                 f"Could not clean up a completed restore ({exc}). Try starting again."
             ) from exc
         config.tighten_permissions()
-        return True
-    if _rollback_journal(config, journal):
-        return True
-    raise RestoreError(
-        "An interrupted restore could not be rolled back automatically. Check free disk space "
-        "and file permissions in the data folder, then start again."
-    )
+        return
+    if not _rollback_journal(config, journal):
+        raise RestoreError(
+            "An interrupted restore could not be rolled back automatically. Check free disk space "
+            "and file permissions in the data folder, then start again."
+        )
+
+
+def _is_committed(config: Config) -> bool:
+    try:
+        journal = _read_journal(config)
+    except RestoreError:
+        return False
+    return journal is not None and journal.get("state") == "committed"
 
 
 def _journal_document(
@@ -458,6 +561,7 @@ def install_state_atomically(
 ) -> AtomicRestoreResult:
     """Replace database, statements and config files as one journaled all-or-nothing operation."""
     label = str(source)
+    _refuse_links(config)
     for name in state.config_files:
         if name not in MANAGED_CONFIG_FILES:
             raise RestoreError(f"The restore contains an unexpected config file '{name}'.")
@@ -487,6 +591,7 @@ def install_state_atomically(
     try:
         if config.db_path.is_file():
             needed += config.db_path.stat().st_size * 2
+        needed += sum(path.stat().st_size for _rel, path in _current_statements(config))
         if (config.config_dir / "master.key").is_file():
             needed += 4096
     except OSError:
@@ -501,6 +606,7 @@ def install_state_atomically(
 
     config.ensure_dirs()
     with database_access_lock(config, exclusive=True):
+        _refuse_links(config)
         old_data_present = _existing_data_present(config)
         if old_data_present and not allow_overwrite:
             raise RestoreError(
@@ -557,6 +663,7 @@ def install_state_atomically(
                         f"{SCHEMA_VERSION}: {exc} Nothing was changed."
                     ) from exc
             _inspect(staged_db, Path(label) if label else staged_db)
+            _finish_running_jobs(staged_db)
             conn = sqlite3.connect(str(staged_db), isolation_level=None)
             try:
                 conn.execute("PRAGMA journal_mode = WAL")
@@ -572,6 +679,7 @@ def install_state_atomically(
                 dest = staged_imports / rel_path
                 ensure_private_dir(dest.parent)
                 _write_private_file(dest, content)
+            _fsync_folders(stage)
             hook("staged")
 
             for name, content in state.config_files.items():
@@ -579,6 +687,7 @@ def install_state_atomically(
                     continue
                 tmp_cfg = config.config_dir / f".restore-{rid}.new.{name}"
                 _write_private_file(tmp_cfg, content)
+            fsync_dir(config.config_dir)
             hook("config-staged")
 
             bundle_verified = True
@@ -597,23 +706,19 @@ def install_state_atomically(
             _write_journal(config, journal)
             hook("prepared")
 
-            old_dir = stage / "old"
             # 1. Move old database files aside.
             for suffix in _DB_SUFFIXES:
                 src = config.db_path if suffix == "" else config.db_path.with_name(
                     config.db_path.name + suffix
                 )
-                if src.exists() or src.is_symlink():
+                if src.exists():
                     dst = old_dir / ("chavanni.db" + suffix)
                     os.replace(src, dst)
             hook("old-db-moved")
 
-            # 2. Move old statements into the pre-restore bundle (or old dir when none exists).
-            if config.imports_dir.exists() or config.imports_dir.is_symlink():
-                if bundle_tmp_path is not None:
-                    os.replace(config.imports_dir, bundle_tmp_path / "imports")
-                else:
-                    os.replace(config.imports_dir, old_dir / "imports")
+            # 2. Move old statements aside (the pre-restore bundle has its own copy).
+            if config.imports_dir.exists():
+                os.replace(config.imports_dir, old_dir / "imports")
             hook("old-imports-moved")
 
             # 3. Move new database and statements in.
@@ -625,7 +730,7 @@ def install_state_atomically(
             # 4. Move old config files aside and new ones in.
             for name in MANAGED_CONFIG_FILES:
                 src = config.config_dir / name
-                if src.exists() or src.is_symlink():
+                if src.exists():
                     os.replace(src, config.config_dir / f".restore-{rid}.old.{name}")
             hook("old-config-moved")
             for name in MANAGED_CONFIG_FILES:
@@ -640,72 +745,77 @@ def install_state_atomically(
                 fsync_dir(config.backups_dir / "pre-restore")
             hook("bundle-finalized")
 
+            # The renames must be on disk before the journal says they are done.
+            fsync_dir(config.config_dir)
+            fsync_dir(config.data_dir)
             journal["state"] = "committed"
             _write_journal(config, journal)
             hook("committed")
         except (Exception, KeyboardInterrupt) as exc:
-            rolled_back = _rollback_journal(config, journal)
-            if isinstance(exc, KeyboardInterrupt):
+            # Once the journal on disk says "committed" the new state is complete and the next
+            # start would keep it, so it is too late to undo: finish instead.
+            if not _is_committed(config):
+                rolled_back = _rollback_journal(config, journal)
+                if isinstance(exc, KeyboardInterrupt):
+                    if rolled_back:
+                        raise RestoreError("Restore cancelled. Nothing was changed.") from None
+                    raise RestoreError(
+                        "Restore cancelled and could not be fully rolled back; it will be recovered "
+                        "on the next start."
+                    ) from None
                 if rolled_back:
-                    raise RestoreError("Restore cancelled. Nothing was changed.") from None
+                    raise RestoreError(
+                        f"Could not restore {label} ({exc}). Nothing was changed."
+                    ) from exc
                 raise RestoreError(
-                    "Restore cancelled and could not be fully rolled back; it will be recovered "
-                    "on the next start."
-                ) from None
-            if rolled_back:
-                raise RestoreError(
-                    f"Could not restore {label} ({exc}). Nothing was changed."
+                    f"Restore of {label} failed ({exc}) and could not be fully rolled back; it will "
+                    "be recovered automatically on the next start."
                 ) from exc
+        try:
+            _cleanup_committed(config, journal)
+        except OSError:
+            pass  # the journal is committed; the next start finishes the cleanup
+        config.tighten_permissions()
+        bundle_final_path = (
+            config.backups_dir / "pre-restore" / bundle_final_name
+            if bundle_planned and bundle_final_name
+            else None
+        )
+        try:
+            conn = sqlite3.connect(str(config.db_path))
+            try:
+                problems = integrity_problems(conn)
+                restored_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+            finally:
+                conn.close()
+        except sqlite3.DatabaseError as exc:
             raise RestoreError(
-                f"Restore of {label} failed ({exc}) and could not be fully rolled back; it will "
-                "be recovered automatically on the next start."
+                f"The restored database could not be opened ({exc})."
             ) from exc
-        else:
-            try:
-                _cleanup_committed(config, journal)
-            except OSError:
-                pass  # the journal is committed; the next start finishes the cleanup
-            config.tighten_permissions()
-            bundle_final_path = (
-                config.backups_dir / "pre-restore" / bundle_final_name
-                if bundle_planned and bundle_final_name
+        if problems:
+            raise RestoreError(
+                f"The restored database failed its integrity check: {'; '.join(problems)}."
+            )
+        return AtomicRestoreResult(
+            source=Path(source),
+            source_version=source_version,
+            restored_version=restored_version,
+            saved_current=bundle_final_path,
+            saved_current_verified=bundle_verified if bundle_planned else False,
+            master_key_restored=state.config_files.get("master.key") is not None,
+            statements_restored=len(imports),
+            config_restored=state.config_files.get("config.toml") is not None,
+            saved_master_key=(
+                bundle_final_path / "master.key"
+                if bundle_final_path is not None and (bundle_final_path / "master.key").exists()
                 else None
-            )
-            try:
-                conn = sqlite3.connect(str(config.db_path))
-                try:
-                    problems = integrity_problems(conn)
-                    restored_version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-                finally:
-                    conn.close()
-            except sqlite3.DatabaseError as exc:
-                raise RestoreError(
-                    f"The restored database could not be opened ({exc})."
-                ) from exc
-            if problems:
-                raise RestoreError(
-                    f"The restored database failed its integrity check: {'; '.join(problems)}."
-                )
-            return AtomicRestoreResult(
-                source=Path(source),
-                source_version=source_version,
-                restored_version=restored_version,
-                saved_current=bundle_final_path,
-                saved_current_verified=bundle_verified if bundle_planned else False,
-                master_key_restored=state.config_files.get("master.key") is not None,
-                statements_restored=len(imports),
-                config_restored=state.config_files.get("config.toml") is not None,
-                saved_master_key=(
-                    bundle_final_path / "master.key"
-                    if bundle_final_path is not None and (bundle_final_path / "master.key").exists()
-                    else None
-                ),
-                saved_config=(
-                    bundle_final_path / "config.toml"
-                    if bundle_final_path is not None and (bundle_final_path / "config.toml").exists()
-                    else None
-                ),
-            )
+            ),
+            saved_config=(
+                bundle_final_path / "config.toml"
+                if bundle_final_path is not None and (bundle_final_path / "config.toml").exists()
+                else None
+            ),
+        )
 
 
 def read_bundle_state(bundle_dir: Path, label: str) -> StateToInstall:

@@ -1076,7 +1076,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     if tighten_permissions:
         from chavanni.core.db.atomic_restore import recover_restore_journal
 
-        recover_restore_journal(cfg)
+        if recover_restore_journal(cfg):
+            cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
     mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)

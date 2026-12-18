@@ -63,6 +63,7 @@ from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 
 LOCK_FILENAME = "database.lock"
+RESTORE_JOURNAL_FILENAME = ".restore-journal.json"
 PRE_RESTORE_DIRNAME = "pre-restore"
 REQUIRED_TABLES = frozenset({"pans", "accounts", "instruments", "ledger_events"})
 _SIDECARS = ("-wal", "-shm", "-journal")
@@ -90,8 +91,15 @@ class RestoreResult:
 
 
 @contextmanager
-def database_access_lock(config: Config, *, exclusive: bool = False) -> Iterator[None]:
-    """Hold the data directory's database lock: shared for app processes, exclusive for restore."""
+def database_access_lock(
+    config: Config, *, exclusive: bool = False, recovering: bool = False
+) -> Iterator[None]:
+    """Hold the data directory's database lock: shared for app processes, exclusive for restore.
+
+    A restore writes its journal only while it holds the lock exclusively. So a journal found after
+    getting the lock was left by a restore that was killed, and the files may be a mix of old and
+    new: only the recovery itself (`recovering`) may go on.
+    """
     ensure_private_dir(config.locks_dir)
     fh = open_private_lock_file(config.locks_dir / LOCK_FILENAME, "a")
     try:
@@ -109,6 +117,11 @@ def database_access_lock(config: Config, *, exclusive: bool = False) -> Iterator
                 "then try again."
             ) from exc
         try:
+            if not recovering and (config.data_dir / RESTORE_JOURNAL_FILENAME).exists():
+                raise DatabaseInUseError(
+                    "A restore was interrupted just now and has to be finished or undone first. "
+                    "Run the command again; that happens automatically at the start."
+                )
             yield
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

@@ -302,7 +302,13 @@ def _collect_imports(config: Config) -> dict[str, bytes]:
                     f"Cannot back up {p.relative_to(root)}: it is not a regular file."
                 )
             rel = p.relative_to(root).as_posix()
-            safe_import_relpath(rel)
+            try:
+                safe_import_relpath(rel)
+            except RestoreError as exc:
+                raise BackupError(
+                    f"Cannot back up {rel!r}: a backup can't hold a file with this name. Rename it "
+                    "and try again. Nothing was written."
+                ) from exc
             try:
                 size = p.stat().st_size
             except OSError as exc:

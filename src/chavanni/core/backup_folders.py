@@ -450,7 +450,10 @@ def list_backup_files(config: Config) -> list[dict[str, object]]:
             continue
         if item.is_dir() and not item.is_symlink():
             db_file = item / "chavanni.db"
-            if not db_file.is_file() or db_file.is_symlink():
+            # Without a database there is nothing to restore, but the old key or statements saved
+            # here still have to be findable.
+            has_db = db_file.is_file() and not db_file.is_symlink()
+            if not has_db and not (item / "bundle.json").is_file():
                 continue
             manifest: dict[str, Any] = {}
             try:
@@ -461,7 +464,11 @@ def list_backup_files(config: Config) -> list[dict[str, object]]:
                         manifest = loaded
             except (OSError, ValueError):
                 manifest = {}
-            verified = bool(manifest.get("verified", True)) and "-unverified" not in item.name
+            verified = (
+                has_db
+                and bool(manifest.get("verified", True))
+                and "-unverified" not in item.name
+            )
             total = 0
             for dirpath, _dirs, files in os.walk(item):
                 for fname in files:

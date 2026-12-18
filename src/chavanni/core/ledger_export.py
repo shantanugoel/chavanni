@@ -1031,6 +1031,9 @@ def build_export_preview(
     )
 
 
+_FEED_METADATA_KEYS = frozenset({"amfi_name"})
+
+
 def _is_empty_database(conn: sqlite3.Connection) -> bool:
     """No user-entered or imported data; feed instruments/prices, jobs and settings do not count."""
     checks = (
@@ -1046,12 +1049,23 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("import_commits", ""),
         ("user_actions", ""),
         ("saved_records", ""),
-        ("instruments", "WHERE metadata NOT IN ('{}', '', 'null')"),
+        ("nav_2018_01_31", "WHERE source = 'user'"),
     )
     for table, where in checks:
         if conn.execute(f"SELECT 1 FROM {table} {where} LIMIT 1").fetchone() is not None:
             return False
+    # `sync-nav` saves AMFI's name on every fund in its list. Any other detail was entered.
+    for (raw,) in conn.execute(
+        "SELECT DISTINCT metadata FROM instruments WHERE metadata NOT IN ('{}', '', 'null')"
+    ):
+        try:
+            details = json.loads(raw)
+        except ValueError:
+            return False
+        if not isinstance(details, dict) or details.keys() - _FEED_METADATA_KEYS:
+            return False
     return True
+
 
 def _insert_rows(
     conn: sqlite3.Connection, table: str, columns: tuple[str, ...], rows: list[dict[str, Any]]

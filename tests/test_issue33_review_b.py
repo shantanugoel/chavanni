@@ -207,6 +207,12 @@ def test_full_restore_is_atomic_on_kill_failure_and_ctrl_c(tmp_path: Path) -> No
         def full_hook(name: str, _i: int = index) -> None:
             if name == steps[_i]:
                 raise OSError(errno.ENOSPC, "No space left on device")
+        if steps[index] == "committed":
+            # The new state is complete and on disk: too late to undo, so it is finished.
+            restore_full_backup(cfg, backup, PASS, allow_overwrite=True, _step_hook=full_hook)
+            assert _state(cfg) == expected_new
+            assert not (cfg.data_dir / ".restore-journal.json").exists()
+            continue
         with pytest.raises(RestoreError) as excinfo:
             restore_full_backup(cfg, backup, PASS, allow_overwrite=True, _step_hook=full_hook)
         assert "Nothing was changed" in str(excinfo.value)
@@ -221,6 +227,10 @@ def test_full_restore_is_atomic_on_kill_failure_and_ctrl_c(tmp_path: Path) -> No
         def int_hook(name: str, _i: int = index) -> None:
             if name == steps[_i]:
                 raise KeyboardInterrupt()
+        if steps[index] == "committed":
+            restore_full_backup(cfg, backup, PASS, allow_overwrite=True, _step_hook=int_hook)
+            assert _state(cfg) == expected_new
+            continue
         with pytest.raises((KeyboardInterrupt, RestoreError)):
             restore_full_backup(cfg, backup, PASS, allow_overwrite=True, _step_hook=int_hook)
         recover_restore_journal(cfg)
