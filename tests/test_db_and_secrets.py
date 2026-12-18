@@ -55,8 +55,20 @@ def test_schema_version_mismatch_refused(tmp_path: Path) -> None:
     conn.execute("PRAGMA user_version = 99")
     conn.close()
 
-    with pytest.raises(SchemaVersionError):
+    with pytest.raises(SchemaVersionError) as exc:
         connect_rw(db_path)
+    msg = str(exc.value)
+    assert "newer" in msg
+    assert "Upgrade Chavanni" in msg
+    assert "recreate the database" in msg
+    assert "chavanni migrate" not in msg
+
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("PRAGMA user_version = 0")
+    conn.close()
+    with pytest.raises(SchemaVersionError) as old_exc:
+        connect_rw(db_path)
+    assert "chavanni migrate" in str(old_exc.value)
 
 
 def test_secrets_aes_gcm_and_0600_enforcement(tmp_path: Path) -> None:

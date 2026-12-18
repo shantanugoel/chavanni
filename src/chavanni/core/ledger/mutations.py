@@ -28,6 +28,7 @@ from chavanni.core.ledger.quality import (
     AcquisitionFacts,
     acquisition_facts,
 )
+from chavanni.core.ledger.settlement import is_market_sale
 
 IGNORED_INSTRUMENTS_KEY = "ignored_instruments"
 ALLOWED_EDIT_EVENT_TYPES = frozenset(
@@ -104,8 +105,13 @@ def delete_events(
     event_ids: list[int],
     *,
     reason: str = "Deleted by user",
+    confirm_shortfall: bool = False,
 ) -> int:
-    """Append REVERSAL events for the specified active event IDs (idempotent)."""
+    """Append REVERSAL events for the specified active event IDs (idempotent).
+
+    Deleting an earlier purchase can leave a later sale with no matching purchase; that is
+    refused unless `confirm_shortfall` is true, matching manual add and event edit.
+    """
     clean_ids = sorted({int(eid) for eid in event_ids if int(eid) > 0})
     if not clean_ids:
         return 0
@@ -127,14 +133,33 @@ def delete_events(
             """,
             tuple(clean_ids),
         ).fetchall()
+        if not rows:
+            return 0
+        instrument_ids = sorted({int(r["instrument_id"]) for r in rows})
+        before_by_inst: dict[int, dict[tuple[int, int, date], Decimal]] = {}
+        if not confirm_shortfall:
+            for iid in instrument_ids:
+                before_by_inst[iid] = unmatched_units_by_key(conn, iid)
         for r in rows:
             _append_user_reversal(conn, r, now=now, reason=reason, user_deleted=True)
             reversed_count += 1
+        if not confirm_shortfall:
+            shortfalls: list[Shortfall] = []
+            for iid in instrument_ids:
+                shortfalls.extend(_new_shortfalls(conn, iid, before_by_inst[iid]))
+            if shortfalls:
+                shortfalls.sort(key=lambda s: (s.trade_date, s.account_label, s.instrument_name))
+                raise ShortfallRequiredError(
+                    shortfalls, verb="Deleting", confirm_word="delete"
+                )
     return reversed_count
 
 
 # Acquisitions whose purchase date can differ from the trade date the statement recorded.
 ACQUIRED_ON_EVENT_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN"})
+# Acquisitions dated by their own trade date (a BUY, switch-in, reinvestment, etc.): no separate
+# purchase date is carried, so switching to one clears any unknown purchase date.
+TRADE_DATE_ACQUISITION_EVENT_TYPES = ACQUISITION_EVENT_TYPES - ACQUIRED_ON_EVENT_TYPES
 _BUY_SELL_EVENT_TYPES = frozenset({"BUY", "SELL"})
 # Unit-based events need a positive quantity; amount-only events (dividends, contributions,
 # interest, valuations, withdrawals) do not.
@@ -390,23 +415,29 @@ class Shortfall:
 
 
 class ShortfallRequiredError(ValueError):
-    """Raised when a manual add/edit would create new unmatched disposal units (HTTP 409)."""
+    """Raised when a manual add/edit/delete would create new unmatched disposal units (HTTP 409)."""
 
-    def __init__(self, shortfalls: list[Shortfall]) -> None:
+    def __init__(
+        self,
+        shortfalls: list[Shortfall],
+        *,
+        verb: str = "Recording",
+        confirm_word: str = "record",
+    ) -> None:
         self.shortfalls = tuple(shortfalls)
         if len(self.shortfalls) == 1:
             s = self.shortfalls[0]
             message = (
-                f"Recording this would leave {format_event_decimal(s.units, 4)} units of "
+                f"{verb} this would leave {format_event_decimal(s.units, 4)} units of "
                 f"{s.instrument_name} in {s.account_label} with no matching purchase on or before "
                 f"{s.trade_date.isoformat()}. Add the earlier purchase or import the missing "
-                "statement. To record it anyway, confirm the shortfall."
+                f"statement. To {confirm_word} it anyway, confirm the shortfall."
             )
         else:
             message = (
-                f"Recording this would leave {len(self.shortfalls)} disposals with no matching "
+                f"{verb} this would leave {len(self.shortfalls)} disposals with no matching "
                 "purchase on or before their dates. Add the earlier purchases or import the "
-                "missing statements. To record them anyway, confirm the shortfall."
+                f"missing statements. To {confirm_word} them anyway, confirm the shortfall."
             )
         super().__init__(message)
 
@@ -440,12 +471,12 @@ def unmatched_units_by_key(
     return out
 
 
-def check_new_shortfalls(
+def _new_shortfalls(
     conn: sqlite3.Connection,
     instrument_id: int,
     before: dict[tuple[int, int, date], Decimal],
-) -> None:
-    """Raise ShortfallRequiredError if replay now has more unmatched units than `before`."""
+) -> list[Shortfall]:
+    """Unmatched disposal units that replay now has beyond `before` for one instrument."""
     ledger = load_ledger(conn, instrument_ids=[instrument_id])
     rep = replay_lots(ledger)
     after: dict[tuple[int, int, date], Decimal] = {}
@@ -472,6 +503,16 @@ def check_new_shortfalls(
                 units=units,
             )
         )
+    return shortfalls
+
+
+def check_new_shortfalls(
+    conn: sqlite3.Connection,
+    instrument_id: int,
+    before: dict[tuple[int, int, date], Decimal],
+) -> None:
+    """Raise ShortfallRequiredError if replay now has more unmatched units than `before`."""
+    shortfalls = _new_shortfalls(conn, instrument_id, before)
     if shortfalls:
         shortfalls.sort(key=lambda s: (s.trade_date, s.account_label, s.instrument_name))
         raise ShortfallRequiredError(shortfalls)
@@ -697,6 +738,19 @@ def edit_event(
 
     _require_positive_quantity(ev_type, qty_d)
 
+    try:
+        old_detail = json.loads(row["detail"] or "{}")
+        if not isinstance(old_detail, dict):
+            old_detail = {}
+    except json.JSONDecodeError:
+        old_detail = {}
+
+    date_changed = trade_d.isoformat() != str(row["trade_date"])
+    qty_changed = qty_d != stored_qty_d
+    amt_changed = amt_d != stored_amt_d
+    fees_changed = fees_d != stored_fees_d
+    px_changed = px_d != stored_px_d
+
     price_derived = False
     amount_derived = False
     try:
@@ -715,6 +769,21 @@ def edit_event(
                 px_d = _derive_price(amt_d, qty_d)
                 price_derived = True
                 px_changed = px_d != stored_px_d
+        elif ev_type in PRICED_CASH_VALUE_EVENT_TYPES:
+            if px_changed and not amt_changed:
+                with localcontext() as ctx:
+                    ctx.prec = 60
+                    new_amount = qty_d * px_d
+                amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
+                amount_derived = True
+                amt_changed = amt_d != stored_amt_d
+            elif not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
+                # Don't derive a zero price when a stored positive price meets a zero amount:
+                # the priced-cash-value check below refuses that patch instead.
+                if not (amt_d == ZERO and stored_px_d > ZERO):
+                    px_d = _derive_price(amt_d, qty_d)
+                    price_derived = True
+                    px_changed = px_d != stored_px_d
         else:
             if not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
                 px_d = _derive_price(amt_d, qty_d)
@@ -734,26 +803,20 @@ def edit_event(
         amount_derived=amount_derived,
         type_changed=type_changed and not (qty_changed or px_changed or amt_changed),
         check_other_pricing=(qty_changed or px_changed or amt_changed or type_changed),
-        check_priced_cash_value=(
-            event_type is not None
-            or quantity is not None
-            or price is not None
-            or amount is not None
-        ),
+        check_priced_cash_value=(qty_changed or px_changed or amt_changed or type_changed),
     )
 
-    try:
-        old_detail = json.loads(row["detail"] or "{}")
-        if not isinstance(old_detail, dict):
-            old_detail = {}
-    except json.JSONDecodeError:
-        old_detail = {}
-
-    date_changed = trade_d.isoformat() != str(row["trade_date"])
-    qty_changed = qty_d != stored_qty_d
-    amt_changed = amt_d != stored_amt_d
-    fees_changed = fees_d != stored_fees_d
-    px_changed = px_d != stored_px_d
+    if (
+        type_changed
+        and ev_type == "SELL"
+        and is_market_sale(stored_event_type, old_detail)
+        and amt_d == ZERO
+        and px_d == ZERO
+    ):
+        raise ValueError(
+            "Enter the sale amount or price: a market sale with unknown proceeds cannot be "
+            "recorded as a zero-rupee SELL."
+        )
 
     acq_on_provided = acquired_on is not None
     acq_on: str | None = None
@@ -795,9 +858,9 @@ def edit_event(
                     detail_changed = True
             elif ACQUIRED_ON_KEY in old_detail or old_facts.acquired_known:
                 detail_changed = True
-        if ev_type == "BUY":
-            # A BUY's acquisition date is its trade date. Switching to BUY or changing its trade
-            # date must not leave an unknown purchase date or a stale original_acq_date behind.
+        if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
+            # These acquisitions are dated by their own trade date. Switching to one or changing
+            # its trade date must not leave an unknown purchase date or a stale original_acq_date.
             any_edit = (
                 type_changed
                 or date_changed
@@ -808,10 +871,10 @@ def edit_event(
                 or acq_on_provided
                 or cost_known is not None
             )
-            stale_buy_date = (
+            stale_trade_date = (
                 old_detail.get(ACQUIRED_KNOWN_KEY) is False or ACQUIRED_ON_KEY in old_detail
             )
-            if any_edit and stale_buy_date:
+            if any_edit and stale_trade_date:
                 detail_changed = True
     elif cost_known is not None:
         raise ValueError(
@@ -848,8 +911,8 @@ def edit_event(
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
     if ev_type in ACQUISITION_EVENT_TYPES:
-        if ev_type == "BUY":
-            # A BUY's acquisition date is its trade date; never carry an unknown purchase date.
+        if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
+            # Dated by its own trade date; never carry an unknown purchase date or stale date.
             new_detail.pop(ACQUIRED_ON_KEY, None)
             new_detail[ACQUIRED_KNOWN_KEY] = True
         elif acq_on_provided:

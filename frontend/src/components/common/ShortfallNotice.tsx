@@ -6,6 +6,7 @@ export interface ShortfallNoticeProps {
   message?: string | null;
   busy?: boolean;
   confirmLabel?: string;
+  confirmHint?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -19,6 +20,7 @@ export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
   message,
   busy = false,
   confirmLabel = "Record anyway",
+  confirmHint = "To store the entry as typed anyway, confirm the shortfall; the missing purchase can be imported later.",
   onConfirm,
   onCancel,
 }) => (
@@ -39,8 +41,7 @@ export const ShortfallNotice: React.FC<ShortfallNoticeProps> = ({
       ))}
     </ul>
     <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-      Add the earlier purchase or import the missing statement. To store the entry as typed
-      anyway, confirm the shortfall; the missing purchase can be imported later.
+      Add the earlier purchase or import the missing statement. {confirmHint}
     </p>
     <div className="flex items-center gap-2">
       <button

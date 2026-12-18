@@ -1079,6 +1079,12 @@ export interface components {
              * @default Deleted by user
              */
             reason: string;
+            /**
+             * Confirm Shortfall
+             * @description True deletes the events even when they leave a later sale with no matching purchase. Otherwise HTTP 409 with the shortfall rows; nothing is written. Only JSON true/false.
+             * @default false
+             */
+            confirm_shortfall: boolean;
         };
         /** BulkDeleteEventsResponse */
         BulkDeleteEventsResponse: {
@@ -1153,14 +1159,29 @@ export interface components {
              */
             retained_cost_pct: string;
         };
+        /** DeleteEventRequest */
+        DeleteEventRequest: {
+            /**
+             * Confirm Shortfall
+             * @description True deletes the event even when it leaves a later sale with no matching purchase. Otherwise HTTP 409 with the shortfall rows; nothing is written. Only JSON true/false.
+             * @default false
+             */
+            confirm_shortfall: boolean;
+        };
         /**
          * DepositoryGroupDto
          * @description One (PAN, instrument) group of incoming depository rows and both preview answers.
          */
         DepositoryGroupDto: {
-            /** Group Key */
+            /**
+             * Group Key
+             * @description Opaque group key; no raw PAN.
+             */
             group_key: string;
-            /** Pan */
+            /**
+             * Pan
+             * @description Masked PAN (never the raw PAN).
+             */
             pan?: string | null;
             /** Instrument Key */
             instrument_key: string;
@@ -3306,14 +3327,20 @@ export interface operations {
     };
     remove_single_event_api_events__event_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm_shortfall?: boolean;
+            };
             header?: never;
             path: {
                 event_id: number;
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["DeleteEventRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

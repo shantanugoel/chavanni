@@ -148,21 +148,33 @@ def test_successful_multi_step_upgrade_applies_each_migration(
 ) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
     _make_v1_db(db_path)
-    v3 = SCHEMA_VERSION + 1
-    good = (
+    v2 = SCHEMA_VERSION + 1
+    v3 = SCHEMA_VERSION + 2
+    step_two = (
+        "CREATE TABLE step_two (id INTEGER PRIMARY KEY, note TEXT) STRICT;\n"
+        "INSERT INTO step_two (id, note) VALUES (1, 'first');\n"
+    )
+    step_three = (
         "CREATE TABLE step_three (id INTEGER PRIMARY KEY, note TEXT) STRICT;\n"
         "CREATE TRIGGER step_three_trg AFTER INSERT ON step_three BEGIN\n"
         "    UPDATE step_three SET note = 'seen; ok' WHERE id = NEW.id;\n"
         "END;\n"
         "INSERT INTO step_three (id) VALUES (1);\n"
     )
-    monkeypatch.setattr(migrate_mod, "MIGRATIONS_DIR", _migrations_with(tmp_path, {f"{v3:03d}_three.sql": good}))
+    monkeypatch.setattr(
+        migrate_mod,
+        "MIGRATIONS_DIR",
+        _migrations_with(
+            tmp_path, {f"{v2:03d}_two.sql": step_two, f"{v3:03d}_three.sql": step_three}
+        ),
+    )
     monkeypatch.setattr(migrate_mod, "SCHEMA_VERSION", v3)
 
     assert migrate(db_path) == v3
     conn = sqlite3.connect(str(db_path))
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == v3
+        assert conn.execute("SELECT note FROM step_two").fetchone()[0] == "first"
         assert conn.execute("SELECT note FROM step_three").fetchone()[0] == "seen; ok"
         assert conn.execute("SELECT label FROM pans").fetchone()[0] == "Old"
     finally:

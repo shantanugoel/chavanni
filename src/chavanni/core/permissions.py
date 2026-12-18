@@ -20,8 +20,8 @@ Three layers keep that true:
 - code that creates files or folders itself uses `ensure_private_dir` / `private_file` instead of
   relying on the umask, and the migration runner, backups and restore finish with a fix-up pass;
 - `harden_owned_paths` (and `harden_permissions` for a single Chavanni-owned tree) clears the group
-  and other bits on what is looser, which repairs databases, backups and raw statements written by
-  older versions. `Config.ensure_dirs()` runs it at every startup, and so does `create_app()`, so it
+  and other bits on what is looser, which repairs databases, backups and raw statements that have
+  wider modes. `Config.ensure_dirs()` runs it at every startup, and so does `create_app()`, so it
   also happens when the app is served by something other than the CLI. Failures (for example a file
   owned by another user) are returned as warnings and logged; they never stop the app.
 """

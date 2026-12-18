@@ -90,9 +90,12 @@ assert.deepEqual(changedEventFields(lt, { ...lt, quantity: "300.0000" }), {});
 assert.deepEqual(changedEventFields(lt, { ...lt, price: "2790.00001" }), {
   price: "2790.00001",
 });
-// Bounds are not normalized away: an invalid formatting is still sent and validated.
-assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000000" }), {
-  amount: "837000.000000000",
+// A numerically equal value is a no-op even with extra trailing zeros past 8 decimals (the
+// API compares to the stored value before its decimal-place bound).
+assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000000" }), {});
+// An actually different value with more than 8 decimals is still sent and validated.
+assert.deepEqual(changedEventFields(lt, { ...lt, amount: "837000.000000001" }), {
+  amount: "837000.000000001",
 });
 
 // The Edit Transaction live hint uses the API's strict plain-decimal rules.
@@ -157,6 +160,89 @@ assert.equal(
   mismatch
 );
 
+// A CAS price stored with more than 8 decimals re-sent in an equivalent form is a no-op.
+const cas = eventFormValues({
+  event_type: "OPENING_LOT",
+  trade_date: "2025-03-31",
+  quantity: "3.0000",
+  price: "3333.333333333333333333333333",
+  amount: "10000.00",
+  fees: "0.00",
+});
+assert.deepEqual(
+  changedEventFields(cas, { ...cas, price: "3333.33333333333333333333333300" }),
+  {}
+);
+assert.equal(
+  eventEditHint(cas, { ...cas, price: "3333.33333333333333333333333300" }),
+  null
+);
+assert.equal(
+  eventEditSavedMessage(cas, { ...cas, price: "3333.33333333333333333333333300" }, 3, "Fund"),
+  "No changes"
+);
+// A different long price is still sent and the hint shows the API's bound error.
+assert.equal(
+  eventEditHint(cas, { ...cas, price: "3333.333333333333333333333334" }),
+  "The price can have at most 8 decimal places."
+);
+
+// A worked-out value with more than 15 digits before the decimal point shows the API's error.
+const bigBuy = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "100000000000000",
+  price: "1",
+  amount: "100000000000000",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(bigBuy, { ...bigBuy, price: "100000000000000" }),
+  "The amount can have at most 15 digits before the decimal point."
+);
+const bigPrice = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "0.00000001",
+  price: "1000000",
+  amount: "0.01",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(bigPrice, { ...bigPrice, amount: "100000000000000" }),
+  "The price can have at most 15 digits before the decimal point."
+);
+
+// When several fields are wrong, the hint reports errors in the API's order: quantity, amount,
+// fees, price.
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "1e5", amount: "1,000" }),
+  "Write the amount without commas, e.g. 120000.50."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, price: "1e5", fees: "1,000" }),
+  "Write the fees without commas, e.g. 120000.50."
+);
+assert.equal(
+  eventEditHint(lt, { ...lt, quantity: "1e5", amount: "1,000" }),
+  "Write the quantity in plain decimal notation, e.g. 120000.50, not an exponent."
+);
+
+// A price-only edit on a priced cash-value event derives amount = quantity x price.
+const redemption = eventFormValues({
+  event_type: "REDEMPTION",
+  trade_date: "2025-01-10",
+  quantity: "10",
+  price: "100",
+  amount: "1000",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(redemption, { ...redemption, price: "120" }),
+  "Amount will become ₹1,200.00"
+);
+
+// Derived price/amount rounding to zero is refused with the API's message.
 // Derived price/amount rounding to zero is refused with the API's message.
 const lt85 = eventFormValues({
   event_type: "BUY",

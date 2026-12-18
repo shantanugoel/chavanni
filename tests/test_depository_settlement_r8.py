@@ -982,3 +982,118 @@ def test_r8_randomized_no_raw_pan_in_error_or_preview_text(
         commit(env, prev, raw_main, {g.group_key: "skip"})
     assert PAN not in str(exc.value)
     assert "******234F" in str(exc.value)
+
+
+def test_preview_api_no_raw_pan_in_depository_groups_and_group_key(env) -> None:
+    cfg, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "B1")),
+        "tb.csv",
+    )
+    raw = cdsl(
+        [("04-05-2025", REL, "CR", "5", "Off-Market Transfer")],
+        settle_id="S-PAN",
+    )
+    hdrs = {"Origin": "https://localhost"}
+    with _api_client(cfg, conn) as client:
+        r = client.post(
+            "/api/imports/preview",
+            files={"file": ("pan.csv", raw, "text/csv")},
+            headers=hdrs,
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["depository_groups"]
+        for g in body["depository_groups"]:
+            assert PAN not in json.dumps(g)
+            assert g["pan"] is None or g["pan"] != PAN
+            assert g["pan"].startswith("******") if g["pan"] else True
+        for d in body["diff_events"]:
+            if d.get("group_key"):
+                assert PAN not in d["group_key"]
+        group = body["depository_groups"][0]
+        confirmations = {u["account_key"]: PAN for u in body["unconfirmed_accounts"]}
+        c = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": body["preview_token"],
+                "pan_confirmations": confirmations,
+                "depository_answers": {group["group_key"]: "add"},
+            },
+            headers=hdrs,
+        )
+        assert c.status_code == 200, c.text
+
+
+def test_switching_market_sale_transfer_out_to_sell_requires_proceeds(env) -> None:
+    cfg, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-01-01", "buy", "10", "1000.00", "B1")),
+        "tb.csv",
+    )
+    raw = cdsl(
+        [("04-05-2025", REL, "DR", "5", "Market Sale")],
+        settle_id="S-MS",
+    )
+    do_import(env, raw, "ms.csv", answers="add")
+    row = conn.execute(
+        """
+        SELECT le.id FROM ledger_events le
+        WHERE le.event_type = 'TRANSFER_OUT'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        """
+    ).fetchone()
+    ev_id = int(row["id"])
+    before = int(conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0])
+    hdrs = {"Origin": "https://localhost"}
+    with _api_client(cfg, conn) as client:
+        r = client.patch(f"/api/events/{ev_id}", json={"event_type": "SELL"}, headers=hdrs)
+        assert r.status_code == 400, r.text
+        assert "amount or price" in r.json()["detail"].lower()
+        assert int(conn.execute("SELECT COUNT(*) FROM ledger_events").fetchone()[0]) == before
+        r2 = client.patch(
+            f"/api/events/{ev_id}", json={"event_type": "SELL", "price": "120"}, headers=hdrs
+        )
+        assert r2.status_code == 200, r2.text
+        body = r2.json()
+        assert body["event_type"] == "SELL"
+        assert Decimal(body["price"]) == Decimal("120")
+        assert Decimal(body["amount"]) == Decimal("600")
+
+
+def test_overview_recent_events_shows_source_quantity_for_partial_settlement(env) -> None:
+    cfg, conn = env
+    do_import(
+        env,
+        zerodha(("RELIANCE", REL, "2025-05-01", "buy", "10", "1000.00", "B1")),
+        "tb.csv",
+    )
+    raw = cdsl(
+        [("04-05-2025", REL, "CR", "15", "Market Purchase")],
+        settle_id="S-PART",
+    )
+    do_import(env, raw, "part.csv", answers="add")
+    row = conn.execute(
+        """
+        SELECT le.id FROM ledger_events le
+        WHERE le.event_type = 'TRANSFER_IN'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events r
+              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        """
+    ).fetchone()
+    ev_id = int(row["id"])
+    hdrs = {"Origin": "https://localhost"}
+    with _api_client(cfg, conn) as client:
+        events = client.get("/api/events", headers=hdrs).json()
+        listed = next(e for e in events if e["id"] == ev_id)
+        assert Decimal(listed["quantity"]) == Decimal("15")
+        overview = client.get("/api/overview", headers=hdrs).json()
+        recent = next(e for e in overview["recent_events"] if e["id"] == ev_id)
+        assert Decimal(recent["quantity"]) == Decimal("15")

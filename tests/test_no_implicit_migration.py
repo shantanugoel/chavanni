@@ -1669,3 +1669,43 @@ def test_pans_read_errors_keep_the_right_advice(
     assert ("Run `chavanni migrate` first" in captured.err) is wants_migrate_advice
     if error.startswith("Could not read "):
         assert "Could not read PANs" not in captured.err
+
+
+def test_nonservice_commands_inspect_the_database_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, _cfg_dir = _env(tmp_path, monkeypatch)
+    calls = 0
+    real_inspect = inspect_database
+
+    def counting_inspect(db_path: Path):
+        nonlocal calls
+        calls += 1
+        return real_inspect(db_path)
+
+    monkeypatch.setattr(cli_main, "inspect_database", counting_inspect)
+
+    cli_main.main(["seed-demo"])
+    capsys.readouterr()
+    assert calls == 1
+
+    statement = tmp_path / "statement.csv"
+    statement.write_bytes(
+        b"symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
+        b"TCS,INE467B01029,2026-10-05,NSE,buy,5,4100.00,Z99\n"
+    )
+    calls = 0
+    cli_main.main(["import", str(statement)])
+    capsys.readouterr()
+    assert calls == 1
+
+    calls = 0
+    cli_main.main(["run", "backup"])
+    capsys.readouterr()
+    assert calls == 1
+
+    monkeypatch.setattr("getpass.getpass", lambda _prompt="": "made-up-secret")
+    calls = 0
+    cli_main.main(["secret", "set", "cas_password_test"])
+    capsys.readouterr()
+    assert calls == 1

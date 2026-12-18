@@ -16,6 +16,12 @@ import {
 import { Money, ReturnBadge } from "../components/money/Money";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import { ApiError, type Shortfall } from "../lib/api";
+import {
+  costQualityReasons,
+  unmatchedBadgeLabel,
+  unmatchedSectionTitle,
+  unmatchedUnitVerb,
+} from "../lib/unmatched";
 import { eventTypePillClass } from "./OverviewPage";
 
 type HoldingDto = components["schemas"]["HoldingDto"];
@@ -35,8 +41,8 @@ export interface HoldingsPageProps {
   onOpenManualPanel: () => void;
   onOpenInbox: () => void;
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
-  onDeleteEvent: (eventId: number) => Promise<void>;
-  onBulkDeleteEvents: (eventIds: number[]) => Promise<void>;
+  onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
+  onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
 }
 
@@ -116,12 +122,28 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     message: string;
     eventId: number;
   } | null>(null);
+  const [deleteShortfall, setDeleteShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+    eventId?: number;
+    eventIds?: number[];
+  } | null>(null);
 
   // Any change to the edit form while a shortfall notice is open clears the notice, so
   // confirming always sends the values currently in the form.
   useEffect(() => {
     setEditShortfall(null);
   }, [editDraft]);
+
+  // Leaving the events tab clears its edit form and stale errors/messages from that form.
+  useEffect(() => {
+    setEditingEv(null);
+    setEditShortfall(null);
+    setDeleteShortfall(null);
+    setActionErr(null);
+    setConfirmDeleteEvId(null);
+    setConfirmBulkDelete(false);
+  }, [subTab]);
 
   const totalValue = useMemo(
     () => holdings.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0),
@@ -174,6 +196,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         cell: ({ row }) => {
           const h = row.original;
           const unmatchedSales = h.unmatched_sales ?? [];
+          const unitVerb = unmatchedUnitVerb(unmatchedSales);
           return (
             <div className="min-w-[165px]">
               <div className="font-semibold text-[var(--cv-ink)] flex items-center gap-1.5">
@@ -188,13 +211,12 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     title={unmatchedSales
                       .map(
                         (s) =>
-                          `${s.units} units sold on ${s.sell_date} (${s.account_label}) — ${s.cause}`
+                          `${s.units} units ${unitVerb} on ${s.sell_date} (${s.account_label}) — ${s.cause}`
                       )
                       .join("\n")}
                     className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] shrink-0"
                   >
-                    {unmatchedSales.length} unmatched sale
-                    {unmatchedSales.length === 1 ? "" : "s"}
+                    {unmatchedBadgeLabel(unmatchedSales)}
                   </span>
                 )}
               </div>
@@ -274,17 +296,20 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "cost_basis",
         accessorFn: (r) => (r.cost_basis !== null ? Number(r.cost_basis) : -1),
         header: "Invested",
-        cell: ({ row }) =>
-          row.original.cost_basis === null ? (
-            <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} compact />
+        cell: ({ row }) => {
+          const h = row.original;
+          const quality = costQualityReasons(h.quality_reasons, h.quality_note);
+          return h.cost_basis === null ? (
+            <QualityBadge reasons={quality.reasons} note={quality.note} compact />
           ) : (
             <span className="inline-flex flex-col items-end">
-              <Money value={row.original.cost_basis} privacy={privacy} />
-              {!row.original.acquired_known && (
-                <QualityBadge reasons={row.original.quality_reasons} note={row.original.quality_note} />
+              <Money value={h.cost_basis} privacy={privacy} />
+              {!h.acquired_known && (
+                <QualityBadge reasons={quality.reasons} note={quality.note} />
               )}
             </span>
-          ),
+          );
+        },
       },
       {
         id: "market_value",
@@ -518,6 +543,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   onClick={async () => {
                     setActionBusy(true);
                     setActionErr(null);
+                    setDeleteShortfall(null);
                     try {
                       await onDeleteEvent(ev.id);
                       setConfirmDeleteEvId(null);
@@ -528,9 +554,22 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                       });
                       setActionMsg(`Deleted transaction #${ev.id}.`);
                     } catch (err) {
-                      setActionErr(
-                        err instanceof Error ? err.message : "Failed to delete transaction"
-                      );
+                      if (
+                        err instanceof ApiError &&
+                        err.status === 409 &&
+                        err.shortfalls.length > 0
+                      ) {
+                        setConfirmDeleteEvId(null);
+                        setDeleteShortfall({
+                          shortfalls: err.shortfalls,
+                          message: err.message,
+                          eventId: ev.id,
+                        });
+                      } else {
+                        setActionErr(
+                          err instanceof Error ? err.message : "Failed to delete transaction"
+                        );
+                      }
                     } finally {
                       setActionBusy(false);
                     }
@@ -563,6 +602,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                   setActionErr(null);
                   setActionMsg(null);
                   setEditShortfall(null);
+                  setDeleteShortfall(null);
                   setEditingEv(ev);
                   setEditDraft(eventFormValues(ev));
                 }}
@@ -713,6 +753,44 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           {actionErr}
         </div>
       )}
+      {deleteShortfall && (
+        <ShortfallNotice
+          shortfalls={deleteShortfall.shortfalls}
+          message={deleteShortfall.message}
+          busy={actionBusy}
+          confirmLabel="Delete anyway"
+          confirmHint="To delete it anyway, confirm the shortfall; the missing purchase can be imported later."
+          onConfirm={async () => {
+            setActionBusy(true);
+            setActionErr(null);
+            try {
+              if (deleteShortfall.eventId !== undefined) {
+                await onDeleteEvent(deleteShortfall.eventId, true);
+                setSelectedEventIds((prev) => {
+                  const next = new Set(prev);
+                  next.delete(deleteShortfall.eventId as number);
+                  return next;
+                });
+                setActionMsg(`Deleted transaction #${deleteShortfall.eventId}.`);
+              } else {
+                const ids = deleteShortfall.eventIds ?? [];
+                await onBulkDeleteEvents(ids, true);
+                setSelectedEventIds(new Set());
+                setConfirmBulkDelete(false);
+                setActionMsg(`Deleted ${ids.length} selected transaction(s).`);
+              }
+              setDeleteShortfall(null);
+            } catch (err) {
+              setActionErr(
+                err instanceof Error ? err.message : "Failed to delete transaction"
+              );
+            } finally {
+              setActionBusy(false);
+            }
+          }}
+          onCancel={() => setDeleteShortfall(null)}
+        />
+      )}
 
       {subTab === "positions" && (
         <LedgerTable
@@ -795,11 +873,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         <div className="cv-card p-3.5 space-y-2">
           <div>
             <h3 className="text-[13px] font-semibold text-[var(--cv-ink)]">
-              Sales with no matching purchase
+              {unmatchedSectionTitle(soldOutSales)}
             </h3>
             <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
-              Sold-out instruments whose sale units have no earlier purchase on record. They are
-              left out of positions, totals and allocation until the earlier purchase is added.
+              Sold-out instruments whose units have no earlier purchase on record. They are left
+              out of positions, totals and allocation until the earlier purchase is added.
             </p>
           </div>
           <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
@@ -1119,6 +1197,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                           onClick={async () => {
                             setActionBusy(true);
                             setActionErr(null);
+                            setDeleteShortfall(null);
                             try {
                               const ids = Array.from(selectedEventIds);
                               await onBulkDeleteEvents(ids);
@@ -1126,11 +1205,24 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                               setConfirmBulkDelete(false);
                               setActionMsg(`Deleted ${ids.length} selected transaction(s).`);
                             } catch (err) {
-                              setActionErr(
-                                err instanceof Error
-                                  ? err.message
-                                  : "Failed to delete selected transactions"
-                              );
+                              if (
+                                err instanceof ApiError &&
+                                err.status === 409 &&
+                                err.shortfalls.length > 0
+                              ) {
+                                setConfirmBulkDelete(false);
+                                setDeleteShortfall({
+                                  shortfalls: err.shortfalls,
+                                  message: err.message,
+                                  eventIds: Array.from(selectedEventIds),
+                                });
+                              } else {
+                                setActionErr(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Failed to delete selected transactions"
+                                );
+                              }
                             } finally {
                               setActionBusy(false);
                             }

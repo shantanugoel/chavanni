@@ -444,10 +444,13 @@ def _pop_challenge(cid: str, expected_kind: str, *, owner: int | None = None) ->
 
 
 def _valid_port(value: str) -> str | None:
-    """Return the port if it is plain ASCII digits in 1..65535, else None."""
+    """Return the port if it is 1-5 ASCII digits in 1..65535 without a leading zero, else None."""
     if not value or not value.isascii() or not value.isdigit():
         return None
-    return value if 0 < int(value) <= 65535 else None
+    if len(value) > 5 or value.startswith("0"):
+        return None
+    port = int(value)
+    return str(port) if 1 <= port <= 65535 else None
 
 
 def _parse_host_header(value: str | None) -> tuple[str | None, str | None]:

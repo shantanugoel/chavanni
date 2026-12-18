@@ -217,12 +217,26 @@ def _bhav_zip(d: date) -> bytes:
     return buf.getvalue()
 
 
+def _bhav_empty_zip(d: date) -> bytes:
+    csv_text = "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"BhavCopy_NSE_CM_0_0_0_{d:%Y%m%d}_F_0000.csv", csv_text)
+    return buf.getvalue()
+
+
 class _FakeNse:
     """Serves Bhavcopy zips for listed days, 404 for holidays and unknown days."""
 
-    def __init__(self, available: set[date], errors: dict[date, int] | None = None) -> None:
+    def __init__(
+        self,
+        available: set[date],
+        errors: dict[date, int] | None = None,
+        empty: set[date] | None = None,
+    ) -> None:
         self.available = set(available)
         self.errors = dict(errors or {})
+        self.empty = set(empty or ())
         self.requests: Counter[date] = Counter()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -231,6 +245,8 @@ class _FakeNse:
         self.requests[d] += 1
         if d in self.errors:
             return httpx.Response(self.errors.pop(d))
+        if d in self.empty:
+            return httpx.Response(200, content=_bhav_empty_zip(d))
         if d in self.available:
             return httpx.Response(200, content=_bhav_zip(d))
         return httpx.Response(404, content=b"Not Found")
@@ -343,6 +359,129 @@ def test_bhavcopy_gap_fill_writes_only_held_instruments(tmp_path: Path) -> None:
     conn.close()
 
 
+def test_empty_bhavcopy_is_retried_before_recording_no_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.feeds.nse_bhavcopy import EMPTY_BHAVCOPY_MAX_ATTEMPTS
+
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 20, 0))
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-14', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    # 15 Dec is valid; 16 Dec is a valid file with no rows, then NSE fixes it after one retry.
+    trading = {date(2026, 12, d) for d in (15, 16, 17)}
+    nse = _FakeNse(trading, empty={date(2026, 12, 16)})
+    with nse.client() as http:
+        res = sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+    assert res["gaps_filled"] == ["2026-12-15"]
+    assert res["no_data_days"] == []
+    assert "2026-12-16" in res.get("empty_file_retries", [""])[0]
+    assert "2026-12-16" not in _bhav_days(conn, HELD_ISIN)
+
+    # Still empty on the next run: not a holiday yet.
+    with nse.client() as http:
+        res2 = sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+    assert res2["no_data_days"] == []
+
+    # NSE fixed the file: the retried day is fetched and no no-data day is recorded.
+    nse.empty.clear()
+    with nse.client() as http:
+        res3 = sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+    assert res3["gaps_filled"] == ["2026-12-16"]
+    assert res3["no_data_days"] == []
+    assert "2026-12-16" in _bhav_days(conn, HELD_ISIN)
+    assert EMPTY_BHAVCOPY_MAX_ATTEMPTS >= 2
+    conn.close()
+
+
+def test_empty_bhavcopy_becomes_no_data_after_bounded_retries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.feeds.nse_bhavcopy import EMPTY_BHAVCOPY_MAX_ATTEMPTS
+
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 20, 0))
+    cfg, conn = _held_equity_db(tmp_path)
+    inst_id = conn.execute("SELECT id FROM instruments WHERE isin = ?", (HELD_ISIN,)).fetchone()["id"]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, currency) VALUES (?, '2026-12-14', 'nse_bhavcopy', '1750', 'INR')",
+            (inst_id,),
+        )
+    trading = {date(2026, 12, d) for d in (15, 16, 17)}
+    nse = _FakeNse(trading, empty={date(2026, 12, 15)})
+    for attempt in range(1, EMPTY_BHAVCOPY_MAX_ATTEMPTS):
+        with nse.client() as http:
+            res = sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+        assert res["no_data_days"] == []
+        assert nse.requests[date(2026, 12, 15)] == attempt
+    with nse.client() as http:
+        final = sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+    assert final["no_data_days"] == ["2026-12-15"]
+    assert nse.requests[date(2026, 12, 15)] == EMPTY_BHAVCOPY_MAX_ATTEMPTS
+    # A later run skips the recorded no-data day.
+    with nse.client() as http:
+        sync_nse_bhavcopy(conn, http, gap_fill_days=4)
+    assert nse.requests[date(2026, 12, 15)] == EMPTY_BHAVCOPY_MAX_ATTEMPTS
+    conn.close()
+
+
+def test_feed_state_save_merges_concurrent_holiday_updates(tmp_path: Path) -> None:
+    from chavanni.core.feeds.nse_bhavcopy import (
+        _load_no_data_days,
+        _save_feed_state,
+    )
+
+    cfg = _cfg(tmp_path)
+    conn1 = connect_rw(cfg.db_path)
+    conn2 = connect_rw(cfg.db_path)
+    try:
+        _save_feed_state(conn1, add_no_data={"2026-12-09"})
+        _save_feed_state(conn2, add_no_data={"2026-12-10"})
+        assert _load_no_data_days(conn1) == {"2026-12-09", "2026-12-10"}
+    finally:
+        conn1.close()
+        conn2.close()
+
+
+def test_startup_catch_up_and_first_regular_tick_do_not_run_a_job_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core import clock as clock_mod
+
+    cfg = _cfg(tmp_path)
+    # Monday 14 Dec 2026: bhavcopy's last ok run was Friday 18:00, before Friday's 19:00
+    # schedule, so it is due for a catch-up at 18:59:50. Other jobs ran Monday 18:00.
+    _all_jobs_ok_at(cfg, _ist(2026, 12, 14, 18, 0))
+    conn = connect_rw(cfg.db_path)
+    with write_tx(conn):
+        conn.execute("DELETE FROM job_runs WHERE job_name = 'sync-bhavcopy'")
+    conn.close()
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 11, 18, 0))
+
+    simulated = [_ist(2026, 12, 14, 18, 59, 50)]
+    monkeypatch.setattr(clock_mod, "now_utc", lambda: simulated[0].astimezone(UTC))
+    calls: list[str] = []
+
+    class SlowRunner:
+        def __call__(self, _config: Config, job_name: str) -> object:
+            calls.append(job_name)
+            # The slow catch-up runs past 19:00.
+            if job_name == "sync-bhavcopy":
+                simulated[0] = _ist(2026, 12, 14, 19, 0, 10)
+            return type("R", (), {"status": "ok"})()
+
+    loop = SchedulerLoop(cfg, runner=SlowRunner(), spawn=lambda _name, fn: fn())
+    assert loop.tick() == ["sync-bhavcopy"]
+    assert loop.tick() == []
+    assert calls == ["sync-bhavcopy"]
+    # The next day's schedule still runs normally.
+    assert "sync-bhavcopy" in loop.tick(_ist(2026, 12, 15, 19, 0, 10))
+
+
 # ---------------------------------------------------------------------------
 # Data dates
 # ---------------------------------------------------------------------------
@@ -443,6 +582,90 @@ def test_fresh_data_is_not_stale_and_schedule_shows_last_data_date(
     conn.close()
     assert sched["sync-bhavcopy"]["last_data_date"] == "2026-12-17"
     assert sched["sync-nav"]["last_data_date"] is None
+
+
+def test_sync_all_data_date_is_used_by_both_overview_and_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.jobs import latest_feed_check, latest_feed_data_date
+
+    _pin_clock(monkeypatch, _ist(2026, 12, 17, 23, 40))
+    cfg, conn = _held_equity_db(tmp_path)
+    conn.close()
+    _record_ok(cfg, "sync-bhavcopy", _ist(2026, 12, 16, 19, 0, 5), {"data_date": "2026-12-10"})
+    _record_ok(
+        cfg,
+        "sync-all",
+        _ist(2026, 12, 17, 23, 20, 0),
+        {
+            "sync_nav": {"data_date": "2026-12-17"},
+            "sync_bhavcopy": {"data_date": "2026-12-16"},
+            "sync_benchmark": {"data_date": "2026-12-17"},
+        },
+    )
+    conn = connect_rw(cfg.db_path)
+    sched = {j["job_name"]: j for j in get_job_schedules(conn)}
+    assert sched["sync-bhavcopy"]["last_data_date"] == "2026-12-16"
+    assert sched["sync-nav"]["last_data_date"] == "2026-12-17"
+    assert latest_feed_data_date(conn, "sync-bhavcopy") == date(2026, 12, 16)
+    sess = create_session(conn, scope="full")
+    conn.close()
+
+    client = TestClient(create_app(cfg), base_url="https://localhost")
+    client.cookies.set(session_cookie_name(cfg), sess.session_id)
+    with client:
+        ov = client.get("/api/overview").json()
+    chips = {c["source_kind"]: c for c in ov["freshness_chips"]}
+    assert chips["sync-bhavcopy"]["last_date"] == sched["sync-bhavcopy"]["last_data_date"]
+    assert chips["sync-nav"]["last_date"] == sched["sync-nav"]["last_data_date"]
+    assert latest_feed_check(connect_rw(cfg.db_path), "sync-bhavcopy").data_date == date(
+        2026, 12, 16
+    )
+
+
+def test_failed_sync_all_part_does_not_become_last_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import patch
+
+    from chavanni.core.jobs import FeedCheck, latest_feed_check, run_job
+
+    cfg = _cfg(tmp_path)
+    _record_ok(cfg, "sync-benchmark", _ist(2026, 12, 16, 23, 46, 0), {"data_date": "2026-12-16"})
+    with (
+        patch("chavanni.core.jobs.sync_amfi_nav", return_value={"data_date": "2026-12-17"}),
+        patch("chavanni.core.jobs.sync_nse_bhavcopy", return_value={"data_date": "2026-12-17"}),
+        patch("chavanni.core.jobs.sync_nifty_benchmark", side_effect=RuntimeError("Yahoo offline")),
+    ):
+        res = run_job(cfg, "sync-all")
+    assert res.status == "ok"
+    conn = connect_rw(cfg.db_path)
+    try:
+        failed = conn.execute(
+            "SELECT status, error FROM job_runs WHERE job_name = 'sync-benchmark' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        assert failed["status"] == "failed" and "Yahoo offline" in failed["error"]
+        check = latest_feed_check(conn, "sync-benchmark")
+        assert check == FeedCheck(last_checked_at=check.last_checked_at, data_date=date(2026, 12, 16))
+        assert check.last_checked_at is not None
+        sched = {j["job_name"]: j for j in get_job_schedules(conn)}
+        assert sched["sync-benchmark"]["last_data_date"] == "2026-12-16"
+        assert sched["sync-benchmark"]["last_status"] == "failed"
+    finally:
+        conn.close()
+    # No prior success: the failed part reports no successful check at all.
+    cfg2 = _cfg(tmp_path / "second")
+    with (
+        patch("chavanni.core.jobs.sync_amfi_nav", return_value={}),
+        patch("chavanni.core.jobs.sync_nse_bhavcopy", return_value={}),
+        patch("chavanni.core.jobs.sync_nifty_benchmark", side_effect=RuntimeError("Yahoo offline")),
+    ):
+        run_job(cfg2, "sync-all")
+    conn2 = connect_rw(cfg2.db_path)
+    try:
+        assert latest_feed_check(conn2, "sync-benchmark") == FeedCheck(None, None)
+    finally:
+        conn2.close()
 
 
 # ---------------------------------------------------------------------------

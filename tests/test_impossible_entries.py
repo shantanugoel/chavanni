@@ -671,16 +671,19 @@ def test_patch_priced_other_event_checks_mismatch_only_when_numbers_sent(env) ->
     assert r.status_code == 200, r.text
     assert r.json()["id"] == new_id
 
-    # Sending a changed price/amount re-checks the mismatch.
+    # A price-only change on a priced cash-value event derives amount = quantity x price.
     r = client.patch(f"/api/events/{new_id}", json={"price": "200"}, headers=ORIGIN)
-    assert r.status_code == 400, r.text
-    assert "2%" in r.json()["detail"]
+    assert r.status_code == 200, r.text
+    assert Decimal(r.json()["amount"]) == Decimal("2000")
+    derived_id = int(r.json()["id"])
+    # Sending a changed price and amount that disagree re-checks the mismatch.
     r = client.patch(
-        f"/api/events/{new_id}",
+        f"/api/events/{derived_id}",
         json={"price": "1000", "amount": "50000"},
         headers=ORIGIN,
     )
     assert r.status_code == 400, r.text
+    assert "2%" in r.json()["detail"]
 
 
 @pytest.mark.parametrize(
@@ -1150,16 +1153,23 @@ def test_patch_refuses_zero_amount_on_priced_cash_value_event_fields(env) -> Non
             ).lastrowid
         )
     before = _event_rows(conn)
+    # Re-sending the stored values is a no-op, even on a stored row with amount=0.
     for body in (
+        {},
         {"quantity": "10"},
         {"price": "100"},
         {"amount": "0"},
         {"event_type": "REDEMPTION"},
     ):
         r = client.patch(f"/api/events/{ev_id}", json=body, headers=ORIGIN)
-        assert r.status_code == 400, (body, r.status_code, r.text)
-        assert "Enter the amount, or leave the price empty" in r.json()["detail"]
+        assert r.status_code == 200, (body, r.status_code, r.text)
+        assert r.json()["id"] == ev_id
         assert _event_rows(conn) == before
+    # A changed quantity on the zero-amount row still refuses the positive price.
+    r = client.patch(f"/api/events/{ev_id}", json={"quantity": "11"}, headers=ORIGIN)
+    assert r.status_code == 400, r.text
+    assert "Enter the amount, or leave the price empty" in r.json()["detail"]
+    assert _event_rows(conn) == before
     # Date/fees-only edits do not send quantity, price, amount or event_type.
     r = client.patch(f"/api/events/{ev_id}", json={"trade_date": "2026-02-02"}, headers=ORIGIN)
     assert r.status_code == 200, r.text
@@ -1241,3 +1251,177 @@ def test_dust_units_count_as_sold_out_for_unmatched_sales(env) -> None:
 
     detail = client.get(f"/api/holdings/{inst_id}?pan_id={pid}")
     assert detail.status_code == 200, detail.text
+
+
+@pytest.mark.parametrize("ev_type", PRICED_CASH_VALUE_TYPES)
+def test_price_only_patch_on_priced_cash_value_event_derives_amount(env, ev_type: str) -> None:
+    _cfg, _conn, client = env
+    _add_manual(client, event_type="BUY", quantity="10", price="100", amount="1000")
+    ev_id = _add_manual(
+        client,
+        event_type=ev_type,
+        quantity="10",
+        price="100",
+        amount="1000",
+        trade_date="2026-01-11",
+        confirm_shortfall=True,
+    )
+    r = client.patch(f"/api/events/{ev_id}", json={"price": "120"}, headers=ORIGIN)
+    assert r.status_code == 200, (ev_type, r.text)
+    body = r.json()
+    assert Decimal(body["price"]) == Decimal("120")
+    assert Decimal(body["amount"]) == Decimal("1200")
+
+
+@pytest.mark.parametrize("ev_type", PRICED_CASH_VALUE_TYPES)
+def test_patch_stored_price_with_zero_amount_is_refused(env, ev_type: str) -> None:
+    _cfg, conn, client = env
+    _add_manual(client, event_type="BUY", quantity="10", price="100", amount="1000")
+    ev_id = _add_manual(
+        client,
+        event_type=ev_type,
+        quantity="10",
+        price="100",
+        amount="1000",
+        trade_date="2026-01-11",
+        confirm_shortfall=True,
+    )
+    before = _event_rows(conn)
+    for body in ({"price": "100", "amount": "0"}, {"amount": "0"}):
+        r = client.patch(f"/api/events/{ev_id}", json=body, headers=ORIGIN)
+        assert r.status_code == 400, (ev_type, body, r.text)
+        assert "Enter the amount, or leave the price empty" in r.json()["detail"]
+        assert _event_rows(conn) == before
+    row = conn.execute(
+        "SELECT price, amount FROM ledger_events WHERE id = ?", (ev_id,)
+    ).fetchone()
+    assert row["price"] == "100" and row["amount"] == "1000"
+
+
+def test_deleting_purchase_that_leaves_later_sale_short_requires_confirmation(env) -> None:
+    _cfg, conn, client = env
+    buy = _add_manual(
+        client, event_type="BUY", quantity="10", price="100", amount="1000", trade_date="2026-01-10"
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="10",
+        price="120",
+        amount="1200",
+        trade_date="2026-03-10",
+    )
+    before = _event_rows(conn)
+    r = client.delete(f"/api/events/{buy}", headers=ORIGIN)
+    assert r.status_code == 409, r.text
+    (short,) = _shortfalls(r)
+    assert short["trade_date"] == "2026-03-10"
+    assert Decimal(str(short["units_short"])) == Decimal("10")
+    assert "deleting" in r.json()["detail"]["message"].lower()
+    assert _event_rows(conn) == before
+
+    r = client.request(
+        "DELETE", f"/api/events/{buy}", json={"confirm_shortfall": "true"}, headers=ORIGIN
+    )
+    assert r.status_code == 422, r.text
+    assert _event_rows(conn) == before
+
+    r = client.request(
+        "DELETE", f"/api/events/{buy}", json={"confirm_shortfall": True}, headers=ORIGIN
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["reversed_events"] == 1
+    assert _event_rows(conn) == before + 1
+    g = client.get(f"/api/gains?fy=2025-26&pan_id={_pid(conn)}").json()
+    assert any(row["status"] == "needs_earlier_purchase" for row in g["incomplete_rows"])
+
+    # Deleting a sale never creates a shortfall.
+    sell = _add_manual(
+        client,
+        event_type="SELL",
+        quantity="1",
+        price="120",
+        amount="120",
+        trade_date="2026-03-11",
+        confirm_shortfall=True,
+    )
+    r = client.delete(f"/api/events/{sell}", headers=ORIGIN)
+    assert r.status_code == 200, r.text
+
+    # The query form of confirm_shortfall works too.
+    buy2 = _add_manual(
+        client, event_type="BUY", quantity="5", price="100", amount="500", trade_date="2026-04-01"
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="5",
+        price="120",
+        amount="600",
+        trade_date="2026-04-02",
+    )
+    r = client.delete(f"/api/events/{buy2}?confirm_shortfall=true", headers=ORIGIN)
+    assert r.status_code == 200, r.text
+
+
+def test_bulk_delete_requires_shortfall_confirmation(env) -> None:
+    _cfg, conn, client = env
+    buy = _add_manual(
+        client, event_type="BUY", quantity="10", price="100", amount="1000", trade_date="2026-01-10"
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="10",
+        price="120",
+        amount="1200",
+        trade_date="2026-03-10",
+    )
+    before = _event_rows(conn)
+    r = client.post(
+        "/api/events/bulk-delete", json={"event_ids": [buy]}, headers=ORIGIN
+    )
+    assert r.status_code == 409, r.text
+    (short,) = _shortfalls(r)
+    assert Decimal(str(short["units_short"])) == Decimal("10")
+    assert _event_rows(conn) == before
+
+    r = client.post(
+        "/api/events/bulk-delete",
+        json={"event_ids": [buy], "confirm_shortfall": True},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["reversed_events"] == 1
+    assert _event_rows(conn) == before + 1
+
+
+def test_holdings_detail_and_mcp_lots_use_held_units_rule(env) -> None:
+    cfg, conn, client = env
+    _add_manual(
+        client, event_type="BUY", quantity="100", price="100", amount="10000", trade_date="2026-01-10"
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="150",
+        price="120",
+        amount="18000",
+        trade_date="2026-02-10",
+        confirm_shortfall=True,
+    )
+    _add_manual(
+        client,
+        event_type="BUY",
+        quantity="0.00005",
+        price="100",
+        amount="0.01",
+        trade_date="2026-03-10",
+    )
+    inst_id = _instrument_id(conn)
+    pid = _pid(conn)
+    detail = client.get(f"/api/holdings/{inst_id}?pan_id={pid}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["lots"] == []
+    assert client.get(f"/api/lots?pan_id={pid}").json() == []
+    assert _mcp(cfg, "get_lots", {"pan": PAN}) == []

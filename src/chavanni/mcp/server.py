@@ -30,6 +30,7 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     event_facts,
     fy_bounds,
+    held_instrument_ids,
     indian_fy,
     latest_price,
     load_ledger,
@@ -523,9 +524,12 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
+        held_ids = held_instrument_ids(rep, pan=eff_pan)
         out = []
         for lot in rep.open_lots:
             if eff_pan and lot.owner_pan != eff_pan:
+                continue
+            if lot.instrument_id not in held_ids:
                 continue
             if instrument_id is not None and lot.instrument_id != instrument_id:
                 continue

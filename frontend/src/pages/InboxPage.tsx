@@ -15,6 +15,7 @@ import {
 import React, { useRef, useState } from "react";
 import type { components } from "../api/schema";
 import { Money } from "../components/money/Money";
+import { jobScheduleText } from "../lib/cron";
 import { formatIst, lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
 import { maskPan, panOptionLabel } from "../lib/pan";
 
@@ -24,6 +25,7 @@ type JobRunDto = components["schemas"]["JobRunDto"];
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
 type FreshnessChipDto = components["schemas"]["FreshnessChipDto"];
+type ScheduledJobDto = components["schemas"]["ScheduledJobDto"];
 
 export type InboxSubTab = "upload" | "history" | "jobs";
 
@@ -32,6 +34,7 @@ export interface InboxPageProps {
   jobs: JobRunDto[];
   pans: PanDto[];
   accounts: AccountDto[];
+  scheduledJobs?: ScheduledJobDto[];
   staleChips?: FreshnessChipDto[];
   activeSubTab?: InboxSubTab;
   onChangeSubTab?: (tab: InboxSubTab) => void;
@@ -79,31 +82,27 @@ function fileId(f: File): string {
   return `${f.name}:${f.size}:${f.lastModified}`;
 }
 
-const JOB_LIST = [
-  { name: "sync-nav", label: "AMFI Daily NAVs (NAVAll.txt)", schedule: "Daily 23:30 IST" },
-  { name: "sync-bhavcopy", label: "NSE UDiFF CM Bhavcopy", schedule: "Weekdays 19:00 IST" },
+const JOB_LIST: Array<{ name: string; label: string; onDemand?: boolean }> = [
+  { name: "sync-nav", label: "AMFI Daily NAVs (NAVAll.txt)" },
+  { name: "sync-bhavcopy", label: "NSE UDiFF CM Bhavcopy" },
   {
     name: "sync-equity-metadata",
     label: "NSE Stock Sector & Market Cap",
-    schedule: "On demand",
+    onDemand: true,
   },
   {
     name: "sync-historical-nav",
     label: "Bulk Historical MF NAVs + 2018 FMV",
-    schedule: "On demand",
+    onDemand: true,
   },
   {
     name: "sync-historical-equity",
     label: "Historical Stock & ETF Prices",
-    schedule: "On demand",
+    onDemand: true,
   },
-  {
-    name: "sync-mf-portfolios",
-    label: "MF Monthly Holdings (Look-through)",
-    schedule: "Monthly 15th",
-  },
-  { name: "sync-benchmark", label: "Nifty 50 Benchmark Index", schedule: "On demand" },
-  { name: "backup", label: "SQLite WAL Backup & Integrity Check", schedule: "Daily 03:30 IST" },
+  { name: "sync-mf-portfolios", label: "MF Monthly Holdings (Look-through)" },
+  { name: "sync-benchmark", label: "Nifty 50 Benchmark Index" },
+  { name: "backup", label: "SQLite WAL Backup & Integrity Check" },
 ];
 
 type DiffFilter = "all" | "new" | "settles" | "question" | "conflict" | "duplicate";
@@ -113,6 +112,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   jobs,
   pans,
   accounts,
+  scheduledJobs = [],
   staleChips = [],
   activeSubTab,
   onChangeSubTab,
@@ -515,6 +515,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
   }, 0);
 
   const currentStep = commitResult ? 3 : batchItems.length > 0 ? 2 : 1;
+  const scheduledByName = new Map(scheduledJobs.map((j) => [j.job_name, j]));
+  const panIdFor = (pan: string | undefined) =>
+    pans.find((p) => p.pan === pan)?.pan_id ?? "";
 
   return (
     <div className="space-y-4">
@@ -990,7 +993,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                             {!isCustom ? (
                               <select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
-                                value={panMap[acc.account_key] || ""}
+                                value={panIdFor(panMap[acc.account_key] || "")}
                                 onChange={(e) => {
                                   if (e.target.value === "__custom__") {
                                     setCustomPanAccounts((p) => ({
@@ -1001,9 +1004,12 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     setPanMap(nextMap);
                                     void repreviewWithPanMap(nextMap);
                                   } else {
+                                    const chosen = pans.find(
+                                      (p) => p.pan_id === e.target.value
+                                    );
                                     const nextMap = {
                                       ...panMap,
-                                      [acc.account_key]: e.target.value,
+                                      [acc.account_key]: chosen?.pan ?? "",
                                     };
                                     setPanMap(nextMap);
                                     void repreviewWithPanMap(nextMap);
@@ -1013,7 +1019,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                               >
                                 <option value="">Select PAN…</option>
                                 {pans.map((p) => (
-                                  <option key={p.pan_id} value={p.pan}>
+                                  <option key={p.pan_id} value={p.pan_id}>
                                     {panOptionLabel(p)}
                                   </option>
                                 ))}
@@ -1585,38 +1591,46 @@ export const InboxPage: React.FC<InboxPageProps> = ({
             )}
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {JOB_LIST.map((j) => (
-              <div
-                key={j.name}
-                className="cv-card p-4 flex flex-col justify-between gap-3"
-              >
-                <div>
-                  <div className="font-semibold text-[13.5px]">{j.label}</div>
-                  <div className="text-[12px] text-[var(--cv-ink-muted)] mt-0.5">
-                    Schedule: {j.schedule} · Zero API cost
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={runningJob !== null}
-                  onClick={async () => {
-                    setError(null);
-                    setRunningJob(j.name);
-                    try {
-                      await onRunJob(j.name);
-                    } catch (err) {
-                      setError(err instanceof Error ? err.message : `Job ${j.name} failed`);
-                    } finally {
-                      setRunningJob(null);
-                    }
-                  }}
-                  className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+            {JOB_LIST.map((j) => {
+              const sched = scheduledByName.get(j.name);
+              const schedule = j.onDemand
+                ? "On demand"
+                : sched
+                ? jobScheduleText(sched.enabled, sched.cron)
+                : "Schedule unavailable";
+              return (
+                <div
+                  key={j.name}
+                  className="cv-card p-4 flex flex-col justify-between gap-3"
                 >
-                  <Play className="w-3 h-3" />
-                  <span>{runningJob === j.name ? "Running…" : "Run now"}</span>
-                </button>
-              </div>
-            ))}
+                  <div>
+                    <div className="font-semibold text-[13.5px]">{j.label}</div>
+                    <div className="text-[12px] text-[var(--cv-ink-muted)] mt-0.5">
+                      Schedule: {schedule} · Zero API cost
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={runningJob !== null}
+                    onClick={async () => {
+                      setError(null);
+                      setRunningJob(j.name);
+                      try {
+                        await onRunJob(j.name);
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : `Job ${j.name} failed`);
+                      } finally {
+                        setRunningJob(null);
+                      }
+                    }}
+                    className="self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50"
+                  >
+                    <Play className="w-3 h-3" />
+                    <span>{runningJob === j.name ? "Running…" : "Run now"}</span>
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
           <section className="space-y-2">

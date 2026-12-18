@@ -30,10 +30,16 @@ def _configure_common(conn: sqlite3.Connection) -> None:
 def verify_schema_version(conn: sqlite3.Connection) -> None:
     row = conn.execute("PRAGMA user_version").fetchone()
     version = int(row[0]) if row is not None else 0
-    if version != SCHEMA_VERSION:
+    if version == SCHEMA_VERSION:
+        return
+    if version > SCHEMA_VERSION:
         raise SchemaVersionError(
-            f"Database user_version is {version}, expected {SCHEMA_VERSION}. Run `chavanni migrate`."
+            f"Database user_version is {version}, which is newer than this version of Chavanni "
+            f"supports ({SCHEMA_VERSION}). Upgrade Chavanni, or recreate the database."
         )
+    raise SchemaVersionError(
+        f"Database user_version is {version}, expected {SCHEMA_VERSION}. Run `chavanni migrate`."
+    )
 
 
 def connect_rw(db_path: Path, *, check_version: bool = True) -> sqlite3.Connection:

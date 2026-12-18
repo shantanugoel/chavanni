@@ -649,8 +649,8 @@ class DiffEventDto(BaseModel):
 class DepositoryGroupDto(BaseModel):
     """One (PAN, instrument) group of incoming depository rows and both preview answers."""
 
-    group_key: str
-    pan: str | None = None
+    group_key: str = Field(description="Opaque group key; no raw PAN.")
+    pan: str | None = Field(default=None, description="Masked PAN (never the raw PAN).")
     instrument_key: str
     instrument_name: str
     isin: str | None
@@ -1076,9 +1076,26 @@ class EventUpdateRequest(BaseModel):
     )
 
 
+class DeleteEventRequest(BaseModel):
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True deletes the event even when it leaves a later sale with no matching purchase. "
+            "Otherwise HTTP 409 with the shortfall rows; nothing is written. Only JSON true/false."
+        ),
+    )
+
+
 class BulkDeleteEventsRequest(BaseModel):
     event_ids: list[int]
     reason: str = "Deleted by user"
+    confirm_shortfall: StrictBool = Field(
+        default=False,
+        description=(
+            "True deletes the events even when they leave a later sale with no matching purchase. "
+            "Otherwise HTTP 409 with the shortfall rows; nothing is written. Only JSON true/false."
+        ),
+    )
 
 
 class BulkDeleteEventsResponse(BaseModel):

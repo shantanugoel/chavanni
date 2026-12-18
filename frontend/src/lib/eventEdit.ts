@@ -106,14 +106,14 @@ function checkPlainDecimal(text: string, field: string): NumberCheck {
       error: `The ${field} can have at most ${MAX_INTEGER_DIGITS} digits before the decimal point.`,
     };
   }
+  if (trimmed.startsWith("-") && /[1-9]/.test(unsigned)) {
+    return { ok: false, error: `The ${field} can't be negative.` };
+  }
   if (fracPart.length > MAX_DECIMAL_PLACES) {
     return {
       ok: false,
       error: `The ${field} can have at most ${MAX_DECIMAL_PLACES} decimal places.`,
     };
-  }
-  if (trimmed.startsWith("-") && /[1-9]/.test(unsigned)) {
-    return { ok: false, error: `The ${field} can't be negative.` };
   }
   const value = Number(trimmed);
   if (!Number.isFinite(value)) {
@@ -127,10 +127,33 @@ function checkPlainDecimal(text: string, field: string): NumberCheck {
 }
 
 /**
+ * Canonical numeric form for comparing a draft field with the stored value. The API compares a
+ * numerically equal value before its 8-decimal-place bound, so a CAS price stored with many
+ * decimals is unchanged when re-sent in an equivalent form (even with trailing zeros).
+ */
+function comparableDecimal(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes(",")) return null;
+  if (NON_FINITE.test(trimmed)) return null;
+  if (/\s/.test(trimmed)) return null;
+  if (EXPONENT_INPUT.test(trimmed)) return null;
+  if (trimmed.includes("_")) return null;
+  if (/[^\x00-\x7F]/.test(trimmed)) return null;
+  if (!PLAIN_DECIMAL.test(trimmed)) return null;
+  const unsigned = trimmed.replace(/^[+-]/, "");
+  const [intPart] = unsigned.split(".");
+  if (intPart.length > MAX_INTEGER_DIGITS) return null;
+  if (trimmed.startsWith("-") && /[1-9]/.test(unsigned)) return null;
+  return canonicalDecimal(trimmed);
+}
+
+/**
  * Fields that differ from the original event. Sending only changed fields keeps a quantity-only
  * edit a quantity-only PATCH, so the API recomputes the price from the existing amount. Numeric
- * values equal under the API's Decimal comparison (57.20 == 57.2000) count as unchanged; invalid
- * input stays in the payload so the API returns its own error message.
+ * values equal under the API's Decimal comparison (57.20 == 57.2000, or a long stored price sent
+ * with extra trailing zeros) count as unchanged; invalid input stays in the payload so the API
+ * returns its own error message.
  */
 export function changedEventFields(
   original: EventFormValues,
@@ -140,9 +163,9 @@ export function changedEventFields(
   for (const key of Object.keys(original) as (keyof EventFormValues)[]) {
     if (draft[key] === original[key]) continue;
     if (key !== "event_type" && key !== "trade_date") {
-      const a = checkPlainDecimal(original[key], key);
-      const b = checkPlainDecimal(draft[key], key);
-      if (a.ok && b.ok && a.canonical === b.canonical) continue;
+      const a = comparableDecimal(original[key]);
+      const b = comparableDecimal(draft[key]);
+      if (a !== null && b !== null && a === b) continue;
     }
     out[key] = draft[key];
   }
@@ -258,21 +281,72 @@ export function buySellAmountsAgree(
   return diff <= tolerance;
 }
 
-function derivedPriceRoundsToZero(quantityText: string, amountText: string): boolean {
-  const q = scaledDecimal(quantityText);
-  const a = scaledDecimal(amountText);
-  if (q === null || a === null || q <= 0n) return false;
-  // Derived price scaled to 8 decimal places rounds to 0 when a x S / q <= 0.5 (half-even).
-  return a * SCALE * 2n <= q;
+function divideRoundHalfEven(n: bigint, d: bigint): bigint {
+  const q = n / d;
+  const r = n % d;
+  const twice = r * 2n;
+  if (twice > d || (twice === d && q % 2n !== 0n)) return q + 1n;
+  return q;
 }
 
-function derivedAmountRoundsToZero(quantityText: string, priceText: string): boolean {
+/** Derived amount scaled to 8 decimals (API quantize ROUND_HALF_EVEN), or null if unparsable. */
+function scaledDerivedAmount(quantityText: string, priceText: string): bigint | null {
   const q = scaledDecimal(quantityText);
   const p = scaledDecimal(priceText);
-  if (q === null || p === null || q <= 0n || p <= 0n) return false;
-  // Derived amount scaled to 8 decimal places rounds to 0 when q x p x S <= 0.5.
-  return 2n * q * p <= SCALE;
+  if (q === null || p === null) return null;
+  return divideRoundHalfEven(q * p, SCALE);
 }
+
+/** Derived price scaled to 8 decimals (API quantize ROUND_HALF_EVEN), or null if unparsable. */
+function scaledDerivedPrice(quantityText: string, amountText: string): bigint | null {
+  const q = scaledDecimal(quantityText);
+  const a = scaledDecimal(amountText);
+  if (q === null || a === null || q <= 0n) return null;
+  return divideRoundHalfEven(a * SCALE, q);
+}
+
+const MAX_INTEGER_SCALED = 10n ** 15n * SCALE;
+const AMOUNT_TOO_LARGE = "The amount can have at most 15 digits before the decimal point.";
+const PRICE_TOO_LARGE = "The price can have at most 15 digits before the decimal point.";
+
+function derivedPriceCheck(
+  quantityText: string,
+  amountText: string
+): { error: string | null; hint: string | null } {
+  const priceScaled = scaledDerivedPrice(quantityText, amountText);
+  if (priceScaled !== null && priceScaled >= MAX_INTEGER_SCALED) {
+    return { error: PRICE_TOO_LARGE, hint: null };
+  }
+  const a = scaledDecimal(amountText);
+  if (a !== null && a > 0n && priceScaled === 0n) {
+    return { error: DERIVED_PRICE_ZERO, hint: null };
+  }
+  return { error: null, hint: derivedPriceHintStrict(amountText, quantityText) };
+}
+
+function derivedAmountCheck(
+  quantityText: string,
+  priceText: string
+): { error: string | null; hint: string | null } {
+  const amountScaled = scaledDerivedAmount(quantityText, priceText);
+  if (amountScaled !== null && amountScaled >= MAX_INTEGER_SCALED) {
+    return { error: AMOUNT_TOO_LARGE, hint: null };
+  }
+  const p = scaledDecimal(priceText);
+  if (p !== null && p > 0n && amountScaled === 0n) {
+    return { error: DERIVED_AMOUNT_ZERO, hint: null };
+  }
+  return { error: null, hint: derivedAmountHintStrict(quantityText, priceText) };
+}
+
+const PRICED_CASH_VALUE_TYPES = new Set([
+  "REDEMPTION",
+  "SWITCH_IN",
+  "SWITCH_OUT",
+  "DIVIDEND_REINVEST",
+  "SGB_ISSUE",
+  "RSU_VEST",
+]);
 
 /**
  * Live hint for the edit form, mirroring the API's BUY/SELL rules and fixed tolerance. Invalid
@@ -286,7 +360,8 @@ export function eventEditHint(
   const changed = changedEventFields(original, draft);
   const has = (key: keyof EventFormValues) =>
     Object.prototype.hasOwnProperty.call(changed, key);
-  for (const field of ["quantity", "price", "amount", "fees"] as const) {
+  // Same order as the API parses numeric fields: quantity, amount, fees, price.
+  for (const field of ["quantity", "amount", "fees", "price"] as const) {
     if (!has(field)) continue;
     const checked = checkPlainDecimal(draft[field], field);
     if (!checked.ok) return checked.error;
@@ -315,16 +390,12 @@ export function eventEditHint(
           return null;
         }
         if (changedPrice) {
-          if (derivedAmountRoundsToZero(draft.quantity, draft.price)) {
-            return DERIVED_AMOUNT_ZERO;
-          }
-          return derivedAmountHintStrict(draft.quantity, draft.price);
+          const checkedAmount = derivedAmountCheck(draft.quantity, draft.price);
+          return checkedAmount.error ?? checkedAmount.hint;
         }
         if (changedQty || changedAmount) {
-          if (aPure > 0n && derivedPriceRoundsToZero(draft.quantity, draft.amount)) {
-            return DERIVED_PRICE_ZERO;
-          }
-          return derivedPriceHintStrict(draft.amount, draft.quantity);
+          const checkedPrice = derivedPriceCheck(draft.quantity, draft.amount);
+          return checkedPrice.error ?? checkedPrice.hint;
         }
         if (typeChanged) {
           if (aPure > 0n && pPure === 0n) return PRICE_ZERO_FOR_AMOUNT;
@@ -340,8 +411,13 @@ export function eventEditHint(
     if (changedQty || changedAmount) return derivedPriceHintStrict(draft.amount, draft.quantity);
     return null;
   }
+  if (PRICED_CASH_VALUE_TYPES.has(evType) && changedPrice && !changedAmount) {
+    const checkedAmount = derivedAmountCheck(draft.quantity, draft.price);
+    return checkedAmount.error ?? checkedAmount.hint;
+  }
   if (!changedPrice && (changedQty || changedAmount)) {
-    return derivedPriceHintStrict(draft.amount, draft.quantity);
+    const checkedPrice = derivedPriceCheck(draft.quantity, draft.amount);
+    return checkedPrice.error ?? checkedPrice.hint;
   }
   return null;
 }

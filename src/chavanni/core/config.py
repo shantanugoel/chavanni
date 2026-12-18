@@ -128,7 +128,7 @@ class Config:
     def ensure_dirs(self) -> list[str]:
         """Create the data and config folders as 0700 and clear group/other access on what is there.
 
-        Files and folders left by older versions (0644 / 0755: the database and its WAL files, raw
+        Files and folders found with wider modes (0644 / 0755: the database and its WAL files, raw
         statements, backups, lock files, `config.toml`) are fixed here, at every startup. Returns a
         warning for each path that could not be changed (they are also logged); never raises for that.
         """

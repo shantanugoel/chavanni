@@ -437,13 +437,15 @@ export const App: React.FC = () => {
                 setHarvest(null);
               }
             } else if (targetTab === "inbox") {
-              const [impList, jobList] = await Promise.all([
+              const [impList, jobList, setSum] = await Promise.all([
                 apiJson<ImportFileDto[]>("/api/imports", reqInit),
                 apiJson<JobRunDto[]>("/api/jobs", reqInit),
+                apiJson<SettingsSummaryResponse>("/api/settings/summary", reqInit),
               ]);
               if (signal?.aborted) return;
               setImports(impList);
               setJobs(jobList);
+              setSettingsSummary(setSum);
             } else if (targetTab === "reconcile") {
               const [rec, doubles] = await Promise.all([
                 apiJson<ReconcileRowDto[]>(`/api/reconcile${qs ? `?${qs}` : ""}`, reqInit),
@@ -569,19 +571,23 @@ export const App: React.FC = () => {
   );
 
   const handleDeleteEvent = useCallback(
-    async (eventId: number) => {
-      await apiJson(`/api/events/${eventId}`, { method: "DELETE" });
+    async (eventId: number, confirmShortfall = false) => {
+      await apiJson(`/api/events/${eventId}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm_shortfall: confirmShortfall }),
+      });
       await refreshData();
     },
     [refreshData]
   );
 
   const handleBulkDeleteEvents = useCallback(
-    async (eventIds: number[]) => {
+    async (eventIds: number[], confirmShortfall = false) => {
       await apiJson("/api/events/bulk-delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event_ids: eventIds }),
+        body: JSON.stringify({ event_ids: eventIds, confirm_shortfall: confirmShortfall }),
       });
       await refreshData();
     },
@@ -907,6 +913,7 @@ export const App: React.FC = () => {
               jobs={jobs}
               pans={pans}
               accounts={meta?.accounts || []}
+              scheduledJobs={settingsSummary?.scheduled_jobs || []}
               staleChips={overview?.freshness_chips.filter((c) => c.stale) || []}
               activeSubTab={inboxSubTab}
               onChangeSubTab={setInboxSubTab}

@@ -10,6 +10,7 @@ import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
+import { costQualityReasons, unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import {
   changedEventFields,
@@ -186,7 +187,7 @@ export interface HoldingDetailPanelProps {
   onQuickAddTransaction: (holding: HoldingDto) => void;
   onAddCorporateAction: (payload: Record<string, unknown>) => Promise<void>;
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
-  onDeleteEvent: (eventId: number) => Promise<void>;
+  onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
 }
 
@@ -232,6 +233,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     message: string;
     eventId: number;
   } | null>(null);
+  const [deleteShortfall, setDeleteShortfall] = useState<{
+    shortfalls: Shortfall[];
+    message: string;
+    eventId: number;
+  } | null>(null);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -242,6 +248,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setIgnoreOnImport(true);
     setMutErr(null);
     setEditShortfall(null);
+    setDeleteShortfall(null);
   }, [detail?.holding.instrument_id]);
 
   // Any change to the edit form while a shortfall notice is open clears the notice, so
@@ -254,11 +261,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
   // A blank cost or P&L here comes from an unknown lot cost, not from an unmatched sale (which is
   // shown in its own section), so label it by the cost reasons only.
-  const hasUnmatched = !!detail?.holding.quality_reasons?.includes("unmatched_disposal");
-  const costCellQuality = {
-    reasons: detail?.holding.quality_reasons?.filter((r) => r !== "unmatched_disposal"),
-    note: hasUnmatched ? null : detail?.holding.quality_note,
-  };
+  const costCellQuality = costQualityReasons(
+    detail?.holding.quality_reasons,
+    detail?.holding.quality_note
+  );
 
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
@@ -397,7 +403,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                   : `${detail.holding.acquired_known ? "Cost" : "Cost and purchase date"} unknown for ${Number(detail.holding.cost_unknown_units).toLocaleString("en-IN", { maximumFractionDigits: 4 })} units`}
               </div>
               <p className="text-[var(--cv-ink-muted)] leading-snug">
-                {detail.holding.quality_note || "The statement did not say what these units cost or when they were bought."}{" "}
+                {costCellQuality.note || "The statement did not say what these units cost or when they were bought."}{" "}
                 {detail.holding.cost_known
                   ? "Term, XIRR and tax wait for the date."
                   : "Gain, XIRR and tax stay empty until you enter what you paid."}{" "}
@@ -412,7 +418,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] text-[var(--cv-ink)] space-y-1"
             >
               <div className="font-semibold text-[var(--cv-warning)]">
-                Sales with no matching purchase ({unmatchedSales.length})
+                {unmatchedSectionTitle(unmatchedSales)} ({unmatchedSales.length})
               </div>
               <ul className="space-y-1">
                 {unmatchedSales.map((sale) => (
@@ -655,6 +661,31 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 {mutErr}
               </div>
             )}
+            {deleteShortfall && (
+              <ShortfallNotice
+                shortfalls={deleteShortfall.shortfalls}
+                message={deleteShortfall.message}
+                busy={mutBusy}
+                confirmLabel="Delete anyway"
+          confirmHint="To delete it anyway, confirm the shortfall; the missing purchase can be imported later."
+                onConfirm={async () => {
+                  setMutBusy(true);
+                  setMutErr(null);
+                  try {
+                    await onDeleteEvent(deleteShortfall.eventId, true);
+                    setDeleteShortfall(null);
+                    setConfirmDeleteEvId(null);
+                  } catch (err) {
+                    setMutErr(
+                      err instanceof Error ? err.message : "Failed to delete event"
+                    );
+                  } finally {
+                    setMutBusy(false);
+                  }
+                }}
+                onCancel={() => setDeleteShortfall(null)}
+              />
+            )}
 
             {editingEvId !== null &&
               (() => {
@@ -870,13 +901,27 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                               onClick={async () => {
                                 setMutBusy(true);
                                 setMutErr(null);
+                                setDeleteShortfall(null);
                                 try {
                                   await onDeleteEvent(ev.id);
                                   setConfirmDeleteEvId(null);
                                 } catch (err) {
-                                  setMutErr(
-                                    err instanceof Error ? err.message : "Failed to delete event"
-                                  );
+                                  if (
+                                    err instanceof ApiError &&
+                                    err.status === 409 &&
+                                    err.shortfalls.length > 0
+                                  ) {
+                                    setConfirmDeleteEvId(null);
+                                    setDeleteShortfall({
+                                      shortfalls: err.shortfalls,
+                                      message: err.message,
+                                      eventId: ev.id,
+                                    });
+                                  } else {
+                                    setMutErr(
+                                      err instanceof Error ? err.message : "Failed to delete event"
+                                    );
+                                  }
                                 } finally {
                                   setMutBusy(false);
                                 }

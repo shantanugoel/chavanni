@@ -246,12 +246,32 @@ def test_uvicorn_startup_filter_drops_ipv6_brackets_for_localhost() -> None:
 
 @pytest.mark.parametrize(
     "host",
-    ["127.0.0.1:999999999999999999", "127.0.0.1:0", "127.0.0.1:\u00b9\u00b2", "[::1]:70000"],
+    [
+        "127.0.0.1:999999999999999999",
+        "127.0.0.1:" + "1" * 4300,
+        "127.0.0.1:0",
+        "127.0.0.1:0000008765",
+        "127.0.0.1:\u00b9\u00b2",
+        "[::1]:70000",
+    ],
 )
 def test_ip_host_error_never_repeats_an_invalid_port(cfg: Config, host: str) -> None:
     with pytest.raises(HTTPException) as exc:
         _effective_rp_id(_request(host), cfg)
+    assert exc.value.status_code == 400
     assert "Open http://localhost instead." in exc.value.detail
+    assert "0000" not in exc.value.detail
+
+
+def test_host_port_with_many_digits_or_leading_zero_never_500s(cfg: Config) -> None:
+    app = create_app(cfg)
+    client = TestClient(app, base_url="http://localhost:8765")
+    for host in ("127.0.0.1:" + "9" * 5000, "127.0.0.1:0000008765"):
+        res = client.get("/api/auth/status", headers={"Host": host})
+        assert res.status_code == 200, (host[:40], res.status_code, res.text)
+        body = res.json()
+        assert body["rp_id"] is None
+        assert "Open http://localhost instead." in body["webauthn_error"]
 
 
 @pytest.mark.parametrize("rp_id", ["127.0.0.1:8765", "[::1]:8765", "[::1]", "example.com:443"])
