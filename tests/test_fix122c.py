@@ -96,8 +96,8 @@ def test_sale_on_statement_day_is_not_added_back(tmp_path: Path) -> None:
     ]
     first = assert_all_same(run_every_order(tmp_path, specs))
     assert holdings_units_from(first) == 0
-    # The statement shows the shares sold on the trade date; Reconcile must show the difference.
-    assert any(row[6] == "mismatch" for row in first["reconcile"])
+    # Reconcile compares the statement at its cut point before the day's unsettled sale (fix122d 2).
+    assert first["reconcile"] and all(row[6] == "match" for row in first["reconcile"])
 
 
 def holdings_units_from(snap: dict) -> Decimal:

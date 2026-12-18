@@ -851,3 +851,143 @@ def test_preview_holding_change_sentences_are_clear() -> None:
     assert "Holdings:" not in _change_sentence(D(30), D(30))
     assert _delta_words(D(30)) in _change_sentence(D(30), D(30))
     assert "leaves holdings unchanged" in _delta_words(D(0))
+
+
+def test_random_holidays_full_moves_and_zero_lists_against_truth(tmp_path: Path) -> None:
+    """Seeded truth: trades settle next weekday plus hidden holidays; full demat move; zero lists."""
+    import random
+
+    from chavanni.core.ingest.pipeline import reverse_import
+    from chavanni.core.ledger.engine import compute_reconcile, load_ledger
+
+    for seed in range(8):
+        rng = random.Random(84000 + seed)
+        holidays = {"2025-03-31", "2025-04-18", "2025-05-19", "2025-06-16"}
+        holidays = {
+            day for day in holidays if date.fromisoformat(day).weekday() < 5 and rng.random() < 0.7
+        }
+        holiday_dates = {date.fromisoformat(day) for day in holidays}
+
+        def settle(trade_day: date) -> date:
+            d = trade_day
+            remaining = 1
+            while remaining:
+                d += date.resolution
+                if d.weekday() < 5 and d not in holiday_dates:
+                    remaining -= 1
+            return d
+
+        trade_days = [
+            "2025-01-10",
+            "2025-02-10",
+            "2025-03-28",
+            "2025-04-15",
+            "2025-05-16",
+            "2025-06-13",
+        ]
+        statement_days = [
+            "2025-02-28",
+            "2025-03-31",
+            "2025-04-30",
+            "2025-05-31",
+            "2025-06-30",
+        ]
+        trades: list[tuple[str, str, int]] = []
+        for i, day in enumerate(trade_days):
+            qty = rng.randint(2, 12)
+            if day == "2025-01-10":
+                qty = rng.randint(6, 12)
+            trades.append((day, "buy", qty))
+            if day == "2025-04-15":
+                trades.append((day, "sell", rng.randint(1, 5)))
+        move_day = "2025-04-20"
+
+        # Truth: a full move A -> B on 20 Apr; settlements skip weekends and hidden holidays.
+        dem = {"A": 0, "B": 0}
+        pending: list[tuple[date, str, int]] = []
+        by_day: dict[str, list[tuple[str, int]]] = {}
+        for day, side, qty in trades:
+            by_day.setdefault(day, []).append((side, qty))
+            pending.append((settle(date.fromisoformat(day)), side, qty))
+        pending.sort()
+        pending_idx = 0
+        statements: dict[str, tuple[int, int]] = {}
+        total_truth = 0
+        start = date(2025, 1, 1)
+        end = date(2025, 6, 30)
+        day = start
+        while day <= end:
+            day_s = day.isoformat()
+            while pending_idx < len(pending) and pending[pending_idx][0] == day:
+                _, side, qty = pending[pending_idx]
+                pending_idx += 1
+                if side == "buy":
+                    dem["A"] += qty
+                else:
+                    take_a = min(dem["A"], qty)
+                    dem["A"] -= take_a
+                    dem["B"] -= qty - take_a
+            if day_s == move_day and dem["A"] > 0:
+                dem["B"] += dem["A"]
+                dem["A"] = 0
+            for side, qty in by_day.get(day_s, []):
+                total_truth += qty if side == "buy" else -qty
+            if day_s in statement_days:
+                statements[day_s] = (dem["A"], dem["B"])
+            day += date.resolution
+
+        specs: list[dict] = []
+        tb_rows = []
+        for i, (day, side, qty) in enumerate(trades):
+            tb_rows.append(
+                ("HDFCBANK", HDFC, day, side, str(qty), "100.00", f"T{i}")
+            )
+        specs.append({"raw": zerodha_file(tb_rows), "name": "tradebook.csv"})
+        for idx, day in enumerate(statement_days):
+            a_qty, b_qty = statements[day]
+            # Both demats are listed even when they hold none (empty equities completes the list).
+            specs.append(
+                cas_spec(
+                    f"cas-{idx}",
+                    demat_cas_model(
+                        day,
+                        [
+                            {
+                                "client_id": "11111111",
+                                "equities": [(HDFC, "HDFC Bank Ltd", a_qty, 100)]
+                                if a_qty
+                                else [],
+                            },
+                            {
+                                "client_id": "22222222",
+                                "equities": [(HDFC, "HDFC Bank Ltd", b_qty, 100)]
+                                if b_qty
+                                else [],
+                            },
+                        ],
+                    ),
+                )
+            )
+        rng.shuffle(specs)
+        cfg, conn = setup(tmp_path / f"rand_hol_{seed}")
+        file_ids = []
+        for spec in specs:
+            _, res = import_file(conn, cfg, spec)
+            file_ids.append(res.import_file_id)
+        assert holdings_units(conn, HDFC) == D(total_truth), (
+            seed,
+            holidays,
+            trades,
+            statements,
+            total_truth,
+            holdings_units(conn, HDFC),
+        )
+        rows = compute_reconcile(load_ledger(conn))
+        assert rows and all(r.status == "match" for r in rows), (seed, rows)
+        # Undo and re-import each file in the same order.
+        for idx in range(len(file_ids)):
+            reverse_import(conn, file_ids[idx])
+            _, res = import_file(conn, cfg, specs[idx])
+            file_ids[idx] = res.import_file_id
+            assert holdings_units(conn, HDFC) == D(total_truth), (seed, idx, trades, statements)
+        conn.close()

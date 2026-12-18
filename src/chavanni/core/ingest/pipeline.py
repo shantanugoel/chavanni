@@ -1749,6 +1749,18 @@ def _upsert_account(
     acc, row = _resolve_account(conn, acc, confirmed_pan)
     if row is not None:
         acc_id = int(row["id"])
+        if acc.kind == "mf_folio":
+            old_parts = folio_parts(str(row["external_id"] or ""))
+            new_parts = folio_parts(acc.external_id)
+            new_ext = str(row["external_id"] or "")
+            if old_parts is not None and old_parts == new_parts:
+                new_ext = new_parts[0] + (f"/{new_parts[1]}" if new_parts[1] else "")
+            new_inst = _preferred_institution(str(row["institution"] or ""), acc.institution)
+            if new_ext != row["external_id"] or new_inst != row["institution"]:
+                conn.execute(
+                    "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
+                    (new_ext, new_inst, acc_id),
+                )
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
