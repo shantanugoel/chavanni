@@ -9,12 +9,16 @@ import secrets
 import sqlite3
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import NamedTuple
+from pathlib import Path
+from typing import TYPE_CHECKING, NamedTuple
 
 from chavanni.core.db.connect import write_tx
 from chavanni.core.feeds.lookups import PER_HOLDING_LOOKUPS_KEY
 from chavanni.core.ledger.mutations import IGNORED_INSTRUMENTS_KEY
 from chavanni.core.scheduler import SCHEDULED_JOBS, scheduler_setting_keys, validate_cron
+
+if TYPE_CHECKING:
+    from chavanni.core.config import Config
 
 DEFAULT_SETTINGS: dict[str, str] = {
     "mcp_http_enabled": "true",
@@ -26,6 +30,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     # When "false", feeds never send a request that names a held fund or ticker (mfapi.in per
     # scheme, Yahoo per ticker); only bulk files that are the same for everyone are downloaded.
     PER_HOLDING_LOOKUPS_KEY: "true",
+    "backup_second_dir": "",
 }
 for _spec in SCHEDULED_JOBS:
     _en_k, _cron_k = scheduler_setting_keys(_spec)
@@ -53,39 +58,54 @@ def get_app_settings(conn: sqlite3.Connection) -> dict[str, str]:
     return out
 
 
-def set_app_settings(conn: sqlite3.Connection, updates: Mapping[str, str]) -> dict[str, str]:
-    """Validate and upsert application settings."""
+def normalize_setting_value(key: str, value: object) -> str:
+    """Check and normalize one setting value; shared by saving and ledger export import."""
+    if key not in ALLOWED_SETTING_KEYS:
+        raise ValueError(f"Unsupported setting key '{key}'.")
+    clean = str(value).strip()
+    if key == "mcp_http_enabled" or key.endswith("_enabled"):
+        low = clean.lower()
+        if low in ("1", "true", "yes", "on"):
+            return "true"
+        if low in ("0", "false", "no", "off"):
+            return "false"
+        raise ValueError(f"Setting '{key}' must be boolean ('true' or 'false').")
+    if key.endswith("_cron"):
+        return validate_cron(clean)
+    if key == IGNORED_INSTRUMENTS_KEY:
+        try:
+            parsed_ign = json.loads(clean or "[]")
+        except json.JSONDecodeError as exc:
+            raise ValueError("Setting 'ignored_instruments' must be a JSON array.") from exc
+        if not isinstance(parsed_ign, list):
+            raise ValueError("Setting 'ignored_instruments' must be a JSON array.")
+        return json.dumps(parsed_ign)
+    if key == "backup_second_dir":
+        if not clean:
+            return ""
+        if "\x00" in clean or "\n" in clean or "\r" in clean:
+            raise ValueError("The second backup folder must be a single folder path.")
+        path = Path(clean).expanduser()
+        if not path.is_absolute():
+            raise ValueError("The second backup folder must be an absolute path.")
+        return str(path)
+    days = int(clean)
+    if days < 1 or days > 3650:
+        raise ValueError(f"Setting '{key}' must be between 1 and 3650 days.")
+    return str(days)
+
+
+def set_app_settings(
+    conn: sqlite3.Connection,
+    updates: Mapping[str, str],
+    *,
+    config: Config | None = None,
+) -> dict[str, str]:
+    """Validate and upsert application settings (second-folder marking is a Settings confirmation)."""
     now = datetime.now(UTC).isoformat()
+    normalized = {k: normalize_setting_value(k, v) for k, v in updates.items()}
     with write_tx(conn):
-        for k, v in updates.items():
-            if k not in ALLOWED_SETTING_KEYS:
-                raise ValueError(f"Unsupported setting key '{k}'.")
-            clean = str(v).strip()
-            if k == "mcp_http_enabled" or k.endswith("_enabled"):
-                low = clean.lower()
-                if low in ("1", "true", "yes", "on"):
-                    clean = "true"
-                elif low in ("0", "false", "no", "off"):
-                    clean = "false"
-                else:
-                    raise ValueError(
-                        f"Setting '{k}' must be boolean ('true' or 'false')."
-                    )
-            elif k.endswith("_cron"):
-                clean = validate_cron(clean)
-            elif k == IGNORED_INSTRUMENTS_KEY:
-                try:
-                    parsed_ign = json.loads(clean or "[]")
-                except json.JSONDecodeError as exc:
-                    raise ValueError("Setting 'ignored_instruments' must be a JSON array.") from exc
-                if not isinstance(parsed_ign, list):
-                    raise ValueError("Setting 'ignored_instruments' must be a JSON array.")
-                clean = json.dumps(parsed_ign)
-            else:
-                days = int(clean)
-                if days < 1 or days > 3650:
-                    raise ValueError(f"Setting '{k}' must be between 1 and 3650 days.")
-                clean = str(days)
+        for k, clean in normalized.items():
             conn.execute(
                 """
                 INSERT INTO app_settings (key, value, updated_at)

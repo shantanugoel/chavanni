@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import contextlib
-import csv
 import fcntl
 import hashlib
 import hmac
-import io
 import json
 import logging
 import math
@@ -40,6 +38,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
+from chavanni.core.analytics.data_health import build_data_health, second_backup_status
 from chavanni.core.analytics.income import compute_income, export_income_csv
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
@@ -51,9 +50,21 @@ from chavanni.core.analytics.returns import (
     twr_and_series,
 )
 from chavanni.core.analytics.risk_notes import compute_risk_notes
+from chavanni.core.backup_folders import (
+    SecondBackupConfirmRequired,
+    SecondBackupError,
+    configure_second_backup_folder,
+    list_backup_files,
+)
 from chavanni.core.clock import current_fy_label, today_ist
 from chavanni.core.config import Config
+from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
+from chavanni.core.db.full_backup import (
+    FULL_BACKUP_EXTENSION,
+    PassphraseError,
+    create_full_backup_bytes,
+)
 from chavanni.core.feeds import immediate as import_prices
 from chavanni.core.ingest.models import ImportPreview
 from chavanni.core.ingest.pipeline import (
@@ -86,6 +97,8 @@ from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.fmv_2018 import (
     clear_user_fmv_2018,
     fmv_2018_source_label,
+    fmv_2018_value_allowed,
+    format_fmv_value,
     set_user_fmv_2018,
 )
 from chavanni.core.ledger.models import (
@@ -127,10 +140,12 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     event_quality,
     figure_quality,
+    fmv_2018_split_label,
     gains_report_quality,
-    harvest_candidate_quality,
+    harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
+    instrument_fmv_2018_applicable,
     lot_quality,
     mismatch_reasons,
     plain_units,
@@ -141,8 +156,11 @@ from chavanni.core.ledger.quality import (
     reconcile_row_quality,
     returns_quality,
     statement_balance_note,
+    statement_display_amount,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
+from chavanni.core.ledger_export import export_ledger_archive
+from chavanni.core.ledger_export import export_ledger_csv as build_ledger_csv
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
 from chavanni.core.permissions import (
@@ -174,19 +192,21 @@ from chavanni.core.tax.class_override import (
 )
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
-    LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
-    _csv_safe,
     export_schedule_112a_csv,
+    harvest_decimal_text,
+    loss_set_off_note,
     realized_gains,
     tax_harvesting,
 )
 from chavanni.core.tax.rules import (
+    RULES_DISCLAIMER,
     fy_tax_labels,
+    rules_payload,
 )
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
@@ -229,6 +249,7 @@ from chavanni.web.schemas import (
     CorporateActionRequest,
     CorporateActionSavedResponse,
     CorporateActionUpdateRequest,
+    DataHealthResponse,
     DeleteEventRequest,
     DepositoryGroupDto,
     DiffEventDto,
@@ -237,7 +258,10 @@ from chavanni.web.schemas import (
     Fmv2018Response,
     FreshnessChipDto,
     GainsResponse,
-    HarvestCandidateDto,
+    HarvestLeftOutDto,
+    HarvestReasonDto,
+    HarvestSuggestionDto,
+    HarvestWarningDto,
     HealthResponse,
     HoldingDetailResponse,
     HoldingDto,
@@ -275,6 +299,7 @@ from chavanni.web.schemas import (
     PendingBonusDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
+    PreferencesUpdateResponse,
     PricePointDto,
     QualityDto,
     RealizedGainRowDto,
@@ -294,6 +319,7 @@ from chavanni.web.schemas import (
     RiskNoteDto,
     ScheduledJobDto,
     ScheduleUpdateRequest,
+    SecondBackupFolderDto,
     SecretSetRequest,
     SessionDto,
     SettingsSummaryResponse,
@@ -307,6 +333,7 @@ from chavanni.web.schemas import (
     TaxClassPeriodDto,
     TaxHarvestResponse,
     TaxLabelsResponse,
+    TaxRuleDto,
     TwrPointDto,
     UnconfirmedAccountDto,
     UndoDecisionDto,
@@ -586,12 +613,7 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     facts = event_facts(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
-        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN")
-        and not (
-            ev.statement_units is not None
-            and abs(ev.quantity) < ev.statement_units
-            and not ev.detail.get("edited_from_event_id")
-        )
+        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") and facts.acquired_known
         else None
     )
     acc = ledger.accounts.get(ev.account_id)
@@ -622,6 +644,16 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
     }
 
 
+def _display_event_amount(ev: LedgerEvent) -> Decimal:
+    """Amount shown for an event: a statement balance shows the amount for its added units."""
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("entered_for_units") is not None or ev.source_kind == "manual_edit":
+            return ev.amount
+        return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
+    return ev.amount
+
+
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
@@ -635,7 +667,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
-        amount=format_event_decimal(ev.amount, 2),
+        amount=format_event_decimal(_display_event_amount(ev), 2),
         fees=format_event_decimal(ev.fees, 2),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
@@ -1074,6 +1106,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     """
     cfg = config or Config.load()
     if tighten_permissions:
+        from chavanni.core.db.atomic_restore import recover_restore_journal
+
+        if recover_restore_journal(cfg):
+            cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
     mcp_server = create_mcp_server(cfg, ledger_cache=ledger_cache)
@@ -1697,7 +1733,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -1903,6 +1939,27 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             look_through_dates=list(provenance["look_through_dates"]),
         )
 
+    @app.get("/api/data-health", response_model=DataHealthResponse, tags=["portfolio"])
+    def get_data_health(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        bucket: str = Query(default="all"),
+    ) -> DataHealthResponse:
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
+        payload = build_data_health(
+            ledger,
+            conn,
+            cfg,
+            pan=pan,
+            pan_id=_pan_id_for(ledger, pan),
+            bucket=bucket,
+            family_scope="Family",
+        )
+        return DataHealthResponse(**payload)
+
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
     def get_holdings(
         request: Request,
@@ -2013,7 +2070,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
     @app.get("/api/holdings/{instrument_id}", response_model=HoldingDetailResponse, tags=["portfolio"])
     def get_holding_detail(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2126,7 +2183,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2187,10 +2244,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             price_history=px_hist,
             corporate_actions=cas,
             pending_bonus=pending,
-            fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
+            fmv_2018_01_31=format_fmv_value(fmv18) if fmv18 is not None else None,
             fmv_2018_source=fmv18_source,
             fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
             fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
+            fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
+            fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
         )
 
     @app.patch(
@@ -2199,7 +2258,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def patch_sgb_details(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: SgbDetailsUpdateRequest,
         request: Request,
         conn: DbDep,
@@ -2363,7 +2422,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2385,27 +2444,45 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = load_ledger(conn)
         shown = next((ev for ev in ledger.events if ev.id == event_id), None)
         patch_quantity = body.quantity
+        patch_amount = body.amount
+        display_units = None
         if (
             shown is not None
             and shown.event_type == "OPENING_LOT"
             and shown.statement_units is not None
-            and abs(shown.quantity) < shown.statement_units
-            and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
-            and patch_quantity is not None
         ):
-            # The screen shows the units this statement balance adds. Sending that number back
-            # means "unchanged": keep the stored statement balance Q so the replay still explains
-            # the same units. A different added number is saved as Q = added + already explained.
-            try:
-                sent_qty = parse_event_decimal("quantity", patch_quantity)
-            except ValueError:
-                sent_qty = None
-            if sent_qty is not None:
-                if sent_qty == abs(shown.quantity):
-                    patch_quantity = None
-                else:
-                    explained = shown.statement_explained or ZERO
-                    patch_quantity = str(sent_qty + explained)
+            shown_units = abs(shown.quantity)
+            display_units = shown_units
+            if patch_amount is not None and body.cost_known is not True:
+                # The screen shows the amount for the units this balance adds. Sending that amount
+                # back unchanged is a no-op, not a change to the stored full statement amount.
+                try:
+                    sent_amt = parse_event_decimal("amount", patch_amount)
+                except ValueError:
+                    sent_amt = None
+                shown_amt = statement_display_amount(
+                    shown.statement_units, shown_units, shown.amount
+                )
+                if sent_amt is not None and sent_amt == shown_amt:
+                    patch_amount = None
+            if (
+                patch_quantity is not None
+                and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
+            ):
+                # The screen shows the units this statement balance adds. Sending that number back
+                # means "unchanged": keep the stored statement balance Q so the replay still explains
+                # the same units. A different added number is saved as Q = added + already explained.
+                try:
+                    sent_qty = parse_event_decimal("quantity", patch_quantity)
+                except ValueError:
+                    sent_qty = None
+                if sent_qty is not None:
+                    display_units = sent_qty
+                    if sent_qty == shown_units:
+                        patch_quantity = None
+                    else:
+                        explained = shown.statement_explained or ZERO
+                        patch_quantity = str(sent_qty + explained)
         try:
             updated = edit_event(
                 conn,
@@ -2414,10 +2491,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 trade_date=body.trade_date,
                 quantity=patch_quantity,
                 price=body.price,
-                amount=body.amount,
+                amount=patch_amount,
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                display_units=display_units,
                 employee_amount=body.employee_amount,
                 employer_amount=body.employer_amount,
                 taxable_corpus=body.taxable_corpus,
@@ -2492,7 +2570,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["portfolio"],
     )
     def remove_instrument(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: RemoveInstrumentRequest,
         request: Request,
         conn: DbDep,
@@ -2554,7 +2632,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         require_full_session(request, conn, cfg)
         return _classification_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2565,7 +2643,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def preview_instrument_classification(
-        instrument_id: int,
+        instrument_id: SqliteId,
         request: Request,
         conn: DbDep,
         pan_id: str | None = Query(default=None),
@@ -2631,7 +2709,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_classification(
-        instrument_id: int, body: TaxClassChoiceRequest, request: Request, conn: DbDep
+        instrument_id: SqliteId, body: TaxClassChoiceRequest, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Set your own tax class for a fund. It wins over the automatic class and every price sync."""
         require_full_session(request, conn, cfg)
@@ -2649,7 +2727,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_classification(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> InstrumentClassificationResponse:
         """Go back to the automatic class."""
         require_full_session(request, conn, cfg)
@@ -2666,7 +2744,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         source = ledger.nav_2018_source.get(instrument_id) if fmv is not None else None
         return Fmv2018Response(
             instrument_id=instrument_id,
-            fmv=_s(fmv) if fmv is not None else None,
+            fmv=format_fmv_value(fmv) if fmv is not None else None,
             source=source,
             source_label=fmv_2018_source_label(source),
             entered_by_user=source == FMV_USER_SOURCE,
@@ -2678,7 +2756,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def get_instrument_fmv_2018(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> Fmv2018Response:
         require_full_session(request, conn, cfg)
         ledger = _classification_ledger(conn, instrument_id)
@@ -2690,21 +2768,25 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def put_instrument_fmv_2018(
-        instrument_id: int,
+        instrument_id: SqliteId,
         body: Fmv2018Request,
         request: Request,
         conn: DbDep,
     ) -> Fmv2018Response:
         """Enter or change your own 31-Jan-2018 value; it survives price syncs and imports."""
         require_full_session(request, conn, cfg)
-        _classification_ledger(conn, instrument_id)
+        ledger = _classification_ledger(conn, instrument_id)
+        allowed, reason = fmv_2018_value_allowed(ledger, instrument_id)
+        if not allowed:
+            raise HTTPException(status_code=400, detail=reason)
         try:
             value = parse_event_decimal("31-Jan-2018 value", body.fmv)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        if value <= ZERO:
+        if value < Decimal("0.01"):
             raise HTTPException(
-                status_code=400, detail="The 31-Jan-2018 value must be greater than zero."
+                status_code=400,
+                detail="The 31-Jan-2018 value must be at least 0.01 (it cannot round to ₹0.00).",
             )
         set_user_fmv_2018(conn, instrument_id, value)
         return _fmv_response(_classification_ledger(conn, instrument_id), instrument_id)
@@ -2715,7 +2797,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         tags=["tax"],
     )
     def delete_instrument_fmv_2018(
-        instrument_id: int, request: Request, conn: DbDep
+        instrument_id: SqliteId, request: Request, conn: DbDep
     ) -> Fmv2018Response:
         """Remove the value you entered, falling back to any stored or official value."""
         require_full_session(request, conn, cfg)
@@ -2819,6 +2901,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             rule_version=labels.rule_version,
             status=labels.status,
             rule_ref=labels.rule_ref,
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_111a_label=labels.stcg_111a_label,
             stcg_111a_rate_label=labels.stcg_111a_rate_label,
             stcg_111a_note=labels.stcg_111a_note,
@@ -2888,7 +2971,18 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     section=r.section,
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label or r.section,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
+                    loss_not_set_off=r.loss_not_set_off,
                     rule_note=r.rule_note,
+                    fmv_2018_source=r.fmv_2018_source,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
                     bonus_stripping_cost_adjustment=_s(r.bonus_stripping_cost_adjustment) or "0.00",
                     bonus_stripping_unallocated_loss=(
@@ -2928,6 +3022,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     status=r.status,
                     quality_reasons=list(r.reasons),
                     quality_note=r.note,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
                     lot_event=(
                         _event_dto(ledger, lot_events[r.lot_id])
                         if r.lot_id is not None and r.lot_id in lot_events
@@ -2962,6 +3065,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     sale_fees=_s(r.sale_fees) or "0.00",
                     sale_stt=_s(r.sale_stt) or "0.00",
                     gain=_s(r.gain) or "0.00",
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
                 )
                 for r in rep.speculative_rows
             ],
@@ -2972,7 +3081,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             speculative_note=SPECULATIVE_NOTE,
             loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
             loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
-            loss_set_off_note=LOSS_SET_OFF_NOTE,
+            loss_set_off_note=loss_set_off_note(rep.fy),
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             guessed_class_count=rep.guessed_class_count,
@@ -2986,6 +3095,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
             estimate_note=rep.estimate_note,
+            estimate_leaves_out=list(rep.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -3042,31 +3153,60 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         h_gains = realized_gains(ledger, clean_fy, pan)
         staleness = _staleness_limits(conn, cfg)
 
-        def _map_cand(c) -> HarvestCandidateDto:
-            return HarvestCandidateDto(
-                lot_id=c.lot_id,
+        def _map_suggestion(c) -> HarvestSuggestionDto:
+            return HarvestSuggestionDto(
+                account_id=c.account_id,
+                account_label=c.account_label,
                 instrument_id=c.instrument_id,
                 instrument_name=c.instrument_name,
                 isin=c.isin,
                 kind=c.kind,
-                account_label=c.account_label,
-                acq_date=c.acq_date.isoformat(),
-                holding_days=c.holding_days,
-                holding_from=c.holding_from.isoformat(),
-                rule_note=c.rule_note,
-                bonus_stripping_adjustment=_s(c.bonus_stripping_adjustment) or "0.00",
-                units=f"{c.units:.4f}",
-                cost_basis=_s(c.cost_basis) or "0.00",
-                market_value=_s(c.market_value) or "0.00",
-                unrealized_gain=_s(c.unrealized_gain) or "0.00",
-                term=c.term,
-                eligible_for=c.eligible_for,
+                scheme_basis=c.scheme_basis,
+                scheme_basis_source=c.scheme_basis_source,
+                sale_date=c.sale_date.isoformat(),
+                price=harvest_decimal_text(c.price, 2),
+                price_date=c.price_date.isoformat(),
+                sale_amount=f"{c.sale_amount:.2f}",
+                units=harvest_decimal_text(c.units, 4),
+                short_term_gain=f"{c.short_term_gain:.2f}",
+                long_term_gain=f"{c.long_term_gain:.2f}",
+                total_gain=f"{c.total_gain:.2f}",
+                bonus_stripping_adjustment=f"{c.bonus_stripping_adjustment:.2f}",
+                bonus_stripping_note=c.bonus_stripping_note,
+                warnings=[
+                    HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
+                ],
+                rule_notes=list(c.rule_notes),
+                rule_ids=list(c.rule_ids),
+                rules=[TaxRuleDto(**item) for item in rules_payload(c.rule_ids, res.fy)],
+                rule_evidence=c.rule_evidence,
+                assumptions=list(c.assumptions),
+                section_labels=list(c.section_labels),
                 quality=_quality_dto(
-                    harvest_candidate_quality(
+                    harvest_suggestion_quality(
                         ledger, c, pan_id=h_pan_id, staleness_days=staleness
                     ),
                     pan_id=h_pan_id,
                     instrument_id=c.instrument_id,
+                ),
+            )
+
+        def _map_left_out(e) -> HarvestLeftOutDto:
+            return HarvestLeftOutDto(
+                account_id=e.account_id,
+                account_label=e.account_label,
+                instrument_id=e.instrument_id,
+                instrument_name=e.instrument_name,
+                isin=e.isin,
+                kind=e.kind,
+                units=harvest_decimal_text(e.units, 4),
+                reasons=[
+                    HarvestReasonDto(code=r.code, message=r.message) for r in e.reasons
+                ],
+                locked_units=harvest_decimal_text(e.locked_units, 4),
+                unlocks_on=e.unlocks_on.isoformat() if e.unlocks_on else None,
+                unlocks_last_on=(
+                    e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
                 ),
             )
 
@@ -3077,11 +3217,19 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
             estimate_note=res.estimate_note,
+            estimate_leaves_out=list(res.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
-            gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
-            loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
+            headroom_note=res.headroom_note,
+            gain_suggestions=[_map_suggestion(c) for c in res.gain_suggestions],
+            loss_suggestions=[_map_suggestion(c) for c in res.loss_suggestions],
+            left_out=[_map_left_out(e) for e in res.left_out],
+            loss_offset_note=res.loss_offset_note,
+            option_note=res.option_note,
+            separate_lists_note=res.separate_lists_note,
+            year_note=res.year_note,
             rows_filter=res.rows_filter,
             quality=_quality_dto(
                 gains_report_quality(
@@ -3771,7 +3919,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             not_verified=rep.not_verified,
             dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
             rule_notes=[
-                IncomeRuleNoteDto(section=n.section, status=n.status, note=n.note)
+                IncomeRuleNoteDto(
+                    section=n.section,
+                    status=n.status,
+                    note=n.note,
+                    rule_ids=list(n.rule_ids),
+                    rules=[TaxRuleDto(**item) for item in rules_payload(n.rule_ids, rep.fy)],
+                )
                 for n in rep.rule_notes
             ],
             monthly_series=[
@@ -3819,12 +3973,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_bucket=e.tax_bucket,
                     rule_section=e.rule_section,
                     rule_status=e.rule_status,
+                    rule_ids=list(e.rule_ids),
+                    rule_evidence=e.rule_evidence,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
+                    assumptions=list(e.assumptions),
                     quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for e in rep.events
             ],
             quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
             unknown_interest=_s(rep.unknown_interest) or "0.00",
+            rules_disclaimer=RULES_DISCLAIMER,
         )
 
     @app.get("/api/income.csv", tags=["tax"])
@@ -3925,20 +4084,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         dismissed_cnt = int(conn.execute("SELECT count(*) FROM dismissed_notes").fetchone()[0])
         db_size = cfg.db_path.stat().st_size if cfg.db_path.exists() else 0
 
-        backups: list[BackupFileDto] = []
-        for bkind in ("daily", "monthly"):
-            bdir = cfg.backups_dir / bkind
-            if bdir.is_dir():
-                for p in sorted(bdir.glob("chavanni-*.db"), reverse=True):
-                    st = p.stat()
-                    backups.append(
-                        BackupFileDto(
-                            name=p.name,
-                            kind=bkind,
-                            size_bytes=st.st_size,
-                            modified_at=datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat(),
-                        )
-                    )
+        backups = [BackupFileDto(**b) for b in list_backup_files(cfg)]
+        raw_files: list[Path] = []
+        if cfg.imports_dir.is_dir():
+            try:
+                raw_files = [p for p in cfg.imports_dir.iterdir() if p.is_file() and not p.is_symlink()]
+            except OSError:
+                raw_files = []
+        raw_size = 0
+        for raw_file in raw_files:
+            try:
+                raw_size += raw_file.stat().st_size
+            except OSError:
+                pass
+        second = second_backup_status(conn, cfg)
 
         scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
         host = request.headers.get("host") or f"{cfg.hostname}:8765"
@@ -3956,9 +4115,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             mcp_stdio_command=stdio_cmd,
             preferences=prefs,
             dismissed_notes_count=dismissed_cnt,
-            backups=backups[:20],
+            backups=backups,
             scheduled_jobs=[ScheduledJobDto(**j) for j in get_job_schedules(conn)],
             ignored_instruments=[IgnoredInstrumentDto(**it) for it in list_ignored_instruments(conn)],
+            imports_path=str(cfg.imports_dir),
+            raw_statements_count=len(raw_files),
+            raw_statements_size_bytes=raw_size,
+            second_backup=SecondBackupFolderDto(**second),
         )
 
     @app.delete("/api/settings/ignored-instruments/{instrument_id}", tags=["settings"])
@@ -3985,15 +4148,36 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return ScheduledJobDto(**updated)
 
-    @app.patch("/api/settings/preferences", response_model=dict[str, str], tags=["settings"])
+    @app.patch("/api/settings/preferences", response_model=PreferencesUpdateResponse, tags=["settings"])
     def update_preferences(
         body: PreferencesUpdateRequest, request: Request, conn: DbDep
-    ) -> dict[str, str]:
+    ) -> PreferencesUpdateResponse:
         require_full_session(request, conn, cfg)
+        prefs = dict(body.preferences)
+        warning: str | None = None
+        if "backup_second_dir" in prefs:
+            try:
+                normalized, warning = configure_second_backup_folder(
+                    cfg, prefs["backup_second_dir"], confirm=body.confirm_backup_second_dir
+                )
+            except SecondBackupConfirmRequired as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"message": str(exc), "requires_confirmation": True},
+                ) from exc
+            except SecondBackupError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            prefs["backup_second_dir"] = normalized
         try:
-            return set_app_settings(conn, body.preferences)
+            updated = set_app_settings(conn, prefs, config=cfg)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        second = second_backup_status(conn, cfg)
+        return PreferencesUpdateResponse(
+            preferences=updated,
+            warning=warning,
+            second_backup=SecondBackupFolderDto(**second),
+        )
 
     @app.post("/api/settings/pans", response_model=PanDto, tags=["settings"])
     def upsert_pan(body: PanUpsertRequest, request: Request, conn: DbDep) -> PanDto:
@@ -4238,6 +4422,36 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cur = conn.execute("DELETE FROM dismissed_notes")
         return {"cleared": cur.rowcount}
 
+    @app.post("/api/backup/full", tags=["settings"])
+    async def create_full_backup_api(request: Request, conn: DbDep) -> Response:
+        require_full_session(request, conn, cfg)
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            ) from exc
+        if not isinstance(body, dict) or not isinstance(body.get("passphrase"), str):
+            raise HTTPException(
+                status_code=400, detail="Send a JSON object with a text passphrase."
+            )
+        passphrase = body["passphrase"]
+        try:
+            content = create_full_backup_bytes(cfg, conn, passphrase)
+        except (PassphraseError, BackupError, UnicodeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not create the backup: {exc.strerror or exc}",
+            ) from exc
+        filename = f"chavanni-full-{today_ist().isoformat()}{FULL_BACKUP_EXTENSION}"
+        return Response(
+            content=content,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
     @app.get("/api/export/ledger.csv", tags=["portfolio"])
     def export_ledger_csv(
         request: Request,
@@ -4246,52 +4460,28 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     ) -> PlainTextResponse:
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
-        ledger = ledger_cache.get()
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        writer.writerow(
-            [
-                "id",
-                "trade_date",
-                "event_type",
-                "owner_pan",
-                "account",
-                "instrument",
-                "isin",
-                "kind",
-                "quantity",
-                "price",
-                "amount",
-                "fees",
-                "source_kind",
-            ]
-        )
-        for ev in ledger.events:
-            acc = ledger.accounts[ev.account_id]
-            inst = ledger.instruments[ev.instrument_id]
-            if pan and acc.owner_pan != pan:
-                continue
-            writer.writerow(
-                [
-                    ev.id,
-                    ev.trade_date.isoformat(),
-                    _csv_safe(ev.event_type),
-                    _csv_safe(acc.owner_pan or ""),
-                    _csv_safe(f"{acc.institution} · {acc.external_id}"),
-                    _csv_safe(inst.name),
-                    _csv_safe(inst.isin or ""),
-                    _csv_safe(inst.kind),
-                    str(ev.quantity),
-                    str(ev.price),
-                    str(ev.amount),
-                    str(ev.fees),
-                    _csv_safe(ev.source_kind),
-                ]
-            )
         return PlainTextResponse(
-            content=buf.getvalue(),
+            content=build_ledger_csv(conn, pan),
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.csv"'},
+        )
+
+    @app.get("/api/export/ledger.zip", tags=["portfolio"])
+    def export_ledger_zip(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+    ) -> Response:
+        require_full_session(request, conn, cfg)
+        if pan_id is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="A complete ledger archive covers the whole household; clear the person filter to export it.",
+            )
+        return Response(
+            content=export_ledger_archive(conn),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="chavanni_ledger.zip"'},
         )
 
     # --- Network Streamable HTTP MCP (/mcp, Bearer-token protected) ---

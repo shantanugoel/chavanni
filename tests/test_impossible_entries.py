@@ -435,7 +435,7 @@ def test_missing_purchase_import_shows_unmatched_units_on_tax_and_mcp(env) -> No
 
     mh = _mcp(cfg, "get_tax_harvesting", {"pan": PAN, "fy": FY})
     assert mh["totals_complete"] is False and mh["ltcg_112a_headroom"] is None
-    assert mh["gain_candidates"] == []
+    assert mh["gain_suggestions"] == []
 
     # Schedule 112A CSV lists it with a status and no gain.
     csv_r = client.get(f"/api/gains/schedule-112a.csv?fy={FY}&pan_id={_pid(conn)}")
@@ -691,7 +691,7 @@ def test_patch_priced_other_event_checks_mismatch_only_when_numbers_sent(env) ->
     [
         "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,100,1000,0\n",
         "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,100,,0\n",
-        "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01\n",
+        "A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,BUY,2026-06-01,,,1000,0\n",
     ],
 )
 def test_chavanni_csv_refuses_blank_quantity_on_unit_events(env, row: str) -> None:

@@ -8,7 +8,6 @@ import {
   Network,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
@@ -19,6 +18,9 @@ import type { components } from "../api/schema";
 import { PanText } from "../components/common/PanText";
 import { RecoveryKeyNotice } from "../components/common/RecoveryKeyNotice";
 import { ToggleSwitch } from "../components/common/ToggleSwitch";
+import { DatabaseBackupCard } from "../components/settings/DatabaseBackupCard";
+import { FullBackupCard } from "../components/settings/FullBackupCard";
+import { SecondBackupCard } from "../components/settings/SecondBackupCard";
 import { CRON_PRESETS } from "../lib/cron";
 import { formatDayMonth, formatIst, formatIstDate } from "../lib/istDate";
 import { maskPan, maskPanText } from "../lib/pan";
@@ -32,6 +34,7 @@ type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 type PanDto = components["schemas"]["PanDto"];
 type AccountDto = components["schemas"]["AccountDto"];
+type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
 
 export interface SettingsPageProps {
   summary: SettingsSummaryResponse | null;
@@ -44,7 +47,12 @@ export interface SettingsPageProps {
   accounts: AccountDto[];
   /** Privacy mode: PANs stay masked and cannot be revealed. */
   privacy: boolean;
-  onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
+  /** Open a specific tab when arriving from a Data Health fix link. */
+  initialSubTab?: "family" | "system" | "security" | "mcp";
+  onUpdatePreferences: (
+    prefs: Record<string, string>,
+    confirmBackupSecondDir?: boolean
+  ) => Promise<PreferencesUpdateResponse>;
   /** `expiresInDays` null = never expires; `panIds` null = every PAN. */
   onCreateMcpToken: (
     label: string,
@@ -92,6 +100,7 @@ function base64urlToBuffer(b64u: string): ArrayBuffer {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
+  initialSubTab,
   summary,
   mcpTokens,
   passkeys,
@@ -118,7 +127,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onResetNotes,
   onRefresh,
 }) => {
-  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">("family");
+  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">(
+    initialSubTab ?? "family"
+  );
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
   const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
   // "" = never expires; otherwise a number of days. New tokens expire after 90 days unless changed.
@@ -153,6 +164,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [cronDraft, setCronDraft] = useState<Record<string, string>>({});
   const [schedBusyJob, setSchedBusyJob] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   useEffect(() => {
     if (summary?.preferences) {
@@ -824,71 +839,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </form>
             </div>
 
-            <div className="cv-card p-5 space-y-3 text-[13px]">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[15px] font-semibold">Database &amp; Backups</h2>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusy(true);
-                    setErrMsg(null);
-                    try {
-                      await onRunBackup();
-                      setStatusMsg("SQLite backup completed and passed integrity_check.");
-                    } catch (err) {
-                      setErrMsg(err instanceof Error ? err.message : "Backup failed");
-                    } finally {
-                      setBusy(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)]"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
-                  <span>Run backup now</span>
-                </button>
-              </div>
-              <div className="space-y-1 text-[12px] text-[var(--cv-ink-muted)]">
-                <div>
-                  DB path:{" "}
-                  <span className="font-mono-code text-[var(--cv-ink)]">{summary?.db_path}</span>
-                </div>
-                <div>
-                  Schema v{summary?.schema_version} · Journal:{" "}
-                  <span className="font-mono-code uppercase">{summary?.journal_mode}</span> · Size:{" "}
-                  {summary ? `${(summary.db_size_bytes / 1024).toFixed(1)} KB` : "—"}
-                </div>
-              </div>
-              <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto max-h-[180px]">
-                <table className="cv-ledger-table">
-                  <thead>
-                    <tr>
-                      <th>Backup file</th>
-                      <th>Tier</th>
-                      <th className="num">Size</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {!summary?.backups.length ? (
-                      <tr>
-                        <td colSpan={3} className="text-center py-4 text-[var(--cv-ink-muted)]">
-                          No backups created yet. Click &ldquo;Run backup now&rdquo; above.
-                        </td>
-                      </tr>
-                    ) : (
-                      summary.backups.map((b) => (
-                        <tr key={`${b.kind}-${b.name}`}>
-                          <td className="font-mono-code text-[12px]">{b.name}</td>
-                          <td>{b.kind}</td>
-                          <td className="num">{(b.size_bytes / 1024).toFixed(1)} KB</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <DatabaseBackupCard summary={summary} onRunBackup={onRunBackup} />
           </div>
+
+          <SecondBackupCard summary={summary} onUpdatePreferences={onUpdatePreferences} />
+          <FullBackupCard summary={summary} />
 
           <div className="cv-card p-5 space-y-3">
             <div>

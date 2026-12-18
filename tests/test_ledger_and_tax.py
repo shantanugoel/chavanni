@@ -135,16 +135,16 @@ def test_section_50aa_debt_mf_and_sgb_exemption(tmp_path: Path) -> None:
             (acc_id, debt_id),
         )
 
-        # SGB primary vs secondary
+        # SGB primary vs secondary: 2015-I bond held from issue to maturity is exempt after 1 Apr 2026
         sgb_id = conn.execute(
-            "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020180010', 'SGB 2018-19')"
+            "INSERT INTO instruments (kind, isin, name) VALUES ('sgb', 'IN0020150085', 'SGB 2015-I')"
         ).lastrowid
         conn.execute(
             """
             INSERT INTO ledger_events (
                 event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
                 source_kind, dedup_key, created_at
-            ) VALUES ('SGB_ISSUE', ?, ?, '2018-09-01', '10', '3100', '31000', '0', 'manual', 'sg1', '2026-01-01')
+            ) VALUES ('SGB_ISSUE', ?, ?, '2015-11-30', '10', '2684', '26840', '0', 'manual', 'sg1', '2026-01-01')
             """,
             (acc_id, sgb_id),
         )
@@ -236,6 +236,13 @@ def test_epf_above_250k_taxable_interest_and_harvesting(tmp_path: Path) -> None:
     assert epf_state.exempt_interest == Decimal("20000.00")
 
     harv = tax_harvesting(ledger, "2026-27", "ABCDE1234F", replay=rep)
-    assert len(harv.gain_harvest_candidates) == 1
-    assert harv.gain_harvest_candidates[0].unrealized_gain == Decimal("45000.00")
+    assert len(harv.gain_suggestions) == 1
+    sug = harv.gain_suggestions[0]
+    assert (sug.units, sug.short_term_gain, sug.long_term_gain, sug.total_gain) == (
+        Decimal("100"),
+        Decimal("0.00"),
+        Decimal("45000.00"),
+        Decimal("45000.00"),
+    )
+    assert [w.code for w in sug.warnings] == []
     conn.close()

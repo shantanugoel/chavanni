@@ -16,11 +16,10 @@ from chavanni.core.ledger.engine import (
     acquisition_date,
     event_facts,
     latest_price,
-    match_fund_mergers,
-    match_own_transfers,
     price_on,
     replay_checkpoints,
     replay_lots,
+    statement_balance_adds_nothing,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
@@ -53,13 +52,6 @@ INFLOW_TYPES = frozenset(
     }
 )
 OUTFLOW_TYPES = frozenset({"SELL", "SWITCH_OUT", "REDEMPTION", "WITHDRAWAL", "DIVIDEND", "TRANSFER_OUT"})
-
-
-def _internal_transfer_event_ids(ledger: Ledger) -> set[int]:
-    """Events of matched own-account transfers (and linked fund mergers): not external money."""
-    return match_own_transfers(ledger, ledger.as_of).matched_event_ids | match_fund_mergers(
-        ledger, ledger.as_of
-    ).matched_event_ids
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,16 +242,15 @@ def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]
     if cached is not None:
         return cached
     found: dict[int, set[str]] = defaultdict(set)
-    internal = _internal_transfer_event_ids(ledger)
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of:
-            continue
-        if ev.id in internal:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
             continue
         if pan and acc.owner_pan != pan:
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
         if ev.event_type in ACQUISITION_EVENTS:
             found[ev.instrument_id].update(event_facts(ledger, ev).reasons)
@@ -329,11 +320,10 @@ def returns_left_out(
     # Decision 7: a no-known-cost arrival that cannot be valued on its own date leaves the
     # instrument out of TWR with cost_unknown, as XIRR does.
     twr_cost_unknown: set[int] = set()
-    internal = _internal_transfer_event_ids(ledger)
     for ev in ledger.events:
         if ev.trade_date > ledger.as_of or ev.event_type not in ACQUISITION_EVENTS:
             continue
-        if ev.id in internal:
+        if statement_balance_adds_nothing(ev):
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
@@ -393,13 +383,10 @@ def portfolio_cashflows(
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
-    internal = _internal_transfer_event_ids(ledger)
     for ev in source:
         if ev.trade_date > cutoff:
             continue
         if start_date and ev.trade_date < start_date:
-            continue
-        if ev.id in internal:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -412,6 +399,8 @@ def portfolio_cashflows(
         if inst.id in exclude_instruments:
             continue
         if not inst.matches_bucket(bucket):
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
 
         # Dividend reinvestments and mergers are internal, not external cashflows
@@ -590,15 +579,12 @@ def twr_and_series(
     columns still show the whole portfolio, since they are amounts and not a return.
     """
     twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
-    internal = _internal_transfer_event_ids(ledger)
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
     first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
     for ev in ledger.events:
         if ev.trade_date > end:
-            continue
-        if ev.id in internal:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -607,6 +593,8 @@ def twr_and_series(
             continue
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
+            continue
+        if statement_balance_adds_nothing(ev):
             continue
         if first_any_date is None or ev.trade_date < first_any_date:
             first_any_date = ev.trade_date

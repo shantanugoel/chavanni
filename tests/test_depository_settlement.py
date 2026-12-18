@@ -483,7 +483,7 @@ def test_net_same_day_buy_and_sell_settles_net_credit(env) -> None:
     assert units(conn, REL) == Decimal("7")
 
 
-def test_matching_nearest_trade_first_one_to_one(env) -> None:
+def test_matching_earliest_trade_first_one_to_one(env) -> None:
     _, conn = env
     tb = zerodha(
         ("RELIANCE", REL, "2026-11-20", "buy", "10", "2950.00", "T1"),
@@ -498,8 +498,8 @@ def test_matching_nearest_trade_first_one_to_one(env) -> None:
     )
     a = preview_import(conn, two, "two.csv")
     assert [d.status for d in a.diff_events] == ["settles", "settles"]
-    assert "2026-11-23" in a.diff_events[0].reason
-    assert "2026-11-20" in a.diff_events[1].reason
+    assert "2026-11-20" in a.diff_events[0].reason
+    assert "2026-11-23" in a.diff_events[1].reason
     three = cdsl(
         [
             ("24-11-2026", REL, "CR", "10.000", "Market Purchase"),

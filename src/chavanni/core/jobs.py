@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import fcntl
 import json
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from chavanni.core.backup_folders import (
+    SECOND_DAILY_RE,
+    SECOND_MONTHLY_RE,
+    SecondBackupError,
+    ensure_second_folder_ready,
+    prune_own_copies,
+    write_second_copy,
+)
 from chavanni.core.clock import to_ist_date, today_ist
 from chavanni.core.config import Config
-from chavanni.core.db.backup import write_checked_backup
+from chavanni.core.db.backup import BackupError, write_checked_backup
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.feeds.amfi import sync_amfi_nav
 from chavanni.core.feeds.benchmark import sync_nifty_benchmark
@@ -21,7 +30,11 @@ from chavanni.core.feeds.historical_equity import sync_historical_equity_prices
 from chavanni.core.feeds.historical_mf import sync_historical_mf_navs
 from chavanni.core.feeds.mf_portfolios import sync_mf_portfolios
 from chavanni.core.feeds.nse_bhavcopy import sync_nse_bhavcopy
+from chavanni.core.installation import installation_id
+from chavanni.core.log_redaction import redact_pans
 from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,15 +61,130 @@ def backup_database(conn: sqlite3.Connection, config: Config) -> dict[str, objec
     if not month_dest.exists():
         write_checked_backup(conn, month_dest)
 
-    # Retention: 14 daily, 12 monthly
-    daily_files = sorted(daily_dir.glob("chavanni-*.db"), reverse=True)
+    # Retention: 14 daily, 12 monthly (only files this app named).
+    daily_files = sorted(
+        (p for p in daily_dir.glob("chavanni-*.db") if SECOND_DAILY_RE.match(p.name)), reverse=True
+    )
     for old in daily_files[14:]:
         old.unlink(missing_ok=True)
-    monthly_files = sorted(monthly_dir.glob("chavanni-*.db"), reverse=True)
+    monthly_files = sorted(
+        (p for p in monthly_dir.glob("chavanni-*.db") if SECOND_MONTHLY_RE.match(p.name)), reverse=True
+    )
     for old in monthly_files[12:]:
         old.unlink(missing_ok=True)
 
-    return {"backup_path": str(dest), "integrity": "ok", "daily_kept": min(len(daily_files), 14)}
+    second_summary: dict[str, object] = {"path": "", "status": "not_configured", "error": None}
+    second_row = conn.execute(
+        "SELECT value FROM app_settings WHERE key = 'backup_second_dir'"
+    ).fetchone()
+    second_dir_text = str(second_row[0] or "").strip() if second_row is not None else ""
+    if second_dir_text:
+        folder = Path(second_dir_text)
+        install_id = installation_id(config)
+        previous = _previous_second_last_good(conn, str(folder))
+        second_summary = {
+            "path": str(folder),
+            "status": "ok",
+            "error": None,
+            **previous,
+        }
+        try:
+            data_root = config.data_dir.resolve()
+            resolved = folder.resolve()
+            if (
+                resolved in {data_root, config.config_dir.resolve()}
+                or resolved.is_relative_to(data_root)
+                or resolved.is_relative_to(config.config_dir.resolve())
+            ):
+                raise SecondBackupError(
+                    "The second backup folder cannot be the data folder, config folder or a "
+                    "subfolder of them. Choose a separate folder or drive."
+                )
+            ensure_second_folder_ready(folder, config)
+            daily_second = write_second_copy(
+                conn,
+                folder,
+                config,
+                install_id,
+                "daily",
+                today.isoformat(),
+                write_checked_backup,
+            )
+            # The folder can vanish between the daily and monthly copy: check its marker again.
+            ensure_second_folder_ready(folder, config)
+            monthly_second = write_second_copy(
+                conn,
+                folder,
+                config,
+                install_id,
+                "monthly",
+                today.strftime("%Y-%m"),
+                write_checked_backup,
+            )
+            prune_own_copies(folder / "daily", SECOND_DAILY_RE, 14, install_id)
+            prune_own_copies(folder / "monthly", SECOND_MONTHLY_RE, 12, install_id)
+            try:
+                st = daily_second.stat()
+                modified = datetime.fromtimestamp(st.st_mtime, tz=UTC).isoformat()
+                size = st.st_size
+            except OSError:
+                modified = None
+                size = None
+            second_summary.update(
+                {
+                    "daily_path": str(daily_second),
+                    "monthly_path": str(monthly_second),
+                    "last_good_date": today.isoformat(),
+                    "file": daily_second.name,
+                    "kind": "daily",
+                    "size_bytes": size,
+                    "modified_at": modified,
+                }
+            )
+        except (SecondBackupError, OSError, BackupError, sqlite3.Error) as exc:
+            message = redact_pans(str(exc) or type(exc).__name__)
+            second_summary = {
+                "path": str(folder),
+                "status": "failed",
+                "error": message,
+                **previous,
+            }
+            log.warning("Second backup folder %s failed: %s", folder, message)
+
+    return {
+        "backup_path": str(dest),
+        "integrity": "ok",
+        "daily_kept": min(len(daily_files), 14),
+        "second_backup": second_summary,
+    }
+
+
+def _previous_second_last_good(conn: sqlite3.Connection, folder: str) -> dict[str, object]:
+    """The newest good copy of `folder` recorded in earlier backup job summaries."""
+    rows = conn.execute(
+        """
+        SELECT summary FROM job_runs
+        WHERE job_name = 'backup' AND summary LIKE '%second_backup%'
+        ORDER BY id DESC
+        """
+    ).fetchall()
+    for row in rows:
+        try:
+            summary = json.loads(row["summary"] or "{}")
+        except (TypeError, ValueError):
+            continue
+        second = summary.get("second_backup") if isinstance(summary, dict) else None
+        if not isinstance(second, dict) or str(second.get("path") or "") != folder:
+            continue
+        if second.get("last_good_date"):
+            return {
+                "last_good_date": second.get("last_good_date"),
+                "file": second.get("file"),
+                "kind": second.get("kind"),
+                "size_bytes": second.get("size_bytes"),
+                "modified_at": second.get("modified_at"),
+            }
+    return {}
 
 
 # Summary key in `sync-all` -> the feed's own job name, so a failed part is recorded per feed.
@@ -282,6 +410,63 @@ def latest_feed_check(conn: sqlite3.Connection, job_name: str) -> FeedCheck:
             data_date=data_d,
         )
     return FeedCheck(last_checked_at=None, data_date=None)
+
+
+@dataclass(frozen=True, slots=True)
+class FeedRun:
+    """The latest run of a feed, including a failed one and its error, for Data Health."""
+
+    last_run_at: str | None
+    status: str | None  # ok | failed | running | None
+    error: str | None
+
+
+def latest_feed_run(conn: sqlite3.Connection, job_name: str) -> FeedRun:
+    """Latest run of a feed from its own job or its part of `sync-all`, failed runs included.
+
+    `latest_feed_check` gives the latest *successful* check and data date; this tells the Data
+    Health page what happened on the latest attempt, including its error. A `sync-all` row is used
+    only when its summary has this feed's part (or the feed's own job recorded the failure).
+    """
+    part_key = FEED_JOBS.get(job_name)
+    rows = conn.execute(
+        """
+        SELECT job_name, status, started_at, finished_at, summary, error FROM job_runs
+        WHERE job_name IN (?, 'sync-all')
+        ORDER BY id DESC
+        """,
+        (job_name,),
+    )
+    for row in rows:
+        summary: object = None
+        try:
+            summary = json.loads(row["summary"]) if row["summary"] else None
+        except ValueError:
+            summary = None
+        run_at = row["finished_at"] or row["started_at"]
+        if row["job_name"] == "sync-all":
+            if part_key is None or not isinstance(summary, dict):
+                continue
+            part = summary.get(part_key)
+            if not isinstance(part, dict):
+                continue
+            if "error" in part:
+                return FeedRun(
+                    last_run_at=str(run_at) if run_at else None,
+                    status="failed",
+                    error=str(part["error"]),
+                )
+            return FeedRun(
+                last_run_at=str(run_at) if run_at else None,
+                status=str(row["status"]) if row["status"] else "ok",
+                error=None if row["status"] == "ok" else (str(row["error"]) if row["error"] else None),
+            )
+        return FeedRun(
+            last_run_at=str(run_at) if run_at else None,
+            status=str(row["status"]) if row["status"] else None,
+            error=str(row["error"]) if row["error"] else None,
+        )
+    return FeedRun(last_run_at=None, status=None, error=None)
 
 
 def latest_feed_data_date(conn: sqlite3.Connection, job_name: str) -> date | None:

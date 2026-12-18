@@ -4,8 +4,9 @@
 # Source: BSE EQ_ISINCODE_310118.zip (sha256 f110261015c3071c51ed77e6b3fa0e5c3822e7b7d25121f4e9a3a1f0ff03eaaf)
 # Rule: highest price quoted (HIGH, not close) on 31 Jan 2018. Dual listing: lower of
 # the NSE and BSE highs, not verified (docs/tax-rules.md#grandfathering-31-jan-2018).
-# BSE 6xxxxx codes are not used. Bonds, preference shares, gold/gold bonds/SGB and
-# non-equity funds are left out. source: nse_bse_low | nse_high | bse_high.
+# BSE 6xxxxx codes are not used. Bonds, preference shares, gold/gold bonds/SGB,
+# closed-end funds, foreign-index ETFs and non-equity funds are left out.
+# source: nse_bse_low | nse_high | bse_high.
 isin,fmv,source
 IN9110D01011,1.29,nse_bse_low
 IN9155A01020,225.70,nse_bse_low
@@ -3089,7 +3090,6 @@ INF204KA1MS3,30.17,nse_high
 INF205K01DA9,1137.00,nse_high
 INF209K01IR4,109.75,nse_high
 INF247L01023,23.05,nse_bse_low
-INF247L01031,514.99,nse_bse_low
 INF247L01536,106.00,nse_bse_low
 INF346A01034,375.08,nse_bse_low
 INF373I01023,379.00,nse_bse_low
@@ -3100,7 +3100,6 @@ INF732E01045,312.89,nse_bse_low
 INF732E01078,2774.50,nse_bse_low
 INF732E01110,405.50,nse_bse_low
 INF732E01128,270.00,nse_bse_low
-INF732E01227,3325.00,nse_high
 INF732E01268,372.21,nse_high
 INF754K01EK3,12350.00,nse_high
 INF754K01EM9,244.90,nse_high

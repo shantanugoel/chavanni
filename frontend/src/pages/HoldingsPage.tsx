@@ -502,15 +502,29 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       {
         accessorKey: "event_type",
         header: "Event",
-        cell: ({ row }) => (
-          <span
-            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
-              row.original.event_type
-            )}`}
-          >
-            {row.original.event_type}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const ev = row.original;
+          const alreadyCounted =
+            ev.event_type === "OPENING_LOT" &&
+            ev.statement_units != null &&
+            Number(ev.quantity) === 0;
+          if (alreadyCounted) {
+            return (
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]">
+                Already counted
+              </span>
+            );
+          }
+          return (
+            <span
+              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
+                ev.event_type
+              )}`}
+            >
+              {ev.event_type}
+            </span>
+          );
+        },
       },
       {
         accessorKey: "instrument_name",
@@ -543,20 +557,32 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "amount",
         accessorFn: (r) => Number(r.amount),
         header: "Amount",
-        cell: ({ row }) => (
+        cell: ({ row }) => {
+          const ev = row.original;
+          const statementOpening =
+            ev.event_type === "OPENING_LOT" && ev.statement_units != null;
+          const addedUnits = Number(ev.quantity);
+          const statementUnits = Number(ev.statement_units ?? "0");
+          const alreadyCounted = statementOpening && addedUnits === 0;
+          const partlyAdded =
+            statementOpening && addedUnits > 0 && addedUnits < statementUnits;
+          return (
           <span className="inline-flex flex-col items-end gap-0.5">
-            {row.original.cost_known ? (
-              <Money value={row.original.amount} privacy={privacy} decimals={2} />
+            {alreadyCounted ? (
+              <span className="text-[var(--cv-ink-muted)]">—</span>
+            ) : ev.cost_known || partlyAdded ? (
+              <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (
               <span className="text-[var(--cv-ink-muted)]">—</span>
             )}
             <QualityBadge
               quality={row.original.quality}
-              subject={`${row.original.event_type} ${row.original.instrument_name} on ${row.original.trade_date}`}
+              subject={`${ev.event_type} ${ev.instrument_name} on ${ev.trade_date}`}
               compact
             />
           </span>
-        ),
+          );
+        },
       },
       { accessorKey: "source_kind", header: "Source" },
       {
@@ -711,17 +737,32 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <span>Import CAS / Excel</span>
           </button>
           <a
+            href="/api/export/ledger.zip"
+            download="chavanni_ledger.zip"
+            title="Complete importable ledger archive: portfolio, history, corporate actions, tax-class choices and settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Full ledger archive</span>
+          </a>
+          <a
             href={
               selectedPan
                 ? `/api/export/ledger.csv?pan_id=${encodeURIComponent(selectedPan)}`
                 : "/api/export/ledger.csv"
             }
             download="chavanni_ledger.csv"
+            title="Current ledger events as CSV"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] text-[13px] hover:border-[var(--cv-accent)]"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV</span>
           </a>
+        </div>
+        <div className="w-full text-[11.5px] text-[var(--cv-ink-muted)] leading-relaxed">
+          Export CSV is a spreadsheet copy only: it leaves out corporate actions, tax-class
+          choices, settings and undo history, and cannot be imported. To move your data, use{" "}
+          <span className="font-semibold text-[var(--cv-ink)]">Export → Full ledger archive</span>.
         </div>
       </div>
 
@@ -993,7 +1034,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         <LedgerTable
           data={lots}
           columns={lotColumns}
-          getRowId={(r) => `${r.account_id}-${r.lot_id}`}
+          getRowId={(r) => r.lot_id}
           selectedRowId={null}
           numericColumnIds={["remaining_units", "remaining_cost", "market_value", "holding_days"]}
           onRowClick={(l) => onSelectInstrument(l.instrument_id)}

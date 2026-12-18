@@ -19,6 +19,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
+from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
@@ -55,7 +56,7 @@ from chavanni.core.ledger.quality import (
     event_quality,
     figure_quality,
     gains_report_quality,
-    harvest_candidate_quality,
+    harvest_suggestion_quality,
     holding_quality,
     incomplete_row_quality,
     lot_quality,
@@ -68,6 +69,7 @@ from chavanni.core.ledger.quality import (
     reconcile_row_quality,
     returns_quality,
     statement_balance_note,
+    statement_display_amount,
     total_quality,
 )
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
@@ -81,20 +83,26 @@ from chavanni.core.settings import (
 from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
-    LOSS_SET_OFF_NOTE,
+    HARVEST_OPTION_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
+    SEPARATE_LISTS_NOTE,
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
     GainsReport,
-    HarvestCandidate,
+    HarvestLeftOut,
+    HarvestSuggestion,
     IncompleteGainRow,
     SpeculativeGainRow,
     TaxHarvestReport,
+    harvest_decimal_text,
+    loss_set_off_note,
+    merge_estimate_leaves_out,
     realized_gains,
     tax_harvesting,
 )
+from chavanni.core.tax.rules import RULES_DISCLAIMER, rules_payload
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -335,6 +343,8 @@ def _format_gains_report(
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
         "estimate_note": rep.estimate_note,
+        "estimate_leaves_out": list(rep.estimate_leaves_out),
+        "rules_disclaimer": RULES_DISCLAIMER,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -351,19 +361,20 @@ def _format_gains_report(
         "excluded_sales_count": rep.excluded_sales_count,
         "totals_complete": rep.totals_complete,
         "incomplete_rows": [
-            _format_incomplete_row(r, masked, pan_id=pan_id) for r in rep.incomplete_rows[:limit]
+            _format_incomplete_row(r, masked, pan_id=pan_id, fy=rep.fy)
+            for r in rep.incomplete_rows[:limit]
         ],
         "speculative_gain": f"{rep.speculative_gain:.2f}",
         "speculative_rows_count": rep.speculative_rows_count,
         "speculative_rows": [
-            _format_speculative_row(r, masked) for r in rep.speculative_rows[:limit]
+            _format_speculative_row(r, masked, fy=rep.fy) for r in rep.speculative_rows[:limit]
         ],
         "speculative_rule_status": SPECULATIVE_RULE_STATUS,
         "speculative_rule_ref": SPECULATIVE_RULE_REF,
         "speculative_note": SPECULATIVE_NOTE,
         "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
         "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
-        "loss_set_off_note": LOSS_SET_OFF_NOTE,
+        "loss_set_off_note": loss_set_off_note(rep.fy),
     }
     if ledger is not None:
         src = full_rep or rep
@@ -402,6 +413,17 @@ def _format_gains_report(
                 "scheme_basis": r.scheme_basis,
                 "scheme_basis_source": r.basis_source,
                 "rule_note": r.rule_note,
+                "rule_ids": list(r.rule_ids),
+                "section_label": r.section_label or r.section,
+                "rules": rules_payload(r.rule_ids, rep.fy),
+                "cost_source": r.cost_source,
+                "assumptions": list(r.assumptions),
+                "rule_evidence": r.rule_evidence,
+                "unsupported": r.unsupported,
+                "upper_limit": r.upper_limit,
+                "unsupported_note": r.unsupported_note,
+                "loss_not_set_off": r.loss_not_set_off,
+                "fmv_2018_source": r.fmv_2018_source,
                 "bonus_stripping_loss_ignored": f"{r.bonus_stripping_loss_ignored:.2f}",
                 "bonus_stripping_cost_adjustment": f"{r.bonus_stripping_cost_adjustment:.2f}",
                 "bonus_stripping_unallocated_loss": (
@@ -426,7 +448,7 @@ def _format_gains_report(
 
 
 def _format_incomplete_row(
-    r: IncompleteGainRow, masked_pan: str, *, pan_id: str | None = None
+    r: IncompleteGainRow, masked_pan: str, *, pan_id: str | None = None, fy: str | None = None
 ) -> dict[str, Any]:
     return {
         "sell_event_id": r.sell_event_id,
@@ -449,6 +471,15 @@ def _format_incomplete_row(
         "gain": None,
         "term": r.term,
         "section": r.section,
+        "section_label": r.section_label or r.section,
+        "rule_ids": list(r.rule_ids),
+        "rules": rules_payload(r.rule_ids, fy),
+        "cost_source": r.cost_source,
+        "assumptions": list(r.assumptions),
+        "rule_evidence": r.rule_evidence,
+        "unsupported": r.unsupported,
+        "upper_limit": r.upper_limit,
+        "unsupported_note": r.unsupported_note,
         "quality": quality_payload(
             incomplete_row_quality(r, pan_id=pan_id),
             pan_id=pan_id,
@@ -457,7 +488,9 @@ def _format_incomplete_row(
     }
 
 
-def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str, Any]:
+def _format_speculative_row(
+    r: SpeculativeGainRow, masked_pan: str, *, fy: str | None = None
+) -> dict[str, Any]:
     return {
         "buy_event_id": r.buy_event_id,
         "sell_event_id": r.sell_event_id,
@@ -479,42 +512,135 @@ def _format_speculative_row(r: SpeculativeGainRow, masked_pan: str) -> dict[str,
         "sale_fees": f"{r.sale_fees:.2f}",
         "sale_stt": f"{r.sale_stt:.2f}",
         "gain": f"{r.gain:.2f}",
+        "rule_ids": list(r.rule_ids),
+        "section_label": r.section_label,
+        "rules": rules_payload(r.rule_ids, fy),
+        "cost_source": r.cost_source,
+        "assumptions": list(r.assumptions),
+        "rule_evidence": r.rule_evidence,
     }
 
 
-def _format_harvest_candidate(
-    c: HarvestCandidate,
+def _format_harvest_suggestion(
+    c: HarvestSuggestion,
     owner_pan: str | None,
     *,
     ledger: Ledger | None = None,
     pan_id: str | None = None,
     staleness_days=None,
+    fy: str | None = None,
 ) -> dict[str, Any]:
     out = {
-        "lot_id": c.lot_id,
+        "account_id": c.account_id,
+        "account_label": c.account_label,
         "instrument_id": c.instrument_id,
         "instrument_name": c.instrument_name,
         "owner_pan": mask_pan(owner_pan) if owner_pan else None,
-        "acq_date": c.acq_date.isoformat(),
-        "holding_days": c.holding_days,
-        "holding_from": c.holding_from.isoformat(),
-        "units": f"{c.units:.4f}",
-        "cost_basis": f"{c.cost_basis:.2f}",
-        "market_value": f"{c.market_value:.2f}",
-        "unrealized_gain": f"{c.unrealized_gain:.2f}",
-        "term": c.term,
-        "rule_note": c.rule_note,
+        "isin": c.isin,
+        "kind": c.kind,
+        "scheme_basis": c.scheme_basis,
+        "scheme_basis_source": c.scheme_basis_source,
+        "sale_date": c.sale_date.isoformat(),
+        "price": harvest_decimal_text(c.price, 2),
+        "price_date": c.price_date.isoformat(),
+        "sale_amount": f"{c.sale_amount:.2f}",
+        "units": harvest_decimal_text(c.units, 4),
+        "short_term_gain": f"{c.short_term_gain:.2f}",
+        "long_term_gain": f"{c.long_term_gain:.2f}",
+        "total_gain": f"{c.total_gain:.2f}",
+        "rule_ids": list(c.rule_ids),
+        "rules": rules_payload(c.rule_ids, fy),
+        "rule_evidence": c.rule_evidence,
+        "assumptions": list(c.assumptions),
+        "section_labels": list(c.section_labels),
         "bonus_stripping_adjustment": f"{c.bonus_stripping_adjustment:.2f}",
+        "bonus_stripping_note": c.bonus_stripping_note,
+        "warnings": [{"code": w.code, "message": w.message} for w in c.warnings],
+        "rule_notes": list(c.rule_notes),
     }
     if ledger is not None:
         out["quality"] = quality_payload(
-            harvest_candidate_quality(
+            harvest_suggestion_quality(
                 ledger, c, pan_id=pan_id, staleness_days=staleness_days
             ),
             pan_id=pan_id,
             instrument_id=c.instrument_id,
         )
     return out
+
+def _format_harvest_left_out(e: HarvestLeftOut, owner_pan: str | None) -> dict[str, Any]:
+    return {
+        "account_id": e.account_id,
+        "account_label": e.account_label,
+        "instrument_id": e.instrument_id,
+        "instrument_name": e.instrument_name,
+        "owner_pan": mask_pan(owner_pan) if owner_pan else None,
+        "isin": e.isin,
+        "kind": e.kind,
+        "units": harvest_decimal_text(e.units, 4),
+        "reasons": [{"code": r.code, "message": r.message} for r in e.reasons],
+        "locked_units": harvest_decimal_text(e.locked_units, 4),
+        "unlocks_on": e.unlocks_on.isoformat() if e.unlocks_on else None,
+        "unlocks_last_on": (
+            e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
+        ),
+    }
+
+
+def _harvest_summary(
+    res: TaxHarvestReport, scope: str, *, pan: str | None = None
+) -> dict[str, Any]:
+    return {
+        "fy": res.fy,
+        "scope": scope,
+        "pan": mask_pan(pan) if pan else None,
+        "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
+        "ltcg_112a_limit": f"{res.ltcg_112a_limit:.2f}",
+        "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+        "estimate_note": res.estimate_note,
+        "stcg_realized": f"{res.stcg_realized:.2f}",
+        "excluded_sales_count": res.excluded_sales_count,
+        "totals_complete": res.totals_complete,
+        "headroom_note": res.headroom_note,
+        "loss_offset_note": res.loss_offset_note,
+        "estimate_leaves_out": list(res.estimate_leaves_out),
+        "rules_disclaimer": RULES_DISCLAIMER,
+        "option_note": res.option_note,
+        "separate_lists_note": res.separate_lists_note,
+        "rows_filter": res.rows_filter,
+        "year_note": res.year_note,
+    }
+
+
+def _harvest_limited_lists(
+    out: dict[str, Any],
+    *,
+    gain_suggestions: list[dict[str, Any]],
+    loss_suggestions: list[dict[str, Any]],
+    left_out: list[dict[str, Any]],
+    limit: int,
+) -> None:
+    """Put the limited lists and the full counts in `out`, saying when a list was cut."""
+    totals = {
+        "gain_suggestions": len(gain_suggestions),
+        "loss_suggestions": len(loss_suggestions),
+        "left_out": len(left_out),
+    }
+    out["gain_suggestions"] = gain_suggestions[:limit]
+    out["loss_suggestions"] = loss_suggestions[:limit]
+    out["left_out"] = left_out[:limit]
+    cut: list[str] = []
+    for key, total in totals.items():
+        shown = min(total, limit)
+        out[f"{key}_total"] = total
+        out[f"{key}_truncated"] = total > limit
+        if total > limit:
+            cut.append(f"{key} ({shown} of {total} shown)")
+    out["limit_note"] = (
+        f"The list was cut at the limit of {limit}: " + "; ".join(cut) + "."
+        if cut
+        else None
+    )
 
 
 def create_mcp_server(
@@ -751,6 +877,40 @@ def create_mcp_server(
                 " ".join(h.pending_bonus_note for h in hs if h.pending_bonus_note) or None
             ),
         }
+
+    @mcp.tool()
+    def get_data_health(
+        pan: str | None = None,
+        bucket: BucketFilter = "all",
+        as_of: str | None = None,
+    ) -> dict[str, Any]:
+        """Return Data Health: completeness, to-do items, statement sources, feeds and last backup."""
+        eff_date = _parse_as_of(as_of)
+        conn = _open_ro()
+        try:
+            ledger = _ledger(conn, eff_date)
+            eff_pan = _resolve_pan(ledger, pan)
+            # A token limited to one PAN sees that PAN's content for a family call too, so its
+            # result matches the same token asking for its own PAN; the displayed scope stays
+            # "Selected PANs" like every other MCP tool.
+            scope_pan = eff_pan
+            if scope_pan is None and ledger.memo.get(_RESTRICTED_KEY):
+                scope_pan = _effective_scope_pan(ledger, None)
+            payload = build_data_health(
+                ledger,
+                conn,
+                cfg,
+                pan=scope_pan,
+                pan_id=_pan_id_for(ledger, scope_pan),
+                bucket=bucket,
+                family_scope=_family_scope(ledger),
+                today=eff_date,
+            )
+            if eff_pan is None and ledger.memo.get(_RESTRICTED_KEY):
+                payload["scope"] = _family_scope(ledger)
+            return payload
+        finally:
+            conn.close()
 
     @mcp.tool()
     def get_holdings(
@@ -1071,7 +1231,21 @@ def create_mcp_server(
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
                     "price": f"{ev.price:.2f}",
-                    "amount": f"{ev.amount:.2f}",
+                    "amount": (
+                        f"{(
+                            ev.amount
+                            if (
+                                isinstance(ev.detail, dict)
+                                and ev.detail.get('entered_for_units') is not None
+                            )
+                            or ev.source_kind == 'manual_edit'
+                            else statement_display_amount(
+                                ev.statement_units, abs(ev.quantity), ev.amount
+                            )
+                        ):.2f}"
+                        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
+                        else f"{ev.amount:.2f}"
+                    ),
                     "fees": f"{ev.fees:.2f}",
                     "source_kind": ev.source_kind,
                     "quality_reasons": list(event_facts(ledger, ev).reasons),
@@ -1220,6 +1394,8 @@ def create_mcp_server(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
             "estimate_note": _family_estimate_note(reps),
+            "estimate_leaves_out": list(merge_estimate_leaves_out(reps)),
+            "rules_disclaimer": RULES_DISCLAIMER,
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -1236,7 +1412,7 @@ def create_mcp_server(
             "incomplete_rows": sorted(
                 (
                     _format_incomplete_row(
-                        ir, mask_pan(r.pan), pan_id=rep_pan_ids.get(r.pan)
+                        ir, mask_pan(r.pan), pan_id=rep_pan_ids.get(r.pan), fy=r.fy
                     )
                     for r in reps
                     for ir in r.incomplete_rows
@@ -1252,7 +1428,7 @@ def create_mcp_server(
             "speculative_rows_count": sum(r.speculative_rows_count for r in reps),
             "speculative_rows": sorted(
                 (
-                    _format_speculative_row(sr, mask_pan(r.pan))
+                    _format_speculative_row(sr, mask_pan(r.pan), fy=r.fy)
                     for r in reps
                     for sr in r.speculative_rows
                 ),
@@ -1268,7 +1444,7 @@ def create_mcp_server(
             "speculative_note": SPECULATIVE_NOTE,
             "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
             "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
-            "loss_set_off_note": LOSS_SET_OFF_NOTE,
+            "loss_set_off_note": loss_set_off_note(target_fy),
             "gains_quality": quality_payload(fam_gains_q, pan_id=fam_pan_id),
             "tax_quality": quality_payload(fam_tax_q, pan_id=fam_pan_id),
             "by_pan": [
@@ -1315,9 +1491,10 @@ def create_mcp_server(
     def get_tax_harvesting(
         pan: str | None = None,
         fy: str | None = None,
+        bucket: BucketFilter = "all",
         limit: int = 20,
     ) -> dict[str, Any]:
-        """Return tax-gain and tax-loss harvesting opportunities for a PAN or the household."""
+        """Return tax-harvesting options to discuss for a PAN or the household (not advice)."""
         target_fy = _resolve_fy(fy)
         safe_limit = _clamp_limit(limit, maximum=100)
         conn = _open_ro()
@@ -1330,44 +1507,55 @@ def create_mcp_server(
         rep_replay = replay_lots(ledger)
 
         if eff_pan is not None:
-            res = tax_harvesting(ledger, target_fy, eff_pan, rep_replay)
+            res = tax_harvesting(ledger, target_fy, eff_pan, rep_replay, bucket=bucket)
             h_pid = _pan_id_for(ledger, eff_pan)
             h_gains = realized_gains(ledger, target_fy, eff_pan, rep_replay)
-            one: dict[str, Any] = {
-                "fy": res.fy,
-                "scope": mask_pan(eff_pan),
-                "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
-                "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
-                "estimate_note": res.estimate_note,
-                "stcg_realized": f"{res.stcg_realized:.2f}",
-                "excluded_sales_count": res.excluded_sales_count,
-                "totals_complete": res.totals_complete,
-                "gain_candidates": [
-                    _format_harvest_candidate(
-                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+            one = _harvest_summary(res, mask_pan(eff_pan), pan=eff_pan)
+            _harvest_limited_lists(
+                one,
+                gain_suggestions=[
+                    _format_harvest_suggestion(
+                        c,
+                        eff_pan,
+                        ledger=ledger,
+                        pan_id=h_pid,
+                        staleness_days=staleness,
+                        fy=res.fy,
                     )
-                    for c in res.gain_harvest_candidates[:safe_limit]
+                    for c in res.gain_suggestions
                 ],
-                "loss_candidates": [
-                    _format_harvest_candidate(
-                        c, eff_pan, ledger=ledger, pan_id=h_pid, staleness_days=staleness
+                loss_suggestions=[
+                    _format_harvest_suggestion(
+                        c,
+                        eff_pan,
+                        ledger=ledger,
+                        pan_id=h_pid,
+                        staleness_days=staleness,
+                        fy=res.fy,
                     )
-                    for c in res.loss_harvest_candidates[:safe_limit]
+                    for c in res.loss_suggestions
                 ],
-                "quality": quality_payload(
-                    gains_report_quality(
-                        ledger, h_gains, pan_id=h_pid, tax=True, figure="harvesting"
-                    ),
-                    pan_id=h_pid,
+                left_out=[
+                    _format_harvest_left_out(e, eff_pan) for e in res.left_out
+                ],
+                limit=safe_limit,
+            )
+            one["quality"] = quality_payload(
+                gains_report_quality(
+                    ledger, h_gains, pan_id=h_pid, tax=True, figure="harvesting"
                 ),
-            }
-            if not res.totals_complete:
-                one["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
+                pan_id=h_pid,
+            )
             return one
 
-        results = [(p, tax_harvesting(ledger, target_fy, p, rep_replay)) for p in _ordered_pans(ledger)]
+        ordered_pans = _ordered_pans(ledger)
+        results = [
+            (p, tax_harvesting(ledger, target_fy, p, rep_replay, bucket=bucket))
+            for p in ordered_pans
+        ]
         fam_gains_reps = [
-            (p, realized_gains(ledger, target_fy, p, rep_replay)) for p in _ordered_pans(ledger)
+            (p, realized_gains(ledger, target_fy, p, rep_replay))
+            for p in ordered_pans
         ]
         fam_h_figure = any(r.rows for _, r in fam_gains_reps) or not any(
             r.incomplete_rows for _, r in fam_gains_reps
@@ -1389,62 +1577,71 @@ def create_mcp_server(
             empty=not fam_gains_reps,
             pan_id=fam_h_pid,
         )
-        gain_pairs = sorted(
-            ((p, c) for p, res in results for c in res.gain_harvest_candidates),
-            key=lambda pc: pc[1].unrealized_gain,
-            reverse=True,
-        )
-        loss_pairs = sorted(
-            ((p, c) for p, res in results for c in res.loss_harvest_candidates),
-            key=lambda pc: pc[1].unrealized_gain,
-        )
+        # Keep each PAN's processing order so every option is still worked out on top of
+        # the options before it in the household list.
+        gain_pairs = [
+            (p, c) for p, res in results for c in res.gain_suggestions
+        ]
+        loss_pairs = [
+            (p, c) for p, res in results for c in res.loss_suggestions
+        ]
+        left_pairs = [(p, e) for p, res in results for e in res.left_out]
         all_complete = all(res.totals_complete for _, res in results)
         fam: dict[str, Any] = {
             "fy": target_fy,
             "scope": _family_scope(ledger),
             "ltcg_112a_realized": f"{sum((res.ltcg_112a_realized for _, res in results), ZERO):.2f}",
+            "ltcg_112a_limit": f"{sum((res.ltcg_112a_limit for _, res in results), ZERO):.2f}",
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
             "estimate_note": _family_estimate_note(res for _, res in results),
+            "estimate_leaves_out": list(merge_estimate_leaves_out(res for _, res in results)),
+            "rules_disclaimer": RULES_DISCLAIMER,
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
+            "headroom_note": None if all_complete else _HEADROOM_UNKNOWN_NOTE,
+            "option_note": results[0][1].option_note if results else HARVEST_OPTION_NOTE,
+            "separate_lists_note": (
+                results[0][1].separate_lists_note if results else SEPARATE_LISTS_NOTE
+            ),
+            "year_note": results[0][1].year_note if results else None,
+            "rows_filter": bucket or "all",
             "by_pan": [
-                {
-                    "pan": mask_pan(p),
-                    "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
-                    "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
-                    "estimate_note": res.estimate_note,
-                    "stcg_realized": f"{res.stcg_realized:.2f}",
-                    "excluded_sales_count": res.excluded_sales_count,
-                }
-                for p, res in results
-            ],
-            "gain_candidates": [
-                _format_harvest_candidate(
-                    c,
-                    p,
-                    ledger=ledger,
-                    pan_id=_pan_id_for(ledger, p),
-                    staleness_days=staleness,
-                )
-                for p, c in gain_pairs[:safe_limit]
-            ],
-            "loss_candidates": [
-                _format_harvest_candidate(
-                    c,
-                    p,
-                    ledger=ledger,
-                    pan_id=_pan_id_for(ledger, p),
-                    staleness_days=staleness,
-                )
-                for p, c in loss_pairs[:safe_limit]
+                _harvest_summary(res, mask_pan(p), pan=p) for p, res in results
             ],
             "quality": quality_payload(fam_h_quality, pan_id=fam_h_pid),
         }
-        if not all_complete:
-            fam["headroom_note"] = _HEADROOM_UNKNOWN_NOTE
+        if len(results) == 1:
+            fam["loss_offset_note"] = results[0][1].loss_offset_note
+        _harvest_limited_lists(
+            fam,
+            gain_suggestions=[
+                _format_harvest_suggestion(
+                    c,
+                    p,
+                    ledger=ledger,
+                    pan_id=_pan_id_for(ledger, p),
+                    staleness_days=staleness,
+                    fy=target_fy,
+                )
+                for p, c in gain_pairs
+            ],
+            loss_suggestions=[
+                _format_harvest_suggestion(
+                    c,
+                    p,
+                    ledger=ledger,
+                    pan_id=_pan_id_for(ledger, p),
+                    staleness_days=staleness,
+                    fy=target_fy,
+                )
+                for p, c in loss_pairs
+            ],
+            left_out=[_format_harvest_left_out(e, p) for p, e in left_pairs],
+            limit=safe_limit,
+        )
         return fam
 
     @mcp.tool()
@@ -1520,7 +1717,13 @@ def create_mcp_server(
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
             "rule_notes": [
-                {"section": n.section, "status": n.status, "note": n.note}
+                {
+                    "section": n.section,
+                    "status": n.status,
+                    "note": n.note,
+                    "rule_ids": list(n.rule_ids),
+                    "rules": rules_payload(n.rule_ids, rep.fy),
+                }
                 for n in rep.rule_notes
             ],
             "quality": quality_payload(rep.quality, pan_id=rep_pan_id),
@@ -1556,10 +1759,15 @@ def create_mcp_server(
                     "tax_bucket": e.tax_bucket,
                     "rule_section": e.rule_section,
                     "rule_status": e.rule_status,
+                    "rule_ids": list(e.rule_ids),
+                    "rule_evidence": e.rule_evidence,
+                    "rules": rules_payload(e.rule_ids, rep.fy),
+                    "assumptions": list(e.assumptions),
                     "quality": quality_payload(e.quality, pan_id=rep_pan_id),
                 }
                 for e in rep.events[:50]
             ],
+            "rules_disclaimer": RULES_DISCLAIMER,
         }
 
     return mcp
@@ -1671,7 +1879,11 @@ def create_http_mcp_asgi(config: Config, mcp_server: MCPServer) -> BearerTokenMc
 
 
 def run_mcp_stdio(config: Config | None = None) -> None:
-    server = create_mcp_server(config)
+    from chavanni.core.db.atomic_restore import recover_restore_journal
+
+    cfg = config or Config.load()
+    recover_restore_journal(cfg)
+    server = create_mcp_server(cfg)
     server.run(transport="stdio")
 
 
@@ -1722,7 +1934,10 @@ def run_mcp_http(
     It binds to loopback by default and serves plain HTTP: for access from another machine, put a
     TLS-terminating reverse proxy in front, or use the `/mcp` route of `chavanni web`.
     """
+    from chavanni.core.db.atomic_restore import recover_restore_journal
+
     cfg = config or Config.load()
+    recover_restore_journal(cfg)
     _warn_if_exposed(host, port)
     # Mask PAN-shaped text and tokens in access and error logs, like `chavanni web` (issue #30, #31).
     uvicorn.run(

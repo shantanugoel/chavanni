@@ -1,16 +1,16 @@
 import type { ColumnDef } from "@tanstack/react-table";
-import { ArrowRight, Download, Sparkles, Users } from "lucide-react";
-import React, { useMemo, useState } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, Download, Sparkles, Users } from "lucide-react";
+import React, { useContext, useMemo, useState } from "react";
 import type { components } from "../api/schema";
 import { LedgerChart } from "../charts/LedgerChart";
 import { InfoTip } from "../components/common/InfoTip";
 import { LedgerTable } from "../components/common/LedgerTable";
 import { PanText } from "../components/common/PanText";
-import { QualityBadge } from "../components/common/QualityBadge";
+import { QualityBadge, QualityUiContext } from "../components/common/QualityBadge";
 import { CostEntryForm, type EventEditPayload } from "../components/holdings/HoldingsPanels";
 import { formatIndianNumber, Money } from "../components/money/Money";
 import { maskPan, maskPanText, panById } from "../lib/pan";
-import { qualitySummaryText } from "../lib/quality";
+import { qualityExplanation, qualitySummaryText } from "../lib/quality";
 
 type PanDto = components["schemas"]["PanDto"];
 type GainsResponse = components["schemas"]["GainsResponse"];
@@ -19,6 +19,240 @@ type IncomeResponse = components["schemas"]["IncomeResponse"];
 type TaxLabelsResponse = components["schemas"]["TaxLabelsResponse"];
 type RealizedGainRowDto = components["schemas"]["RealizedGainRowDto"];
 type IncompleteGainRowDto = components["schemas"]["IncompleteGainRowDto"];
+type TaxRuleDto = components["schemas"]["TaxRuleDto"];
+type QualityDto = components["schemas"]["QualityDto"];
+
+const EVIDENCE_TEXT: Record<string, string> = {
+  verified: "Verified",
+  supported: "Based on secondary sources",
+  unverified: "Not verified",
+};
+
+function formatSectionRef(section: string): string {
+  const text = section.trim();
+  if (!text) return "";
+  if (text.toUpperCase() === "IFOS") return "Income from other sources";
+  if (/^s\./i.test(text)) return text;
+  // Only real section numbers get an "s." prefix (not a Schedule/Rule reference or plain label).
+  if (/^\d/.test(text)) return `s.${text}`;
+  return text;
+}
+
+function plainBucket(bucket: string): string {
+  switch (bucket) {
+    case "taxable_ifos":
+      return "Taxable income";
+    case "exempt_s10_34":
+      return "Exempt company dividend";
+    case "exempt_s10_35":
+      return "Exempt fund income";
+    case "not_verified_115bbda":
+      return "Taxable above ₹10 lakh, not verified";
+    case "epf_split":
+      return "EPF interest, taxable part";
+    case "exempt":
+      return "Exempt";
+    case "unknown":
+      return "Unknown";
+    default:
+      return bucket.replace(/_/g, " ");
+  }
+}
+
+function rowEvidence(evidence?: string | null, status?: string | null): string {
+  if (evidence === "verified" || evidence === "supported" || evidence === "unverified") {
+    return evidence;
+  }
+  if (status === "verified" || status === "supported" || status === "unverified") {
+    return status;
+  }
+  // Never assume "verified" when no level is recorded.
+  return "unverified";
+}
+
+function evidencePillClass(evidence: string | null | undefined, unsupported?: boolean): string {
+  if (unsupported) {
+    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+  }
+  if (!evidence || evidence === "unverified") {
+    return "border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]";
+  }
+  if (evidence === "supported") {
+    return "border-[var(--cv-gold)]/50 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)]";
+  }
+  return "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]";
+}
+
+function evidenceLabel(evidence: string | null | undefined, unsupported?: boolean): string {
+  if (unsupported) return "Unsupported";
+  if (!evidence) return "Not verified";
+  return EVIDENCE_TEXT[evidence] ?? "Not verified";
+}
+
+function costSourceLabel(source: string | null | undefined): string {
+  switch (source) {
+    case "actual":
+      return "Actual cost paid";
+    case "31-Jan-2018 value":
+      return "31-Jan-2018 value (grandfathered)";
+    case "user-entered":
+      return "Cost entered by you";
+    case "unknown":
+      return "Unknown";
+    case "nil":
+      return "Nil (bonus shares or units)";
+    default:
+      return source || "Not recorded";
+  }
+}
+
+const SaleExpandContext = React.createContext<{
+  expandedKey: string | null;
+  toggle: (key: string) => void;
+}>({ expandedKey: null, toggle: () => {} });
+
+const SaleExpandButton: React.FC<{
+  rowKey: string;
+  instrumentName: string;
+  sellDate: string;
+}> = ({ rowKey, instrumentName, sellDate }) => {
+  const { expandedKey, toggle } = React.useContext(SaleExpandContext);
+  const open = expandedKey === rowKey;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls={`sale-details-${rowKey}`}
+      aria-label={`${open ? "Hide" : "Show"} rules, cost source and assumptions for ${instrumentName} sold ${sellDate}`}
+      onClick={() => toggle(rowKey)}
+      className="p-0.5 rounded-[4px] border border-transparent hover:border-[var(--cv-accent)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+    >
+      {open ? (
+        <ChevronDown className="w-3.5 h-3.5" aria-hidden />
+      ) : (
+        <ChevronRight className="w-3.5 h-3.5" aria-hidden />
+      )}
+    </button>
+  );
+};
+
+const RuleDetails: React.FC<{
+  rules?: TaxRuleDto[];
+  assumptions?: string[];
+  ruleVersion?: string | null;
+  costSource?: string | null;
+  unsupported?: boolean;
+  upperLimit?: boolean;
+  unsupportedNote?: string | null;
+  ruleNote?: string | null;
+  quality?: QualityDto | null;
+  privacy: boolean;
+}> = ({
+  rules,
+  assumptions,
+  ruleVersion,
+  costSource,
+  unsupported,
+  upperLimit,
+  unsupportedNote,
+  ruleNote,
+  quality,
+  privacy,
+}) => {
+  const list = rules ?? [];
+  const items = assumptions ?? [];
+  return (
+    <div className="space-y-3 text-[12px] leading-relaxed">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+        {ruleVersion && (
+          <span className="text-[var(--cv-ink-muted)]">
+            Rule version: <span className="font-mono-code">{ruleVersion}</span>
+          </span>
+        )}
+        {costSource && (
+          <span className="text-[var(--cv-ink-muted)]">
+            Cost source: <strong className="text-[var(--cv-ink)]">{costSourceLabel(costSource)}</strong>
+          </span>
+        )}
+      </div>
+      {unsupported && (
+        <div className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-ink)]">
+          <strong>Unsupported{lowerOrUpper(upperLimit)}:</strong>{" "}
+          {unsupportedNote || "The app does not compute this rule."}
+        </div>
+      )}
+      {ruleNote && (
+        <p className="text-[var(--cv-ink)]">
+          <strong>Reading:</strong> {ruleNote}
+        </p>
+      )}
+      {quality && quality.state !== "exact" && (
+        <div className="whitespace-pre-line text-[var(--cv-ink-muted)]">
+          <strong className="text-[var(--cv-ink)]">Data quality:</strong> {qualityExplanation(quality, privacy)}
+        </div>
+      )}
+      {list.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            Rules behind this figure
+          </div>
+          <ul className="space-y-2">
+            {list.map((rule) => (
+              <li key={rule.id} className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {rule.section_label && (
+                    <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
+                      {rule.section_label}
+                    </span>
+                  )}
+                  <span
+                    className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
+                      rule.evidence,
+                      rule.unsupported
+                    )}`}
+                  >
+                    {rule.evidence_label || evidenceLabel(rule.evidence, rule.unsupported)}
+                  </span>
+                  {rule.rate && (
+                    <span className="text-[11px] text-[var(--cv-ink-muted)]">{rule.rate}</span>
+                  )}
+                </div>
+                <p className="text-[var(--cv-ink)]">{rule.sentence}</p>
+                <a
+                  href={`https://github.com/shantanugoel/chavanni/blob/main/${rule.anchor}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[10.5px] text-[var(--cv-accent)] underline break-all"
+                >
+                  {rule.anchor}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {items.length > 0 && (
+        <div>
+          <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+            Assumptions
+          </div>
+          <ul className="list-disc pl-4 space-y-0.5 text-[var(--cv-ink)]">
+            {items.map((item) => (
+              <li key={item}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+};
+
+function lowerOrUpper(upperLimit?: boolean): string {
+  return upperLimit ? " · upper limit" : "";
+}
+type HarvestSuggestionDto = components["schemas"]["HarvestSuggestionDto"];
+type HarvestLeftOutDto = components["schemas"]["HarvestLeftOutDto"];
+
 
 export interface TaxPageProps {
   pans: PanDto[];
@@ -49,6 +283,158 @@ function fmtCompactInrAxis(val: number, privacy: boolean): string {
   return `₹${abs.toFixed(0)}`;
 }
 
+function plainTaxNote(note: string): string {
+  return note.replace(/\s*\(docs\/[^)]+\)/g, "").trim();
+}
+
+function trimUnits(val: string): string {
+  if (!val.includes(".")) return val;
+  const trimmed = val.replace(/0+$/, "").replace(/\.$/, "");
+  return trimmed === "" || trimmed === "-0" ? "0" : trimmed;
+}
+
+function unitsLabel(val: string): string {
+  const trimmed = trimUnits(val);
+  return trimmed === "1" ? "1 unit" : `${trimmed} units`;
+}
+
+function HarvestSuggestionCard({
+  c,
+  privacy,
+}: {
+  c: HarvestSuggestionDto;
+  privacy: boolean;
+}) {
+  return (
+    <div className="cv-card p-3 sm:p-4 space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-semibold break-words">{c.instrument_name}</div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)] break-words">
+            {c.account_label} · sale {c.sale_date}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-[11px] uppercase tracking-wider text-[var(--cv-ink-muted)]">
+            Total result
+          </div>
+          <div className="text-[15px] font-semibold">
+            <Money value={c.total_gain} privacy={privacy} signed showArrow />
+          </div>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">
+        <div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)]">Sell (oldest units first)</div>
+          <div className="font-medium">{unitsLabel(c.units)}</div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)]">
+            at <Money value={c.price} privacy={privacy} decimals={2} />
+            {c.price_date !== c.sale_date ? ` (price ${c.price_date})` : ""}
+          </div>
+        </div>
+        <div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)]">Short term</div>
+          <Money value={c.short_term_gain} privacy={privacy} signed showArrow />
+        </div>
+        <div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)]">Long term</div>
+          <Money value={c.long_term_gain} privacy={privacy} signed showArrow />
+        </div>
+      </div>
+      {Number(c.bonus_stripping_adjustment || 0) > 0 && (
+        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          Includes <Money value={c.bonus_stripping_adjustment} privacy={privacy} decimals={2} />{" "}
+          tax cost added by the bonus-stripping rule (already in the gains above).
+        </div>
+      )}
+      {(c.section_labels ?? []).length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-[var(--cv-ink-muted)]">Sections:</span>
+          {(c.section_labels ?? []).map((label) => (
+            <span
+              key={label}
+              className="font-mono-code px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"
+            >
+              {label}
+            </span>
+          ))}
+          <span
+            className={`px-1.5 py-0.5 rounded-[4px] border text-[10px] font-semibold whitespace-nowrap ${evidencePillClass(
+              rowEvidence(c.rule_evidence),
+              false
+            )}`}
+          >
+            {evidenceLabel(rowEvidence(c.rule_evidence), false)}
+          </span>
+        </div>
+      )}
+      <div>
+        <QualityBadge
+          quality={c.quality}
+          subject={`Harvest suggestion ${c.instrument_name}`}
+          compact
+        />
+      </div>
+      {((c.rules ?? []).length > 0 || (c.assumptions ?? []).length > 0) && (
+        <details className="text-[12px]">
+          <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold">
+            Rules, sections &amp; assumptions
+          </summary>
+          <div className="mt-2 p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+            <RuleDetails
+              rules={c.rules}
+              assumptions={c.assumptions}
+              quality={c.quality}
+              privacy={privacy}
+            />
+          </div>
+        </details>
+      )}
+      {c.warnings.length > 0 && (
+        <ul className="space-y-1 text-[11.5px] leading-snug text-[var(--cv-warning)]">
+          {c.warnings.map((w) => (
+            <li key={w.code}>{w.message}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function HarvestLeftOutCard({ e }: { e: HarvestLeftOutDto }) {
+  const hasLocks = e.locked_units && Number(e.locked_units) > 0;
+  return (
+    <div className="cv-card p-3 sm:p-4 space-y-1.5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="font-semibold break-words">{e.instrument_name}</div>
+          <div className="text-[11px] text-[var(--cv-ink-muted)] break-words">
+            {e.account_label}
+          </div>
+        </div>
+        <div className="text-right text-[12px] whitespace-nowrap">
+          {unitsLabel(e.units)}
+        </div>
+      </div>
+      {hasLocks && (
+        <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+          Locked ELSS: {unitsLabel(e.locked_units || "0")}
+          {e.unlocks_on && e.unlocks_last_on && e.unlocks_on !== e.unlocks_last_on
+            ? ` · unlock from ${e.unlocks_on} to ${e.unlocks_last_on}`
+            : e.unlocks_on
+            ? ` · unlock on ${e.unlocks_on}`
+            : ""}
+        </div>
+      )}
+      <ul className="space-y-1 text-[12px] leading-snug">
+        {e.reasons.map((r) => (
+          <li key={`${r.code}-${r.message}`}>{r.message}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export const TaxPage: React.FC<TaxPageProps> = ({
   pans,
   selectedPan,
@@ -67,9 +453,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 }) => {
   // Labels still loading for a newly picked year must not show the previous year's rates.
   const taxLabels = loadedTaxLabels?.fy === selectedFy ? loadedTaxLabels : null;
+  const qualityUi = useContext(QualityUiContext);
   const [tab, setTab] = useState<"realized" | "harvest" | "income">("realized");
   const [costEntryKey, setCostEntryKey] = useState<string | null>(null);
   const [costEntryBusy, setCostEntryBusy] = useState(false);
+  const [expandedSaleKey, setExpandedSaleKey] = useState<string | null>(null);
+  const [expandedIncomeKey, setExpandedIncomeKey] = useState<number | null>(null);
+  const [expandedSpecKey, setExpandedSpecKey] = useState<string | null>(null);
   const scopedPan = panById(pans, selectedPan);
   const scopeName = scopedPan ? maskPanText(scopedPan.label) : "this PAN";
 
@@ -151,11 +541,20 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {
         accessorKey: "sell_date",
         header: "Sell date",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[12px] whitespace-nowrap">
-            {row.original.sell_date}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const r = row.original;
+          const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+          return (
+            <span className="inline-flex items-center gap-1 whitespace-nowrap">
+              <SaleExpandButton
+                rowKey={rowKey}
+                instrumentName={r.instrument_name}
+                sellDate={r.sell_date}
+              />
+              <span className="font-mono-code text-[12px]">{r.sell_date}</span>
+            </span>
+          );
+        },
       },
       {
         accessorKey: "acq_date",
@@ -224,6 +623,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                     <InfoTip term="GRANDFATHERING" />
                   </span>
                 )}
+                {(r.fmv_2018_source === "user" ||
+                  (r.rule_note ?? "").toLowerCase().includes("entered by you")) && (
+                  <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-[4px] border border-[var(--cv-gold)]/45 bg-[var(--cv-gold-soft)] text-[var(--cv-gold)] text-[10px] font-semibold">
+                    2018 value entered by you
+                  </span>
+                )}
               </div>
             </div>
           );
@@ -232,11 +637,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       {
         accessorKey: "section",
         header: "Section",
-        cell: ({ row }) => (
-          <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]">
-            {row.original.section}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const r = row.original;
+          return (
+            <div className="flex flex-col items-start gap-1">
+              <span className="font-mono-code text-[11px] px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] whitespace-nowrap">
+                {r.section_label ?? r.section}
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border whitespace-nowrap ${evidencePillClass(
+                  r.rule_evidence,
+                  r.unsupported
+                )}`}
+              >
+                {evidenceLabel(r.rule_evidence, r.unsupported)}
+              </span>
+            </div>
+          );
+        },
       },
       {
         id: "units",
@@ -265,9 +683,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         accessorFn: (r) => Number(r.gain),
         header: "Gain (₹)",
         cell: ({ row }) => (
-          <span className="font-semibold">
-            <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
-          </span>
+          <div className="flex flex-col items-end gap-0.5">
+            <span className="font-semibold">
+              <Money value={row.original.gain} privacy={privacy} decimals={2} signed showArrow />
+            </span>
+            {row.original.unsupported && (
+              <span className="text-[10px] font-semibold text-[var(--cv-warning)] whitespace-nowrap">
+                Unsupported{row.original.upper_limit ? " · upper limit" : ""}
+              </span>
+            )}
+          </div>
         ),
       },
     ],
@@ -286,7 +711,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
           </h2>
           <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
-            Indian capital gains exemptions — including the Section 112A equity LTCG allowance (
+            Indian capital gains exemptions — including the equity LTCG allowance (
             {taxLabels?.ltcg_112a_exemption_label ?? "unknown"}) — apply independently per PAN.
             Choose a family member to view realized gains and tax-harvesting headroom for FY{" "}
             {selectedFy || "unknown"}.
@@ -348,7 +773,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           </div>
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>Taxable IFOS</span>
+              <span>Taxable dividends &amp; interest</span>
               <InfoTip term="IFOS" />
               {income.not_verified && (
                 <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] normal-case tracking-normal whitespace-nowrap">
@@ -435,10 +860,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         : "border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                     }`}
                   >
-                    {r.status === "not_verified" ? "Not verified" : `s.${r.section}`}
+                    {r.status === "not_verified" ? "Not verified" : formatSectionRef(r.section)}
                   </span>
                   <span className="min-w-0 text-[var(--cv-ink)]">
-                    {r.status === "not_verified" && <strong>s.{r.section}: </strong>}
+                    {r.status === "not_verified" && (
+                      <strong>{formatSectionRef(r.section)}: </strong>
+                    )}
                     {r.note}
                   </span>
                 </li>
@@ -569,39 +996,75 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    income.events.map((e) => (
-                      <tr key={e.event_id}>
-                        <td className="font-mono-code text-[12px] whitespace-nowrap">
-                          {e.trade_date}
-                        </td>
-                        <td className="font-semibold">{e.instrument_name}</td>
-                        <td className="text-[12px]">{e.event_type}</td>
-                        <td className="num">
-                          <Money value={e.amount} privacy={privacy} decimals={2} />
-                        </td>
-                        <td className="num">
-                          <Money value={e.taxable_amount} privacy={privacy} decimals={2} />
-                        </td>
-                        <td className="num">
-                          <Money value={e.exempt_amount} privacy={privacy} decimals={2} neutralZero />
-                        </td>
-                        <td className="text-[11.5px] whitespace-nowrap">
-                          <span className="inline-flex flex-wrap items-center gap-1">
-                            <span>{e.rule_section ?? e.tax_bucket}</span>
-                            {e.rule_status === "not_verified" && (
-                              <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                                Not verified
+                    income.events.map((e) => {
+                      const open = expandedIncomeKey === e.event_id;
+                      const ruleText = e.rule_section
+                        ? formatSectionRef(e.rule_section)
+                        : plainBucket(e.tax_bucket);
+                      return (
+                        <React.Fragment key={e.event_id}>
+                          <tr>
+                            <td className="font-mono-code text-[12px] whitespace-nowrap">
+                              {e.trade_date}
+                            </td>
+                            <td className="font-semibold">{e.instrument_name}</td>
+                            <td className="text-[12px]">{e.event_type}</td>
+                            <td className="num">
+                              <Money value={e.amount} privacy={privacy} decimals={2} />
+                            </td>
+                            <td className="num">
+                              <Money value={e.taxable_amount} privacy={privacy} decimals={2} />
+                            </td>
+                            <td className="num">
+                              <Money value={e.exempt_amount} privacy={privacy} decimals={2} neutralZero />
+                            </td>
+                            <td className="text-[11.5px] whitespace-nowrap">
+                              <span className="inline-flex flex-wrap items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-expanded={open}
+                                  aria-controls={`income-details-${e.event_id}`}
+                                  aria-label={`${open ? "Hide" : "Show"} tax rules and assumptions for ${e.instrument_name} on ${e.trade_date}`}
+                                  onClick={() => setExpandedIncomeKey(open ? null : e.event_id)}
+                                  className="p-0.5 rounded-[4px] border border-transparent hover:border-[var(--cv-accent)] text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+                                >
+                                  {open ? <ChevronDown className="w-3.5 h-3.5" aria-hidden /> : <ChevronRight className="w-3.5 h-3.5" aria-hidden />}
+                                </button>
+                                <span>{ruleText}</span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-[4px] border text-[10px] font-semibold whitespace-nowrap ${evidencePillClass(
+                                    rowEvidence(e.rule_evidence, e.rule_status),
+                                    false
+                                  )}`}
+                                >
+                                  {evidenceLabel(rowEvidence(e.rule_evidence, e.rule_status), false)}
+                                </span>
+                                <QualityBadge
+                                  quality={e.quality}
+                                  subject={`Income on ${e.trade_date}`}
+                                  compact
+                                />
                               </span>
-                            )}
-                            <QualityBadge
-                              quality={e.quality}
-                              subject={`Income on ${e.trade_date}`}
-                              compact
-                            />
-                          </span>
-                        </td>
-                      </tr>
-                    ))
+                            </td>
+                          </tr>
+                          {open && (
+                            <tr className="cv-expanded-row">
+                              <td colSpan={7}>
+                                <div id={`income-details-${e.event_id}`} className="cv-expanded-cell">
+                                  <RuleDetails
+                                    rules={e.rules}
+                                    assumptions={e.assumptions}
+                                    ruleNote={null}
+                                    quality={e.quality}
+                                    privacy={privacy}
+                                  />
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -622,6 +1085,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
   // exceed the exemption itself (e.g. ₹1.75 L after a ₹50,000 net 112A loss).
   const limitLabel = `₹${formatIndianNumber(limitNum, { compact: true })}`;
   const gainsHeadroomNum = Number(gains?.ltcg_112a_headroom || 0);
+  const excludedCount = (tab === "harvest" ? harvest?.excluded_sales_count : gains?.excluded_sales_count) ?? 0;
+  const excludedLabel = `${excludedCount} sale${excludedCount === 1 ? "" : "s"}`;
   const harvestLimitNum = Number(harvest?.ltcg_112a_limit || limitNum);
   const harvestLimitLabel = `₹${formatIndianNumber(harvestLimitNum, { compact: true })}`;
   const harvestHeadroomNum = Number(harvest?.ltcg_112a_headroom || 0);
@@ -638,16 +1103,23 @@ export const TaxPage: React.FC<TaxPageProps> = ({
       ? "bg-[var(--cv-warning)]"
       : "bg-[var(--cv-accent)]";
 
-  const totalHarvestGain = (harvest?.gain_harvest_candidates || []).reduce(
-    (s, c) => s + Number(c.unrealized_gain || 0),
+  const totalHarvestGain = (harvest?.gain_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
     0
   );
-  const totalHarvestLoss = (harvest?.loss_harvest_candidates || []).reduce(
-    (s, c) => s + Number(c.unrealized_gain || 0),
+  const totalHarvestLoss = (harvest?.loss_suggestions || []).reduce(
+    (s, c) => s + Number(c.total_gain || 0),
     0
   );
 
   return (
+    <SaleExpandContext.Provider
+      value={{
+        expandedKey: expandedSaleKey,
+        toggle: (key) =>
+          setExpandedSaleKey((prev) => (prev === key ? null : key)),
+      }}
+    >
     <div className="space-y-4">
       {/* Unified Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -763,10 +1235,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
       {/* Exemption Summary Strip (when single PAN & gains/harvest tabs) */}
       {selectedPan && tab !== "income" && gains && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-start">
           <div className="cv-card p-4 space-y-1.5 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
+              <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG"}</span>
               <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -825,7 +1297,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.stcg_111a_label ?? "Equity STCG (111A)"}</span>
+              <span>{taxLabels?.stcg_111a_label ?? "Equity STCG"}</span>
               <InfoTip term="SEC_111A" explanation={taxLabels?.stcg_111a_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -852,7 +1324,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.debt_50aa_label ?? "Debt / 50AA (Slab)"}</span>
+              <span>{taxLabels?.debt_50aa_label ?? "Debt / specified funds (Slab)"}</span>
               <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -869,14 +1341,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              {taxLabels?.ltcg_112_label ?? "Other LTCG (112)"}:{" "}
+              {taxLabels?.ltcg_112_label ?? "Other LTCG"}:{" "}
               <Money value={taxUnknown ? null : gains.ltcg_112_gain} privacy={privacy} />
             </div>
           </div>
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112)
+              Est. CG Tax (all capital gains)
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money
@@ -906,6 +1378,18 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               </span>
               <InfoTip label="Loss set-off order" explanation={gains.loss_set_off_note} />
             </div>
+            {(gains.estimate_leaves_out ?? []).length > 0 && (
+              <div className="mt-2 pt-2 border-t border-[var(--cv-rule)] text-[11px] text-[var(--cv-ink-muted)]">
+                <div className="font-semibold text-[var(--cv-ink)] mb-1">
+                  What this estimate leaves out
+                </div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {(gains.estimate_leaves_out ?? []).map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -928,6 +1412,27 @@ export const TaxPage: React.FC<TaxPageProps> = ({
           searchPlaceholder="Filter realized disposals…"
           emptyMessage={`No realized disposals for ${scopeName} in FY ${selectedFy}.`}
           numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
+          getRowId={(r) => `${r.sell_event_id}-${r.lot_id}`}
+          isRowExpanded={(r) => expandedSaleKey === `${r.sell_event_id}-${r.lot_id}`}
+          renderExpandedRow={(r) => {
+            const rowKey = `${r.sell_event_id}-${r.lot_id}`;
+            return (
+              <div id={`sale-details-${rowKey}`}>
+                <RuleDetails
+                  rules={r.rules}
+                  assumptions={r.assumptions}
+                  ruleVersion={r.rule_version}
+                  costSource={r.cost_source}
+                  unsupported={r.unsupported}
+                  upperLimit={r.upper_limit}
+                  unsupportedNote={r.unsupported_note}
+                  ruleNote={r.rule_note}
+                  quality={r.quality}
+                  privacy={privacy}
+                />
+              </div>
+            );
+          }}
           footerRow={
             gains.rows.length > 0 ? (
               <tr>
@@ -1016,45 +1521,79 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   <th className="num">Sale fees (₹)</th>
                   <th className="num">STT (₹)</th>
                   <th className="num">Gain (₹)</th>
+                  <th>Rules</th>
                 </tr>
               </thead>
               <tbody>
                 {gains.speculative_rows.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="text-center py-4 text-[var(--cv-ink-muted)]">
+                    <td colSpan={11} className="text-center py-4 text-[var(--cv-ink-muted)]">
                       No speculative matches in the selected asset filter.
                     </td>
                   </tr>
-                ) : gains.speculative_rows.map((r) => (
-                  <tr key={`${r.buy_event_id}-${r.sell_event_id}`}>
-                    <td className="font-mono-code text-[12px] whitespace-nowrap">{r.sell_date}</td>
-                    <td className="font-semibold">{r.instrument_name}</td>
-                    <td className="text-[12px]">{r.account_label}</td>
-                    <td className="num">{Number(r.units).toFixed(3)}</td>
-                    <td className="num">
-                      <Money value={r.buy_amount} privacy={privacy} decimals={2} />
-                    </td>
-                    <td className="num">
-                      <Money value={r.buy_fees} privacy={privacy} decimals={2} />
-                    </td>
-                    <td className="num">
-                      <Money value={r.sale_amount} privacy={privacy} decimals={2} />
-                    </td>
-                    <td className="num">
-                      <Money value={r.sale_fees} privacy={privacy} decimals={2} />
-                    </td>
-                    <td className="num">
-                      <Money
-                        value={Number(r.buy_stt) + Number(r.sale_stt)}
-                        privacy={privacy}
-                        decimals={2}
-                      />
-                    </td>
-                    <td className="num font-semibold">
-                      <Money value={r.gain} privacy={privacy} decimals={2} signed showArrow />
-                    </td>
-                  </tr>
-                ))}
+                ) : gains.speculative_rows.map((r) => {
+                  const specKey = `${r.buy_event_id}-${r.sell_event_id}`;
+                  const open = expandedSpecKey === specKey;
+                  return (
+                    <React.Fragment key={specKey}>
+                      <tr>
+                        <td className="font-mono-code text-[12px] whitespace-nowrap">{r.sell_date}</td>
+                        <td className="font-semibold">{r.instrument_name}</td>
+                        <td className="text-[12px]">{r.account_label}</td>
+                        <td className="num">{Number(r.units).toFixed(3)}</td>
+                        <td className="num">
+                          <Money value={r.buy_amount} privacy={privacy} decimals={2} />
+                        </td>
+                        <td className="num">
+                          <Money value={r.buy_fees} privacy={privacy} decimals={2} />
+                        </td>
+                        <td className="num">
+                          <Money value={r.sale_amount} privacy={privacy} decimals={2} />
+                        </td>
+                        <td className="num">
+                          <Money value={r.sale_fees} privacy={privacy} decimals={2} />
+                        </td>
+                        <td className="num">
+                          <Money
+                            value={Number(r.buy_stt) + Number(r.sale_stt)}
+                            privacy={privacy}
+                            decimals={2}
+                          />
+                        </td>
+                        <td className="num font-semibold">
+                          <Money value={r.gain} privacy={privacy} decimals={2} signed showArrow />
+                        </td>
+                        <td className="text-[11.5px] whitespace-nowrap">
+                          <button
+                            type="button"
+                            aria-expanded={open}
+                            aria-controls={`spec-details-${specKey}`}
+                            aria-label={`${open ? "Hide" : "Show"} tax rules, cost source and assumptions for ${r.instrument_name} on ${r.sell_date}`}
+                            onClick={() => setExpandedSpecKey(open ? null : specKey)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[11px] font-semibold"
+                          >
+                            {open ? <ChevronDown className="w-3 h-3" aria-hidden /> : <ChevronRight className="w-3 h-3" aria-hidden />}
+                            Rules
+                          </button>
+                        </td>
+                      </tr>
+                      {open && (
+                        <tr className="cv-expanded-row">
+                          <td colSpan={11}>
+                            <div id={`spec-details-${specKey}`} className="cv-expanded-cell">
+                              <RuleDetails
+                                rules={r.rules}
+                                assumptions={r.assumptions}
+                                costSource={r.cost_source}
+                                privacy={privacy}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
               </tbody>
               {gains.speculative_rows.length > 0 && (
                 <tfoot>
@@ -1110,6 +1649,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         showArrow
                       />
                     </td>
+                    <td />
                   </tr>
                 </tfoot>
               )}
@@ -1131,6 +1671,12 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             {incompleteRows.map((r: IncompleteGainRowDto) => {
               const key = `${r.sell_event_id}-${r.lot_id}`;
               const open = costEntryKey === key && !!r.lot_event;
+              const sgbProblem = (r.quality_reasons ?? []).includes("sgb_maturity_unknown");
+              const needsCost =
+                r.status === "needs_cost" ||
+                r.status === "needs_purchase_date" ||
+                r.status === "needs_cost_and_purchase_date" ||
+                r.status === "needs_sgb_details_and_cost";
               return (
                 <li key={key} className="p-3 space-y-2">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -1153,6 +1699,11 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                         )}
                       </div>
                     </div>
+                    {r.unsupported && (
+                      <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
+                        Unsupported{ r.upper_limit ? " · upper limit" : ""}
+                      </span>
+                    )}
                     <QualityBadge
                       quality={r.quality}
                       subject={`Sale of ${r.instrument_name} on ${r.sell_date}`}
@@ -1161,21 +1712,38 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import the earlier statement or add the purchase in Holdings
                       </span>
-                    ) : r.status === "needs_sale_price" ? (
+                    ) : r.status === "needs_sale_price" && !sgbProblem ? (
                       <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
                         Import your broker&apos;s tradebook for the price
                       </span>
-                    ) : r.lot_event ? (
-                      <button
-                        type="button"
-                        onClick={() => setCostEntryKey(open ? null : key)}
-                        aria-expanded={open}
-                        className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
-                      >
-                        Enter cost &amp; date
-                      </button>
                     ) : (
-                      <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Enter it in Holdings</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {sgbProblem && (
+                          <button
+                            type="button"
+                            onClick={() => qualityUi.navigate?.(`/holdings?instrument=${r.instrument_id}`)}
+                            className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
+                          >
+                            Enter SGB details
+                          </button>
+                        )}
+                        {needsCost && r.lot_event && (
+                          <button
+                            type="button"
+                            onClick={() => setCostEntryKey(open ? null : key)}
+                            aria-expanded={open}
+                            className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] hover:border-[var(--cv-accent)] text-[12px] font-semibold whitespace-nowrap"
+                          >
+                            Enter cost &amp; date
+                          </button>
+                        )}
+                        {!sgbProblem && !needsCost && r.lot_event && (
+                          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Check this row</span>
+                        )}
+                        {!sgbProblem && !r.lot_event && r.status !== "needs_earlier_purchase" && (
+                          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Enter it in Holdings</span>
+                        )}
+                      </div>
                     )}
                   </div>
                   {open && r.lot_event && (
@@ -1195,6 +1763,24 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                       }}
                     />
                   )}
+                  <details className="text-[12px]">
+                    <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold">
+                      Rules, cost source &amp; assumptions
+                    </summary>
+                    <div className="mt-2 p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]">
+                      <RuleDetails
+                        rules={r.rules}
+                        assumptions={r.assumptions}
+                        costSource={r.cost_source}
+                        unsupported={r.unsupported}
+                        upperLimit={r.upper_limit}
+                        unsupportedNote={r.unsupported_note}
+                        ruleNote={r.quality_note}
+                        quality={r.quality}
+                        privacy={privacy}
+                      />
+                    </div>
+                  </details>
                 </li>
               );
             })}
@@ -1206,170 +1792,158 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         <div className="space-y-4">
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
-            <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed">
-              <strong>LTCG Exemption Harvesting:</strong>{" "}
-              {harvest.ltcg_112a_headroom == null ? (
+            <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <strong>Harvesting options to discuss:</strong>
+                <QualityBadge
+                  quality={harvest.quality}
+                  subject="Tax harvesting and tax-free room"
+                />
+              </div>{" "}
+              {harvest.year_note ? (
+                <>{harvest.year_note}</>
+              ) : harvest.ltcg_112a_headroom == null ? (
                 <>
-                  Tax-free room left: <Money value={null} privacy={privacy} />.{" "}
-                  <QualityBadge
-                    quality={harvest.quality}
-                    subject="Tax harvesting and 112A room"
-                  />
+                  The tax-free room left for long-term equity gains in FY {selectedFy} is unknown:{" "}
+                  {excludedLabel} this year need{excludedCount === 1 ? "s" : ""} a cost, purchase
+                  date or earlier purchase on record, and each may be a gain or a loss. Resolve them
+                  on the Realized gains tab. Until then no gain suggestions are listed, because
+                  selling could add to the tax.
                 </>
               ) : harvestHeadroomNum <= 0 ? (
                 <>
-                  No tax-free room is left for Section 112A long-term gains in FY {selectedFy}.
-                  New 112A gains would add to the estimated tax.
+                  The yearly tax-free limit for long-term equity gains ({harvestLimitLabel}) in FY{" "}
+                  {selectedFy} is already used by earlier gains, so selling at a gain would raise
+                  the estimated tax.
                 </>
               ) : (
                 <>
-                  You can realize about{" "}
+                  At recorded prices, selling up to about{" "}
                   <strong className="text-[var(--cv-accent)]">
                     <Money value={harvest.ltcg_112a_headroom} privacy={privacy} />
                   </strong>{" "}
-                  more Section 112A long-term gains in FY {selectedFy} without adding to the
-                  estimated tax.{" "}
+                  of further long-term equity gains in FY {selectedFy} fits within this year's
+                  tax-free limit ({harvestLimitLabel}) without raising the estimated tax.{" "}
                   {harvestHeadroomNum > harvestLimitNum
-                    ? `This is the ${harvestLimitLabel} exemption plus losses that new gains offset first.`
-                    : `The yearly exemption is ${harvestLimitLabel}.`}{" "}
-                  Selling &amp; re-buying eligible long-term equity lots up to this amount resets
-                  your cost basis higher.
+                    ? "This includes realised losses that new gains would offset first."
+                    : ""}{" "}
+                  Each suggestion is one option to discuss with a tax adviser, not advice.
                 </>
+              )}
+              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">{plainTaxNote(harvest.estimate_note)}</p>
               )}
               {harvest.quality.state !== "exact" && (
                 <p className="mt-1.5 text-[var(--cv-warning)] whitespace-pre-line">
                   {qualitySummaryText(harvest.quality, privacy)}
                 </p>
               )}
+              {harvest.option_note && (
+                <p className="mt-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  {harvest.option_note}
+                </p>
+              )}
+              {harvest.separate_lists_note && (
+                <p className="mt-1.5 text-[11.5px] text-[var(--cv-ink-muted)]">
+                  {harvest.separate_lists_note}
+                </p>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h2 className="text-[14px] font-semibold">
-                  LTCG Exemption Candidates ({harvest.gain_harvest_candidates.length})
-                </h2>
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">
-                  Total: <Money value={totalHarvestGain} privacy={privacy} signed />
-                </span>
-              </div>
-              <div className="cv-card overflow-x-auto">
-                <table className="cv-ledger-table">
-                  <thead>
-                    <tr>
-                      <th>Instrument</th>
-                      <th>Acq</th>
-                      <th className="num">Value</th>
-                      <th className="num">Unrealized LTCG</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {harvest.gain_harvest_candidates.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          {harvest.ltcg_112a_headroom == null
-                            ? "Tax-free room unknown until every sale has a cost, date or earlier purchase, so no lots are listed."
-                            : harvestHeadroomNum <= 0
-                            ? "No tax-free room left, so no lots are listed."
-                            : "No open LTCG equity lots eligible."}
-                        </td>
-                      </tr>
-                    ) : (
-                      harvest.gain_harvest_candidates.map((c) => (
-                        <tr key={`${c.account_label}-${c.lot_id}`}>
-                          <td className="font-semibold">
-                            {c.instrument_name}
-                            <div className="mt-0.5">
-                              <QualityBadge
-                                quality={c.quality}
-                                subject={`Harvest candidate ${c.instrument_name}`}
-                                compact
-                              />
-                            </div>
-                          </td>
-                          <td className="font-mono-code text-[11px]">
-                            {c.acq_date}
-                            {c.holding_from !== c.acq_date && (
-                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">
-                                from {c.holding_from}
-                              </span>
-                            )}
-                          </td>
-                          <td className="num">
-                            <Money value={c.market_value} privacy={privacy} />
-                          </td>
-                          <td className="num">
-                            <Money value={c.unrealized_gain} privacy={privacy} signed showArrow />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
+          {!harvest.year_note && (
+            <>
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h2 className="text-[14px] font-semibold">
+                    Gain suggestions to discuss ({harvest.gain_suggestions.length})
+                  </h2>
+                  <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                    Total: <Money value={totalHarvestGain} privacy={privacy} signed />
+                  </span>
+                </div>
+                {harvest.gain_suggestions.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    {harvest.ltcg_112a_headroom == null
+                      ? "Tax-free room unknown until every sale has a cost, date, price or earlier purchase, so no gain suggestions are listed."
+                      : harvestHeadroomNum <= 0
+                      ? "No tax-free room left, so no gain suggestions are listed."
+                      : "No gain options to discuss at recorded prices."}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.gain_suggestions.map((c) => (
+                      <HarvestSuggestionCard
+                        key={`${c.account_id}-${c.instrument_id}`}
+                        c={c}
+                        privacy={privacy}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
 
-            <section className="space-y-2">
-              <div className="flex items-center justify-between">
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h2 className="text-[14px] font-semibold">
+                    Loss suggestions to discuss ({harvest.loss_suggestions.length})
+                  </h2>
+                  <span className="text-[12px] text-[var(--cv-ink-muted)]">
+                    Total: <Money value={totalHarvestLoss} privacy={privacy} signed />
+                  </span>
+                </div>
+                {harvest.loss_offset_note && (
+                  <p className="text-[12px] text-[var(--cv-warning)]">{harvest.loss_offset_note}</p>
+                )}
+                {harvest.loss_suggestions.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    No loss options to discuss at recorded prices.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.loss_suggestions.map((c) => (
+                      <HarvestSuggestionCard
+                        key={`${c.account_id}-${c.instrument_id}`}
+                        c={c}
+                        privacy={privacy}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              <section className="space-y-2">
                 <h2 className="text-[14px] font-semibold">
-                  Tax-Loss Harvesting Candidates ({harvest.loss_harvest_candidates.length})
+                  Left out, with the reason ({harvest.left_out.length})
                 </h2>
-                <span className="text-[12px] text-[var(--cv-ink-muted)]">
-                  Total: <Money value={totalHarvestLoss} privacy={privacy} signed />
-                </span>
-              </div>
-              <div className="cv-card overflow-x-auto">
-                <table className="cv-ledger-table">
-                  <thead>
-                    <tr>
-                      <th>Instrument</th>
-                      <th>Term</th>
-                      <th className="num">Value</th>
-                      <th className="num">Unrealized Loss</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {harvest.loss_harvest_candidates.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                          No unrealized loss lots found.
-                        </td>
-                      </tr>
-                    ) : (
-                      harvest.loss_harvest_candidates.map((c) => (
-                        <tr key={`${c.account_label}-${c.lot_id}`}>
-                          <td className="font-semibold">
-                            {c.instrument_name}
-                            <div className="mt-0.5">
-                              <QualityBadge
-                                quality={c.quality}
-                                subject={`Harvest candidate ${c.instrument_name}`}
-                                compact
-                              />
-                            </div>
-                          </td>
-                          <td>{c.term}</td>
-                          <td className="num">
-                            <Money value={c.market_value} privacy={privacy} />
-                          </td>
-                          <td className="num">
-                            <Money value={c.unrealized_gain} privacy={privacy} signed showArrow />
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-          </div>
+                {harvest.left_out.length === 0 ? (
+                  <div className="cv-card p-5 text-center text-[12.5px] text-[var(--cv-ink-muted)] whitespace-normal">
+                    Every holding with units is either listed as an option or has nothing left out.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {harvest.left_out.map((e) => (
+                      <HarvestLeftOutCard
+                        key={`${e.account_id}-${e.instrument_id}`}
+                        e={e}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            </>
+          )}
         </div>
       )}
 
       <footer className="text-[12px] text-[var(--cv-ink-muted)] pt-3 border-t border-[var(--cv-rule)]">
-        Estimate only. Known gaps may affect these figures.
+        Estimate only. Known gaps may affect these figures.{" "}
+        {taxLabels?.rules_disclaimer ||
+          gains?.rules_disclaimer ||
+          income?.rules_disclaimer ||
+          "No chartered accountant (CA) or other tax professional has reviewed these rules; the figures are estimates."}
       </footer>
     </div>
+    </SaleExpandContext.Provider>
   );
 };

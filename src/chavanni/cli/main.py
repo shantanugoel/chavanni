@@ -16,12 +16,19 @@ import uvicorn
 
 from chavanni.core.clock import now_utc, to_ist_date
 from chavanni.core.config import Config, ConfigError
+from chavanni.core.db.backup import BackupError
 from chavanni.core.db.connect import (
     SCHEMA_VERSION,
     DatabaseNeedsRecoveryError,
     SchemaVersionError,
     connect_rw,
     run_read_only,
+)
+from chavanni.core.db.full_backup import (
+    PassphraseError,
+    create_full_backup_file,
+    is_encrypted_full_backup_file,
+    restore_full_backup,
 )
 from chavanni.core.db.migrate import (
     PRE_MIGRATION_DIRNAME,
@@ -158,9 +165,29 @@ def main(argv: list[str] | None = None) -> None:
 
     p_restore = sub.add_parser(
         "restore",
-        help="Replace the database with a backup file (checked first; the current database is saved)",
+        help=(
+            "Replace the database with a backup file (checked first; the current database is saved). "
+            "An encrypted full backup asks for its passphrase."
+        ),
     )
-    p_restore.add_argument("file", type=Path, help="Backup .db file, e.g. from backups/daily/")
+    p_restore.add_argument(
+        "file", type=Path, help="Backup .db file, e.g. from backups/daily/, or an encrypted full backup"
+    )
+    p_restore.add_argument(
+        "--yes",
+        action="store_true",
+        help="Overwrite existing data when restoring an encrypted full backup (the old data is saved first)",
+    )
+
+    p_full_backup = sub.add_parser(
+        "backup-encrypted",
+        aliases=["backup-full"],
+        help=(
+            "Write one complete passphrase-protected backup (database, master key, config and raw "
+            "statements); the passphrase is prompted for or read from stdin"
+        ),
+    )
+    p_full_backup.add_argument("file", type=Path, help="Destination file for the encrypted backup")
 
     args = parser.parse_args(argv)
     try:
@@ -169,8 +196,22 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
 
+    if args.command != "export-openapi":
+        # An interrupted restore is finished or undone before anything opens the database.
+        from chavanni.core.db.atomic_restore import recover_restore_journal
+
+        try:
+            if recover_restore_journal(cfg):
+                cfg = Config.load()  # the recovery may have put another config.toml in place
+        except (RestoreError, ConfigError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+
     if args.command == "restore":
-        _restore(cfg, args.file)
+        if is_encrypted_full_backup_file(args.file):
+            _restore_full(cfg, args.file, allow_overwrite=args.yes)
+        else:
+            _restore(cfg, args.file)
         return
     if args.command == "export-openapi":
         _run_command(args, cfg)
@@ -408,6 +449,29 @@ def _run_migrate(args: argparse.Namespace, cfg: Config) -> None:
             print(f"Pre-migration backup: {used_backups[0]}")
 
 
+def _print_saved_state(saved: Path | None, *, verified: bool) -> None:
+    """Say what a restore saved of the state before it: one database file, or a whole bundle."""
+    if saved is None:
+        print("There was no existing database to save.")
+    elif saved.is_dir() and not (saved / "chavanni.db").exists():
+        print(
+            "There was no existing database to save. The other files from before the restore "
+            f"(master key, config, statements) were saved to {saved}"
+        )
+    elif not verified:
+        print(
+            "The previous database could not be read as a valid database; its files were copied "
+            f"unchecked to {saved}"
+        )
+    elif saved.is_dir():
+        print(
+            "The database, master key, config and statements as they were before the restore "
+            f"were saved as one pre-restore entry at {saved}"
+        )
+    else:
+        print(f"The database as it was before the restore was saved to {saved}")
+
+
 def _restore(cfg: Config, file: Path) -> None:
     try:
         res = restore_database(cfg, file)
@@ -420,15 +484,58 @@ def _restore(cfg: Config, file: Path) -> None:
         else ""
     )
     print(f"Restored {res.source} into {cfg.db_path} (schema version {res.restored_version}{upgraded}).")
-    if res.saved_current is None:
-        print("There was no existing database to save.")
-    elif res.saved_current_verified:
-        print(f"The database as it was before the restore was saved to {res.saved_current}")
-    else:
-        print(
-            "The previous database could not be read as a valid database; its files were copied "
-            f"unchecked to {res.saved_current}"
+    if getattr(res, "master_key_restored", False):
+        print("The master key, config and statements were restored with the database.")
+    _print_saved_state(res.saved_current, verified=res.saved_current_verified)
+
+
+def _read_passphrase(prompt: str, *, confirm: bool = False) -> str:
+    """Ask for a passphrase on the terminal or read one line from stdin; never a CLI argument."""
+    if sys.stdin.isatty():
+        try:
+            first = getpass.getpass(prompt)
+        except (EOFError, KeyboardInterrupt) as exc:
+            raise PassphraseError("Passphrase entry was cancelled. Nothing was changed.") from exc
+        if confirm:
+            try:
+                second = getpass.getpass("Confirm passphrase: ")
+            except (EOFError, KeyboardInterrupt) as exc:
+                raise PassphraseError(
+                    "Passphrase entry was cancelled. Nothing was changed."
+                ) from exc
+            if first != second:
+                raise PassphraseError("The passphrases did not match. Nothing was changed.")
+        return first
+    line = sys.stdin.readline()
+    if not line:
+        raise PassphraseError(
+            "No passphrase was provided. Run interactively or write the passphrase on stdin."
         )
+    return line.rstrip("\r\n")
+
+
+def _restore_full(cfg: Config, file: Path, *, allow_overwrite: bool) -> None:
+    try:
+        passphrase = _read_passphrase("Passphrase for the encrypted backup: ")
+        res = restore_full_backup(cfg, file, passphrase, allow_overwrite=allow_overwrite)
+    except (RestoreError, DatabaseInUseError, PassphraseError) as exc:
+        print(f"Restore refused: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+    print(
+        f"Restored full backup {res.source} into {cfg.data_dir} "
+        f"(schema version {res.restored_version})."
+    )
+    _print_saved_state(res.saved_current, verified=res.saved_current_verified)
+    if res.master_key_restored:
+        print("The master key was restored; saved CAS passwords and other secrets work again.")
+    if res.statements_restored:
+        print(f"Restored {res.statements_restored} raw statement file(s) into {cfg.imports_dir}.")
+    if res.config_restored:
+        print("config.toml was restored.")
+    if res.saved_master_key:
+        print(f"The previous master key was saved to {res.saved_master_key}")
+    if res.saved_config:
+        print(f"The previous config.toml was saved to {res.saved_config}")
 
 
 def _browser_url(host: str, port: int) -> str:
@@ -446,6 +553,24 @@ def _run_command(
 ) -> None:
     if args.command == "migrate":
         _run_migrate(args, cfg)
+        return
+
+    if args.command in ("backup-encrypted", "backup-full"):
+        _prepare_nonservice_database(cfg, state=db_state)
+        try:
+            passphrase = _read_passphrase("Passphrase for the encrypted backup: ", confirm=True)
+            conn = connect_rw(cfg.db_path)
+            try:
+                size = create_full_backup_file(cfg, conn, passphrase, args.file)
+            finally:
+                conn.close()
+        except (PassphraseError, BackupError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from exc
+        print(
+            f"Wrote encrypted full backup to {args.file} ({size} bytes). "
+            "Keep the passphrase safe: it cannot be recovered."
+        )
         return
 
     if args.command == "web":

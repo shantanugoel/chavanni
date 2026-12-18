@@ -8,6 +8,7 @@ import re
 from collections import defaultdict
 from decimal import Decimal, DecimalException, localcontext
 
+from chavanni.core.export_format import LEDGER_CSV_SPREADSHEET_MESSAGE
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -25,6 +26,7 @@ from chavanni.core.ledger.mutations import (
     validate_epf_opening_balance,
     validate_event_values,
 )
+from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "chavanni-csv-v5"
 
@@ -57,12 +59,28 @@ ALLOWED_EVENT_TYPES = frozenset(
 
 def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     """Parse universal Chavanni CSV (account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees)."""
-    text = data.decode("utf-8-sig", errors="replace")
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames:
-        raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    try:
+        text = data.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise IngestionError("Chavanni CSV is not valid UTF-8 text.") from exc
+    # Accept CR-only and CRLF line endings as normal rows.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        try:
+            raw_header = next(reader)
+        except StopIteration as exc:
+            raise IngestionError("Chavanni CSV is empty or missing a header row.") from exc
+    except csv.Error as exc:
+        raise IngestionError(f"Chavanni CSV could not be read: {exc}") from exc
 
-    headers = {str(h).strip().lower() for h in reader.fieldnames if h}
+    raw_header = [str(h) for h in raw_header]
+    if not raw_header or not any(h.strip() for h in raw_header):
+        raise IngestionError("Chavanni CSV is empty or missing a header row.")
+    fieldnames = [h.strip().lower() for h in raw_header]
+    headers = {h for h in fieldnames if h}
+    if "format_version" in headers:
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
     if "trade_date" not in headers:
         raise IngestionError("Chavanni CSV missing required 'trade_date' column.")
     if not (headers & {"name", "ticker", "isin"}):
@@ -74,8 +92,27 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
     warnings: list[str] = []
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)
 
-    for row_num, raw in enumerate(reader, start=2):
-        row = {str(k).strip().lower(): str(v or "").strip() for k, v in raw.items() if k}
+    try:
+        rows = list(enumerate(reader, start=2))
+    except csv.Error as exc:
+        raise IngestionError(f"Chavanni CSV could not be read: {exc}") from exc
+
+    for row_num, cells in rows:
+        if not cells or not any(str(cell).strip() for cell in cells):
+            continue
+        if len(cells) < len(fieldnames):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: has fewer columns than the header."
+            )
+        if len(cells) > len(fieldnames):
+            raise IngestionError(
+                f"Chavanni CSV row {row_num}: has more columns than the header."
+            )
+        row = {
+            fieldnames[idx]: str(cell or "").strip()
+            for idx, cell in enumerate(cells)
+            if fieldnames[idx]
+        }
         if not any(row.values()):
             continue
 
@@ -100,6 +137,8 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         ext_acc = row.get("account") or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
         institution = row.get("institution") or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
         acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
+        if acc_kind == "demat" and sum(ch.isdigit() for ch in ext_acc) >= 8:
+            ext_acc = normalize_demat_id(ext_acc)
         acc_key = f"{acc_kind}:{institution}:{ext_acc}"
 
         if acc_key not in accounts_map:

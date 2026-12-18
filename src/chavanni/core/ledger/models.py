@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import (
@@ -106,6 +107,7 @@ def is_fund_isin(isin: str | None) -> bool:
     return bool(isin) and str(isin).strip().upper().startswith("INF")
 
 
+@lru_cache(maxsize=8192)
 def is_etf_instrument(
     *,
     kind: str | None,
@@ -367,6 +369,18 @@ class StatementSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class StatementAccountList:
+    """One demat account a complete depository CAS listed for a statement date."""
+
+    id: int
+    import_file_id: int
+    account_id: int
+    as_of: date
+    complete: bool
+    source_kind: str
+
+
+@dataclass(frozen=True, slots=True)
 class ImportCoverage:
     """One statement file's coverage for one account, with its own and import dates."""
 
@@ -425,11 +439,6 @@ class OpenLot:
     # what the person paid (nil for a bonus lot).
     bonus_stripping_adjustment: Decimal = ZERO
     bonus_stripping_note: str | None = None
-    # 31-Jan-2018 value facts carried by this lot across a fund merger: when `fmv_2018_carried` is
-    # True, `fmv_2018_per_unit` is this lot's own 31-Jan-2018 value per unit (None = missing), and
-    # the instrument's nav_2018 row is not used. Transfers keep these fields unchanged.
-    fmv_2018_per_unit: Decimal | None = None
-    fmv_2018_carried: bool = False
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -506,9 +515,6 @@ class ClosedLotMatch:
     bonus_stripping_loss_ignored: Decimal = ZERO
     bonus_stripping_unallocated_loss: Decimal = ZERO
     bonus_stripping_note: str | None = None
-    # 31-Jan-2018 value facts of the closed lot (see OpenLot).
-    fmv_2018_per_unit: Decimal | None = None
-    fmv_2018_carried: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,6 +612,7 @@ class Ledger:
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
     import_coverage: list[ImportCoverage] = field(default_factory=list)
+    statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Where each 31-Jan-2018 value came from (user entry, exchange list, feed); aligned with nav_2018.
     nav_2018_source: dict[int, str] = field(default_factory=dict)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.

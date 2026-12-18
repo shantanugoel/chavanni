@@ -58,15 +58,14 @@ def test_fy_labels_follow_the_dated_rule_table() -> None:
         assert "1,25,000" in new.ltcg_112a_exemption_label
         assert "12.5%" in new.ltcg_112_label
 
-    # FY 2017-18 long-term equity gains were exempt under s.10(38).
+    # FY 2017-18 long-term equity gains are exempt under s.10(38) (#23).
     oldest = fy_tax_labels("2017-18")
     assert oldest.status == "verified"
     assert oldest.stcg_111a_rate_label == "15%"
     assert "10(38)" in oldest.ltcg_112a_label
-    # gains.py still taxes these at 10% (#23), so the label has to say so beside the figure.
-    assert "still estimated at 10%" in oldest.ltcg_112a_label
     assert "exempt" in oldest.ltcg_112a_label.lower()
     assert "not verified" not in oldest.ltcg_112a_label.lower()
+    assert "cannot be set off" in oldest.ltcg_112a_note.lower()
 
     # Years outside the verified rule table are explicitly not verified, never guessed.
     for fy in ("2015-16", "2027-28"):

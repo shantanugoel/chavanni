@@ -386,14 +386,14 @@ def test_lot_and_harvest_show_missing_and_old_price_and_sgb_holding_period(tmp_p
         hs = {h["ticker"]: h for h in client.get(f"/api/holdings?pan_id={_pid(conn)}").json()}
         assert "price_stale" in _reason_codes(hs["EQ"]["quality"])
         harvest = client.get(f"/api/gains/harvest?fy={FY}&pan_id={_pid(conn)}").json()
-        cands = harvest["gain_harvest_candidates"] + harvest["loss_harvest_candidates"]
+        cands = harvest["gain_suggestions"] + harvest["loss_suggestions"]
         assert cands, harvest
         assert "price_stale" in _reason_codes(cands[0]["quality"])
         mcp_lots = _mcp(cfg, "get_lots", {"pan": PAN_A})
         mcp_eq_lot = next(lot for lot in mcp_lots if lot["instrument_name"] == "Equity Share")
         assert mcp_eq_lot["quality"] == eq_lot["quality"]
         mcp_harvest = _mcp(cfg, "get_tax_harvesting", {"pan": PAN_A, "fy": FY})
-        mcp_cands = mcp_harvest["gain_candidates"] + mcp_harvest["loss_candidates"]
+        mcp_cands = mcp_harvest["gain_suggestions"] + mcp_harvest["loss_suggestions"]
         assert mcp_cands[0]["quality"] == cands[0]["quality"]
         # The staleness limit is the user's setting, not the config default.
         set_app_settings(conn, {"staleness_bhavcopy_days": "90"})
@@ -836,11 +836,11 @@ def test_fix_links_only_where_the_app_can_fix_and_split_gets_no_2018_reason(tmp_
     with _client(cfg, conn) as client:
         hs = {h["ticker"]: h for h in client.get(f"/api/holdings?pan_id={_pid(conn)}").json()}
         p_reason = _reason(hs["NOP"]["quality"], "price_missing")
-        assert p_reason["link_path"] is None
-        assert p_reason["link_label"] is None
+        assert p_reason["link_path"] == "/inbox?tab=jobs"
+        assert p_reason["link_label"]
         assert "price" in p_reason["note"].lower()
         fmv = _reason(hs["OLD"]["quality"], "fmv_2018_missing")
-        assert fmv["link_path"] == "/holdings"
+        assert fmv["link_path"] == f"/holdings?instrument={old}&fmv=1"
         assert fmv["link_label"] == "Enter 31 Jan 2018 value"
         assert "enter the value" in fmv["note"].lower()
         assert "fmv_2018_missing" not in _reason_codes(hs["SPL"]["quality"])

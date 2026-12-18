@@ -174,6 +174,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Data Health */
+        get: operations["get_data_health_api_data_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/holdings": {
         parameters: {
             query?: never;
@@ -1120,6 +1137,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/backup/full": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Full Backup Api */
+        post: operations["create_full_backup_api_api_backup_full_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/export/ledger.csv": {
         parameters: {
             query?: never;
@@ -1129,6 +1163,23 @@ export interface paths {
         };
         /** Export Ledger Csv */
         get: operations["export_ledger_csv_api_export_ledger_csv_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/export/ledger.zip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Ledger Zip */
+        get: operations["export_ledger_zip_api_export_ledger_zip_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1245,6 +1296,15 @@ export interface components {
             size_bytes: number;
             /** Modified At */
             modified_at: string;
+            /** Path */
+            path?: string | null;
+            /** Restore Command */
+            restore_command?: string | null;
+            /**
+             * Verified
+             * @default true
+             */
+            verified: boolean;
         };
         /** Body_api_import_preview_api_imports_preview_post */
         Body_api_import_preview_api_imports_preview_post: {
@@ -1669,6 +1729,291 @@ export interface components {
             /** Retained Cost Pct */
             retained_cost_pct?: string | number | boolean | null;
         };
+        /** DataHealthBackupDto */
+        DataHealthBackupDto: {
+            /** Last Good Date */
+            last_good_date: string | null;
+            /** File */
+            file: string | null;
+            /** Kind */
+            kind: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Modified At */
+            modified_at: string | null;
+            /**
+             * Limit Days
+             * @description Backup age limit in days (7 days).
+             */
+            limit_days: number | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Status
+             * @description ok | missing | old.
+             */
+            status: string;
+            /**
+             * Damaged Files
+             * @description Newer backup files that failed the same check restore uses.
+             */
+            damaged_files?: components["schemas"]["DataHealthDamagedBackupDto"][];
+            /**
+             * Last Run At
+             * @description Latest backup job run time, UTC ISO.
+             */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            second?: components["schemas"]["SecondBackupFolderDto"] | null;
+        };
+        /**
+         * DataHealthCheckedDto
+         * @description What the page checked, so an all-clear state can say what was checked.
+         */
+        DataHealthCheckedDto: {
+            /** Holdings */
+            holdings: number;
+            /** Reconcile Rows */
+            reconcile_rows: number;
+            /** Sources */
+            sources: number;
+            /** Feeds */
+            feeds: number;
+            /** Backup */
+            backup: boolean;
+        };
+        /**
+         * DataHealthDamagedBackupDto
+         * @description A backup file newer than the last good one that restore's check refused.
+         */
+        DataHealthDamagedBackupDto: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Date */
+            date: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
+        };
+        /** DataHealthFeedDto */
+        DataHealthFeedDto: {
+            /** Job Name */
+            job_name: string;
+            /** Label */
+            label: string;
+            /**
+             * Data Date
+             * @description Date of the data fetched (trading/NAV date), not the run time.
+             */
+            data_date: string | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Limit Days */
+            limit_days: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Last Run At
+             * @description Latest run (including a failed one), UTC ISO timestamp.
+             */
+            last_run_at: string | null;
+            /** Last Run Status */
+            last_run_status: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Last Success At
+             * @description Latest successful check, UTC ISO timestamp.
+             */
+            last_success_at: string | null;
+        };
+        /** DataHealthGapDto */
+        DataHealthGapDto: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Days */
+            days: number;
+        };
+        /**
+         * DataHealthItemDto
+         * @description One item in the Data Health to-do list: one per reason and instrument (or account).
+         */
+        DataHealthItemDto: {
+            /** Key */
+            key: string;
+            /**
+             * Category
+             * @description holding | tax | income | reconcile | source | feed | backup.
+             */
+            category: string;
+            /**
+             * Code
+             * @description Reason code (from core/ledger/quality.py) or source/feed/backup code.
+             */
+            code: string;
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @description exact | estimated | incomplete | unknown.
+             */
+            state: string;
+            /**
+             * Subject
+             * @description Instrument, account/source, feed or backup name.
+             */
+            subject: string;
+            /**
+             * Subject Kind
+             * @description instrument | account | feed | backup.
+             */
+            subject_kind: string;
+            /** Instrument Id */
+            instrument_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Label */
+            account_label?: string | null;
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+            /**
+             * Value
+             * @description Affected rupee value (2 decimals), or null when not known.
+             */
+            value: string | null;
+            /**
+             * Value Unknown
+             * @description True when value is null; shown as 'value not known'.
+             */
+            value_unknown: boolean;
+            /**
+             * Explanation
+             * @description Plain words on what the problem means and what helps.
+             */
+            explanation: string;
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Link Path
+             * @description Screen path that fixes this item, keeping the person filter; null when the app has no fix.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+        };
+        /** DataHealthPeriodDto */
+        DataHealthPeriodDto: {
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+        };
+        /** DataHealthResponse */
+        DataHealthResponse: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Scope
+             * @description Masked PAN or Family/Selected PANs; never a raw PAN.
+             */
+            scope: string;
+            /**
+             * Pan Id
+             * @description Opaque PAN id of the person filter, or null for the household.
+             */
+            pan_id: string | null;
+            /** Bucket */
+            bucket: string;
+            /**
+             * Empty
+             * @description True when there is no portfolio data to check yet.
+             */
+            empty: boolean;
+            summary: components["schemas"]["DataHealthSummaryDto"];
+            /** Items */
+            items?: components["schemas"]["DataHealthItemDto"][];
+            /** Sources */
+            sources?: components["schemas"]["DataHealthSourceDto"][];
+            /** Feeds */
+            feeds?: components["schemas"]["DataHealthFeedDto"][];
+            backup: components["schemas"]["DataHealthBackupDto"];
+        };
+        /** DataHealthSourceDto */
+        DataHealthSourceDto: {
+            /** Source Kind */
+            source_kind: string;
+            /** Source Label */
+            source_label: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Last Import Date */
+            last_import_date: string | null;
+            /** Days Since Import */
+            days_since_import: number | null;
+            /**
+             * Limit Days
+             * @description Live Settings limit for this statement kind, or null when none applies.
+             */
+            limit_days: number | null;
+            /** Due */
+            due: boolean;
+            /** Coverage Periods */
+            coverage_periods?: components["schemas"]["DataHealthPeriodDto"][];
+            /** Gaps */
+            gaps?: components["schemas"]["DataHealthGapDto"][];
+        };
+        /** DataHealthSummaryDto */
+        DataHealthSummaryDto: {
+            /** Holdings Count */
+            holdings_count: number;
+            /** Priced Holdings Count */
+            priced_holdings_count: number;
+            /** Complete Holdings Count */
+            complete_holdings_count: number;
+            /**
+             * Unpriced Count
+             * @description Holdings with no price; not counted in the percentage.
+             */
+            unpriced_count: number;
+            /**
+             * Priced Value
+             * @description Market value of all priced holdings, or null when none have a price.
+             */
+            priced_value: string | null;
+            /**
+             * Complete Value
+             * @description Market value of priced holdings without any quality reason.
+             */
+            complete_value: string | null;
+            /**
+             * Complete Pct
+             * @description Percentage of priced value whose holdings have no reason (1 decimal); null when no holding has a price.
+             */
+            complete_pct: string | null;
+            /**
+             * Attention Count
+             * @description Number of items in the to-do list.
+             */
+            attention_count: number;
+            /** All Clear */
+            all_clear: boolean;
+            checked: components["schemas"]["DataHealthCheckedDto"];
+        };
         /** DeleteEventRequest */
         DeleteEventRequest: {
             /**
@@ -1912,7 +2257,7 @@ export interface components {
             instrument_id: number;
             /**
              * Fmv
-             * @description Per share/unit 31-Jan-2018 value, or null when none is known.
+             * @description Per share/unit 31-Jan-2018 value, or null when none is known; entered precision is kept.
              */
             fmv: string | null;
             /** Source */
@@ -2065,6 +2410,17 @@ export interface components {
              * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
+            /**
+             * Estimate Leaves Out
+             * @description What the estimated tax leaves out, only entries that can matter for this page; same list in CSV footer and MCP.
+             */
+            estimate_leaves_out?: string[];
+            /**
+             * Rules Disclaimer
+             * @description Statement that no chartered accountant or other tax professional has reviewed these rules.
+             * @default
+             */
+            rules_disclaimer: string;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -2131,10 +2487,12 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
-        /** HarvestCandidateDto */
-        HarvestCandidateDto: {
-            /** Lot Id */
-            lot_id: number;
+        /** HarvestLeftOutDto */
+        HarvestLeftOutDto: {
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
             /** Instrument Id */
             instrument_id: number;
             /** Instrument Name */
@@ -2143,37 +2501,131 @@ export interface components {
             isin: string | null;
             /** Kind */
             kind: string;
+            /**
+             * Units
+             * @description Units of the holding left out of the suggestions.
+             */
+            units: string;
+            /**
+             * Reasons
+             * @description Every reason this holding is left out, together in one row.
+             */
+            reasons: components["schemas"]["HarvestReasonDto"][];
+            /**
+             * Locked Units
+             * @description ELSS units locked by the three-year lock-in.
+             * @default 0.0000
+             */
+            locked_units: string;
+            /**
+             * Unlocks On
+             * @description First ELSS unlock date (three years from that unit's purchase).
+             */
+            unlocks_on?: string | null;
+            /**
+             * Unlocks Last On
+             * @description Last ELSS unlock date for this holding.
+             */
+            unlocks_last_on?: string | null;
+        };
+        /** HarvestReasonDto */
+        HarvestReasonDto: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** HarvestSuggestionDto */
+        HarvestSuggestionDto: {
+            /** Account Id */
+            account_id: number;
             /** Account Label */
             account_label: string;
-            /** Acq Date */
-            acq_date: string;
-            /** Holding Days */
-            holding_days: number;
-            /** Holding From */
-            holding_from: string;
+            /** Instrument Id */
+            instrument_id: number;
+            /** Instrument Name */
+            instrument_name: string;
+            /** Isin */
+            isin: string | null;
+            /** Kind */
+            kind: string;
+            /** Scheme Basis */
+            scheme_basis: string;
             /**
-             * Rule Note
-             * @description Set when the term rests on a reading marked not verified (a split lot, a guessed fund class, or bonus stripping).
+             * Scheme Basis Source
+             * @description Who decided the tax class: user | amfi | guess | kind.
              */
-            rule_note?: string | null;
+            scheme_basis_source: string;
+            /**
+             * Sale Date
+             * @description Date the trial sale would be made (today, for the current financial year).
+             */
+            sale_date: string;
+            /** Price */
+            price: string;
+            /** Price Date */
+            price_date: string;
+            /** Sale Amount */
+            sale_amount: string;
+            /**
+             * Units
+             * @description Units of the oldest lots to sell: whole for shares and ETFs, fund statement decimals for mutual funds.
+             */
+            units: string;
+            /**
+             * Short Term Gain
+             * @description Signed sum of the sale's short-term rows.
+             */
+            short_term_gain: string;
+            /**
+             * Long Term Gain
+             * @description Signed sum of the sale's long-term rows.
+             */
+            long_term_gain: string;
+            /**
+             * Total Gain
+             * @description short_term_gain + long_term_gain.
+             */
+            total_gain: string;
             /**
              * Bonus Stripping Adjustment
+             * @description Cost added by the bonus-stripping rule to the bonus units sold, already included in the gains above.
              * @default 0.00
              */
             bonus_stripping_adjustment: string;
-            /** Units */
-            units: string;
-            /** Cost Basis */
-            cost_basis: string;
-            /** Market Value */
-            market_value: string;
-            /** Unrealized Gain */
-            unrealized_gain: string;
-            /** Term */
-            term: string;
-            /** Eligible For */
-            eligible_for: string;
+            /**
+             * Bonus Stripping Note
+             * @description Why the bonus-stripping rule changed these figures (ignored loss or cost added), shown once in the shared quality badge.
+             */
+            bonus_stripping_note?: string | null;
+            /** Warnings */
+            warnings: components["schemas"]["HarvestWarningDto"][];
+            /**
+             * Rule Notes
+             * @description Not-verified notes from the sale's rows other than bonus stripping (for example split shares).
+             */
+            rule_notes?: string[];
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Section Labels */
+            section_labels?: string[];
             quality: components["schemas"]["QualityDto"];
+        };
+        /** HarvestWarningDto */
+        HarvestWarningDto: {
+            /**
+             * Code
+             * @description Warning code: exit_load_unknown, short_term_part or uses_tax_free_room.
+             */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** HealthResponse */
         HealthResponse: {
@@ -2210,6 +2662,17 @@ export interface components {
              * @default false
              */
             fmv_2018_entered_by_user: boolean;
+            /**
+             * Fmv 2018 Applicable
+             * @description True when this instrument has or had a pre-1-Feb-2018 lot under section 112A, including a fully sold-out holding, so the 31-Jan-2018 value form is shown.
+             * @default false
+             */
+            fmv_2018_applicable: boolean;
+            /**
+             * Fmv 2018 Split
+             * @description First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). The 31-Jan-2018 value is then used only for sales before it.
+             */
+            fmv_2018_split?: string | null;
         };
         /** HoldingDto */
         HoldingDto: {
@@ -2532,6 +2995,14 @@ export interface components {
             rule_section: string | null;
             /** Rule Status */
             rule_status: string | null;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /** Assumptions */
+            assumptions?: string[];
             quality: components["schemas"]["QualityDto"];
         };
         /** IncomeResponse */
@@ -2575,6 +3046,11 @@ export interface components {
              * @default 0.00
              */
             unknown_interest: string;
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
         };
         /** IncomeRuleNoteDto */
         IncomeRuleNoteDto: {
@@ -2582,11 +3058,15 @@ export interface components {
             section: string;
             /**
              * Status
-             * @description Evidence status of the rule: verified | not_verified.
+             * @description Evidence status of the rule: verified | supported | not_verified.
              */
             status: string;
             /** Note */
             note: string;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
         };
         /**
          * IncompleteGainRowDto
@@ -2648,7 +3128,7 @@ export interface components {
             section: string | null;
             /**
              * Status
-             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase
+             * @description needs_sale_price | needs_cost | needs_purchase_date | needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | needs_sgb_details_and_cost
              */
             status: string;
             /**
@@ -2658,6 +3138,33 @@ export interface components {
             quality_reasons?: string[];
             /** Quality Note */
             quality_note?: string | null;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Section Label */
+            section_label?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @default unknown
+             */
+            cost_source: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
+            /**
+             * Unsupported
+             * @default false
+             */
+            unsupported: boolean;
+            /**
+             * Upper Limit
+             * @default false
+             */
+            upper_limit: boolean;
+            /** Unsupported Note */
+            unsupported_note?: string | null;
             /** @description The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}. */
             lot_event?: components["schemas"]["RecentEventDto"] | null;
             quality: components["schemas"]["QualityDto"];
@@ -3439,6 +3946,21 @@ export interface components {
             preferences: {
                 [key: string]: string;
             };
+            /**
+             * Confirm Backup Second Dir
+             * @default false
+             */
+            confirm_backup_second_dir: boolean;
+        };
+        /** PreferencesUpdateResponse */
+        PreferencesUpdateResponse: {
+            /** Preferences */
+            preferences: {
+                [key: string]: string;
+            };
+            /** Warning */
+            warning?: string | null;
+            second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /** PricePointDto */
         PricePointDto: {
@@ -3593,10 +4115,69 @@ export interface components {
             /** Rule Version */
             rule_version: string;
             /**
+             * Rule Ids
+             * @description Rule ids in the one rule table (core/tax/rules.py).
+             */
+            rule_ids?: string[];
+            /**
+             * Section Label
+             * @description Section shown for the FY: from tax year 2026-27 the 2025 Act number with the 1961 Act's in brackets.
+             */
+            section_label?: string | null;
+            /**
+             * Rules
+             * @description The rule entries behind this row, with evidence and plain-language text.
+             */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @description Where the cost came from: actual | 31-Jan-2018 value | user-entered | unknown | nil | Loss moved to the bonus units under the bonus-stripping rule
+             * @default actual
+             */
+            cost_source: string;
+            /**
+             * Assumptions
+             * @description The assumptions behind this row's figures, in plain language.
+             */
+            assumptions?: string[];
+            /**
+             * Rule Evidence
+             * @description Worst evidence level among this row's rules: verified | supported | unverified.
+             */
+            rule_evidence?: string | null;
+            /**
+             * Unsupported
+             * @description True when the app does not compute a rule this row needs (for example pre-23-Jul-2024 indexation).
+             * @default false
+             */
+            unsupported: boolean;
+            /**
+             * Upper Limit
+             * @description True when the unindexed figure is shown as an upper limit.
+             * @default false
+             */
+            upper_limit: boolean;
+            /**
+             * Unsupported Note
+             * @description Plain-language explanation of the unsupported rule.
+             */
+            unsupported_note?: string | null;
+            /**
+             * Loss Not Set Off
+             * @description True when a loss is not set off or carried forward (unverified SGB redemption exemption).
+             * @default false
+             */
+            loss_not_set_off: boolean;
+            /**
              * Rule Note
-             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping.
+             * @description Set when the tax shown rests on a reading marked not verified: a taxable gold bond (SGB) row (listed or not-listed reading), shares that went through a split, a fund whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 value that changed the cost, and/or bonus stripping. Also says 'entered by you' when the 31-Jan-2018 value is a user entry.
              */
             rule_note?: string | null;
+            /**
+             * Fmv 2018 Source
+             * @description Source of the 31-Jan-2018 value used for this row (user means entered by you).
+             */
+            fmv_2018_source?: string | null;
             /**
              * Bonus Stripping Loss Ignored
              * @description Loss on this sale ignored under bonus stripping (#62).
@@ -3757,7 +4338,7 @@ export interface components {
             reported_value: string | null;
             /**
              * Status
-             * @description match, mismatch, or can't compare when statements of a PAN have different dates and the other accounts' units changed between them.
+             * @description match, mismatch, or can't compare when the files leave more than one answer open; note says why.
              */
             status: string;
             /**
@@ -3937,6 +4518,54 @@ export interface components {
             /** Last Data Date */
             last_data_date?: string | null;
         };
+        /**
+         * SecondBackupFolderDto
+         * @description The optional second backup folder (mounted drive) and its newest good copy.
+         */
+        SecondBackupFolderDto: {
+            /** Configured Path */
+            configured_path?: string | null;
+            /**
+             * Available
+             * @default false
+             */
+            available: boolean;
+            /**
+             * Status
+             * @description not_configured | ok | old | missing | failed | unavailable.
+             */
+            status: string;
+            /** Last Good Date */
+            last_good_date?: string | null;
+            /** File */
+            file?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Modified At */
+            modified_at?: string | null;
+            /** Age Days */
+            age_days?: number | null;
+            /**
+             * Stale
+             * @default false
+             */
+            stale: boolean;
+            /**
+             * Limit Days
+             * @default 7
+             */
+            limit_days: number;
+            /** Error */
+            error?: string | null;
+            /** Last Attempt At */
+            last_attempt_at?: string | null;
+            /** Last Attempt Status */
+            last_attempt_status?: string | null;
+            /** Same Device */
+            same_device?: boolean | null;
+        };
         /** SecretSetRequest */
         SecretSetRequest: {
             /** Name */
@@ -3989,6 +4618,22 @@ export interface components {
             scheduled_jobs?: components["schemas"]["ScheduledJobDto"][];
             /** Ignored Instruments */
             ignored_instruments?: components["schemas"]["IgnoredInstrumentDto"][];
+            /**
+             * Imports Path
+             * @default
+             */
+            imports_path: string;
+            /**
+             * Raw Statements Count
+             * @default 0
+             */
+            raw_statements_count: number;
+            /**
+             * Raw Statements Size Bytes
+             * @default 0
+             */
+            raw_statements_size_bytes: number;
+            second_backup?: components["schemas"]["SecondBackupFolderDto"] | null;
         };
         /**
          * SettledDepositoryRowDto
@@ -4134,6 +4779,21 @@ export interface components {
             sale_stt: string;
             /** Gain */
             gain: string;
+            /** Rule Ids */
+            rule_ids?: string[];
+            /** Section Label */
+            section_label?: string | null;
+            /** Rules */
+            rules?: components["schemas"]["TaxRuleDto"][];
+            /**
+             * Cost Source
+             * @default actual
+             */
+            cost_source: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /** Rule Evidence */
+            rule_evidence?: string | null;
         };
         /**
          * TaxClassChoiceRequest
@@ -4178,11 +4838,18 @@ export interface components {
              * @description Set when the tax estimate and the 112A headroom count a sale that is not verified (a guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole PAN, whatever rows_filter lists.
              */
             estimate_note?: string | null;
+            /** Estimate Leaves Out */
+            estimate_leaves_out?: string[];
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
             /** Stcg Realized */
             stcg_realized: string;
             /**
              * Excluded Sales Count
-             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain-harvesting candidates are listed.
+             * @description Sales of this PAN and FY left out of the realized figures because a cost or purchase date is unknown. While above 0, no gain suggestions are listed.
              * @default 0
              */
             excluded_sales_count: number;
@@ -4191,10 +4858,47 @@ export interface components {
              * @default true
              */
             totals_complete: boolean;
-            /** Gain Harvest Candidates */
-            gain_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
-            /** Loss Harvest Candidates */
-            loss_harvest_candidates: components["schemas"]["HarvestCandidateDto"][];
+            /**
+             * Headroom Note
+             * @description Why ltcg_112a_headroom is null while excluded_sales_count > 0.
+             */
+            headroom_note?: string | null;
+            /**
+             * Gain Suggestions
+             * @description One option per account and instrument: sell the oldest units FIFO. Total gain never exceeds the remaining 112A headroom, including after set-off with realised gains/losses.
+             */
+            gain_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Loss Suggestions
+             * @description One option per account and instrument: a sale whose total result is a loss that lowers the estimated tax or the slab-rate gain left, worked out separately from the gain list. An old price is used and shown as price_stale in quality, not left out.
+             */
+            loss_suggestions: components["schemas"]["HarvestSuggestionDto"][];
+            /**
+             * Left Out
+             * @description Every holding with units that has no suggestion, or whose units are blocked, with all its reasons together: unknown cost or purchase date, unknown price, guessed tax class, ELSS lock-in, intraday match, tax-free limit already used, one-unit gain over the room, no tax-free limit for this holding, short-term gain, bonus-stripping rule, or a loss that saves no tax.
+             */
+            left_out: components["schemas"]["HarvestLeftOutDto"][];
+            /**
+             * Loss Offset Note
+             * @description Set when a loss sale was left out because it would save no tax this year or there was nothing of the right term to offset it against.
+             */
+            loss_offset_note?: string | null;
+            /**
+             * Option Note
+             * @description These are options to discuss, not advice; no CA or tax professional has reviewed them.
+             */
+            option_note: string;
+            /**
+             * Separate Lists Note
+             * @description Each gain option is worked out on top of the gain options before it, and each loss option on top of the loss options before it; the two lists are not worked out together.
+             * @default Gain suggestions and loss suggestions are worked out separately, not together.
+             */
+            separate_lists_note: string;
+            /**
+             * Year Note
+             * @description Set when the selected financial year has ended (closed), or has not started; no options are suggested in those years.
+             */
+            year_note?: string | null;
             /**
              * Rows Filter
              * @description Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A headroom always cover all of the PAN's assets.
@@ -4219,6 +4923,11 @@ export interface components {
             status: string;
             /** Rule Ref */
             rule_ref: string;
+            /**
+             * Rules Disclaimer
+             * @default
+             */
+            rules_disclaimer: string;
             /** Stcg 111A Label */
             stcg_111a_label: string;
             /** Stcg 111A Rate Label */
@@ -4243,6 +4952,44 @@ export interface components {
             debt_50aa_label: string;
             /** Debt 50Aa Note */
             debt_50aa_note: string;
+        };
+        /**
+         * TaxRuleDto
+         * @description One dated rule entry from core/tax/rules.py (issue #23).
+         */
+        TaxRuleDto: {
+            /** Id */
+            id: string;
+            /** Section 1961 */
+            section_1961: string | null;
+            /** Section 2025 */
+            section_2025: string | null;
+            /** Section Label */
+            section_label: string | null;
+            /** From Date */
+            from_date: string | null;
+            /** To Date */
+            to_date: string | null;
+            /** Rate */
+            rate: string | null;
+            /**
+             * Evidence
+             * @description verified | supported | unverified
+             */
+            evidence: string;
+            /** Evidence Label */
+            evidence_label: string;
+            /** Anchor */
+            anchor: string;
+            /** Sentence */
+            sentence: string;
+            /** Assumptions */
+            assumptions?: string[];
+            /**
+             * Unsupported
+             * @default false
+             */
+            unsupported: boolean;
         };
         /** TwrPointDto */
         TwrPointDto: {
@@ -4687,6 +5434,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_data_health_api_data_health_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataHealthResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6170,9 +6949,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["PreferencesUpdateResponse"];
                 };
             };
             /** @description Validation Error */
@@ -6653,7 +7430,58 @@ export interface operations {
             };
         };
     };
+    create_full_backup_api_api_backup_full_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
     export_ledger_csv_api_export_ledger_csv_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_ledger_zip_api_export_ledger_zip_get: {
         parameters: {
             query?: {
                 pan_id?: string | null;

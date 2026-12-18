@@ -348,7 +348,9 @@ def test_seed189_two_row_per_group_preview_and_commit(env, answers: dict[str, st
         if g.question_kind is not None
     }
     commit(env, prev1, c1, q1)
-    assert units(conn, ACME) == Decimal("17") and units(conn, SGB) == Decimal("14")
+    # Every credit delivers a trade: 9 + 4 shares and 10 of the 14 bonds. Nothing to ask.
+    assert q1 == {}
+    assert units(conn, ACME) == Decimal("13") and units(conn, SGB) == Decimal("14")
 
     c2 = cdsl(
         [
@@ -361,7 +363,7 @@ def test_seed189_two_row_per_group_preview_and_commit(env, answers: dict[str, st
     prev2 = preview(conn, c2, "c2.csv")
     ga = groups(prev2, ACME)
     gs = groups(prev2, SGB)
-    assert ga.question_kind is not None and ga.add_units == Decimal("3") and ga.skip_units == Decimal("0")
+    assert ga.question_kind is not None and ga.add_units == Decimal("7") and ga.skip_units == Decimal("0")
     assert gs.question_kind is not None and gs.add_units == Decimal("4") and gs.skip_units == Decimal("0")
     assert prev2.question_count == 2
     ans = {
@@ -371,7 +373,7 @@ def test_seed189_two_row_per_group_preview_and_commit(env, answers: dict[str, st
     before = {ACME: units(conn, ACME), SGB: units(conn, SGB)}
     commit(env, prev2, c2, ans)
     expected = {
-        "add": {ACME: Decimal("3"), SGB: Decimal("4")},
+        "add": {ACME: Decimal("7"), SGB: Decimal("4")},
         "skip": {ACME: Decimal("0"), SGB: Decimal("0")},
     }
     assert units(conn, ACME) - before[ACME] == expected[answers["ACME"]][ACME]
@@ -559,12 +561,12 @@ def test_a2_same_day_debits_and_broker_sell_order_independent(env, row_order: st
     commit(env, prev, raw, {g.group_key: "add"})
     assert units(conn, REL) == Decimal("0")
     rep = realized(conn, fy="2025-26")
-    assert rep.stcg_111a_gain == Decimal("1500.00")
-    assert rep.estimated_stcg_111a_tax == Decimal("300.00")
+    assert rep.stcg_111a_gain == Decimal("500.00")
+    assert rep.estimated_stcg_111a_tax == Decimal("100.00")
     assert rep.ltcg_112a_gain == Decimal("0")
     assert len(rep.incomplete_rows) == 1
     assert rep.incomplete_rows[0].units == Decimal("5")
-    assert rep.incomplete_rows[0].actual_cost == Decimal("7000.00")
+    assert rep.incomplete_rows[0].actual_cost == Decimal("6000.00")
 
 
 @pytest.mark.parametrize(
