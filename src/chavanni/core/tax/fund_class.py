@@ -16,9 +16,9 @@ docs/tax-rules.md#section-50aa-specified-mutual-fund):
 
 Who decided, in order of trust: `user`, `amfi` (the AMFI category, and for a mixed category the scheme
 name, settle it), `guess` (they do not; a provisional class is shown as "not verified"). A guess
-leans to the class with more tax: when the evidence leaves a fund between classes, it gets that one,
-with one narrow exception: a name that plainly says an Indian-equity index or category (Nifty, Sensex,
-Bank, Flexi Cap ...) with no AMFI category yet is guessed equity-oriented. `kind` means the instrument is not a fund (a company share, a gold bond, EPF) and its class
+never understates tax: when the evidence leaves a fund between classes, it gets the one with more
+tax. A fund with no AMFI category yet gets the specified-fund class in both periods whatever its name
+says, until the next fetch of the AMFI list gives it a category. `kind` means the instrument is not a fund (a company share, a gold bond, EPF) and its class
 follows from what it is.
 
 The expected classes for every AMFI heading and 419 sample schemes are in
@@ -48,9 +48,10 @@ SOURCE_KIND = "kind"
 SOURCES = (SOURCE_USER, SOURCE_AMFI, SOURCE_GUESS, SOURCE_KIND)
 
 GUESSED_NOTE = (
-    "Not verified: this fund's tax class is a guess, because its AMFI category and name do not "
-    "settle it. Chavanni picks the likeliest class from the name and, when unsure, the one with "
-    "more tax. Check the fund's own documents and set the class on its holding page if you know it."
+    "Not verified: this fund's tax class is a guess, and Chavanni uses the class with more tax. "
+    "Either no AMFI category is known yet (the class is settled the next time the fund list is "
+    "fetched), or the category and name do not settle it. Check the fund's own documents and set "
+    "the class on its holding page if you know it."
 )
 
 
@@ -244,26 +245,11 @@ _EQUITY_CATEGORY = _w(
     "equity",
     "bluechip",
 )
-_HYBRID_EQUITY = _w("aggressive hybrid", "equity (?:&|and) debt", "arbitrage", "equity savings")
-# Categories SEBI gives no fixed share of equity or debt: the name cannot settle the class.
-_NO_FIXED_MIX = _w(
-    "balanced advantage",
-    "dynamic asset allocation",
-    "multi[- ]?asset",
-    "asset allocation",
-    "life ?cycle",
-    "retirement",
-    "children'?s?",
-    "solution oriented",
-    "income plus arbitrage",
-)
-_LOOSE_HYBRID = _w("blended", "monthly income", "capital protection", "dual advantage", "multiple yield", "hybrid", "balanced")
 _GSEC_HYBRID = re.compile(r"plus \d+ ?- ?\d+ ?y(?:r|ear)s? (?:g-?sec|gilt)")
 _RATIO = re.compile(r"(?<!\d)(\d{2}) ?: ?(\d{2})(?!\d)")
 _REIT = _w("reits?")
 _PURE_DEBT = _w("pure debt")
 _PASSIVE = _w("passive")
-_ACTIVE = _w("active", "omni")
 _FOF_AGGRESSIVE = _w("aggressive hybrid")
 _MULTI_ASSET = _w("multi[- ]?asset", "asset allocation", "dynamic asset allocation", "income plus arbitrage")
 _LEGACY_HYBRID = _w("blended", "mip", "monthly income", "capital protection", "dual advantage", "multiple yield", "balanced")
@@ -675,45 +661,19 @@ for _resolver, _names in _HEADING_GROUPS:
         _HEADINGS[heading_key(*_split_heading(_inner))] = _resolver
 
 
-# A scheme the arbiter settled by name, where the same rule would give another answer.
-# 153394 is an ETF fund of funds like the twelve decided under Decision 1, which the fixture marks as a
-# guess for a sale before 1 Apr 2025; this one it marks as settled equity-oriented. That looks like a
-# slip in the fixture (see the pull request for issue #21); the fixture is followed until it is fixed.
-_SCHEME_OVERRIDES: dict[str, FundClass] = {
-    "153394": _amfi(_EQ, _EQ, "Settled equity-oriented in the arbiter's fixture (see docs/amfi-fund-class-decisions.md)."),
-}
+_NO_CATEGORY_NOTE = (
+    "No AMFI category is known for this fund yet, so it gets the class with the most tax (specified fund) "
+    "in both periods, whatever its name says. The class is settled the next time the fund list is fetched."
+)
 
 
 def _by_name_only(name: _Name) -> FundClass:
-    """No AMFI heading to start from: read the name. Always a guess, shown as not verified."""
-    if name.fof:
-        found = _domestic_fof(name)
-    elif name.has(_GSEC_HYBRID):
-        found = _ratio_class(name)
-    elif name.gold:
-        found = _amfi(_SP, _OT, _GOLD_NOTE)
-    elif name.has(_REIT):
-        found = _etf_or_index(name, _ETF_DEFAULT_UNSURE)
-    elif name.overseas:
-        found = _overseas(name)
-    elif name.has(_NO_FIXED_MIX):
-        found = _guess(_SP, _SP, "A mixed fund whose name does not say how much is equity: provisionally specified.")
-    elif name.has(_HYBRID_EQUITY):
-        found = _amfi(_EQ, _EQ, "Aggressive hybrid, arbitrage and equity savings funds hold at least 65% in equity.")
-    elif name.has(_LOOSE_HYBRID):
-        found = _guess(_SP, _SP, "A mixed fund whose name does not say how much is equity: provisionally specified.")
-    elif name.debt:
-        found = _amfi(_SP, _SP, _DEBT_NOTE)
-    elif name.equity_index or name.has(_EQUITY_CATEGORY):
-        found = _amfi(_EQ, _EQ, _EQUITY_NOTE)
-    else:
-        found = _ETF_DEFAULT_UNSURE
-    return FundClass(
-        found.before,
-        found.from_fy2025,
-        SOURCE_GUESS,
-        "Guessed from the name only, because no AMFI category is known yet. " + found.note,
-    )
+    """No AMFI category to start from: the class with the most tax, always a guess, shown as not verified.
+
+    A name may make a guess stricter but never milder, and a specified fund already has the most tax in
+    both periods, so the name changes nothing here.
+    """
+    return _guess(_SP, _SP, _NO_CATEGORY_NOTE)
 
 
 _SHARE_NOTE = "A company share: equity-oriented rules."
@@ -727,7 +687,6 @@ def automatic_class(
     category: str | None = None,
     sub_category: str | None = None,
     ticker: str | None = None,
-    amfi_code: str | None = None,
 ) -> FundClass:
     """The class Chavanni works out by itself for an instrument. `kind` is `Instrument.effective_kind`.
 
@@ -737,8 +696,6 @@ def automatic_class(
         return FundClass(_EQ, _EQ, SOURCE_KIND, _SHARE_NOTE)
     if kind not in ("mutual_fund", "etf"):
         return FundClass(_OT, _OT, SOURCE_KIND, _NOT_A_FUND_NOTE)
-    if amfi_code and amfi_code in _SCHEME_OVERRIDES:
-        return _SCHEME_OVERRIDES[amfi_code]
     parsed = _Name(name, ticker)
     resolver = _HEADINGS.get(heading_key(category, sub_category))
     if resolver is None:

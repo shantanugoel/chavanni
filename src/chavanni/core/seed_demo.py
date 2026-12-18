@@ -92,7 +92,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ("ITC", "equity", "INE154A01025", None, "ITC", "NSE", "ITC Ltd", None, "Equity", "FMCG", None, None, "Consumer Staples", "Large Cap", None, Decimal("478.00")),
             ("WIPRO", "equity", "INE075A01022", None, "WIPRO", "NSE", "Wipro Ltd", None, "Equity", "IT Services", None, None, "Information Technology", "Large Cap", None, Decimal("262.00")),
             ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, Decimal("2410.00")),
-            ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Gold ETF", "Commodity", None, None, "Gold", "Commodity", "0.79", Decimal("64.80")),
+            ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Exchange Traded Funds (ETFs)", "Gold ETF", None, None, "Gold", "Commodity", "0.79", Decimal("64.80")),
             # SGB, EPF, PPF
             ("SGB", "sgb", "IN0020200153", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
             ("EPF", "epf", None, None, "EPF-AARAV", "EPFO", "Employees' Provident Fund (Aarav)", "EPFO", "Provident Fund", "EPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),

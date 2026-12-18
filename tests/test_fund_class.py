@@ -32,12 +32,6 @@ FIXTURE = json.loads(
     (Path(__file__).parent / "fixtures" / "amfi_fund_classes.json").read_text(encoding="utf-8")
 )
 
-# The fixture marks 153394 (ICICI Prudential Nifty EV & New Age Automotive ETF FOF) settled
-# equity-oriented in both periods, while the twelve ETF funds of funds under Decision 1 are a guess
-# (specified) for a sale before 1 Apr 2025. The classifier follows the fixture.
-KNOWN_FIXTURE_SLIPS = {"153394"}
-
-
 def _nav_text(entries: list[tuple[str, str, str]]) -> str:
     """AMFI NAVAll.txt text: (heading, code, name) per scheme, under each heading in order."""
     lines = [
@@ -66,7 +60,6 @@ def _classify_all(entries: list[tuple[str, str, str]]) -> dict[str, FundClass]:
             name=row.scheme_name,
             category=row.category,
             sub_category=row.sub_category,
-            amfi_code=row.amfi_code,
         )
     return out
 
@@ -123,12 +116,13 @@ def test_every_sample_scheme_gets_the_fixture_class_and_certainty() -> None:
     assert not wrong, f"{len(wrong)} differ from the fixture:\n" + "\n".join(wrong)
 
 
-def test_the_one_fixture_slip_is_named_and_exists() -> None:
+def test_single_etf_fund_of_funds_all_follow_decision_1() -> None:
+    """Decision 1: a domestic fund of funds holding one Indian equity ETF is a guess, specified before 1 Apr 2025."""
     schemes = {s["amfi_code"]: s for s in FIXTURE["schemes"]}
-    for code in KNOWN_FIXTURE_SLIPS:
+    twelve = "152459 152718 153192 153453 153908 154187 154200 154474 154505 143904 148822 150390".split()
+    for code in [*twelve, "153394"]:
         s = schemes[code]
-        assert (s["fy2023_25"], s["fy2025_on"], s["certainty"]) == (EQUITY_ORIENTED, EQUITY_ORIENTED, "settled")
-        assert "ETF FOF" in s["name"]
+        assert (s["fy2023_25"], s["fy2025_on"], s["certainty"]) == (SPECIFIED_MF, EQUITY_ORIENTED, "guess"), code
 
 
 def test_same_scheme_name_gets_the_same_class_whatever_the_instrument_kind() -> None:
@@ -137,8 +131,8 @@ def test_same_scheme_name_gets_the_same_class_whatever_the_instrument_kind() -> 
         head = s["heading"]
         inner = head[head.find("(") + 1 : -1]
         cat, _, sub = inner.partition(" - ")
-        a = automatic_class(kind="etf", name=s["name"], category=cat, sub_category=sub or None, amfi_code=s["amfi_code"])
-        b = automatic_class(kind="mutual_fund", name=s["name"], category=cat, sub_category=sub or None, amfi_code=s["amfi_code"])
+        a = automatic_class(kind="etf", name=s["name"], category=cat, sub_category=sub or None)
+        b = automatic_class(kind="mutual_fund", name=s["name"], category=cat, sub_category=sub or None)
         assert a == b
 
 
@@ -226,26 +220,30 @@ def test_a_company_share_and_a_gold_bond_are_decided_by_what_they_are() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "ticker", "before", "after"),
+    ("name", "ticker"),
     [
-        ("Nippon India ETF Gold BeES", "GOLDBEES", SPECIFIED_MF, OTHER),
-        ("GOLDBEES", None, SPECIFIED_MF, OTHER),
-        ("Sample Liquid Fund", None, SPECIFIED_MF, SPECIFIED_MF),
-        ("LIQUIDBEES", None, SPECIFIED_MF, SPECIFIED_MF),
-        ("Sample Nasdaq 100 Fund of Fund", None, SPECIFIED_MF, OTHER),
-        ("Sample Flexi Cap Fund - Direct Growth", None, EQUITY_ORIENTED, EQUITY_ORIENTED),
-        ("NIFTYBEES", None, EQUITY_ORIENTED, EQUITY_ORIENTED),
-        ("Sample Arbitrage Fund", None, EQUITY_ORIENTED, EQUITY_ORIENTED),
-        ("Sample Balanced Advantage Fund", None, SPECIFIED_MF, SPECIFIED_MF),
-        ("Something Unreadable", None, SPECIFIED_MF, SPECIFIED_MF),
+        ("Nippon India ETF Gold BeES", "GOLDBEES"),
+        ("GOLDBEES", None),
+        ("Sample Liquid Fund", None),
+        ("LIQUIDBEES", None),
+        ("Sample Nasdaq 100 Fund of Fund", None),
+        ("Sample Flexi Cap Fund - Direct Growth", None),
+        ("NIFTYBEES", None),
+        ("Nippon India ETF Bank BeES", "BANKBEES"),
+        ("Sample Arbitrage Fund", None),
+        ("Sample Balanced Advantage Fund", None),
+        ("Something Unreadable", None),
     ],
 )
-def test_no_amfi_heading_means_a_guess_read_from_the_name(
-    name: str, ticker: str | None, before: str, after: str
+@pytest.mark.parametrize("category", [None, "EQUITY", "DEBT", "HYBRID"])
+def test_no_amfi_category_is_a_specified_fund_guess_whatever_the_name_says(
+    name: str, ticker: str | None, category: str | None
 ) -> None:
-    cls = automatic_class(kind="etf" if "ETF" in name or ticker else "mutual_fund", name=name, ticker=ticker)
-    assert (cls.before, cls.from_fy2025) == (before, after)
-    assert cls.source == SOURCE_GUESS
+    """Without an AMFI category the class is the one with most tax in both periods; the name never makes it milder."""
+    kind = "etf" if "ETF" in name or ticker else "mutual_fund"
+    cls = automatic_class(kind=kind, name=name, ticker=ticker, category=category)
+    assert (cls.before, cls.from_fy2025, cls.source) == (SPECIFIED_MF, SPECIFIED_MF, SOURCE_GUESS)
+    assert "next time the fund list is fetched" in cls.note
 
 
 def test_an_unknown_name_gets_the_class_with_most_tax() -> None:

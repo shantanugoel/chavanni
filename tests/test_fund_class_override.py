@@ -298,49 +298,56 @@ FUNDS = [
 ]
 
 
+def _nav_many(heading: str, rows: list[tuple[str, str, str]]) -> str:
+    head = _nav(heading, *rows[0])
+    return head + "".join(
+        f"{code};{isin};-;{name};Direct;Growth;10.0000;17-Dec-2026\n" for code, isin, name in rows[1:]
+    )
+
+
+def _manual_buy(env: Env, name: str, isin: str | None) -> None:
+    body = {
+        "pan": PAN, "kind": "mutual_fund", "name": name, "event_type": "BUY",
+        "trade_date": "2024-01-02", "quantity": "10", "price": "10", "amount": "100",
+    }
+    if isin:
+        body["isin"] = isin
+    res = env.client.post("/api/manual-events", json=body)
+    assert res.status_code == 200, res.text
+
+
+def _class_of_isin(env: Env, isin: str) -> tuple[str, str, str]:
+    ledger = env.ledger()
+    inst = next(i for i in ledger.instruments.values() if i.isin == isin)
+    found = automatic_fund_class(ledger, inst.id)
+    return found.before, found.from_fy2025, found.source
+
+
 @pytest.mark.parametrize("amfi_first", [True, False])
 def test_same_fund_same_class_from_cas_amfi_feed_and_manual_entry(env: Env, amfi_first: bool) -> None:
+    """Three ways in for the same kind of fund; once the AMFI list has been read all three agree."""
     for i, (name, heading, isin, before, after) in enumerate(FUNDS):
-        code = str(900100 + i)
-        feed = _nav(heading, code, isin, name)
+        isins = {"feed": isin, "cas": f"INF999{i:06d}", "manual": f"INF998{i:06d}"}
+        feed = _nav_many(
+            heading, [(str(900100 + 10 * i + k), v, name) for k, v in enumerate(isins.values())]
+        )
         if amfi_first:
-            sync_amfi_nav(env.conn, raw_text=feed)  # the feed creates it
-        # A CAS import knows the ISIN, the name and a coarse type, not the AMFI category.
-        cas = env.instrument(kind="mutual_fund", isin=f"INF999{i:06d}", name=name, category="EQUITY")
-        # Manual entry: only a name.
-        manual = env.client.post(
-            "/api/manual-events",
-            json={
-                "pan": PAN, "kind": "mutual_fund", "name": f"{name} manual", "event_type": "BUY",
-                "trade_date": "2024-01-02", "quantity": "10", "price": "10", "amount": "100",
-            },
-        )
-        assert manual.status_code == 200, manual.text
-        if not amfi_first:
             sync_amfi_nav(env.conn, raw_text=feed)
-        ledger = env.ledger()
-        by_isin = {i.isin: i.id for i in ledger.instruments.values() if i.isin}
-        from_feed = automatic_fund_class(ledger, by_isin[isin])
-        assert (from_feed.before, from_feed.from_fy2025) == (before, after), name
-        assert from_feed.source == "amfi"
-        # Without an AMFI category the name alone gives the same class, marked as a guess.
-        for found in (automatic_fund_class(ledger, cas),):
-            assert (found.before, found.from_fy2025) == (before, after), name
-            assert found.source == SOURCE_GUESS
-        # Once the feed names the CAS fund's category it is the same, now verified.
-        env.conn.execute(
-            "UPDATE instruments SET category = ?, sub_category = ? WHERE id = ?",
-            tuple(heading[heading.index("(") + 1 : -1].split(" - ")) + (cas,),
-        )
-        found = automatic_fund_class(env.ledger(), cas)
-        assert (found.before, found.from_fy2025, found.source) == (before, after, "amfi")
-    ledger = env.ledger()
-    for inst in ledger.instruments.values():
-        if inst.name.endswith("manual"):
-            found = automatic_fund_class(ledger, inst.id)
-            name = inst.name.removesuffix(" manual")
-            want = next((b, a) for n, _h, _i, b, a in FUNDS if n == name)
-            assert (found.before, found.from_fy2025) == want, name
+        # A CAS import knows the ISIN, the name and a coarse type, not the AMFI category.
+        if not amfi_first:
+            env.instrument(kind="mutual_fund", isin=isins["cas"], name=name, category="EQUITY")
+        _manual_buy(env, name, isins["manual"])
+        if not amfi_first:
+            # Before the fund list is read: no category, so the same guess for both, with most tax.
+            for route in ("cas", "manual"):
+                assert _class_of_isin(env, isins[route]) == ("specified_mf", "specified_mf", SOURCE_GUESS), route
+            sync_amfi_nav(env.conn, raw_text=feed)
+        for route, isin_of_route in isins.items():
+            assert _class_of_isin(env, isin_of_route) == (before, after, "amfi"), (name, route)
+    # A manual entry that gives no ISIN stays a guess (it has no category to be settled by).
+    _manual_buy(env, "Test Flexi Cap Fund - Direct Growth no isin", None)
+    inst = next(i for i in env.ledger().instruments.values() if i.name.endswith("no isin"))
+    assert automatic_fund_class(env.ledger(), inst.id).source == SOURCE_GUESS
 
 
 def test_sync_corrects_the_automatic_category_of_a_cas_fund(env: Env) -> None:
@@ -421,12 +428,16 @@ def test_a_guess_is_labelled_in_api_holdings_csv_and_mcp(env: Env) -> None:
     header = csv_text.splitlines()[0]
     assert header.endswith(",Status")
     assert csv_text.splitlines()[1].endswith(",Complete")
-    # A guessed equity-oriented class lands in the CSV with the "not verified" status.
-    etf = env.instrument(kind="etf", ticker="TESTNIFTY", exchange="NSE", name="Test Nifty 50 ETF")
-    env.round_trip(PAN, etf, "2023-06-01", "2025-08-01")
+    # A guessed class that lands in Schedule 112A (a domestic fund of funds holding one equity ETF is
+    # specified before 1 Apr 2025 and equity-oriented from then, a guess either way) says so in Status.
+    fof = env.instrument(
+        kind="mutual_fund", isin="INF000C00003", name="Test Nifty 50 ETF Fund of Fund - Direct Growth",
+        category="Other Scheme", sub_category="FoF Domestic",
+    )
+    env.round_trip(PAN, fof, "2023-06-01", "2025-08-01")
     rep = realized_gains(env.ledger(), "2025-26", PAN)
     csv_lines = export_schedule_112a_csv(rep).splitlines()
-    mine = [line for line in csv_lines if "Test Nifty 50 ETF" in line][0]
+    mine = [line for line in csv_lines if "Test Nifty 50 ETF Fund of Fund" in line][0]
     assert mine.endswith('"Complete - tax class guessed, not verified"')
 
     mcp = create_mcp_server(env.cfg)
@@ -440,6 +451,27 @@ def test_a_guess_is_labelled_in_api_holdings_csv_and_mcp(env: Env) -> None:
     assert {r["scheme_basis_source"] for r in one["rows"]} == {"guess", "amfi"}
     family = call("get_realized_gains", {"fy": "2025-26"})  # pan=None: the household
     assert family["guessed_class_count"] >= 2
+
+
+def test_a_category_that_arrives_later_settles_the_guess_on_the_next_request(env: Env) -> None:
+    """A fund imported with no AMFI category is a guess; the list fetched later settles it, no restart."""
+    inst = env.instrument(kind="mutual_fund", isin=BOND_ISIN, amfi_code="900001", name=BOND_NAME, category="DEBT")
+    env.round_trip(PAN, inst, "2023-06-01", "2025-08-01")
+    first = env.gains()
+    row = first["rows"][0]
+    assert (row["scheme_basis"], row["scheme_basis_source"], row["section"]) == ("specified_mf", "guess", "50AA")
+    assert first["guessed_class_count"] == 1 and "not verified" in row["rule_note"].lower()
+    assert "next time the fund list is fetched" in env.client.get(f"/api/instruments/{inst}/classification").json()["automatic_note"]
+    # The AMFI list is read in the same running app (here a sync that puts the fund under an equity category).
+    sync_amfi_nav(env.conn, raw_text=_nav(BOND_EQUITY_HEADING, "900001", BOND_ISIN, BOND_NAME))
+    second = env.gains()
+    row = second["rows"][0]
+    assert (row["scheme_basis"], row["scheme_basis_source"], row["section"]) == ("equity_oriented", "amfi", "112A")
+    assert second["guessed_class_count"] == 0 and row["rule_note"] is None
+    assert env.client.get("/api/holdings").status_code == 200
+    mcp = create_mcp_server(env.cfg)
+    res = asyncio.run(mcp.call_tool("get_realized_gains", {"pan": PAN, "fy": "2025-26", "include_rows": True}))
+    assert res.structured_content["guessed_class_count"] == 0
 
 
 def test_user_choice_replaces_the_guess_label(env: Env) -> None:
@@ -463,3 +495,24 @@ def test_asset_allocation_never_calls_a_guessed_fund_debt(env: Env) -> None:
     assert res.status_code == 200, res.text
     labels = {r["label"] for r in res.json()["allocation_rows"]}
     assert labels and "Debt & Liquid MFs" not in labels
+
+
+def test_demo_data_funds_all_have_a_real_amfi_category(env: Env, tmp_path: Path) -> None:
+    from chavanni.core.seed_demo import seed_demo_data
+
+    seed_demo_data(env.conn)
+    ledger = env.ledger()
+    classes = {
+        i.name: automatic_fund_class(ledger, i.id)
+        for i in ledger.instruments.values()
+        if i.effective_kind in ("mutual_fund", "etf")
+        and i.name not in (BOND_NAME,)
+    }
+    assert classes, "the demo has funds"
+    assert {c.source for c in classes.values()} == {"amfi"}, {n: c.source for n, c in classes.items()}
+    assert (classes["Nippon India ETF Gold BeES"].before, classes["Nippon India ETF Gold BeES"].from_fy2025) == (
+        "specified_mf",
+        "other",
+    )
+    assert classes["HDFC Liquid Fund - Direct Growth"].before == "specified_mf"
+    assert classes["UTI Nifty 50 Index Fund - Direct Growth"].from_fy2025 == "equity_oriented"

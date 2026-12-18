@@ -47,6 +47,8 @@
   - **FY 2025-26 onward:** **Settled (`Verified`) `equity_oriented`** — under new s.50AA(b) / ITA 2025 s.76(5)(b), the underlying ETF is not a > 65% debt fund, so s.50AA no longer applies and s.112A Expl. (a)(i) / ITA 2025 s.198(8) cleanly governs.
   - *(Note on `143904 | ICICI Prudential BHARAT 22 FOF`: SEBI-filed SID confirms 95–100% in BHARAT 22 ETF of domestic listed equities, so it follows this exact rule; because `"ETF"` is omitted from its AMFI name, a classifier needs either a `BHARAT 22` rule or AMC disclosure.)*
 
+- **Correction (issue #21 review):** scheme `153394 | ICICI Prudential Nifty EV & New Age Automotive ETF FOF` was entered as `settled | equity_oriented / equity_oriented`. It is a domestic fund of funds holding one Indian equity ETF, so the entry was corrected to match this decision: `guess | specified_mf / equity_oriented`, like the twelve schemes above.
+
 ### 1b. Multi-underlying domestic equity `Passive FOF` without `"ETF"` in the name
 
 - **Affected entries:** 3 schemes (`153816 | Mirae Asset Multi Factor Passive FOF`, `154409 | Tata Multi Sector Passive FOF`, `154112 | Motilal Oswal Diversified Equity Flexicap Passive Fund of Funds`). Both agents gave `specified_mf / other`; A said `guess`, B said `settled`.

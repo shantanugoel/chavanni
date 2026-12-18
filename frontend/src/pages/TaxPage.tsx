@@ -701,10 +701,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               ? "1 sale rests on a guessed fund class — not verified."
               : `${gains.guessed_class_count} sales rest on a guessed fund class — not verified.`}
           </strong>{" "}
-          Chavanni doesn&apos;t know the AMFI category of the fund yet, so it picked the likeliest tax
-          class from its name and, when unsure, the one with more tax. The section, rate and totals
-          below may change once the category is known. If you know the class, set it on the
-          fund&apos;s holding page.
+          Chavanni doesn&apos;t have an AMFI category for the fund, or the category doesn&apos;t settle
+          the class, so it used the class with more tax. A missing category is filled in the next time
+          the fund list is fetched, and the section, rate and totals below may change then. If you
+          know the class, set it on the fund&apos;s holding page.
         </div>
       )}
 

@@ -1336,7 +1336,6 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
             category=inst.category,
             sub_category=inst.sub_category,
             ticker=inst.ticker,
-            amfi_code=inst.amfi_code,
         )
         ledger.memo[key] = found
     return found

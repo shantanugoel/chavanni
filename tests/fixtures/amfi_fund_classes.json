@@ -2895,8 +2895,8 @@
    "amfi_code": "153394",
    "heading": "Open Ended Schemes(Other Scheme - FoF Domestic)",
    "name": "ICICI Prudential Nifty EV & New Age Automotive ETF FOF",
-   "certainty": "settled",
-   "fy2023_25": "equity_oriented",
+   "certainty": "guess",
+   "fy2023_25": "specified_mf",
    "fy2025_on": "equity_oriented"
   },
   {
