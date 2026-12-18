@@ -174,7 +174,7 @@ def test_headroom_note_reads_correctly_above_the_exemption(tmp_path: Path) -> No
     cfg = Config.load(data_dir=tmp_path / "data", config_dir=tmp_path / "cfg")
     ids = pan_ids(conn)
     notes = compute_risk_notes(load_ledger(conn, as_of=date(2026, 3, 31)), cfg, dismissed={}, pan_ids=ids)
-    note = next(n for n in notes if n.note_key == f"tax:headroom:{ids[PAN]}:{FY}")
+    note = next(n for n in notes if n.note_key.startswith(f"tax:headroom:{ids[PAN]}:{FY}:"))
     assert "₹1.75 L" in note.body
     assert "of ₹1.25 L" not in note.body
 
@@ -198,6 +198,7 @@ def _row(section: str, gain: Decimal) -> RealizedGainRow:
         acq_date=date(2023, 4, 3),
         sell_date=date(2025, 6, 2),
         holding_days=791,
+        holding_from=date(2023, 4, 3),
         units=Decimal("1"),
         actual_cost=Decimal("0"),
         fmv_2018_total=None,

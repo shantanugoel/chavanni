@@ -43,6 +43,7 @@ from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
+    day_change_summary,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -149,7 +150,12 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import fy_tax_labels, open_lot_term
+from chavanni.core.tax.rules import (
+    TaxRuleDecision,
+    fy_tax_labels,
+    open_lot_term,
+    split_term_unknown_note,
+)
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
     begin_authentication,
@@ -412,6 +418,16 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     )
 
 
+def _lot_rule_note(lot: OpenLot, decision: TaxRuleDecision | None) -> str | None:
+    """The "not verified" line of a lot: the decision's, or, for a split lot whose term is unknown,
+    the reason it is unknown."""
+    if decision is not None:
+        return decision.not_verified_note
+    if lot.split_date is not None and lot.acquired_known:
+        return split_term_unknown_note(lot.split_date)
+    return None
+
+
 def _lot_figures(
     ledger: Ledger, lot: OpenLot, scheme_basis: str, price: Decimal | None
 ) -> dict[str, object]:
@@ -420,24 +436,32 @@ def _lot_figures(
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     mv = (lot.remaining_units * price) if price is not None else None
-    term: str | None = None
-    days: int | None = None
-    if lot.acquired_known:
-        days = (ledger.as_of - lot.acq_date).days
-        term = open_lot_term(
+    # The term of a lot that went through a split depends on whether it is at a gain: with no price
+    # or an unknown cost it is unknown, never one of the two readings (#68).
+    decision = (
+        open_lot_term(
             kind=ledger.instruments[lot.instrument_id].effective_kind,
             scheme_basis=scheme_basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
-        ).term
+            split_date=lot.split_date,
+            market_value=mv,
+            cost=lot.cost_with_fees if lot.cost_known else None,
+        )
+        if lot.acquired_known
+        else None
+    )
     known = lot.cost_known
+    rule_note = _lot_rule_note(lot, decision)
     return {
         "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
         "unit_cost": (_s(lot.unit_cost) or "0.00") if known else None,
         "remaining_cost": (_s(lot.remaining_cost) or "0.00") if known else None,
         "remaining_fees": (_s(lot.remaining_fees) or "0.00") if known else None,
-        "holding_days": days,
-        "term_status": term,
+        "holding_days": decision.holding_days if decision else None,
+        "holding_from": decision.holding_from.isoformat() if decision else None,
+        "term_status": decision.term if decision else None,
+        "rule_note": rule_note,
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -447,7 +471,14 @@ def _lot_figures(
         "quality_reasons": list(lot.quality_reasons),
         "quality_note": lot.quality_note,
         "quality": quality_payload(
-            lot_quality(ledger, lot, price=price, scheme_basis=scheme_basis, pan_id=_pan_id_for(ledger, lot.owner_pan)),
+            lot_quality(
+                ledger,
+                lot,
+                price=price,
+                scheme_basis=scheme_basis,
+                pan_id=_pan_id_for(ledger, lot.owner_pan),
+                rule_note=rule_note,
+            ),
             pan_id=_pan_id_for(ledger, lot.owner_pan),
             instrument_id=lot.instrument_id,
         ),
@@ -984,13 +1015,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         net_worth_opt = totals.net_worth
         total_gain = totals.gain
         total_gain_pct = totals.gain_pct
-        day_changes = [h.day_change for h in holdings_list if h.day_change is not None]
-        day_change = sum(day_changes, ZERO) if day_changes else None
-        day_chg_pct = (
-            (day_change / (net_worth_opt - day_change) * HUNDRED)
-            if day_change is not None and net_worth_opt is not None and (net_worth_opt - day_change) > ZERO
-            else None
-        )
+        day_summary = day_change_summary(holdings_list)
+        day_change = day_summary.change
+        day_chg_pct = day_summary.change_pct
 
         start_d = _period_start(period.upper(), today)
         twr_res = twr_and_series(
@@ -1079,47 +1106,53 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
             if not lead.endswith("."):
                 lead += "."
-            if totals.cost_unknown_count:
-                n_unknown = totals.cost_unknown_count
-                lead += (
-                    f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
-                    f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
-                )
-            # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
-            n_date_only = sum(
-                1
-                for h in holdings_list
-                if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+        if totals.cost_unknown_count:
+            n_unknown = totals.cost_unknown_count
+            lead += (
+                f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
+                f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
             )
-            n_sold_cost = sum(
-                1
-                for h in holdings_list
-                if h.cost_basis is not None
-                and COST_UNKNOWN in h.xirr_left_out_reasons
-                and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+        if totals.unpriced_count:
+            n_unpriced = totals.unpriced_count
+            lead += (
+                f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
+                f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
             )
-            if n_date_only > 0:
-                lead += (
-                    f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
-                    "with an unknown purchase date."
-                )
-            if n_sold_cost > 0:
-                lead += (
-                    f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
-                    "with an unknown cost for units already sold."
-                )
-            n_price_missing = sum(n for code, n in totals.left_out_counts if code == "price_missing")
-            n_sales = max(0, totals.twr_excluded_count - n_price_missing)
-            if n_sales > 0:
-                lead += (
-                    f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
-                    "with a sale or transfer out whose price, value or earlier purchase is unknown."
-                )
-            if n_price_missing > 0:
-                lead += (
-                    f" XIRR and TWR leave out {n_price_missing} instrument"
-                    f"{'s' if n_price_missing != 1 else ''} with no price."
-                )
+        # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+        n_date_only = sum(
+            1
+            for h in holdings_list
+            if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+        )
+        n_sold_cost = sum(
+            1
+            for h in holdings_list
+            if h.cost_basis is not None
+            and COST_UNKNOWN in h.xirr_left_out_reasons
+            and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+        )
+        if n_date_only > 0:
+            lead += (
+                f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
+                "with an unknown purchase date."
+            )
+        if n_sold_cost > 0:
+            lead += (
+                f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
+                "with an unknown cost for units already sold."
+            )
+        n_price_missing = sum(n for code, n in totals.left_out_counts if code == "price_missing")
+        n_sales = max(0, totals.twr_excluded_count - n_price_missing)
+        if n_sales > 0:
+            lead += (
+                f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
+                "with a sale or transfer out whose price, value or earlier purchase is unknown."
+            )
+        if n_price_missing > 0:
+            lead += (
+                f" XIRR and TWR also leave out {n_price_missing} instrument"
+                f"{'s' if n_price_missing != 1 else ''} with no price."
+            )
 
         # Freshness chips (honoring live app_settings staleness overrides)
         prefs = get_app_settings(conn)
@@ -1215,38 +1248,62 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             alloc_holdings.setdefault(lbl, []).append(h)
             entry = alloc_map.setdefault(
                 lbl,
-                {"cost": ZERO, "known_val": ZERO, "val": ZERO, "day": ZERO, "known": ZERO, "unknown": ZERO, "unknown_val": ZERO},
+                {
+                    "cost": ZERO,
+                    "known_val": ZERO,
+                    "val": ZERO,
+                    "day": ZERO,
+                    "known": ZERO,
+                    "unknown": ZERO,
+                    "unknown_val": ZERO,
+                    "unpriced": ZERO,
+                    "priced": ZERO,
+                    "day_has": ZERO,
+                },
             )
-            if h.cost_basis is None:
-                entry["unknown"] += Decimal("1")
-                entry["unknown_val"] += h.market_value or ZERO
+            if h.market_value is None:
+                # A holding with no price counts only as unpriced, whatever its cost.
+                entry["unpriced"] += Decimal("1")
             else:
-                entry["known"] += Decimal("1")
-                entry["cost"] += h.cost_basis
-                entry["known_val"] += h.market_value or ZERO
-            entry["val"] += h.market_value or ZERO
-            entry["day"] += h.day_change or ZERO
+                entry["priced"] += Decimal("1")
+                entry["val"] += h.market_value
+                if h.cost_basis is None:
+                    entry["unknown"] += Decimal("1")
+                    entry["unknown_val"] += h.market_value
+                else:
+                    entry["known"] += Decimal("1")
+                    entry["cost"] += h.cost_basis
+                    entry["known_val"] += h.market_value
+            if h.market_value is not None and h.day_change is not None:
+                entry["day_has"] += Decimal("1")
+                entry["day"] += h.day_change
 
-        # Cost and gain per row cover only holdings whose cost is known, as the headline invested
-        # does, so the rows add up to it; the rest is reported per row as cost_unknown_*.
+        # Cost and gain per row cover only priced holdings whose cost is known, as the headline
+        # invested does, so the rows add up to it; the rest is reported per row as
+        # cost_unknown_* (priced) and unpriced_count (no price).
         alloc_rows: list[AllocationRowDto] = []
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
             any_known = d["known"] > ZERO
             ug = (d["known_val"] - d["cost"]) if any_known else None
             ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
-            pct = (d["val"] / tot_v * HUNDRED) if tot_v > ZERO else ZERO
+            pct = (
+                (d["val"] / tot_v * HUNDRED)
+                if d["priced"] > ZERO and tot_v > ZERO
+                else None
+            )
             alloc_rows.append(
                 AllocationRowDto(
                     label=lbl,
                     cost_basis=(_s(d["cost"]) or "0.00") if any_known else None,
-                    market_value=_s(d["val"]),
-                    pct=f"{pct:.1f}",
-                    day_change=_s(d["day"]) if d["day"] != ZERO else None,
+                    market_value=_s(d["val"]) if d["priced"] > ZERO else None,
+                    pct=f"{pct:.1f}" if pct is not None else None,
+                    day_change=_s(d["day"]) if d["day_has"] > ZERO else None,
                     unrealized_gain=_s(ug),
                     unrealized_gain_pct=_s(ug_pct, 1),
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
+                    unpriced_count=int(d["unpriced"]),
                     quality=_quality_dto(
                         total_quality(
                             (hq_by_inst[h.instrument_id] for h in alloc_holdings.get(lbl, ())),
@@ -1390,10 +1447,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             asset_mix_slices = [
                 BreakdownSliceDto(
                     label=r.label,
-                    value=r.market_value or "0.00",
+                    value=r.market_value,
                     pct=r.pct,
                 )
                 for r in alloc_rows
+                if r.market_value is not None and r.pct is not None
             ]
 
         return OverviewResponse(
@@ -1405,6 +1463,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_gain_pct=_s(total_gain_pct, 1),
             day_change=_s(day_change),
             day_change_pct=_s(day_chg_pct, 1),
+            day_change_holdings_count=day_summary.holdings_count,
+            day_change_dates=[d.isoformat() for d in day_summary.dates],
             twr_pct=_s(twr_res.twr_pct, 1),
             twr_annualised=twr_res.annualised,
             benchmark_twr_pct=_s(twr_res.benchmark_twr_pct, 1),
@@ -1452,6 +1512,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             monthly_cashflows=monthly_cfs,
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
+            unpriced_count=totals.unpriced_count,
             xirr_excluded_count=totals.xirr_excluded_count,
             twr_excluded_count=totals.twr_excluded_count,
             returns_left_out=[
@@ -1956,6 +2017,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     acq_date=r.acq_date.isoformat(),
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
+                    holding_from=r.holding_from.isoformat(),
                     units=f"{r.units:.4f}",
                     actual_cost=_s(r.actual_cost) or "0.00",
                     fmv_2018_total=_s(r.fmv_2018_total),
@@ -2057,6 +2119,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
+            estimate_note=rep.estimate_note,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -2122,6 +2185,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 account_label=c.account_label,
                 acq_date=c.acq_date.isoformat(),
                 holding_days=c.holding_days,
+                holding_from=c.holding_from.isoformat(),
+                rule_note=c.rule_note,
                 units=f"{c.units:.4f}",
                 cost_basis=_s(c.cost_basis) or "0.00",
                 market_value=_s(c.market_value) or "0.00",
@@ -2141,6 +2206,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_realized=_s(res.ltcg_112a_realized) or "0.00",
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
+            estimate_note=res.estimate_note,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
@@ -2163,7 +2229,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket)
+        rep = replay_lots(ledger)
+        holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
+        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
+        provenance = provenance_dates(ledger, holdings_list)
         return LookThroughResponse(
             total_equity_value=_s(lt.total_equity_value) or "0.00",
             total_portfolio_value=_s(lt.total_portfolio_value) or "0.00",
@@ -2226,6 +2295,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ],
             regular_plan_value=_s(lt.regular_plan_value) or "0.00",
             estimated_annual_commission_drag=_s(lt.estimated_annual_commission_drag) or "0.00",
+            look_through_dates=list(provenance["look_through_dates"]),
         )
 
     # --- Inbox / Ingestion ---

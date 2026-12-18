@@ -37,7 +37,7 @@ def _setup_base(tmp_path: Path):
     return conn, int(acc_id)
 
 
-def test_grandfathering_all_branches_and_post_2018_split(tmp_path: Path) -> None:
+def test_gain_on_a_pre_2018_lot_split_after_jan_2018_gets_no_31_jan_2018_value(tmp_path: Path) -> None:
     conn, acc_id = _setup_base(tmp_path)
     with write_tx(conn):
         inst_id = conn.execute(
@@ -47,7 +47,7 @@ def test_grandfathering_all_branches_and_post_2018_split(tmp_path: Path) -> None
             "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source) VALUES (?, '1990-01-01', 'equity_oriented', 'test')",
             (inst_id,),
         )
-        # 31 Jan 2018 FMV = 1200 before 1:2 split -> 600 after 1:2 split
+        # 31 Jan 2018 FMV = 1200 before the 1:2 split of Sep 2018
         conn.execute(
             "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '1200.00', 'nse')",
             (inst_id,),
@@ -70,7 +70,8 @@ def test_grandfathering_all_branches_and_post_2018_split(tmp_path: Path) -> None
             """,
             (acc_id, inst_id),
         )
-        # Sell 100 post-split shares at 1800 on 2026-07-01 (sale = 180,000; split-adj FMV = 600*100 = 60,000 > actual 45,000)
+        # Sell 100 post-split shares at 1800 on 2026-07-01: sale 180,000, actual cost 45,000. The gain
+        # counts from the split (4 Sep 2018, after 31 Jan 2018), so no 31-Jan-2018 value (#68).
         conn.execute(
             """
             INSERT INTO ledger_events (
@@ -88,18 +89,20 @@ def test_grandfathering_all_branches_and_post_2018_split(tmp_path: Path) -> None
     assert len(rep.rows) == 1
     r = rep.rows[0]
     assert r.section == "112A"
-    assert r.grandfathered is True
+    assert r.grandfathered is False
     assert r.actual_cost == Decimal("45000.00")
-    assert r.fmv_2018_total == Decimal("60000.00")
-    assert r.cost_of_acquisition == Decimal("60000.00")
-    assert r.gain == Decimal("120000.00")
-    # ₹1.25L exemption covers the ₹1.20L LTCG completely
-    assert rep.ltcg_112a_taxable == Decimal("0.00")
-    assert rep.ltcg_112a_headroom == Decimal("5000.00")
+    assert r.fmv_2018_total is None
+    assert r.cost_of_acquisition == Decimal("45000.00")
+    assert r.gain == Decimal("135000.00")
+    assert r.rule_note is not None and r.rule_note.startswith("Not verified")
+    # ₹1.25L exemption covers ₹1.25L of the ₹1.35L LTCG
+    assert rep.ltcg_112a_taxable == Decimal("10000.00")
+    assert rep.ltcg_112a_headroom == Decimal("0.00")
 
     csv_out = export_schedule_112a_csv(rep)
     assert "INE009A01021" in csv_out
-    assert "On or before 31st Jan 2018" in csv_out
+    assert "After 31st Jan 2018" in csv_out
+    assert "Complete, not verified" in csv_out
 
 
 def test_section_50aa_debt_mf_and_sgb_exemption(tmp_path: Path) -> None:

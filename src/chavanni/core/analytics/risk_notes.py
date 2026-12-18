@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -24,6 +25,22 @@ class RiskNote:
     body: str
     link_path: str
     link_label: str
+
+
+def _fingerprint(parts: list[str]) -> str:
+    """Short stable digest of the safe fields that make a note's problem what it is."""
+    payload = "\n".join(sorted(parts))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def _safe_pan_id(pan: str, pan_ids: Mapping[str, str]) -> str:
+    """Opaque `pans.pan_id` for a note key; never the raw PAN if it is missing from the map."""
+    return pan_ids.get(pan) or _fingerprint([pan])
+
+
+def _band(value: Decimal, width: Decimal) -> int:
+    """Floor a non-negative percentage into fixed-width bands for stable note keys."""
+    return int(value // width)
 
 
 def _fmt_inr_compact(val: Decimal) -> str:
@@ -64,9 +81,17 @@ def compute_risk_notes(
     reconcile_rows = compute_reconcile(ledger, pan=pan)
     mismatches = [r for r in reconcile_rows if r.status == "mismatch"]
     if mismatches:
+        # Key: count + digest of each mismatch's internal account/instrument ids, statement date,
+        # reported/computed units and difference. A new, different or larger mismatch is a new key;
+        # no PAN or account number enters it.
+        mismatch_parts = [
+            f"{r.account_id}:{r.instrument_id}:{r.as_of.isoformat()}:{r.reported_units:.4f}:"
+            f"{r.computed_units:.4f}:{r.diff_units:.4f}"
+            for r in mismatches
+        ]
         notes.append(
             RiskNote(
-                note_key="reconcile:mismatches",
+                note_key=f"reconcile:mismatches:{len(mismatches)}:{_fingerprint(mismatch_parts)}",
                 severity="warning",
                 title=f"{len(mismatches)} statement balance mismatch{'es' if len(mismatches) > 1 else ''}",
                 body=f"{mismatches[0].instrument_name} differs by {mismatches[0].diff_units:+.3f} units vs statement.",
@@ -78,9 +103,16 @@ def compute_risk_notes(
     # 1b. Shares counted twice: broker trades plus a depository row for the same shares (#14)
     doubles = [d for d in find_possible_double_counts(ledger) if pan is None or d.pan == pan]
     if doubles:
+        # Key: count + digest of each holding's opaque pan id, instrument id, units, depository
+        # kind and event ids; never a PAN or account label/number.
+        double_parts = [
+            f"{_safe_pan_id(d.pan, pan_ids)}:{d.instrument_id}:{d.units:.4f}:{d.depository_noun}:"
+            f"{','.join(str(i) for i in d.depository_event_ids)}"
+            for d in sorted(doubles, key=lambda x: (x.pan, x.instrument_id))
+        ]
         notes.append(
             RiskNote(
-                note_key="reconcile:double_counts",
+                note_key=f"reconcile:double_counts:{len(doubles)}:{_fingerprint(double_parts)}",
                 severity="warning",
                 title=f"{len(doubles)} holding{'s' if len(doubles) > 1 else ''} may be counted twice",
                 body=(
@@ -94,9 +126,35 @@ def compute_risk_notes(
 
     # 2. Regular plan drag (VRO-style alert)
     if lt.regular_plan_value > ZERO:
+        # Key: count + digest of each regular plan holding's instrument id and units held (4 dp),
+        # with no value or drag so a NAV/price move keeps a dismissed alert hidden. Buying more or
+        # adding a regular fund changes the key. Units come from the holding when plan_audit does
+        # not carry them.
+        units_by_inst = {h.instrument_id: h.units for h in h_list}
+        regular_rows = sorted(
+            (p for p in lt.plan_audit if p.plan_type == "regular"),
+            key=lambda p: p.instrument_id,
+        )
+        plan_parts = []
+        for p in regular_rows:
+            units = getattr(p, "units", None)
+            if units is None:
+                units = units_by_inst.get(p.instrument_id, ZERO)
+            plan_parts.append(f"{p.instrument_id}:{units:.4f}")
+        if not plan_parts:
+            fallback = sorted(
+                (
+                    h
+                    for h in h_list
+                    if h.kind == "mutual_fund"
+                    and (h.plan_type or "").lower() == "regular"
+                ),
+                key=lambda h: h.instrument_id,
+            )
+            plan_parts = [f"{h.instrument_id}:{h.units:.4f}" for h in fallback]
         notes.append(
             RiskNote(
-                note_key="plan:regular_drag",
+                note_key=f"plan:regular_drag:{len(plan_parts)}:{_fingerprint(plan_parts)}",
                 severity="warning",
                 title="Regular plan funds detected",
                 body=(
@@ -122,9 +180,24 @@ def compute_risk_notes(
             # A sale with an unknown cost or date may hold a gain or a loss, so the room left is
             # unknown: never state a figure that could lead to more tax than shown (#13).
             n = g.excluded_sales_count
+            # Key: PAN opaque id, FY, count and digest of each left-out sale's event/instrument
+            # ids, date, units and reasons. A new or changed left-out sale reappears.
+            unknown_parts = [
+                f"{r.sell_event_id}:{r.instrument_id}:{r.sell_date.isoformat()}:{r.units:.4f}:"
+                f"{'+'.join(r.reasons)}"
+                for r in sorted(
+                    g.incomplete_rows,
+                    key=lambda r: (
+                        r.sell_date,
+                        r.sell_event_id,
+                        r.instrument_id,
+                        getattr(r, "lot_id", None) or 0,
+                    ),
+                )
+            ]
             notes.append(
                 RiskNote(
-                    note_key=f"tax:headroom_unknown:{pid}:{fy}",
+                    note_key=f"tax:headroom_unknown:{pid}:{fy}:{n}:{_fingerprint(unknown_parts)}",
                     severity="warning",
                     title=f"Tax-free LTCG room unknown ({label})",
                     body=(
@@ -139,12 +212,13 @@ def compute_risk_notes(
         elif g.ltcg_112a_headroom > Decimal("5000"):
             notes.append(
                 RiskNote(
-                    note_key=f"tax:headroom:{pid}:{fy}",
+                    note_key=f"tax:headroom:{pid}:{fy}:{g.ltcg_112a_headroom:.2f}",
                     severity="info",
                     title=f"LTCG harvest headroom ({label})",
                     body=(
                         f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
+                        + (f" {g.estimate_note}" if g.estimate_note else "")
                     ),
                     link_path=f"/tax?pan_id={pid}",
                     link_label="View Tax Harvesting",
@@ -154,13 +228,22 @@ def compute_risk_notes(
     # 4. Approaching LTCG boundary
     approaching = has_approaching_ltcg_lot(ledger, pan=pan, within_days=30)
     if approaching:
-        name, days, ltcg_d = approaching[0]
+        name, days, ltcg_d, rule_note = approaching[0]
+        # Key: digest of every approaching lot's instrument name and LTCG date. The days countdown
+        # and the raw name do not enter the key (so a dismissed lot stays dismissed as days pass,
+        # and no user-entered name can put a PAN or account number in it); a new/different lot does.
+        approaching_parts = [
+            f"{lot_name}:{lot_date.isoformat()}" for lot_name, _days, lot_date, _note in approaching
+        ]
         notes.append(
             RiskNote(
-                note_key=f"tax:approaching_ltcg:{name}",
+                note_key=f"tax:approaching_ltcg:{_fingerprint(approaching_parts)}",
                 severity="info",
                 title="Lot crossing 1-year LTCG mark",
-                body=f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')}).",
+                body=(
+                    f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')})."
+                    + (f" {rule_note}" if rule_note else "")
+                ),
                 link_path="/holdings",
                 link_label="Check lots",
             )
@@ -174,9 +257,19 @@ def compute_risk_notes(
     ]
     if high_overlap:
         top = max(high_overlap, key=lambda c: c.overlap_pct)
+        # Key: count + digest of every high-overlap pair's scheme ids and a 10-point band of its
+        # overlap. The common-stock count and exact percentage are left out so monthly disclosures
+        # inside the same band keep a dismissed alert hidden; a new pair or higher band changes
+        # the key.
+        overlap_parts = [
+            f"{c.scheme_a_id}:{c.scheme_b_id}:{_band(c.overlap_pct, Decimal('10'))}"
+            for c in sorted(
+                high_overlap, key=lambda c: (c.scheme_a_id, c.scheme_b_id)
+            )
+        ]
         notes.append(
             RiskNote(
-                note_key=f"overlap:high:{top.scheme_a_id}:{top.scheme_b_id}",
+                note_key=f"overlap:high:{len(overlap_parts)}:{_fingerprint(overlap_parts)}",
                 severity="warning",
                 title=f"High fund overlap ({top.overlap_pct:.1f}%)",
                 body=f"{top.scheme_a_name} and {top.scheme_b_name} share {top.common_stocks} stocks.",
@@ -189,9 +282,17 @@ def compute_risk_notes(
     over_10 = [u for u in lt.underlying_stocks if u.total_pct > Decimal("10")]
     if over_10:
         top_s = over_10[0]
+        # Key: count + digest of every stock over 10% (ISIN/ticker or name digest) and a 5-point
+        # band of its weight. Hashing the parts keeps user-typed ISIN/ticker/name text out of the
+        # key; exact weight moves inside a band keep a dismissed alert hidden, while a new stock
+        # or a move into a higher band changes the key.
+        conc_parts = [
+            f"{u.isin or _fingerprint([u.name])}:{_band(u.total_pct, Decimal('5'))}"
+            for u in sorted(over_10, key=lambda u: (u.isin or u.name, u.name))
+        ]
         notes.append(
             RiskNote(
-                note_key=f"concentration:{top_s.isin}",
+                note_key=f"concentration:{len(conc_parts)}:{_fingerprint(conc_parts)}",
                 severity="warning",
                 title=f"Single-stock weight {top_s.total_pct:.1f}%",
                 body=f"Look-through exposure to {top_s.name} exceeds 10% of equity.",
@@ -207,7 +308,10 @@ def compute_risk_notes(
         if age > threshold:
             notes.append(
                 RiskNote(
-                    note_key=f"stale:{src_kind}",
+                    # Key: digest of source, last import date and threshold. Passing days do not
+                    # change it (so snooze works), a different/older stale statement or threshold
+                    # does, and a typed source kind never appears raw in the key.
+                    note_key=f"stale:{_fingerprint([f'{src_kind}:{imp_date.isoformat()}:{threshold}'])}",
                     severity="warning",
                     title=f"Stale statement: {src_kind}",
                     body=f"Last {src_kind} import was {age} days ago (threshold {threshold} d).",

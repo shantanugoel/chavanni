@@ -99,6 +99,8 @@ def _sync_from_mfapi(
             resp = client.get(MFAPI_SCHEME_URL.format(scheme_code=code))
             if resp.status_code != 200:
                 remaining[code] = inst_id
+                if resp.status_code == 429 or 500 <= resp.status_code < 600:
+                    errored_ids.append(inst_id)
                 continue
             raw_data = resp.json().get("data")
             if not isinstance(raw_data, list) or not raw_data:
@@ -233,6 +235,7 @@ def sync_historical_mf_navs(
     prices_upserted = 0
     remaining_amfi = dict(amfi_to_id)
     errored_instruments: set[int] = set()
+    covered_by_fallback: set[int] = set()
 
     own_client = http is None and local_zst_path is None
     client = http or (httpx.Client(timeout=60.0, follow_redirects=True) if local_zst_path is None else None)
@@ -323,14 +326,15 @@ def sync_historical_mf_navs(
                                 d_str = str(row["date"] or "")[:10]
                                 if d_str < cutoff_by_id.get(inst_id, min_cutoff):
                                     continue
-                                if (inst_id, d_str) in existing_amfi_dates:
-                                    continue
                                 try:
                                     date.fromisoformat(d_str)
                                     nav_val = Decimal(str(row["nav"]))
                                 except (ValueError, InvalidOperation):
                                     continue
                                 if not nav_val.is_finite() or nav_val <= Decimal("0"):
+                                    continue
+                                covered_by_fallback.add(inst_id)
+                                if (inst_id, d_str) in existing_amfi_dates:
                                     continue
                                 conn.execute(
                                     """
@@ -347,6 +351,7 @@ def sync_historical_mf_navs(
         if own_client and client is not None:
             client.close()
 
+    errored_instruments.difference_update(covered_by_fallback)
     return {
         "fmv_2018_seeded": fmv_seeded,
         "held_schemes": len(isin_to_id) or len(amfi_to_id),

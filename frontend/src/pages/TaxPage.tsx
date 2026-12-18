@@ -173,6 +173,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               <div className="text-[11px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
                 <span>
                   {r.holding_days}d · {r.term}
+                  {r.holding_from !== r.acq_date && <> · from {r.holding_from}</>}
                 </span>
                 <QualityBadge quality={r.quality} compact />
                 {r.grandfathered && (
@@ -688,7 +689,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             ) : (
               <>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />{" "}
                 </div>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
                   {gainsHeadroomNum > limitNum
@@ -740,7 +741,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112)
+              Est. CG Tax (112A+111A+112){" "}
             </div>
             <div className="text-[19px] font-semibold flex items-center gap-1.5">
               <Money
@@ -1090,6 +1091,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   your cost basis higher.
                 </>
               )}
+              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">{harvest.estimate_note}</p>
+              )}
             </div>
           </div>
 
@@ -1133,7 +1137,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                               <QualityBadge quality={c.quality} compact />
                             </div>
                           </td>
-                          <td className="font-mono-code text-[11px]">{c.acq_date}</td>
+                          <td className="font-mono-code text-[11px]">
+                            {c.acq_date}
+                            {c.holding_from !== c.acq_date && (
+                              <span className="block text-[10px] text-[var(--cv-ink-muted)]">
+                                from {c.holding_from}
+                              </span>
+                            )}
+                          </td>
                           <td className="num">
                             <Money value={c.market_value} privacy={privacy} />
                           </td>

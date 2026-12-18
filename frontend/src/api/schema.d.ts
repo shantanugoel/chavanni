@@ -996,33 +996,48 @@ export interface components {
             label: string;
             /**
              * Cost Basis
-             * @description Cost of the row's holdings whose cost is known (they add up to total_invested). None when no holding in the row has a known cost.
+             * @description Cost of the row's priced holdings whose cost is known (they add up to total_invested). None when no priced holding in the row has a known cost.
              */
             cost_basis: string | null;
-            /** Market Value */
+            /**
+             * Market Value
+             * @description Market value of the row's priced holdings. None when no holding in the row has a price.
+             */
             market_value: string | null;
-            /** Pct */
-            pct: string;
-            /** Day Change */
+            /**
+             * Pct
+             * @description Share of priced portfolio value. None when no holding in the row has a price.
+             */
+            pct: string | null;
+            /**
+             * Day Change
+             * @description Sum of day changes of the row's priced holdings that have a day change; None when none do (including a row with no priced holdings).
+             */
             day_change: string | null;
             /**
              * Unrealized Gain
-             * @description Over holdings whose cost is known.
+             * @description Over priced holdings whose cost is known.
              */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
             /**
              * Cost Unknown Count
-             * @description Holdings in this row left out of cost and gain.
+             * @description Priced holdings in this row left out of cost and gain because their cost is unknown (holdings with no price count in unpriced_count instead).
              * @default 0
              */
             cost_unknown_count: number;
             /**
              * Cost Unknown Value
-             * @description Market value of those holdings.
+             * @description Market value of the priced holdings counted in cost_unknown_count; None when that count is 0.
              */
             cost_unknown_value?: string | null;
+            /**
+             * Unpriced Count
+             * @description Holdings in this row with no price, whatever their cost; they are not also counted in cost_unknown_count and are left out of invested, gain and day change.
+             * @default 0
+             */
+            unpriced_count: number;
             quality: components["schemas"]["QualityDto"];
         };
         /** AuthStatusResponse */
@@ -1442,6 +1457,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a left-out sale may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose holding period is not verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -1526,6 +1546,13 @@ export interface components {
             acq_date: string;
             /** Holding Days */
             holding_days: number;
+            /** Holding From */
+            holding_from: string;
+            /**
+             * Rule Note
+             * @description Set when the term rests on a reading marked not verified (a split lot).
+             */
+            rule_note?: string | null;
             /** Units */
             units: string;
             /** Cost Basis */
@@ -1604,9 +1631,15 @@ export interface components {
             price_date: string | null;
             /** Price Source */
             price_source: string | null;
-            /** Market Value */
+            /**
+             * Market Value
+             * @description Market value when a price is available; None for a holding with no price.
+             */
             market_value: string | null;
-            /** Day Change */
+            /**
+             * Day Change
+             * @description Day change from the feed previous close, or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
+             */
             day_change: string | null;
             /** Day Change Pct */
             day_change_pct: string | null;
@@ -2019,6 +2052,13 @@ export interface components {
             regular_plan_value: string;
             /** Estimated Annual Commission Drag */
             estimated_annual_commission_drag: string;
+            /**
+             * Look Through Dates
+             * @description Fund portfolio disclosure months read for holdings in scope.
+             */
+            look_through_dates?: {
+                [key: string]: unknown;
+            }[];
         };
         /** LotDto */
         LotDto: {
@@ -2061,13 +2101,26 @@ export interface components {
             remaining_cost: string | null;
             /** Remaining Fees */
             remaining_fees: string | null;
-            /** Holding Days */
+            /**
+             * Holding Days
+             * @description Days since holding_from; None when the term is unknown.
+             */
             holding_days: number | null;
             /**
+             * Holding From
+             * @description Date holding_days counts from: acq_date, or the split date for a split lot at a gain. None when the term is unknown.
+             */
+            holding_from?: string | null;
+            /**
              * Term Status
-             * @description LTCG / STCG / EXEMPT; None when the purchase date is unknown.
+             * @description LTCG / STCG / EXEMPT. None when the purchase date is unknown, and for a lot that went through a split when it has no price or its cost is unknown: its term depends on whether it is at a gain.
              */
             term_status: string | null;
+            /**
+             * Rule Note
+             * @description Set when the term rests on a reading marked not verified (a split lot, an SGB), or says why a split lot's term is unknown.
+             */
+            rule_note?: string | null;
             /** Market Value */
             market_value: string | null;
             /** Unrealized Gain */
@@ -2310,17 +2363,37 @@ export interface components {
             net_worth: string | null;
             /**
              * Total Invested
-             * @description Cost of holdings whose cost is known. None when no holding's cost is known.
+             * @description Cost of priced holdings whose cost is known. Holdings with no price are counted in unpriced_count and priced holdings with an unknown cost in cost_unknown_count; both are left out. None when no priced holding has a known cost.
              */
             total_invested: string | null;
-            /** Total Gain */
+            /**
+             * Total Gain
+             * @description Market value minus cost over exactly the priced holdings whose cost is known. None when no holding qualifies.
+             */
             total_gain: string | null;
             /** Total Gain Pct */
             total_gain_pct: string | null;
-            /** Day Change */
+            /**
+             * Day Change
+             * @description Sum of day changes of holdings with both a latest and previous price; for funds the earlier NAV must be on a different date at most 5 calendar days before the latest.
+             */
             day_change: string | null;
-            /** Day Change Pct */
+            /**
+             * Day Change Pct
+             * @description Day change divided by the previous value (units × previous price) of exactly the holdings that have a day change.
+             */
             day_change_pct: string | null;
+            /**
+             * Day Change Holdings Count
+             * @description Holdings with both a latest and previous price used in day_change. For funds the earlier NAV must be on a different date at most 5 calendar days before the latest; otherwise the holding has no day change and is left out of the base and this count. Day change's percentage divides by the previous value of these holdings only.
+             * @default 0
+             */
+            day_change_holdings_count: number;
+            /**
+             * Day Change Dates
+             * @description Distinct latest price dates (ISO, ascending) of the holdings in day_change, so a mixed-date day change is visible.
+             */
+            day_change_dates?: string[];
             /** Twr Pct */
             twr_pct: string | null;
             /** Twr Annualised */
@@ -2366,15 +2439,21 @@ export interface components {
             monthly_cashflows?: components["schemas"]["MonthlyCashflowDto"][];
             /**
              * Cost Unknown Count
-             * @description Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth includes their market value.
+             * @description Priced holdings with an unknown cost (holdings with no price count in unpriced_count instead, whatever their cost). Invested, gain and XIRR leave them out; net worth includes their market value.
              * @default 0
              */
             cost_unknown_count: number;
             /**
              * Cost Unknown Value
-             * @description Market value of the holdings counted in cost_unknown_count.
+             * @description Market value of the priced holdings counted in cost_unknown_count; None when that count is 0.
              */
             cost_unknown_value?: string | null;
+            /**
+             * Unpriced Count
+             * @description Holdings with no current price, whatever their cost (they are not also counted in cost_unknown_count). Invested and gain leave them out; net worth has no value for them.
+             * @default 0
+             */
+            unpriced_count: number;
             /**
              * Xirr Excluded Count
              * @description Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, a sale with no known price, a transfer out with no value, a holding with no price, or a sale with no matching earlier purchase. The reasons are in `returns_left_out`.
@@ -2618,6 +2697,11 @@ export interface components {
             sell_date: string;
             /** Holding Days */
             holding_days: number;
+            /**
+             * Holding From
+             * @description Date holding_days counts from: acq_date, or the split date for a gain on split shares.
+             */
+            holding_from: string;
             /** Units */
             units: string;
             /** Actual Cost */
@@ -2646,7 +2730,7 @@ export interface components {
             rule_version: string;
             /**
              * Rule Note
-             * @description Set when the term rests on a reading marked not verified (an SGB treated as not listed).
+             * @description Set when the term rests on a reading marked not verified (an SGB treated as not listed, or shares that went through a split).
              */
             rule_note?: string | null;
             quality: components["schemas"]["QualityDto"];
@@ -3043,6 +3127,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose holding period is not verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Stcg Realized */
             stcg_realized: string;
             /**

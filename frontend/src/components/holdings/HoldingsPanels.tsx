@@ -325,7 +325,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.market_value === null ? (
-                  <QualityBadge quality={detail.holding.quality} />
+                  <span className="inline-flex items-center gap-1">
+                    <Money value={null} privacy={privacy} decimals={2} />
+                    <QualityBadge quality={detail.holding.quality} compact />
+                  </span>
                 ) : (
                   <Money value={detail.holding.market_value} privacy={privacy} decimals={2} />
                 )}
@@ -341,7 +344,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.unrealized_gain === null ? (
-                  <QualityBadge quality={detail.holding.quality} />
+                  <span className="inline-flex items-center gap-1">
+                    <Money value={null} privacy={privacy} decimals={2} />
+                    <QualityBadge quality={detail.holding.quality} compact />
+                  </span>
                 ) : (
                   <Money
                     value={detail.holding.unrealized_gain}
@@ -364,7 +370,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                     —
                   </span>
                 ) : detail.holding.cost_basis === null ? (
-                  <QualityBadge quality={detail.holding.quality} />
+                  <span className="inline-flex items-center gap-1">
+                    <Money value={null} privacy={privacy} decimals={2} />
+                    <QualityBadge quality={detail.holding.quality} compact />
+                  </span>
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />
                 )}
@@ -590,9 +599,17 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                             {l.term_status}
                           </span>
                         ) : (
-                          <span className="text-[10.5px] text-[var(--cv-ink-muted)]" title="Needs the purchase date">
+                          <span
+                            className="text-[10.5px] text-[var(--cv-ink-muted)]"
+                            title={l.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+                          >
                             Unknown
                           </span>
+                        )}
+                        {(l.quality.reasons ?? []).some((q) => q.code === "holding_period_unverified") && (
+                          <div className="mt-0.5">
+                            <QualityBadge quality={l.quality} compact />
+                          </div>
                         )}
                       </td>
                     </tr>

@@ -697,6 +697,7 @@ def lot_quality(
     scheme_basis: str | None = None,
     pan_id: str | None = None,
     classification_guessed: bool = False,
+    rule_note: str | None = None,
 ) -> Quality:
     """Quality of one open lot: cost/date knowledge, 31-Jan-2018 value, split/unverified term."""
     value = lot.remaining_units * price if price is not None else None
@@ -708,10 +709,10 @@ def lot_quality(
         reasons.append(make_reason(PURCHASE_DATE_UNKNOWN, value=value, detail=detail))
     if lot.acquired_known and fmv_2018_missing(ledger, lot.instrument_id, lot.acq_date):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
-    # PR #116 (not merged): split lots carry `split_date`; a split term is not verified.
-    if getattr(lot, "split_date", None) is not None:
-        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
-    # PR #117 (not merged): `scheme_basis_source == "guess"`; connected when that field exists.
+    # A split lot (or an SGB term) rests on a reading the docs mark not verified (#116 / #60).
+    if getattr(lot, "split_date", None) is not None or rule_note:
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note))
+    # PR #117 (not merged yet): `scheme_basis_source == "guess"` is connected when that field exists.
     if classification_guessed or getattr(lot, "scheme_basis_source", None) == "guess":
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
     return build_quality(
@@ -883,8 +884,9 @@ def realized_row_quality(ledger, row, *, pan_id: str | None = None) -> Quality:
     guessed = basis_source == "guess"
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
-    if getattr(row, "rule_note", None) and not guessed:
-        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
+    rule_note = getattr(row, "rule_note", None)
+    if rule_note and not guessed:
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note))
     if (
         getattr(row, "section", None) == "112A"
         and fmv_2018_missing(ledger, row.instrument_id, getattr(row, "acq_date", None))
@@ -955,7 +957,7 @@ def harvest_candidate_quality(ledger, cand, *, pan_id: str | None = None) -> Qua
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
     rule_note = getattr(cand, "rule_note", None)
     if rule_note and getattr(cand, "basis_source", None) != "guess":
-        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value))
+        reasons.append(make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note))
     if fmv_2018_missing(ledger, cand.instrument_id, getattr(cand, "acq_date", None)):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
     return build_quality(

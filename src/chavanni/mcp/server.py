@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import sys
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -20,7 +21,12 @@ from starlette.routing import Mount
 
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
-from chavanni.core.analytics.returns import portfolio_totals, returns_left_out, twr_and_series
+from chavanni.core.analytics.returns import (
+    day_change_summary,
+    portfolio_totals,
+    returns_left_out,
+    twr_and_series,
+)
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
@@ -74,10 +80,11 @@ from chavanni.core.tax.gains import (
     HarvestCandidate,
     IncompleteGainRow,
     SpeculativeGainRow,
+    TaxHarvestReport,
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import open_lot_term
+from chavanni.core.tax.rules import open_lot_term, split_term_unknown_note
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
@@ -239,6 +246,17 @@ _HEADROOM_UNKNOWN_NOTE = (
 )
 
 
+def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str | None:
+    """One line for the household totals; each person's own note is in `by_pan`."""
+    n = sum(1 for r in reps if r.estimate_note)
+    return (
+        f"Not verified: the household totals include {n} {'person' if n == 1 else 'people'} with sales "
+        "whose holding period no official source settles. See estimate_note in by_pan."
+        if n
+        else None
+    )
+
+
 def _headroom(value: Decimal, complete: bool) -> str | None:
     """The 112A room left as text, or None while any sale is left out (#13, #15)."""
     return f"{value:.2f}" if complete else None
@@ -261,6 +279,7 @@ def _format_gains_report(
         "ltcg_112a_gain": f"{rep.ltcg_112a_gain:.2f}",
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
+        "estimate_note": rep.estimate_note,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -313,6 +332,7 @@ def _format_gains_report(
                 "acq_date": r.acq_date.isoformat(),
                 "sell_date": r.sell_date.isoformat(),
                 "holding_days": r.holding_days,
+                "holding_from": r.holding_from.isoformat(),
                 "units": f"{r.units:.4f}",
                 "cost_of_acquisition": f"{r.cost_of_acquisition:.2f}",
                 "sale_consideration": f"{r.sale_consideration:.2f}",
@@ -407,11 +427,13 @@ def _format_harvest_candidate(
         "owner_pan": mask_pan(owner_pan) if owner_pan else None,
         "acq_date": c.acq_date.isoformat(),
         "holding_days": c.holding_days,
+        "holding_from": c.holding_from.isoformat(),
         "units": f"{c.units:.4f}",
         "cost_basis": f"{c.cost_basis:.2f}",
         "market_value": f"{c.market_value:.2f}",
         "unrealized_gain": f"{c.unrealized_gain:.2f}",
         "term": c.term,
+        "rule_note": c.rule_note,
     }
     if ledger is not None:
         out["quality"] = quality_payload(
@@ -512,9 +534,8 @@ def create_mcp_server(
         hs = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
         totals = portfolio_totals(ledger, hs, pan=eff_pan, bucket=bucket, replay=rep)
         valued = [h for h in hs if h.market_value is not None]
-        net_worth = sum((h.market_value for h in valued), ZERO) if valued else None
-        day_changes = [h.day_change for h in hs if h.day_change is not None]
-        day_change = sum(day_changes, ZERO) if day_changes else None
+        net_worth = totals.net_worth
+        day_summary = day_change_summary(hs)
         twr_res = twr_and_series(
             ledger,
             date(eff_date.year, 4, 1) if eff_date.month >= 4 else date(eff_date.year - 1, 4, 1),
@@ -579,10 +600,12 @@ def create_mcp_server(
             "total_invested": f"{invested:.2f}" if invested is not None else None,
             "net_worth": f"{net_worth:.2f}" if net_worth is not None else None,
             "unrealized_gain": f"{gain:.2f}" if gain is not None else None,
-            # Invested, gain and XIRR leave out holdings with an unknown cost (net worth includes
-            # them); XIRR also leaves out ones with an unknown purchase date.
+            # Invested and gain leave out holdings with an unknown cost (priced only) and holdings
+            # with no price (counted only as unpriced, whatever their cost). XIRR leaves out ones
+            # with an unknown cost or purchase date (net worth includes the priced ones).
             "cost_unknown_count": totals.cost_unknown_count,
             "cost_unknown_value": f"{totals.cost_unknown_value:.2f}" if totals.cost_unknown_count else None,
+            "unpriced_count": totals.unpriced_count,
             "xirr_excluded_count": totals.xirr_excluded_count,
             # XIRR also leaves out instruments with a sale that has no known price, a transfer out
             # with no value, or a sale with no matching earlier purchase; TWR leaves those out too.
@@ -596,7 +619,10 @@ def create_mcp_server(
                 }
                 for code, n in totals.left_out_counts
             ],
-            "day_change": f"{day_change:.2f}" if day_change is not None else None,
+            "day_change": f"{day_summary.change:.2f}" if day_summary.change is not None else None,
+            "day_change_pct": f"{day_summary.change_pct:.1f}" if day_summary.change_pct is not None else None,
+            "day_change_holdings_count": day_summary.holdings_count,
+            "day_change_dates": [d.isoformat() for d in day_summary.dates],
             "twr_pct": str(twr_res.twr_pct) if twr_res.twr_pct is not None else None,
             "twr_annualised": twr_res.annualised,
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,
@@ -764,16 +790,30 @@ def create_mcp_server(
             px = latest_price(ledger, lot.instrument_id)
             mv = (lot.remaining_units * px.price) if px is not None else None
             basis = scheme_basis_on(ledger, lot.instrument_id, eff_date)
-            # An unknown purchase date has no term; an unknown cost no cost or gain. Never a guess.
+            # An unknown purchase date has no term; an unknown cost no cost or gain. A split lot's
+            # term depends on whether it is at a gain, so with no price or cost it has none. Never a
+            # guess.
             decision = (
                 open_lot_term(
                     kind=inst.effective_kind,
                     scheme_basis=basis,
                     acq_date=lot.acq_date,
                     on_date=eff_date,
+                    split_date=lot.split_date,
+                    market_value=mv,
+                    cost=lot.cost_with_fees if lot.cost_known else None,
                 )
                 if lot.acquired_known
                 else None
+            )
+            lot_rule_note = (
+                decision.not_verified_note
+                if decision
+                else (
+                    split_term_unknown_note(lot.split_date)
+                    if lot.split_date is not None and lot.acquired_known
+                    else None
+                )
             )
             if decision is None:
                 days_to_ltcg: int | None = None
@@ -801,6 +841,8 @@ def create_mcp_server(
                     "market_value": f"{mv:.2f}" if mv is not None else None,
                     "unrealized_gain": f"{ug:.2f}" if (ug := lot.unrealized_gain(mv)) is not None else None,
                     "holding_days": decision.holding_days if decision else None,
+                    "holding_from": decision.holding_from.isoformat() if decision else None,
+                    "rule_note": lot_rule_note,
                     "tax_term": decision.term if decision else None,
                     "tax_section": decision.section if decision else None,
                     "tax_rate_pct": str(decision.rate_pct) if decision and decision.rate_pct is not None else None,
@@ -816,6 +858,7 @@ def create_mcp_server(
                             price=px.price if px is not None else None,
                             scheme_basis=basis,
                             pan_id=_pan_id_for(ledger, lot.owner_pan),
+                            rule_note=lot_rule_note,
                         ),
                         pan_id=_pan_id_for(ledger, lot.owner_pan),
                         instrument_id=lot.instrument_id,
@@ -1010,6 +1053,7 @@ def create_mcp_server(
             "ltcg_112a_headroom": _headroom(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
+            "estimate_note": _family_estimate_note(reps),
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -1125,6 +1169,7 @@ def create_mcp_server(
                 "scope": mask_pan(eff_pan),
                 "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                 "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                "estimate_note": res.estimate_note,
                 "stcg_realized": f"{res.stcg_realized:.2f}",
                 "excluded_sales_count": res.excluded_sales_count,
                 "totals_complete": res.totals_complete,
@@ -1182,6 +1227,7 @@ def create_mcp_server(
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
+            "estimate_note": _family_estimate_note(res for _, res in results),
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
@@ -1190,6 +1236,7 @@ def create_mcp_server(
                     "pan": mask_pan(p),
                     "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                     "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                    "estimate_note": res.estimate_note,
                     "stcg_realized": f"{res.stcg_realized:.2f}",
                     "excluded_sales_count": res.excluded_sales_count,
                 }
@@ -1228,7 +1275,10 @@ def create_mcp_server(
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
-        lt = compute_look_through(ledger, pan=eff_pan)
+        rep = replay_lots(ledger)
+        holdings_list = compute_holdings(ledger, rep, pan=eff_pan, bucket="all")
+        lt = compute_look_through(ledger, pan=eff_pan, holdings_list=holdings_list)
+        prov = provenance_dates(ledger, holdings_list)
         mf_schemes_total = len(lt.mf_schemes)
         mf_schemes_with_holdings = sum(1 for sid, _, _ in lt.mf_schemes if ledger.mf_holdings.get(sid))
         return {
@@ -1239,6 +1289,7 @@ def create_mcp_server(
             "top_10_concentration_pct": str(lt.top_10_concentration_pct) if lt.top_10_concentration_pct else None,
             "regular_plan_value": f"{lt.regular_plan_value:.2f}",
             "estimated_annual_commission_drag": f"{lt.estimated_annual_commission_drag:.2f}",
+            "look_through_dates": prov["look_through_dates"],
             "mf_schemes_total": mf_schemes_total,
             "mf_schemes_with_holdings": mf_schemes_with_holdings,
             "asset_allocation": [

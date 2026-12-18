@@ -162,17 +162,50 @@ class AllocationRowDto(BaseModel):
     label: str
     cost_basis: str | None = Field(
         description=(
-            "Cost of the row's holdings whose cost is known (they add up to total_invested). None when "
-            "no holding in the row has a known cost."
+            "Cost of the row's priced holdings whose cost is known (they add up to total_invested). "
+            "None when no priced holding in the row has a known cost."
         )
     )
-    market_value: str | None
-    pct: str
-    day_change: str | None
-    unrealized_gain: str | None = Field(description="Over holdings whose cost is known.")
+    market_value: str | None = Field(
+        description=(
+            "Market value of the row's priced holdings. None when no holding in the row has a price."
+        )
+    )
+    pct: str | None = Field(
+        description=(
+            "Share of priced portfolio value. None when no holding in the row has a price."
+        )
+    )
+    day_change: str | None = Field(
+        description=(
+            "Sum of day changes of the row's priced holdings that have a day change; None when "
+            "none do (including a row with no priced holdings)."
+        )
+    )
+    unrealized_gain: str | None = Field(
+        description="Over priced holdings whose cost is known."
+    )
     unrealized_gain_pct: str | None
-    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain.")
-    cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
+    cost_unknown_count: int = Field(
+        default=0,
+        description=(
+            "Priced holdings in this row left out of cost and gain because their cost is unknown "
+            "(holdings with no price count in unpriced_count instead)."
+        ),
+    )
+    cost_unknown_value: str | None = Field(
+        default=None,
+        description=(
+            "Market value of the priced holdings counted in cost_unknown_count; None when that count is 0."
+        ),
+    )
+    unpriced_count: int = Field(
+        default=0,
+        description=(
+            "Holdings in this row with no price, whatever their cost; they are not also counted in "
+            "cost_unknown_count and are left out of invested, gain and day change."
+        ),
+    )
     quality: QualityDto
 
 
@@ -246,12 +279,47 @@ class OverviewResponse(BaseModel):
     scope_label: str
     net_worth: str | None
     total_invested: str | None = Field(
-        description="Cost of holdings whose cost is known. None when no holding's cost is known."
+        description=(
+            "Cost of priced holdings whose cost is known. Holdings with no price are counted in "
+            "unpriced_count and priced holdings with an unknown cost in cost_unknown_count; both "
+            "are left out. None when no priced holding has a known cost."
+        )
     )
-    total_gain: str | None
+    total_gain: str | None = Field(
+        description=(
+            "Market value minus cost over exactly the priced holdings whose cost is known. None "
+            "when no holding qualifies."
+        )
+    )
     total_gain_pct: str | None
-    day_change: str | None
-    day_change_pct: str | None
+    day_change: str | None = Field(
+        description=(
+            "Sum of day changes of holdings with both a latest and previous price; for funds the "
+            "earlier NAV must be on a different date at most 5 calendar days before the latest."
+        )
+    )
+    day_change_pct: str | None = Field(
+        description=(
+            "Day change divided by the previous value (units × previous price) of exactly the "
+            "holdings that have a day change."
+        )
+    )
+    day_change_holdings_count: int = Field(
+        default=0,
+        description=(
+            "Holdings with both a latest and previous price used in day_change. For funds the "
+            "earlier NAV must be on a different date at most 5 calendar days before the latest; "
+            "otherwise the holding has no day change and is left out of the base and this count. "
+            "Day change's percentage divides by the previous value of these holdings only."
+        ),
+    )
+    day_change_dates: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Distinct latest price dates (ISO, ascending) of the holdings in day_change, so a "
+            "mixed-date day change is visible."
+        ),
+    )
     twr_pct: str | None
     twr_annualised: bool
     benchmark_twr_pct: str | None
@@ -275,12 +343,23 @@ class OverviewResponse(BaseModel):
     cost_unknown_count: int = Field(
         default=0,
         description=(
-            "Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth "
+            "Priced holdings with an unknown cost (holdings with no price count in unpriced_count "
+            "instead, whatever their cost). Invested, gain and XIRR leave them out; net worth "
             "includes their market value."
         ),
     )
     cost_unknown_value: str | None = Field(
-        default=None, description="Market value of the holdings counted in cost_unknown_count."
+        default=None,
+        description=(
+            "Market value of the priced holdings counted in cost_unknown_count; None when that count is 0."
+        ),
+    )
+    unpriced_count: int = Field(
+        default=0,
+        description=(
+            "Holdings with no current price, whatever their cost (they are not also counted in "
+            "cost_unknown_count). Invested and gain leave them out; net worth has no value for them."
+        ),
     )
     xirr_excluded_count: int = Field(
         default=0,
@@ -349,8 +428,15 @@ class HoldingDto(BaseModel):
     latest_price: str | None
     price_date: str | None
     price_source: str | None
-    market_value: str | None
-    day_change: str | None
+    market_value: str | None = Field(
+        description="Market value when a price is available; None for a holding with no price."
+    )
+    day_change: str | None = Field(
+        description=(
+            "Day change from the feed previous close, or for funds from the previous stored NAV "
+            "on a different date at most 5 calendar days earlier; None when unavailable."
+        )
+    )
     day_change_pct: str | None
     unrealized_gain: str | None
     unrealized_gain_pct: str | None
@@ -392,8 +478,24 @@ class LotDto(BaseModel):
     unit_cost: str | None = Field(description="None when the cost is unknown.")
     remaining_cost: str | None = Field(description="None when the cost is unknown.")
     remaining_fees: str | None
-    holding_days: int | None
-    term_status: str | None = Field(description="LTCG / STCG / EXEMPT; None when the purchase date is unknown.")
+    holding_days: int | None = Field(
+        description="Days since holding_from; None when the term is unknown."
+    )
+    holding_from: str | None = Field(
+        default=None,
+        description="Date holding_days counts from: acq_date, or the split date for a split lot at a gain. "
+        "None when the term is unknown.",
+    )
+    term_status: str | None = Field(
+        description="LTCG / STCG / EXEMPT. None when the purchase date is unknown, and for a lot that "
+        "went through a split when it has no price or its cost is unknown: its term depends on whether it "
+        "is at a gain."
+    )
+    rule_note: str | None = Field(
+        default=None,
+        description="Set when the term rests on a reading marked not verified (a split lot, an SGB), or "
+        "says why a split lot's term is unknown.",
+    )
     market_value: str | None
     unrealized_gain: str | None
     recorded_on: str | None = Field(
@@ -491,6 +593,9 @@ class RealizedGainRowDto(BaseModel):
     acq_date: str
     sell_date: str
     holding_days: int
+    holding_from: str = Field(
+        description="Date holding_days counts from: acq_date, or the split date for a gain on split shares."
+    )
     units: str
     actual_cost: str
     fmv_2018_total: str | None
@@ -506,7 +611,8 @@ class RealizedGainRowDto(BaseModel):
     rule_version: str
     rule_note: str | None = Field(
         default=None,
-        description="Set when the term rests on a reading marked not verified (an SGB treated as not listed).",
+        description="Set when the term rests on a reading marked not verified (an SGB treated as not "
+        "listed, or shares that went through a split).",
     )
     quality: QualityDto
 
@@ -615,6 +721,13 @@ class GainsResponse(BaseModel):
             "excluded_sales_count > 0: a left-out sale may hold a gain or a loss."
         ),
     )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
+        ),
+    )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
@@ -681,6 +794,10 @@ class HarvestCandidateDto(BaseModel):
     account_label: str
     acq_date: str
     holding_days: int
+    holding_from: str
+    rule_note: str | None = Field(
+        default=None, description="Set when the term rests on a reading marked not verified (a split lot)."
+    )
     units: str
     cost_basis: str
     market_value: str
@@ -700,6 +817,13 @@ class TaxHarvestResponse(BaseModel):
         description=(
             "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
             "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose holding period is not "
+            "verified (split shares, gold bonds). Covers the whole PAN, whatever rows_filter lists."
         ),
     )
     stcg_realized: str
@@ -776,6 +900,7 @@ class LookThroughResponse(BaseModel):
     plan_audit: list[PlanAuditRowDto]
     regular_plan_value: str
     estimated_annual_commission_drag: str
+    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
 
 
 class UnconfirmedAccountDto(BaseModel):

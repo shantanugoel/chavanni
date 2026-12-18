@@ -127,6 +127,7 @@ def test_unpriced_holding_is_left_out_of_xirr_and_twr_with_reason_and_count(tmp_
         ]
         # The totals are the priced holding alone, not a loss from adding the unpriced one's flows.
         assert ov["net_worth"] == "1200.00"
+        assert ov["unpriced_count"] == 1
         assert ov["xirr_quality"]["state"] == "incomplete"
         xirr_reason = next(r for r in ov["xirr_quality"]["reasons"] if r["code"] == "price_missing")
         assert xirr_reason["count"] == 1 and xirr_reason["value"] is None

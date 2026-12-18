@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -62,8 +62,6 @@ from chavanni.core.ledger.settlement import (
     is_market_sale,
 )
 
-# See docs/tax-rules.md#grandfathering-31-jan-2018
-DATE_2018_01_31 = date(2018, 1, 31)
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
 
@@ -473,8 +471,10 @@ def _apply_corporate_action(
     if not lots:
         return
     if ca.action_kind == "SPLIT":
-        # Split lots keep their original date; the doc marks that Unverified and uses the split date
-        # for gains (docs/tax-rules.md#corporate-actions-and-transfers, difference 20, #68).
+        # A split lot keeps its original `acq_date` and its cost; `split_date` records the latest
+        # split. Which of the two dates a sale counts from depends on gain or loss, and the
+        # grandfathering test, so it is decided where the sale is classified, not here
+        # (docs/tax-rules.md#corporate-actions-and-transfers, decision 1, #68).
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
         factor = ca.ratio_num / ca.ratio_den
@@ -487,8 +487,7 @@ def _apply_corporate_action(
                     if lot.remaining_units > ZERO
                     else ZERO
                 )
-                if ca.ex_date > DATE_2018_01_31:
-                    lot.post_2018_split_factor *= factor
+                lot.split_date = ca.ex_date
     elif ca.action_kind == "BONUS":
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
@@ -512,7 +511,6 @@ def _apply_corporate_action(
                     unit_cost=ZERO,
                     remaining_cost=ZERO,
                     remaining_fees=ZERO,
-                    post_2018_split_factor=ONE,
                     fifo_key=(ca.ex_date, -1, ca.id),
                 )
             )
@@ -1096,21 +1094,20 @@ def _replay(
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     acq_date = acquisition_date(ev)
                     facts = event_facts(ledger, ev)
-                    split_factor = ONE
+                    split_date: date | None = None
                     # See docs/tax-rules.md#corporate-actions-and-transfers
                     if ev.event_type in _ORIGINAL_DATE_EVENTS:
-                        if ev.detail.get("post_2018_split_factor") is not None:
-                            split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
-                        elif acq_date <= DATE_2018_01_31:
-                            for ca in actions:
-                                if (
-                                    ca.action_kind == "SPLIT"
-                                    and DATE_2018_01_31 < ca.ex_date <= ev.trade_date
-                                    and acq_date < ca.ex_date
-                                    and ca.ratio_den > ZERO
-                                    and ca.ratio_num > ZERO
-                                ):
-                                    split_factor *= ca.ratio_num / ca.ratio_den
+                        # Units carried in after a split (a move between own accounts, a merger, an
+                        # opening balance with its original date) are already post-split, so the
+                        # corporate action is not applied to them again: record it here instead.
+                        for ca in actions:
+                            if (
+                                ca.action_kind == "SPLIT"
+                                and acq_date < ca.ex_date <= ev.trade_date
+                                and ca.ratio_den > ZERO
+                                and ca.ratio_num > ZERO
+                            ):
+                                split_date = ca.ex_date
                     unit_cost = amount / qty if qty > ZERO else ZERO
                     new_lot = OpenLot(
                         lot_id=ev.id,
@@ -1124,13 +1121,13 @@ def _replay(
                         unit_cost=unit_cost,
                         remaining_cost=amount,
                         remaining_fees=fees,
-                        post_2018_split_factor=split_factor,
                         # See docs/tax-rules.md#sgb-redemption-exemption
                         is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
                         cost_known=facts.cost_known,
                         acquired_known=facts.acquired_known,
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
+                        split_date=split_date,
                     )
                     if lots and new_lot.acq_date < lots[-1].acq_date:
                         if pooled or has_depository:
@@ -1232,12 +1229,12 @@ def _replay(
                                     sale_amount=slice_sale,
                                     allocated_sell_fees=slice_sell_fee,
                                     stt=slice_stt,
-                                    post_2018_split_factor=lot.post_2018_split_factor,
                                     is_sgb_primary=lot.is_sgb_primary,
                                     cost_known=lot.cost_known,
                                     acquired_known=lot.acquired_known,
                                     quality_note=lot.quality_note,
                                     sale_price_known=sale_price_known,
+                                    split_date=lot.split_date,
                                 )
                             )
                             qty_to_close -= take
@@ -1296,6 +1293,20 @@ def _replay(
     )
 
 
+# Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
+# than this is not a day change: a month-old NAV must not show a month's move as one day.
+DAY_CHANGE_MAX_PREVIOUS_DAYS = 5
+
+
+def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -> list[date]:
+    memo_key = ("price_dates", instrument_id)
+    dates = ledger.memo.get(memo_key)
+    if dates is None or len(dates) != len(series):
+        dates = [p.as_of for p in series]
+        ledger.memo[memo_key] = dates
+    return dates
+
+
 def latest_price(
     ledger: Ledger,
     instrument_id: int,
@@ -1308,11 +1319,7 @@ def latest_price(
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
         return None
-    memo_key = ("price_dates", instrument_id)
-    dates = ledger.memo.get(memo_key)
-    if dates is None or len(dates) != len(series):
-        dates = [p.as_of for p in series]
-        ledger.memo[memo_key] = dates
+    dates = _price_dates(ledger, instrument_id, series)
     idx = bisect_right(dates, target) - 1
     if idx < 0:
         return None
@@ -1320,6 +1327,29 @@ def latest_price(
     if target - pt.as_of > timedelta(days=max_step_back_days):
         return None
     return pt
+
+
+def previous_distinct_price(
+    ledger: Ledger, instrument_id: int, latest: PricePoint
+) -> PricePoint | None:
+    """Latest stored price on a strictly earlier date than `latest`, for a previous-day value.
+
+    Multiple rows on the latest date (for example two NAV sources) are all skipped, and the last
+    row of the latest earlier date is used, matching `latest_price`'s source ordering. The earlier
+    date must also be within `DAY_CHANGE_MAX_PREVIOUS_DAYS` calendar days of `latest`; otherwise
+    there is no day change.
+    """
+    series = ledger.prices_by_inst.get(instrument_id)
+    if not series:
+        return None
+    dates = _price_dates(ledger, instrument_id, series)
+    pos = bisect_left(dates, latest.as_of)
+    if pos <= 0:
+        return None
+    prev = series[pos - 1]
+    if (latest.as_of - prev.as_of).days > DAY_CHANGE_MAX_PREVIOUS_DAYS:
+        return None
+    return prev
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
@@ -1597,9 +1627,22 @@ def compute_holdings(
         market_val = (units * price_val) if price_val is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
-        if pt and pt.prev_close and pt.prev_close > ZERO:
-            day_chg = (pt.price - pt.prev_close) * units
-            day_chg_pct = (pt.price - pt.prev_close) / pt.prev_close * HUNDRED
+        prev_price: Decimal | None = None
+        if pt is not None:
+            # AMFI NAVs carry no previous close: a fund's previous price is its last stored NAV on
+            # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
+            # previous close; without it there is no day change (an older stored price could be
+            # from before a split or bonus, or a hand-entered/statement price).
+            is_fund = inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
+            if is_fund:
+                prev_pt = previous_distinct_price(ledger, inst_id, pt)
+                if prev_pt is not None and prev_pt.price > ZERO:
+                    prev_price = prev_pt.price
+            elif pt.prev_close is not None and pt.prev_close > ZERO:
+                prev_price = pt.prev_close
+            if prev_price is not None:
+                day_chg = (pt.price - prev_price) * units
+                day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
             (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
@@ -1639,7 +1682,7 @@ def compute_holdings(
                 latest_price=price_val,
                 price_date=pt.as_of if pt else None,
                 price_source=pt.source if pt else None,
-                prev_close=pt.prev_close if pt else None,
+                prev_close=prev_price,
                 market_value=market_val,
                 day_change=day_chg,
                 day_change_pct=day_chg_pct,

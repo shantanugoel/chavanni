@@ -564,3 +564,36 @@ def test_quality_payload_shape_is_identical_for_web_and_mcp(tmp_path: Path) -> N
     )["quality"]
     assert mcp_ev == api_ev
     conn.close()
+
+
+def test_split_shares_not_verified_rule_maps_to_holding_period_unverified(tmp_path: Path) -> None:
+    """#116's split-share not-verified flag is reported as one reason code, not a second flag."""
+    cfg, conn = _setup(tmp_path)
+    with _client(cfg, conn) as client:
+        _manual(client, trade_date="2020-01-10")
+        inst = _inst_id(conn, HDFC)
+        _price(conn, inst, "150")
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den, source, created_at) "
+                "VALUES (?, 'SPLIT', '2025-06-01', '2', '1', 'manual', '2026-01-01T00:00:00+00:00')",
+                (inst,),
+            )
+        lot = client.get(f"/api/lots?pan_id={_pid(conn)}").json()[0]
+        assert lot["rule_note"] and "Not verified" in lot["rule_note"]
+        lot_q = lot["quality"]
+        assert any(r["code"] == "holding_period_unverified" for r in lot_q["reasons"])
+        h = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()[0]
+        assert any(r["code"] == "holding_period_unverified" for r in h["quality"]["reasons"])
+        _manual(client, event_type="SELL", trade_date="2026-06-10", quantity="5", price="200", amount="1000.00")
+        gains = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()
+        row = gains["rows"][0]
+        assert any(r["code"] == "holding_period_unverified" for r in row["quality"]["reasons"])
+        reason = next(r for r in row["quality"]["reasons"] if r["code"] == "holding_period_unverified")
+        assert "Not verified" in reason["note"] and "split" in reason["note"].lower()
+        assert gains["gains_quality"]["state"] == "estimated"
+        assert gains["tax_quality"]["state"] == "estimated"
+        mcp_g = _mcp(cfg, "get_realized_gains", {"pan": PAN, "fy": FY, "include_rows": True})
+        assert mcp_g["rows"][0]["quality"] == row["quality"]
+        assert mcp_g["tax_quality"] == gains["tax_quality"]
+    conn.close()

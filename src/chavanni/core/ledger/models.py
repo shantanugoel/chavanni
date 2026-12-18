@@ -328,7 +328,6 @@ class OpenLot:
     unit_cost: Decimal
     remaining_cost: Decimal
     remaining_fees: Decimal
-    post_2018_split_factor: Decimal
     is_sgb_primary: bool = False
     is_epf_taxable: bool = False
     # See core/ledger/quality.py: False when the statement gave no real cost / purchase date.
@@ -340,6 +339,9 @@ class OpenLot:
     recorded_on: date | None = None
     # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
     fifo_key: tuple[object, ...] = ()
+    # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
+    # original date. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1 (#68).
+    split_date: date | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -382,13 +384,14 @@ class ClosedLotMatch:
     sale_amount: Decimal
     allocated_sell_fees: Decimal
     stt: Decimal
-    post_2018_split_factor: Decimal
     is_sgb_primary: bool
     cost_known: bool = True
     acquired_known: bool = True
     quality_note: str | None = None
     # False for a depository debit that was a market sale: the statement gives no sale price.
     sale_price_known: bool = True
+    # The lot's split date when it was sold (see `OpenLot.split_date`).
+    split_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
