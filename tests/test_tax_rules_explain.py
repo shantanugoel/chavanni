@@ -203,3 +203,112 @@ def test_sgb_missing_maturity_date_is_incomplete_never_exempt(tmp_path: Path) ->
     assert SGB_MATURITY_UNKNOWN in row.reasons
     assert row.status == "needs_sgb_details"
     assert rep.excluded_sales_count == 1 and not rep.totals_complete
+
+
+def test_pre_2024_section_112_gain_needing_indexation_is_marked_unsupported() -> None:
+    # Unlisted non-equity fund bought 2020, sold 2022 (>24 months): section 112 before 23 Jul 2024.
+    d = classify_disposal(
+        kind="mutual_fund",
+        scheme_basis="other",
+        acq_date=date(2018, 1, 1),
+        sell_date=date(2022, 6, 1),
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+    )
+    assert (d.section, d.term, d.rate_pct) == ("112", "LTCG", Decimal("20"))
+    assert d.unsupported is True and d.upper_limit is True
+    assert "ltcg_112_pre_2024_indexed" in d.rule_ids
+    assert d.unsupported_note and "Unsupported" in d.unsupported_note
+    assert "upper limit" in d.unsupported_note.lower()
+
+    # A listed gold ETF unit also needs indexation and gets the unindexed 20% upper limit.
+    etf = classify_disposal(
+        kind="etf",
+        scheme_basis="other",
+        acq_date=date(2019, 1, 1),
+        sell_date=date(2022, 6, 1),
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+    )
+    assert etf.term == "LTCG" and etf.rate_pct == Decimal("20")
+    assert etf.unsupported is True and etf.upper_limit is True
+
+    # A 2015-Scheme SGB is a listed security other than a unit: the 10% cap on the unindexed gain
+    # is a valid upper limit when indexation is not applied.
+    sgb = classify_disposal(
+        kind="sgb",
+        scheme_basis="other",
+        acq_date=date(2016, 8, 5),
+        sell_date=date(2020, 1, 1),
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+        sgb_details=effective_sgb_details("IN0020150085"),
+    )
+    assert sgb.section == "112" and sgb.rate_pct == Decimal("10")
+    assert sgb.unsupported is True and sgb.upper_limit is True
+    assert "ltcg_112_pre_2024_indexed" in sgb.rule_ids
+
+    # A later-Scheme SGB gets no indexation (Unverified): listed pays 10%, not listed 20%,
+    # and it is not the unsupported indexation case.
+    later = classify_disposal(
+        kind="sgb",
+        scheme_basis="other",
+        acq_date=date(2018, 5, 4),
+        sell_date=date(2022, 1, 1),
+        sell_event_type="SELL",
+        lot_event_type="BUY",
+        sgb_details=effective_sgb_details(SGB_LATER),
+    )
+    assert later.section == "112" and later.rate_pct == Decimal("10")
+    assert later.unsupported is False and later.upper_limit is False
+    assert "ltcg_112_pre_2024_later_sgb_listed" in later.rule_ids
+    assert later.not_verified_note and "not verified" in later.not_verified_note.lower()
+    later_cert = classify_disposal(
+        kind="sgb",
+        scheme_basis="other",
+        acq_date=date(2018, 5, 4),
+        sell_date=date(2022, 1, 1),
+        sell_event_type="REDEMPTION",
+        lot_event_type="SGB_ISSUE",
+        sgb_details=effective_sgb_details(SGB_LATER),
+    )
+    assert later_cert.section == "112" and later_cert.rate_pct == Decimal("20")
+    assert later_cert.unsupported is False
+    assert "ltcg_112_pre_2024_later_sgb_unlisted" in later_cert.rule_ids
+
+
+def test_fy_2017_18_long_term_equity_is_exempt_under_s10_38_through_tax_calc(tmp_path: Path) -> None:
+    db = tmp_path / "fy1718.db"
+    migrate(db)
+    conn = connect_rw(db)
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2017-01-01')",
+            (_SGB_PAN,),
+        )
+        acc = int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('demat', 'TestBroker', 'EQ1', ?, '2017-01-01')",
+                (_SGB_PAN,),
+            ).lastrowid
+        )
+        inst = int(
+            conn.execute(
+                "INSERT INTO instruments (kind, isin, name) VALUES ('equity', 'INE111A01011', 'Test Ltd')"
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+            " VALUES (?, '1990-01-01', 'equity_oriented', 'user')",
+            (inst,),
+        )
+        _sgb_event(conn, acc, inst, "BUY", date(2016, 5, 1), "100000.00")
+        _sgb_event(conn, acc, inst, "SELL", date(2017, 11, 1), "250000.00")
+    rep = realized_gains(load_ledger(conn, as_of=date(2018, 3, 31)), "2017-18", _SGB_PAN)
+    conn.close()
+    (row,) = rep.rows
+    assert (row.term, row.section, row.gain) == ("EXEMPT", "10(38)", Decimal("150000.00"))
+    assert rep.exempt_gain == Decimal("150000.00")
+    assert rep.estimated_ltcg_112a_tax == Decimal("0.00")
+    assert rep.estimated_ltcg_112_tax == Decimal("0.00")

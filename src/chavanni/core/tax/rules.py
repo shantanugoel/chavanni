@@ -1250,13 +1250,14 @@ def fy_tax_labels(fy: str) -> TaxRateLabels:
                 f"at {stcg_rate} for transfers before 23 July 2024. See "
                 "docs/tax-rules.md#section-111a-stcg."
             ),
-            ltcg_112a_label="Equity LTCG (exempt under s.10(38); still estimated at 10% here)",
+            ltcg_112a_label="Equity LTCG (exempt under s.10(38))",
             ltcg_112a_rate_label="Exempt under s.10(38)",
             ltcg_112a_exemption_label="Not applicable (exempt under s.10(38))",
             ltcg_112a_note=(
                 "Long-term gains on listed equity and equity-oriented funds were exempt under "
-                "s.10(38) up to 31 March 2018. The estimate does not apply this yet: it still taxes "
-                "them at 10%, so it is too high. See docs/tax-rules.md#section-112a-exemption."
+                "s.10(38) up to 31 March 2018 and are shown as exempt. Long-term losses on them "
+                "from 1 February to 31 March 2018 cannot be set off; the app does not apply that "
+                "bar. See docs/tax-rules.md#section-112a-exemption."
             ),
             ltcg_112_label=f"Other LTCG (112 @ {l112_rate})",
             ltcg_112_rate_label=f"{l112_rate} with indexation",
