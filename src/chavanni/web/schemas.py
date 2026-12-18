@@ -156,6 +156,24 @@ class MetaResponse(BaseModel):
     )
 
 
+class TaxRuleDto(BaseModel):
+    """One dated rule entry from core/tax/rules.py (issue #23)."""
+
+    id: str
+    section_1961: str | None
+    section_2025: str | None
+    section_label: str | None
+    from_date: str | None
+    to_date: str | None
+    rate: str | None
+    evidence: str = Field(description="verified | supported | unverified")
+    evidence_label: str
+    anchor: str
+    sentence: str
+    assumptions: list[str] = Field(default_factory=list)
+    unsupported: bool = False
+
+
 class TaxLabelsResponse(BaseModel):
     """Rate and exemption labels for the selected FY, taken from the dated rule table."""
 
@@ -163,6 +181,7 @@ class TaxLabelsResponse(BaseModel):
     rule_version: str
     status: str = Field(description="Evidence status of the FY labels: verified | not_verified.")
     rule_ref: str
+    rules_disclaimer: str = ""
     stcg_111a_label: str
     stcg_111a_rate_label: str
     stcg_111a_note: str
@@ -743,6 +762,43 @@ class HoldingDetailResponse(BaseModel):
     corporate_actions: list[CorporateActionDto]
     pending_bonus: list[PendingBonusDto]
     fmv_2018_01_31: str | None
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="user (entered by you), nse_bse_low, nse_high, bse_high, or a stored feed/demo source.",
+    )
+    fmv_2018_source_label: str | None = Field(
+        default=None,
+        description="Plain words for where the 31-Jan-2018 value came from; user entries say Entered by you.",
+    )
+    fmv_2018_entered_by_user: bool = False
+    fmv_2018_applicable: bool = Field(
+        default=False,
+        description=(
+            "True when this instrument has or had a pre-1-Feb-2018 lot under section 112A, "
+            "including a fully sold-out holding, so the 31-Jan-2018 value form is shown."
+        ),
+    )
+    fmv_2018_split: str | None = Field(
+        default=None,
+        description=(
+            "First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). "
+            "The 31-Jan-2018 value is then used only for sales before it."
+        ),
+    )
+
+
+class Fmv2018Request(BaseModel):
+    fmv: str = Field(description="The 31-Jan-2018 fair-market value per share or unit, in rupees.")
+
+
+class Fmv2018Response(BaseModel):
+    instrument_id: int
+    fmv: str | None = Field(
+        description="Per share/unit 31-Jan-2018 value, or null when none is known; entered precision is kept."
+    )
+    source: str | None
+    source_label: str | None = Field(description="Plain words; user entries say Entered by you.")
+    entered_by_user: bool
 
 
 class ReconcileAccountPartDto(BaseModel):
@@ -954,13 +1010,53 @@ class RealizedGainRowDto(BaseModel):
     section: str
     tax_rate_pct: str | None
     rule_version: str
+    rule_ids: list[str] = Field(
+        default_factory=list, description="Rule ids in the one rule table (core/tax/rules.py)."
+    )
+    section_label: str | None = Field(
+        default=None,
+        description="Section shown for the FY: from tax year 2026-27 the 2025 Act number with the 1961 Act's in brackets.",
+    )
+    rules: list[TaxRuleDto] = Field(
+        default_factory=list, description="The rule entries behind this row, with evidence and plain-language text."
+    )
+    cost_source: str = Field(
+        default="actual",
+        description=(
+            "Where the cost came from: actual | 31-Jan-2018 value | user-entered | unknown | nil | "
+            "Loss moved to the bonus units under the bonus-stripping rule"
+        ),
+    )
+    assumptions: list[str] = Field(
+        default_factory=list, description="The assumptions behind this row's figures, in plain language."
+    )
+    rule_evidence: str | None = Field(
+        default=None, description="Worst evidence level among this row's rules: verified | supported | unverified."
+    )
+    unsupported: bool = Field(
+        default=False, description="True when the app does not compute a rule this row needs (for example pre-23-Jul-2024 indexation)."
+    )
+    upper_limit: bool = Field(
+        default=False, description="True when the unindexed figure is shown as an upper limit."
+    )
+    unsupported_note: str | None = Field(default=None, description="Plain-language explanation of the unsupported rule.")
+    loss_not_set_off: bool = Field(
+        default=False,
+        description="True when a loss is not set off or carried forward (unverified SGB redemption exemption).",
+    )
     rule_note: str | None = Field(
         default=None,
         description=(
             "Set when the tax shown rests on a reading marked not verified: a taxable gold bond "
             "(SGB) row (listed or not-listed reading), shares that went through a split, a fund "
-            "whose class is guessed (scheme_basis_source `guess`), and/or bonus stripping."
+            "whose class is guessed (scheme_basis_source `guess`), a dual-listed 31-Jan-2018 "
+            "value that changed the cost, and/or bonus stripping. Also says 'entered by you' "
+            "when the 31-Jan-2018 value is a user entry."
         ),
+    )
+    fmv_2018_source: str | None = Field(
+        default=None,
+        description="Source of the 31-Jan-2018 value used for this row (user means entered by you).",
     )
     bonus_stripping_loss_ignored: str = Field(
         default="0.00", description="Loss on this sale ignored under bonus stripping (#62)."
@@ -1011,11 +1107,21 @@ class IncompleteGainRowDto(BaseModel):
     status: str = Field(
         description=(
             "needs_sale_price | needs_cost | needs_purchase_date | "
-            "needs_cost_and_purchase_date | needs_earlier_purchase"
+            "needs_cost_and_purchase_date | needs_earlier_purchase | needs_sgb_details | "
+            "needs_sgb_details_and_cost"
         )
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    rule_ids: list[str] = Field(default_factory=list)
+    section_label: str | None = None
+    rules: list[TaxRuleDto] = Field(default_factory=list)
+    cost_source: str = "unknown"
+    assumptions: list[str] = Field(default_factory=list)
+    rule_evidence: str | None = None
+    unsupported: bool = False
+    upper_limit: bool = False
+    unsupported_note: str | None = None
     lot_event: RecentEventDto | None = Field(
         default=None,
         description="The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}.",
@@ -1048,6 +1154,12 @@ class SpeculativeGainRowDto(BaseModel):
     sale_fees: str
     sale_stt: str
     gain: str
+    rule_ids: list[str] = Field(default_factory=list)
+    section_label: str | None = None
+    rules: list[TaxRuleDto] = Field(default_factory=list)
+    cost_source: str = "actual"
+    assumptions: list[str] = Field(default_factory=list)
+    rule_evidence: str | None = None
 
 
 class GainsResponse(BaseModel):
@@ -1105,6 +1217,14 @@ class GainsResponse(BaseModel):
             "guessed fund class, split shares, or a gold bond treated as not listed). Covers the whole "
             "PAN, whatever rows_filter lists."
         ),
+    )
+    estimate_leaves_out: list[str] = Field(
+        default_factory=list,
+        description="What the estimated tax leaves out, only entries that can matter for this page; same list in CSV footer and MCP.",
+    )
+    rules_disclaimer: str = Field(
+        default="",
+        description="Statement that no chartered accountant or other tax professional has reviewed these rules.",
     )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
@@ -1217,6 +1337,11 @@ class HarvestSuggestionDto(BaseModel):
             "split shares)."
         ),
     )
+    rule_ids: list[str] = Field(default_factory=list)
+    rules: list[TaxRuleDto] = Field(default_factory=list)
+    rule_evidence: str | None = None
+    assumptions: list[str] = Field(default_factory=list)
+    section_labels: list[str] = Field(default_factory=list)
     quality: QualityDto
 
 
@@ -1267,6 +1392,8 @@ class TaxHarvestResponse(BaseModel):
             "PAN, whatever rows_filter lists."
         ),
     )
+    estimate_leaves_out: list[str] = Field(default_factory=list)
+    rules_disclaimer: str = ""
     stcg_realized: str
     excluded_sales_count: int = Field(
         default=0,
@@ -1774,13 +1901,19 @@ class IncomeEventDto(BaseModel):
     tax_bucket: str
     rule_section: str | None
     rule_status: str | None
+    rule_ids: list[str] = Field(default_factory=list)
+    rule_evidence: str | None = None
+    rules: list[TaxRuleDto] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
     quality: QualityDto
 
 
 class IncomeRuleNoteDto(BaseModel):
     section: str
-    status: str = Field(description="Evidence status of the rule: verified | not_verified.")
+    status: str = Field(description="Evidence status of the rule: verified | supported | not_verified.")
     note: str
+    rule_ids: list[str] = Field(default_factory=list)
+    rules: list[TaxRuleDto] = Field(default_factory=list)
 
 
 class InstrumentIncomeDto(BaseModel):
@@ -1835,6 +1968,7 @@ class IncomeResponse(BaseModel):
     unknown_interest: str = Field(
         default="0.00", description="EPF interest left out of taxable_interest/exempt_interest because its split is unknown."
     )
+    rules_disclaimer: str = ""
 
 
 class InstrumentSearchDto(BaseModel):

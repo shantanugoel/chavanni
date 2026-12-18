@@ -24,6 +24,9 @@ export interface LedgerTableProps<T> {
   selectedRowId?: string | number | null;
   compact?: boolean;
   defaultFilter?: string;
+  /** Optional expanded content under a row (controlled by the caller). */
+  isRowExpanded?: (row: T) => boolean;
+  renderExpandedRow?: (row: T) => React.ReactNode;
 }
 
 export function LedgerTable<T>({
@@ -40,6 +43,8 @@ export function LedgerTable<T>({
   selectedRowId,
   compact = false,
   defaultFilter = "",
+  isRowExpanded,
+  renderExpandedRow,
 }: LedgerTableProps<T>) {
   const [sorting, setSorting] = useState<SortingState>(initialSorting);
   const [globalFilter, setGlobalFilter] = useState(defaultFilter);
@@ -164,25 +169,34 @@ export function LedgerTable<T>({
                   selectedRowId !== undefined &&
                   rowKey !== undefined &&
                   rowKey === selectedRowId;
+                const expanded = isRowExpanded ? isRowExpanded(row.original) : false;
                 return (
-                  <tr
-                    key={row.id}
-                    data-selected={isSelected ? "true" : undefined}
-                    onClick={onRowClick ? () => onRowClick(row.original) : undefined}
-                    className={onRowClick ? "cursor-pointer" : ""}
-                  >
-                    {row.getVisibleCells().map((cell, idx) => {
-                      const isNum = numSet.has(cell.column.id);
-                      return (
-                        <td
-                          key={cell.id}
-                          className={`${isNum ? "num" : ""} ${idx === 0 ? "cv-sticky-col" : ""}`}
-                        >
-                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  <React.Fragment key={row.id}>
+                    <tr
+                      data-selected={isSelected ? "true" : undefined}
+                      onClick={onRowClick ? () => onRowClick(row.original) : undefined}
+                      className={onRowClick ? "cursor-pointer" : ""}
+                    >
+                      {row.getVisibleCells().map((cell, idx) => {
+                        const isNum = numSet.has(cell.column.id);
+                        return (
+                          <td
+                            key={cell.id}
+                            className={`${isNum ? "num" : ""} ${idx === 0 ? "cv-sticky-col" : ""}`}
+                          >
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                    {expanded && renderExpandedRow && (
+                      <tr className="cv-expanded-row">
+                        <td colSpan={columns.length}>
+                          <div className="cv-expanded-cell min-w-0">{renderExpandedRow(row.original)}</div>
                         </td>
-                      );
-                    })}
-                  </tr>
+                      </tr>
+                    )}
+                  </React.Fragment>
                 );
               })
             )}
