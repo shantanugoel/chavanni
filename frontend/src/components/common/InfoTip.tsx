@@ -14,17 +14,17 @@ export const GLOSSARY = {
       "Your money-weighted annualized return, accounting for the exact dates and amounts of every SIP, purchase, dividend, and redemption.",
   },
   SEC_112A: {
-    term: "Section 112A (Equity LTCG)",
+    term: "Equity LTCG (s.112A / s.198)",
     explanation:
       "Long-term capital gains on Indian equities and equity mutual funds. The rate and yearly exemption depend on the selected financial year and follow the dated tax rule table.",
   },
   SEC_111A: {
-    term: "Section 111A (Equity STCG)",
+    term: "Equity STCG (s.111A / s.196)",
     explanation:
       "Short-term capital gains on listed Indian equities and equity-oriented mutual funds. The rate depends on the transfer date and selected financial year and follows the dated tax rule table.",
   },
   SEC_50AA: {
-    term: "Section 50AA (Debt & Specified MFs)",
+    term: "Specified funds (s.50AA / s.76)",
     explanation:
       "Gains on specified mutual funds and other debt assets follow the dated tax rule table for the selected financial year. Specified funds acquired on or after the cutoff are treated as short-term and taxed at your slab rate.",
   },

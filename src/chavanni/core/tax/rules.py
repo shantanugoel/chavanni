@@ -559,6 +559,11 @@ def _fy_start_year(fy: str) -> int:
     return start
 
 
+def _fy_for_date(d: date) -> str:
+    start = d.year if d.month >= 4 else d.year - 1
+    return f"{start}-{(start + 1) % 100:02d}"
+
+
 def add_months(d: date, months: int) -> date:
     """Add calendar months clamping day to target month's end (for Sec 2(42A) holding period)."""
     # See docs/tax-rules.md#holding-periods
@@ -627,9 +632,9 @@ SGB_UNKNOWN_SERIES_NOTE = (
     "the reading that does not understate tax (docs/tax-rules.md#sgb-redemption-exemption)."
 )
 SGB_MATURITY_UNKNOWN_NOTE = (
-    "Incomplete: this gold bond's maturity or issue date is not recorded, so whether the "
-    "redemption is exempt for a bond held from issue to maturity cannot be worked out. Enter the "
-    "bond's issue and maturity dates on its holding."
+    "Incomplete: this gold bond's maturity date is not recorded, so whether the redemption is "
+    "exempt for a bond held from issue to maturity cannot be worked out. Enter the bond's issue "
+    "and maturity dates on its holding."
 )
 SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
 
@@ -688,12 +693,14 @@ def split_term_unknown_note(split_date: date) -> str:
     )
 
 
-GUESSED_LOSS_LONG_NOTE = (
-    "Not verified: this fund's tax class is a guess. A loss or break-even on units held more than "
-    "12 months is counted as a long-term capital loss (section 112), not a short-term loss, because "
-    "that is what it would be if the fund were equity-oriented; it can be set off only against "
-    "long-term gains (docs/tax-rules.md#fund-classifier)."
-)
+def guessed_loss_long_note(sell_date: date) -> str:
+    section = section_label("112", _fy_for_date(sell_date)) or "section 112"
+    return (
+        "Not verified: this fund's tax class is a guess. A loss or break-even on units held more than "
+        f"12 months is counted as a long-term capital loss ({section}), not a short-term loss, because "
+        "that is what it would be if the fund were equity-oriented; it can be set off only against "
+        "long-term gains (docs/tax-rules.md#fund-classifier)."
+    )
 GUESSED_LOSS_SHORT_NOTE = (
     "Not verified: this fund's tax class is a guess. A loss on units held 12 months or less is "
     "short-term under every class (docs/tax-rules.md#fund-classifier)."
@@ -832,33 +839,19 @@ def classify_disposal(
                         )
                     if sell_date < maturity:
                         sgb_extra_rule = "sgb_taxable_post_2026"
+                    elif issue is not None and acq_date > issue:
+                        sgb_extra_rule = "sgb_taxable_post_2026"
                     else:
-                        if issue is None:
-                            return TaxRuleDecision(
-                                rule_version=RULE_VERSION,
-                                section="INCOMPLETE",
-                                term="INCOMPLETE",
-                                rate_pct=None,
-                                holding_days=days,
-                                ltcg_threshold_days=0,
-                                holding_from=acq_date,
-                                rule_ids=("sgb_exempt_issue_to_maturity",),
-                                incomplete_reason="sgb_maturity_unknown",
-                                incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
-                            )
-                        if acq_date > issue:
-                            sgb_extra_rule = "sgb_taxable_post_2026"
-                        else:
-                            return TaxRuleDecision(
-                                rule_version=RULE_VERSION,
-                                section="EXEMPT",
-                                term="EXEMPT",
-                                rate_pct=Decimal("0"),
-                                holding_days=days,
-                                ltcg_threshold_days=2922,
-                                holding_from=acq_date,
-                                rule_ids=("sgb_exempt_issue_to_maturity",),
-                            )
+                        return TaxRuleDecision(
+                            rule_version=RULE_VERSION,
+                            section="EXEMPT",
+                            term="EXEMPT",
+                            rate_pct=Decimal("0"),
+                            holding_days=days,
+                            ltcg_threshold_days=2922,
+                            holding_from=acq_date,
+                            rule_ids=("sgb_exempt_issue_to_maturity",),
+                        )
                 else:
                     sgb_extra_rule = "sgb_taxable_post_2026"
             else:
@@ -902,7 +895,7 @@ def classify_disposal(
                     ),
                     holding_days=days,
                     ltcg_threshold_days=(anniv - acq_date).days,
-                    not_verified_note=_join_notes(split_note, GUESSED_LOSS_LONG_NOTE),
+                    not_verified_note=_join_notes(split_note, guessed_loss_long_note(sell_date)),
                     holding_from=acq_date,
                     rule_ids=("holding_guessed_class", "ltcg_112_from_2024" if post_budget_24 else "ltcg_112_pre_2024_indexed"),
                 )

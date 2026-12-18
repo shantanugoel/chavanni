@@ -328,9 +328,9 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
     SGB_MATURITY_UNKNOWN: ReasonSpec(
         SGB_MATURITY_UNKNOWN,
         "SGB maturity date unknown",
-        "This gold bond's issue or maturity date is not recorded, so whether a redemption is "
-        "exempt for a bond held from issue to maturity cannot be worked out. Enter the bond's "
-        "issue and maturity dates on its holding.",
+        "This gold bond's maturity date is not recorded, so whether a redemption is exempt for a "
+        "bond held from issue to maturity cannot be worked out. Enter the bond's issue and "
+        "maturity dates on its holding.",
         UNKNOWN,
         "/holdings",
         "Enter SGB details",
@@ -1862,6 +1862,12 @@ def harvest_suggestion_quality(
     )
     if missing_fmv:
         reasons.append(make_reason(FMV_2018_MISSING, count=missing_fmv, value=value))
+    rule_ids = tuple(getattr(suggestion, "rule_ids", ()) or ())
+    if rule_ids:
+        from chavanni.core.tax.rules import get_rule
+
+        if any(get_rule(rid).unsupported for rid in rule_ids):
+            reasons.append(make_reason(TAX_RULE_UNSUPPORTED, value=value))
     return build_quality(reasons, pan_id=pan_id)
 
 

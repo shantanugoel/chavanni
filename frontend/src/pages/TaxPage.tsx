@@ -648,7 +648,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
           </h2>
           <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
-            Indian capital gains exemptions — including the Section 112A equity LTCG allowance (
+            Indian capital gains exemptions — including the equity LTCG allowance (
             {taxLabels?.ltcg_112a_exemption_label ?? "unknown"}) — apply independently per PAN.
             Choose a family member to view realized gains and tax-harvesting headroom for FY{" "}
             {selectedFy || "unknown"}.
@@ -987,7 +987,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           {open && (
                             <tr className="cv-expanded-row">
                               <td colSpan={7}>
-                                <div id={`income-details-${e.event_id}`}>
+                                <div id={`income-details-${e.event_id}`} className="cv-expanded-cell">
                                   <RuleDetails
                                     rules={e.rules}
                                     assumptions={e.assumptions}
@@ -1168,7 +1168,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cv-card p-4 space-y-1.5 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG (112A)"}</span>
+              <span>{taxLabels?.ltcg_112a_label ?? "Equity LTCG"}</span>
               <InfoTip term="SEC_112A" explanation={taxLabels?.ltcg_112a_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -1227,7 +1227,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.stcg_111a_label ?? "Equity STCG (111A)"}</span>
+              <span>{taxLabels?.stcg_111a_label ?? "Equity STCG"}</span>
               <InfoTip term="SEC_111A" explanation={taxLabels?.stcg_111a_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -1254,7 +1254,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap min-w-0">
-              <span>{taxLabels?.debt_50aa_label ?? "Debt / 50AA (Slab)"}</span>
+              <span>{taxLabels?.debt_50aa_label ?? "Debt / specified funds (Slab)"}</span>
               <InfoTip term="SEC_50AA" explanation={taxLabels?.debt_50aa_note} />
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
@@ -1271,14 +1271,14 @@ export const TaxPage: React.FC<TaxPageProps> = ({
               />
             </div>
             <div className="text-[11px] text-[var(--cv-ink-muted)]">
-              {taxLabels?.ltcg_112_label ?? "Other LTCG (112)"}:{" "}
+              {taxLabels?.ltcg_112_label ?? "Other LTCG"}:{" "}
               <Money value={taxUnknown ? null : gains.ltcg_112_gain} privacy={privacy} />
             </div>
           </div>
 
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112)
+              Est. CG Tax (all capital gains)
             </div>
             <div className="text-[19px] font-semibold flex flex-wrap items-center gap-1.5">
               <Money

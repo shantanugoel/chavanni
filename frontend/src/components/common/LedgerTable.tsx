@@ -191,8 +191,8 @@ export function LedgerTable<T>({
                     </tr>
                     {expanded && renderExpandedRow && (
                       <tr className="cv-expanded-row">
-                        <td colSpan={columns.length} className="cv-expanded-cell">
-                          <div className="min-w-0">{renderExpandedRow(row.original)}</div>
+                        <td colSpan={columns.length}>
+                          <div className="cv-expanded-cell min-w-0">{renderExpandedRow(row.original)}</div>
                         </td>
                       </tr>
                     )}

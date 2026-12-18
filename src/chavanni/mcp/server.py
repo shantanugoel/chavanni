@@ -81,7 +81,6 @@ from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
     HARVEST_OPTION_NOTE,
-    LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
     SEPARATE_LISTS_NOTE,
@@ -95,6 +94,7 @@ from chavanni.core.tax.gains import (
     SpeculativeGainRow,
     TaxHarvestReport,
     harvest_decimal_text,
+    loss_set_off_note,
     merge_estimate_leaves_out,
     realized_gains,
     tax_harvesting,
@@ -371,7 +371,7 @@ def _format_gains_report(
         "speculative_note": SPECULATIVE_NOTE,
         "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
         "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
-        "loss_set_off_note": LOSS_SET_OFF_NOTE,
+        "loss_set_off_note": loss_set_off_note(rep.fy),
     }
     if ledger is not None:
         src = full_rep or rep
@@ -1410,7 +1410,7 @@ def create_mcp_server(
             "speculative_note": SPECULATIVE_NOTE,
             "loss_set_off_rule_status": LOSS_SET_OFF_RULE_STATUS,
             "loss_set_off_rule_ref": LOSS_SET_OFF_RULE_REF,
-            "loss_set_off_note": LOSS_SET_OFF_NOTE,
+            "loss_set_off_note": loss_set_off_note(target_fy),
             "gains_quality": quality_payload(fam_gains_q, pan_id=fam_pan_id),
             "tax_quality": quality_payload(fam_tax_q, pan_id=fam_pan_id),
             "by_pan": [

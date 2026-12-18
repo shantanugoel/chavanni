@@ -15,7 +15,7 @@ from chavanni.core.ledger.models import HUNDRED, ZERO, HoldingSummary, Ledger, R
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.tax.gains import has_approaching_ltcg_lot, realized_gains
-from chavanni.core.tax.rules import format_inr
+from chavanni.core.tax.rules import format_inr, section_label
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,6 +244,7 @@ def compute_risk_notes(
     # 3. Per-PAN Section 112A harvest headroom: the exemption plus any losses new gains would
     # set off first, so it can be more than the exemption itself.
     fy = indian_fy(today)
+    ltcg_section = section_label("112A", fy) or "s.112A"
     target_pans = [pan] if pan else sorted(ledger.pans.keys())
     for p in target_pans:
         g = realized_gains(ledger, fy, p, replay=rep)
@@ -278,7 +279,7 @@ def compute_risk_notes(
                     body=(
                         f"{n} sale{'' if n == 1 else 's'} in FY {fy} for PAN ••••{p[-4:]} "
                         f"need{'s' if n == 1 else ''} a cost, purchase date or earlier purchase on "
-                        "record, so the Section 112A room left is unknown until they are resolved."
+                        f"record, so the {ltcg_section} room left is unknown until they are resolved."
                     ),
                     link_path=f"/tax?pan_id={pid}",
                     link_label="Review sales",
@@ -291,7 +292,7 @@ def compute_risk_notes(
                     severity="info",
                     title=f"LTCG harvest headroom ({label})",
                     body=(
-                        f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
+                        f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG ({ltcg_section}) "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
                         + (f" {g.estimate_note}" if g.estimate_note else "")
                     ),

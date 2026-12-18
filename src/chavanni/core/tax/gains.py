@@ -426,7 +426,7 @@ class _TrialMetrics:
     sale_lt112a_gain: Decimal = ZERO
     independent: bool = True
 
-def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
+def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
 
     One line covers every reason a counted sale is marked not verified: a guessed fund class, split
@@ -502,8 +502,8 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose term or fund class no "
                 f"official source settles: {'; '.join(bits)}. A guessed class uses the class with more "
-                "tax at a gain and counts a loss after 12 months under section 112; with another reading "
-                "the tax could be higher and any tax-free room smaller (each sale has its own note). "
+                f"tax at a gain and counts a loss after 12 months under {section_label('112', fy) or 'section 112'}; "
+                "with another reading the tax could be higher and any tax-free room smaller (each sale has its own note). "
                 "(docs/tax-rules.md#fund-classifier, docs/tax-rules.md#corporate-actions-and-transfers)"
             )
     if bonus_sales:
@@ -562,6 +562,18 @@ LOSS_SET_OFF_NOTE = (
     "lower rates before higher ones, and slab-rate gains last. The tax on filing may be lower "
     "(docs/tax-rules.md#loss-set-off)."
 )
+
+def loss_set_off_note(fy: str) -> str:
+    """The loss set-off note for a FY, with the right Act's section number."""
+    return (
+        "Not verified: the Act doesn't say which gains a loss goes against first when they are taxed at "
+        "different rates. Short-term results taxed at the same rate are netted first, and so are "
+        "long-term ones, as in Form ITR-2. Each net loss then goes against the lowest-taxed eligible "
+        "gains first (a long-term loss can't go against short-term gains): equity LTCG "
+        f"({section_label('112A', fy) or '112A'}), then lower rates before higher ones, and slab-rate "
+        "gains last. The tax on filing may be lower (docs/tax-rules.md#loss-set-off)."
+    )
+
 
 _SHORT_TERM = ("111A", "SLAB")
 _LONG_TERM = ("112A", "112")
@@ -1313,7 +1325,7 @@ def realized_gains(
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
         guessed_class_count=sum(1 for r in rows if r.basis_source == SOURCE_GUESS),
-        estimate_note=_estimate_note(rows),
+        estimate_note=_estimate_note(rows, fy),
         estimate_leaves_out=estimate_leaves_out(omission_ids),
     )
 

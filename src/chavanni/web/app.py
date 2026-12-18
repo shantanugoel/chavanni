@@ -167,7 +167,6 @@ from chavanni.core.tax.class_override import (
 )
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
-    LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
@@ -176,6 +175,7 @@ from chavanni.core.tax.gains import (
     _csv_safe,
     export_schedule_112a_csv,
     harvest_decimal_text,
+    loss_set_off_note,
     realized_gains,
     tax_harvesting,
 )
@@ -2897,7 +2897,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             speculative_note=SPECULATIVE_NOTE,
             loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
             loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
-            loss_set_off_note=LOSS_SET_OFF_NOTE,
+            loss_set_off_note=loss_set_off_note(rep.fy),
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             guessed_class_count=rep.guessed_class_count,
