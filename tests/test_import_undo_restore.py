@@ -961,9 +961,11 @@ def test_restore_keeps_same_trade_id_row_the_user_kept_alongside(tmp_path: Path)
     _, res_b = _import(conn, cfg, b, "b.csv", resolution="replace_existing")
     _import(conn, cfg, c, "c.csv", resolution="keep_both")
 
-    reverse_import(conn, res_b.import_file_id)
-    # C's row was kept next to an existing one by choice; A's row comes back beside it.
-    assert _units(conn, TCS) == Decimal("16")
+    undone = reverse_import(conn, res_b.import_file_id)
+    # C's row was kept beside B's row. B's row is gone and A's row, which C never saw, comes back
+    # in its place: the answer was not given for it, so C's row replaces it, and the user is told.
+    assert _units(conn, TCS) == Decimal("8")
+    assert [d.kind for d in undone.decisions] == ["replaced"]
     conn.close()
 
 
