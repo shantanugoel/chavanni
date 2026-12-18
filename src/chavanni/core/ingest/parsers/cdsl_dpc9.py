@@ -560,6 +560,15 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             )
         )
 
+    snap_agg: dict[tuple[str, str, date], list[Decimal | None]] = {}
+    for bo_id, isin, snap_d, units, val in raw_snapshots:
+        key_s = (bo_id, isin, snap_d)
+        if key_s not in snap_agg:
+            snap_agg[key_s] = [units, val]
+        else:
+            slot = snap_agg[key_s]
+            slot[0] = (slot[0] or Decimal("0")) + units
+            slot[1] = ((slot[1] or Decimal("0")) + val) if val is not None else None
     snapshots = [
         ParsedSnapshot(
             account_key=f"demat:CDSL:{bo_id}",
@@ -568,7 +577,10 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             reported_units=units,
             reported_value=val,
         )
-        for bo_id, isin, snap_d, units, val in raw_snapshots
+        for (bo_id, isin, snap_d), (units, val) in sorted(
+            snap_agg.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])
+        )
+        if units is not None
     ]
 
     accounts = [
@@ -804,15 +816,28 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
             )
         )
 
+    snap_agg2: dict[tuple[str, str, date], list[Decimal | None]] = {}
+    for row_bo, isin, qty, val in raw_snapshots:
+        snap_d = cov_end_by_bo.get(row_bo) or today_ist()
+        key_s = (row_bo, isin, snap_d)
+        if key_s not in snap_agg2:
+            snap_agg2[key_s] = [qty, val]
+        else:
+            slot = snap_agg2[key_s]
+            slot[0] = (slot[0] or Decimal("0")) + qty
+            slot[1] = ((slot[1] or Decimal("0")) + val) if val is not None else None
     snapshots = [
         ParsedSnapshot(
             account_key=f"demat:CDSL:{row_bo}",
             instrument_key=isin,
-            as_of=cov_end_by_bo.get(row_bo) or today_ist(),
+            as_of=snap_d,
             reported_units=qty,
             reported_value=val,
         )
-        for row_bo, isin, qty, val in raw_snapshots
+        for (row_bo, isin, snap_d), (qty, val) in sorted(
+            snap_agg2.items(), key=lambda item: (item[0][0], item[0][1], item[0][2])
+        )
+        if qty is not None
     ]
 
     if events:

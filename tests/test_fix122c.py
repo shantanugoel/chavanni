@@ -794,3 +794,96 @@ def test_dpc9_cut_off_rows_are_refused_with_a_warning() -> None:
     p3 = parse_cdsl_dpc9(truncated)
     assert p3.events == []
     assert any("skip" in w.lower() for w in p3.warnings), p3.warnings
+
+
+def test_same_share_twice_in_one_statement_adds_the_balance_rows(tmp_path: Path) -> None:
+    from casparser.enums import FileType
+    from casparser.types import (
+        DematAccount,
+        DematOwner,
+        Equity,
+        Folio,
+        InvestorInfo,
+        NSDLCASData,
+        Scheme,
+        SchemeValuation,
+        StatementPeriod,
+        CASData,
+        FileType as FT,
+    )
+    from casparser.enums import CASFileType
+
+    investor = InvestorInfo(name="Aarav Sharma", email="a@example.com", address="X", mobile="9")
+    period = StatementPeriod(**{"from": "2025-01-01", "to": "2025-03-31"})
+    eq_model = NSDLCASData(
+        statement_period=period,
+        investor_info=investor,
+        file_type=FileType.CDSL,
+        accounts=[
+            DematAccount(
+                name="Zerodha",
+                type="CDSL Demat Account",
+                dp_id="12081600",
+                client_id="12345678",
+                folios=1,
+                balance=Decimal("1500"),
+                owners=[DematOwner(name="Aarav Sharma", PAN=PAN)],
+                equities=[
+                    Equity(name="HDFC Bank Ltd", isin=HDFC, num_shares=Decimal("10"), price=Decimal("100"), value=Decimal("1000"), symbol="HDFC", exchange="NSE"),
+                    Equity(name="HDFC Bank Ltd", isin=HDFC, num_shares=Decimal("5"), price=Decimal("100"), value=Decimal("500"), symbol="HDFC", exchange="NSE"),
+                ],
+                mutual_funds=[],
+                bonds=[],
+            )
+        ],
+    )
+    cfg, conn = setup(tmp_path / "eq")
+    import_file(conn, cfg, cas_spec("dup-eq", eq_model))
+    assert holdings_units(conn, HDFC) == 15
+    conn.close()
+
+    # Two rows of the same scheme in one summary folio also sum to one balance.
+    summary = CASData(
+        statement_period=period,
+        investor_info=investor,
+        cas_type=CASFileType.SUMMARY,
+        file_type=FileType.CAMS,
+        folios=[
+            Folio(
+                folio="12345678/90",
+                amc="PPFAS Mutual Fund",
+                name="Aarav Sharma",
+                PAN=PAN,
+                schemes=[
+                    Scheme(scheme="Parag Parikh Flexi Cap Fund - Direct Plan - Growth", rta_code="PP001", rta="CAMS", isin=SUMMARY_ISIN, amfi="122639", open=Decimal("0"), close=Decimal("10"), close_calculated=Decimal("10"), valuation=SchemeValuation(date="2025-03-31", nav=Decimal("88"), cost=Decimal("800"), value=Decimal("880")), transactions=[]),
+                    Scheme(scheme="Parag Parikh Flexi Cap Fund - Direct Plan - Growth", rta_code="PP001", rta="CAMS", isin=SUMMARY_ISIN, amfi="122639", open=Decimal("0"), close=Decimal("5"), close_calculated=Decimal("5"), valuation=SchemeValuation(date="2025-03-31", nav=Decimal("88"), cost=Decimal("400"), value=Decimal("440")), transactions=[]),
+                ],
+            )
+        ],
+    )
+    cfg, conn = setup(tmp_path / "sum")
+    import_file(conn, cfg, cas_spec("dup-sum", summary))
+    assert holdings_units(conn, SUMMARY_ISIN) == 15
+    conn.close()
+
+    # CDSL UDiFF duplicate SOH rows and DPC9 duplicate 07 rows sum too.
+    udiff = (
+        f'"BO ID","1208160012345678"\n"PAN","{PAN}"\n"Period","01-03-2025 to 31-03-2025"\n\n'
+        '"ISIN","Security Description","Free Quantity","Locked Quantity","Pledged Quantity",'
+        '"Earmarked Quantity","Total Holding Quantity","Market Value (INR)"\n'
+        f'"{HDFC}","HDFC BANK LTD EQ","10","0","0","0","10","1000"\n'
+        f'"{HDFC}","HDFC BANK LTD EQ","5","0","0","0","5","500"\n'
+    ).encode()
+    from chavanni.core.ingest.parsers.cdsl_dpc9 import parse_cdsl_csv, parse_cdsl_dpc9
+
+    parsed_csv = parse_cdsl_csv(udiff)
+    assert len(parsed_csv.snapshots) == 1
+    assert parsed_csv.snapshots[0].reported_units == D("15")
+    dpc9 = (
+        b"01~12081600~1208160012345678~ABCDE1234F~01012025~31032025\n"
+        b"02~INE040A01034~HDFC BANK LTD~S1~0~EQ\n"
+        b"07~1208160012345678~INE040A01034~HDFC BANK LTD~10.000~1000.00~31032025\n"
+        b"07~1208160012345678~INE040A01034~HDFC BANK LTD~5.000~500.00~31032025\n"
+    )
+    parsed_dpc9 = parse_cdsl_dpc9(dpc9)
+    assert sum((s.reported_units for s in parsed_dpc9.snapshots), D("0")) == D("15")

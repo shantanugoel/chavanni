@@ -58,6 +58,88 @@ def _real_total_cost(raw: object) -> Decimal | None:
     return cost if cost > Decimal("0") else None
 
 
+def _merge_isin_rows(rows: list[dict], *, qty_key: str, value_key: str, price_key: str | None = None, cost_key: str | None = None) -> list[dict]:
+    merged: list[dict] = []
+    pos: dict[str, int] = {}
+    for raw in rows or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        isin = str(row.get("isin") or "").strip().upper()
+        if not isin:
+            merged.append(row)
+            continue
+        if isin not in pos:
+            pos[isin] = len(merged)
+            merged.append(row)
+            continue
+        prev = merged[pos[isin]]
+        q_prev = _dec(prev.get(qty_key)) or Decimal("0")
+        q_new = _dec(row.get(qty_key)) or Decimal("0")
+        q = q_prev + q_new
+        v_prev = _dec(prev.get(value_key))
+        v_new = _dec(row.get(value_key))
+        v = (abs(v_prev) if v_prev is not None else Decimal("0")) + (
+            abs(v_new) if v_new is not None else Decimal("0")
+        )
+        prev[qty_key] = str(q)
+        if v_prev is not None or v_new is not None:
+            prev[value_key] = str(v)
+        if price_key is not None and q > Decimal("0") and v > Decimal("0"):
+            prev[price_key] = str(v / q)
+        if cost_key is not None:
+            c_prev = _real_total_cost(prev.get(cost_key))
+            c_new = _real_total_cost(row.get(cost_key))
+            if c_prev is not None and c_new is not None:
+                prev[cost_key] = str(c_prev + c_new)
+            else:
+                prev.pop(cost_key, None)
+    return merged
+
+
+def _merge_scheme_rows(schemes: list[dict]) -> list[dict]:
+    merged: list[dict] = []
+    pos: dict[str, int] = {}
+    for raw in schemes or []:
+        if not isinstance(raw, dict):
+            continue
+        row = dict(raw)
+        val_obj = row.get("valuation")
+        row["valuation"] = dict(val_obj) if isinstance(val_obj, dict) else val_obj
+        isin = str(row.get("isin") or "").strip().upper()
+        if not isin:
+            merged.append(row)
+            continue
+        if isin not in pos:
+            pos[isin] = len(merged)
+            merged.append(row)
+            continue
+        prev = merged[pos[isin]]
+        for field in ("open", "close", "close_calculated"):
+            a = _dec(prev.get(field))
+            b = _dec(row.get(field))
+            if a is not None or b is not None:
+                prev[field] = str((abs(a) if a is not None else Decimal("0")) + (abs(b) if b is not None else Decimal("0")))
+        pv = prev.get("valuation") if isinstance(prev.get("valuation"), dict) else {}
+        nv = row.get("valuation") if isinstance(row.get("valuation"), dict) else {}
+        for field in ("cost", "value"):
+            a = pv.get(field)
+            b = nv.get(field)
+            da = _real_total_cost(a) if field == "cost" else _dec(a)
+            db = _real_total_cost(b) if field == "cost" else _dec(b)
+            if da is not None and db is not None:
+                pv[field] = str(da + db)
+            elif field == "cost":
+                pv.pop(field, None)
+            elif da is not None or db is not None:
+                pv[field] = str((da or Decimal("0")) + (db or Decimal("0")))
+        if isinstance(prev.get("valuation"), dict):
+            prev["valuation"] = pv
+        if row.get("transactions"):
+            prev["transactions"] = list(prev.get("transactions") or []) + list(row.get("transactions") or [])
+    return merged
+
+
 def _opening_quality(*, cost_known: bool) -> dict[str, bool]:
     """Flags for an opening balance (see core/ledger/quality.py).
 
@@ -184,9 +266,25 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
             client_id = str(acc.get("client_id") or "").strip()
             acc_name = str(acc.get("name") or "").strip()
             acc_type = str(acc.get("type") or file_type or "NSDL").upper()
-            equities = acc.get("equities") or []
-            mutual_funds = acc.get("mutual_funds") or []
-            bonds = acc.get("bonds") or []
+            equities = _merge_isin_rows(
+                acc.get("equities") or [],
+                qty_key="num_shares",
+                value_key="value",
+                price_key="price",
+            )
+            mutual_funds = _merge_isin_rows(
+                acc.get("mutual_funds") or [],
+                qty_key="balance",
+                value_key="value",
+                price_key="nav",
+                cost_key="total_cost",
+            )
+            bonds = _merge_isin_rows(
+                acc.get("bonds") or [],
+                qty_key="num_bonds",
+                value_key="value",
+                price_key="market_price",
+            )
 
             owners = acc.get("owners") or []
             holder_names = tuple(str(o.get("name") or "").strip() for o in owners if o.get("name"))
@@ -653,7 +751,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                 )
             seen_occ = seen_occ_by_acc[acc_key]
 
-            for scheme in folio.get("schemes") or []:
+            for scheme in _merge_scheme_rows(folio.get("schemes") or []):
                 scheme_name = " ".join(str(scheme.get("scheme") or "").split()).strip()
                 isin = (str(scheme.get("isin") or "").strip().upper() or None)
                 amfi = str(scheme.get("amfi")).strip() if scheme.get("amfi") else None
