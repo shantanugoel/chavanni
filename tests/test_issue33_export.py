@@ -179,6 +179,16 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
         headers=hdrs,
     )
     assert r.status_code == 200, r.text
+    # Enter a purchase date on an unknown-date opening lot so original_acq_date round-trips.
+    all_events = _json_api(client, "/api/events?limit=5000")
+    wipro_open = next(
+        e for e in all_events
+        if e["event_type"] == "OPENING_LOT" and e["instrument_name"].startswith("Wipro")
+    )
+    r = client.patch(
+        f"/api/events/{wipro_open['id']}", json={"acquired_on": "2020-01-15"}, headers=hdrs
+    )
+    assert r.status_code == 200, r.text
     # A dismissed note is a user choice too.
     sconn = connect_rw(src.db_path)
     try:
@@ -198,12 +208,25 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
         "/api/reconcile",
         "/api/income",
         "/api/analytics/look-through",
+        "/api/events?limit=5000",
     ]
     meta_src = _json_api(src_client, "/api/meta")
     fy = meta_src["current_fy"]
     for p in meta_src["pans"]:
         api_paths.append(f"/api/gains?fy={fy}&pan_id={p['pan_id']}")
     before = {path: _json_api(src_client, path) for path in api_paths}
+
+    sconn = connect_rw(src.db_path)
+    try:
+        archive_bytes = export_ledger_archive(sconn)
+    finally:
+        sconn.close()
+    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+        event_rows = list(csv.DictReader(io.StringIO(zf.read("ledger_events.csv").decode())))
+    assert {"cost_known", "acquired_known", "original_acq_date", "employee_amount", "employer_amount"} <= set(event_rows[0])
+    assert any(r["original_acq_date"] == "2020-01-15" for r in event_rows)
+    assert any(r["cost_known"] == "false" for r in event_rows)
+    assert any(r["employee_amount"] == "340000.00" for r in event_rows)
 
     dst = _cfg(tmp_path, "dst")
     data, result = _export_and_import(src, dst)
@@ -431,3 +454,70 @@ def test_every_schema_table_is_classified(tmp_path: Path) -> None:
         f.removesuffix(".csv") for f in TABLE_COLUMNS
     } | {"app_settings"}
     assert exported >= {t for t in archive_tables if t in exported}
+
+
+def test_web_export_archive_endpoints_and_unknown_csv_version(tmp_path: Path) -> None:
+    src = _demo_cfg(tmp_path, "web")
+    client = _client(src)
+    hdrs = {"Origin": "https://localhost"}
+    z = client.get("/api/export/ledger.zip")
+    assert z.status_code == 200
+    assert z.headers["content-type"].startswith("application/zip")
+    assert "chavanni_ledger.zip" in z.headers["content-disposition"]
+    assert zipfile.is_zipfile(io.BytesIO(z.content))
+
+    csv_r = client.get("/api/export/ledger.csv")
+    assert csv_r.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(csv_r.text)))
+    assert rows
+    assert "format_version" in rows[0] and "pan" in rows[0] and "name" in rows[0]
+
+    dst = _cfg(tmp_path, "web_dst")
+    dclient = _client(dst)
+    prev = dclient.post(
+        "/api/imports/preview",
+        files={"file": ("chavanni_ledger.zip", z.content, "application/zip")},
+        headers=hdrs,
+    )
+    assert prev.status_code == 200, prev.text
+    token = prev.json()["preview_token"]
+    assert prev.json()["source_kind"] == "chavanni_export"
+    commit = dclient.post(
+        "/api/imports/commit", json={"preview_token": token}, headers=hdrs
+    )
+    assert commit.status_code == 200, commit.text
+    assert commit.json()["inserted_events"] > 0
+    # Uploading the same export again adds nothing.
+    prev2 = dclient.post(
+        "/api/imports/preview",
+        files={"file": ("chavanni_ledger.zip", z.content, "application/zip")},
+        headers=hdrs,
+    )
+    assert prev2.status_code == 200
+    assert prev2.json()["already_imported"] is True
+    commit2 = dclient.post(
+        "/api/imports/commit", json={"preview_token": prev2.json()["preview_token"]}, headers=hdrs
+    )
+    assert commit2.status_code == 200
+    assert commit2.json()["inserted_events"] == 0
+
+    # An unknown format version in an events CSV is refused with a clear message.
+    bad_csv = csv_r.text.replace("format_version", "format_version", 1).splitlines()
+    header = bad_csv[0].split(",")
+    version_idx = header.index("format_version")
+    bad_rows = [header]
+    for line in bad_csv[1:]:
+        cells = next(csv.reader([line]))
+        cells[version_idx] = "999"
+        buf = io.StringIO()
+        csv.writer(buf, lineterminator="").writerow(cells)
+        bad_rows.append(next(csv.reader([buf.getvalue()])))
+    out = io.StringIO()
+    csv.writer(out).writerows(bad_rows)
+    r = dclient.post(
+        "/api/imports/preview",
+        files={"file": ("ledger.csv", out.getvalue().encode(), "text/csv")},
+        headers=hdrs,
+    )
+    assert r.status_code == 400
+    assert "format version" in r.json()["detail"] and "999" in r.json()["detail"]

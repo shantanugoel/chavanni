@@ -138,7 +138,7 @@ def test_consistent_copy_of_open_wal_database(tmp_path: Path) -> None:
         with write_tx(conn):
             conn.execute(
                 "INSERT INTO pans (pan, label, is_primary, created_at) "
-                "VALUES ('WALPN1234A', 'Only in WAL', 0, '2026-01-01')"
+                "VALUES ('ZZZZZ9999Z', 'Only in WAL', 0, '2026-01-01')"
             )
         assert cfg.db_path.with_name("chavanni.db-wal").stat().st_size > 0
         data = create_full_backup_bytes(cfg, conn, PASS)
@@ -150,7 +150,7 @@ def test_consistent_copy_of_open_wal_database(tmp_path: Path) -> None:
     restore_full_backup(fresh, backup, PASS)
     conn = connect_rw(fresh.db_path)
     try:
-        assert conn.execute("SELECT label FROM pans WHERE pan = 'WALPN1234A'").fetchone()[0] == "Only in WAL"
+        assert conn.execute("SELECT label FROM pans WHERE pan = 'ZZZZZ9999Z'").fetchone()[0] == "Only in WAL"
     finally:
         conn.close()
 
