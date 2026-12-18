@@ -27,7 +27,6 @@ from chavanni.core.ledger.engine import (
     match_own_transfers,
     replay_lots,
 )
-from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.ledger.models import (
     Account,
     CorporateAction,
@@ -37,6 +36,7 @@ from chavanni.core.ledger.models import (
     PanInfo,
     SchemeClassRow,
 )
+from chavanni.core.ledger_export import export_ledger_archive
 from chavanni.core.tax.gains import realized_gains
 
 PAN = "QQQQQ1111Q"  # allow-listed made-up sample PAN
@@ -969,7 +969,7 @@ def test_own_demat_transfer_from_cdsl_rows_in_either_order_undo_and_reimport(tmp
     for idx, order in enumerate((("credit", "debit"), ("debit", "credit"))):
         cfg, conn = _db(tmp_path, f"order_{idx}")
         _seed_pan(conn)
-        inst = _direct_instrument(conn, "equity", isin, "Transfer Test Ltd")
+        _direct_instrument(conn, "equity", isin, "Transfer Test Ltd")
         a1 = _direct_account(conn, "demat", "CDSL", debit_acct)
         a2 = _direct_account(conn, "demat", "CDSL", credit_acct)
         _import_chavanni(
@@ -1006,14 +1006,14 @@ def test_own_demat_transfer_from_cdsl_rows_in_either_order_undo_and_reimport(tmp
         assert "own_account_transfer" in lot.transfer_rule_ids
         assert lot.origin_event_id is not None
         # A statement snapshot for the destination explains the moved units; no extra lot is added.
-        assert sum((l.remaining_units for l in lots), D(0)) == D(100)
+        assert sum((item.remaining_units for item in lots), D(0)) == D(100)
         # Edit/enter a date? Not needed: undo the second import and import it again.
         second = imported[order[1]]
         reverse_import(conn, second.import_file_id)
         ledger = load_ledger(conn)
         if order == ("credit", "debit"):
             # Credit only: its units are unmatched and unknown, while A1 still holds the original lot.
-            by_acct = {l.account_id: l for l in replay_lots(ledger).open_lots}
+            by_acct = {item.account_id: item for item in replay_lots(ledger).open_lots}
             assert by_acct[a1].cost_known and by_acct[a1].remaining_cost == D(10000)
             assert not by_acct[a2].cost_known and not by_acct[a2].acquired_known
         else:
@@ -1243,7 +1243,7 @@ def test_merger_new_units_from_a_cdsl_credit_keep_old_cost_and_date(tmp_path: Pa
     assert carried.remaining_units == D(200) and carried.remaining_cost == D(10000)
     assert carried.acq_date == _d("2017-01-01") and carried.cost_known and carried.acquired_known
     assert "fund_scheme_merger" in carried.transfer_rule_ids
-    assert not [l for l in replay_lots(ledger).open_lots if l.instrument_id == old]
+    assert not [item for item in replay_lots(ledger).open_lots if item.instrument_id == old]
     _direct_event(
         conn, event_type="SELL", account_id=acc, instrument_id=new,
         trade_date="2025-07-01", quantity="200", amount="30000", price="150",

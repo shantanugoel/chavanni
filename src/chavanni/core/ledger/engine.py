@@ -3261,16 +3261,28 @@ def _replay_core(
                     (out_id, in_ev, _matched_quantity(in_ev))
                 )
 
-        def pending_transfer_units(day: date) -> dict[int, Decimal]:
+        ca_idx = 0
+        lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
+        lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
+
+        def pending_transfer_units(
+            day: date,
+            _pairs: list[tuple[int, LedgerEvent, Decimal]] = transfer_pairs_in_group,
+            _completed: set[int] = completed_transfer_outs,
+        ) -> dict[int, Decimal]:
             pending: dict[int, Decimal] = defaultdict(Decimal)
-            for out_id, in_ev, units in transfer_pairs_in_group:
-                if out_id in completed_transfer_outs:
+            for out_id, in_ev, units in _pairs:
+                if out_id in _completed:
                     continue
                 if in_ev.trade_date <= day:
                     pending[in_ev.account_id] += units
             return pending
 
-        def receive_merger_incoming(ev: LedgerEvent) -> None:
+        def receive_merger_incoming(
+            ev: LedgerEvent,
+            _lots: dict[int, deque[OpenLot]] = lots_by_acc,
+            _instrument_id: int = instrument_id,
+        ) -> None:
             carried = merger_carry.pop(ev.id, [])
             dest_aid = ev.account_id
             dest_owner = (
@@ -3283,30 +3295,28 @@ def _replay_core(
                         lot.transfer_rule_ids = tuple(
                             dict.fromkeys((*lot.transfer_rule_ids, "fund_scheme_merger"))
                         )
-                combined = list(lots_by_acc[dest_aid]) + carried
+                combined = list(_lots[dest_aid]) + carried
                 combined.sort(key=lambda lot: lot.acq_date)
-                lots_by_acc[dest_aid] = deque(combined)
+                _lots[dest_aid] = deque(combined)
             carried_units = sum((lot.remaining_units for lot in carried), ZERO)
             remainder = target_units - carried_units
             if remainder > ZERO:
-                lots_by_acc[dest_aid].append(
+                _lots[dest_aid].append(
                     _unknown_incoming_lot(
                         ev,
                         account_id=dest_aid,
-                        instrument_id=instrument_id,
+                        instrument_id=_instrument_id,
                         owner_pan=dest_owner,
                         qty=remainder,
                         note=MERGER_NOTE,
                         transfer_rule_ids=("fund_scheme_merger",),
                     )
                 )
-                combined = list(lots_by_acc[dest_aid])
+                combined = list(_lots[dest_aid])
                 combined.sort(key=lambda lot: lot.acq_date)
-                lots_by_acc[dest_aid] = deque(combined)
+                _lots[dest_aid] = deque(combined)
 
-        ca_idx = 0
-        lots_by_acc: dict[int, deque[OpenLot]] = {aid: deque() for aid in all_account_ids}
-        lot_cps: dict[int, list[Checkpoint]] = {aid: [] for aid in all_account_ids}
+
         timeline_dates = sorted(
             {ev.trade_date for ev in events_all}
             | (cps_set if n_cps else set())
