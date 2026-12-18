@@ -38,6 +38,11 @@ def _safe_pan_id(pan: str, pan_ids: Mapping[str, str]) -> str:
     return pan_ids.get(pan) or _fingerprint([pan])
 
 
+def _band(value: Decimal, width: Decimal) -> int:
+    """Floor a non-negative percentage into fixed-width bands for stable note keys."""
+    return int(value // width)
+
+
 def _fmt_inr_compact(val: Decimal) -> str:
     with localcontext() as ctx:
         ctx.prec = 120
@@ -121,22 +126,35 @@ def compute_risk_notes(
 
     # 2. Regular plan drag (VRO-style alert)
     if lt.regular_plan_value > ZERO:
-        # Key: count + digest of each regular plan holding's instrument id, value and annual drag.
+        # Key: count + digest of each regular plan holding's instrument id and units held (4 dp),
+        # with no value or drag so a NAV/price move keeps a dismissed alert hidden. Buying more or
+        # adding a regular fund changes the key. Units come from the holding when plan_audit does
+        # not carry them.
+        units_by_inst = {h.instrument_id: h.units for h in h_list}
         regular_rows = sorted(
             (p for p in lt.plan_audit if p.plan_type == "regular"),
             key=lambda p: p.instrument_id,
         )
-        plan_parts = [
-            f"{p.instrument_id}:{p.market_value:.2f}:{(p.estimated_annual_drag or ZERO):.2f}"
-            for p in regular_rows
-        ]
+        plan_parts = []
+        for p in regular_rows:
+            units = getattr(p, "units", None)
+            if units is None:
+                units = units_by_inst.get(p.instrument_id, ZERO)
+            plan_parts.append(f"{p.instrument_id}:{units:.4f}")
         if not plan_parts:
-            plan_parts = [
-                f"total:{lt.regular_plan_value:.2f}:{lt.estimated_annual_commission_drag:.2f}"
-            ]
+            fallback = sorted(
+                (
+                    h
+                    for h in h_list
+                    if h.kind == "mutual_fund"
+                    and (h.plan_type or "").lower() == "regular"
+                ),
+                key=lambda h: h.instrument_id,
+            )
+            plan_parts = [f"{h.instrument_id}:{h.units:.4f}" for h in fallback]
         notes.append(
             RiskNote(
-                note_key=f"plan:regular_drag:{len(regular_rows)}:{_fingerprint(plan_parts)}",
+                note_key=f"plan:regular_drag:{len(plan_parts)}:{_fingerprint(plan_parts)}",
                 severity="warning",
                 title="Regular plan funds detected",
                 body=(
@@ -235,9 +253,11 @@ def compute_risk_notes(
     ]
     if high_overlap:
         top = max(high_overlap, key=lambda c: c.overlap_pct)
-        # Key: every high-overlap pair's scheme ids, overlap percentage and common stocks.
+        # Key: every high-overlap pair's scheme ids and a 10-point band of its overlap. The
+        # common-stock count and exact percentage are left out so monthly disclosures inside the
+        # same band keep a dismissed alert hidden; a new pair or higher band changes the key.
         overlap_parts = [
-            f"{c.scheme_a_id}:{c.scheme_b_id}:{c.overlap_pct:.1f}:{c.common_stocks}"
+            f"{c.scheme_a_id}:{c.scheme_b_id}:{_band(c.overlap_pct, Decimal('10'))}"
             for c in sorted(
                 high_overlap, key=lambda c: (c.scheme_a_id, c.scheme_b_id)
             )
@@ -257,9 +277,11 @@ def compute_risk_notes(
     over_10 = [u for u in lt.underlying_stocks if u.total_pct > Decimal("10")]
     if over_10:
         top_s = over_10[0]
-        # Key: every stock over 10% by its ISIN (or a digest of its name when missing) and weight.
+        # Key: every stock over 10% by its ISIN (or a digest of its name when missing) and a
+        # 5-point band of its weight. Exact weight moves inside a band keep a dismissed alert
+        # hidden; a new stock or a move into a higher band changes the key.
         conc_parts = [
-            f"{u.isin or _fingerprint([u.name])}:{u.total_pct:.1f}"
+            f"{u.isin or _fingerprint([u.name])}:{_band(u.total_pct, Decimal('5'))}"
             for u in sorted(over_10, key=lambda u: (u.isin or u.name, u.name))
         ]
         notes.append(

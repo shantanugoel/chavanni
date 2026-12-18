@@ -1608,7 +1608,10 @@ export interface components {
             price_source: string | null;
             /** Market Value */
             market_value: string | null;
-            /** Day Change */
+            /**
+             * Day Change
+             * @description Day change from the feed previous close, or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
+             */
             day_change: string | null;
             /** Day Change Pct */
             day_change_pct: string | null;
@@ -2306,13 +2309,19 @@ export interface components {
             total_gain: string | null;
             /** Total Gain Pct */
             total_gain_pct: string | null;
-            /** Day Change */
+            /**
+             * Day Change
+             * @description Sum of day changes of holdings with both a latest and previous price; for funds the earlier NAV must be on a different date at most 5 calendar days before the latest.
+             */
             day_change: string | null;
-            /** Day Change Pct */
+            /**
+             * Day Change Pct
+             * @description Day change divided by the previous value (units × previous price) of exactly the holdings that have a day change.
+             */
             day_change_pct: string | null;
             /**
              * Day Change Holdings Count
-             * @description Holdings with both a latest and previous price used in day_change. Day change's percentage divides by the previous value of these holdings only.
+             * @description Holdings with both a latest and previous price used in day_change. For funds the earlier NAV must be on a different date at most 5 calendar days before the latest; otherwise the holding has no day change and is left out of the base and this count. Day change's percentage divides by the previous value of these holdings only.
              * @default 0
              */
             day_change_holdings_count: number;

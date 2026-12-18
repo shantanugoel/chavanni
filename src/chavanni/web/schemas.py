@@ -206,13 +206,25 @@ class OverviewResponse(BaseModel):
     )
     total_gain: str | None
     total_gain_pct: str | None
-    day_change: str | None
-    day_change_pct: str | None
+    day_change: str | None = Field(
+        description=(
+            "Sum of day changes of holdings with both a latest and previous price; for funds the "
+            "earlier NAV must be on a different date at most 5 calendar days before the latest."
+        )
+    )
+    day_change_pct: str | None = Field(
+        description=(
+            "Day change divided by the previous value (units × previous price) of exactly the "
+            "holdings that have a day change."
+        )
+    )
     day_change_holdings_count: int = Field(
         default=0,
         description=(
-            "Holdings with both a latest and previous price used in day_change. Day change's "
-            "percentage divides by the previous value of these holdings only."
+            "Holdings with both a latest and previous price used in day_change. For funds the "
+            "earlier NAV must be on a different date at most 5 calendar days before the latest; "
+            "otherwise the holding has no day change and is left out of the base and this count. "
+            "Day change's percentage divides by the previous value of these holdings only."
         ),
     )
     day_change_dates: list[str] = Field(
@@ -308,7 +320,12 @@ class HoldingDto(BaseModel):
     price_date: str | None
     price_source: str | None
     market_value: str | None
-    day_change: str | None
+    day_change: str | None = Field(
+        description=(
+            "Day change from the feed previous close, or for funds from the previous stored NAV "
+            "on a different date at most 5 calendar days earlier; None when unavailable."
+        )
+    )
     day_change_pct: str | None
     unrealized_gain: str | None
     unrealized_gain_pct: str | None

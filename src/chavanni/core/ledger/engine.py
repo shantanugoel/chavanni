@@ -1279,6 +1279,11 @@ def _replay(
     )
 
 
+# Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
+# than this is not a day change: a month-old NAV must not show a month's move as one day.
+DAY_CHANGE_MAX_PREVIOUS_DAYS = 5
+
+
 def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -> list[date]:
     memo_key = ("price_dates", instrument_id)
     dates = ledger.memo.get(memo_key)
@@ -1316,7 +1321,9 @@ def previous_distinct_price(
     """Latest stored price on a strictly earlier date than `latest`, for a previous-day value.
 
     Multiple rows on the latest date (for example two NAV sources) are all skipped, and the last
-    row of the latest earlier date is used, matching `latest_price`'s source ordering.
+    row of the latest earlier date is used, matching `latest_price`'s source ordering. The earlier
+    date must also be within `DAY_CHANGE_MAX_PREVIOUS_DAYS` calendar days of `latest`; otherwise
+    there is no day change.
     """
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
@@ -1325,7 +1332,10 @@ def previous_distinct_price(
     pos = bisect_left(dates, latest.as_of)
     if pos <= 0:
         return None
-    return series[pos - 1]
+    prev = series[pos - 1]
+    if (latest.as_of - prev.as_of).days > DAY_CHANGE_MAX_PREVIOUS_DAYS:
+        return None
+    return prev
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
@@ -1630,22 +1640,22 @@ def compute_holdings(
         day_chg_pct: Decimal | None = None
         prev_price: Decimal | None = None
         if pt is not None:
-            # AMFI NAVs carry no previous close: a fund's previous price is its last earlier
-            # stored NAV on a different date. With one NAV date there is no day change. Other
-            # instruments use the feed's previous close, falling back to their last earlier
-            # stored price when the source does not provide one.
-            is_fund = inst.kind == "mutual_fund" or inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
+            # AMFI NAVs carry no previous close: a fund's previous price is its last stored NAV on
+            # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
+            # previous close; without it there is no day change (an older stored price could be
+            # from before a split or bonus, or a hand-entered/statement price).
+            is_fund = (
+                inst.kind == "mutual_fund"
+                or inst.effective_kind == "mutual_fund"
+                or pt.source == "amfi_nav"
+            )
             if is_fund:
                 prev_pt = previous_distinct_price(ledger, inst_id, pt)
-            elif pt.prev_close is not None and pt.prev_close > ZERO:
-                prev_pt = None
-                prev_price = pt.prev_close
-            else:
-                prev_pt = previous_distinct_price(ledger, inst_id, pt)
-            if is_fund or prev_price is None:
                 if prev_pt is not None and prev_pt.price > ZERO:
                     prev_price = prev_pt.price
-            if prev_price is not None and prev_price > ZERO:
+            elif pt.prev_close is not None and pt.prev_close > ZERO:
+                prev_price = pt.prev_close
+            if prev_price is not None:
                 day_chg = (pt.price - prev_price) * units
                 day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 

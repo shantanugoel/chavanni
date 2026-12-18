@@ -298,6 +298,75 @@ def test_day_change_funds_dates_coverage_and_latest_day_units(tmp_path: Path) ->
     conn.close()
 
 
+def test_fund_day_change_requires_earlier_nav_within_five_calendar_days(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    within = _instrument(
+        conn, kind="mutual_fund", isin="INF999Z01AB1", amfi_code="999001",
+        name="Five Day Fund - Direct Growth", plan_type="direct",
+    )
+    too_old = _instrument(
+        conn, kind="mutual_fund", isin="INF999Z01CD2", amfi_code="999002",
+        name="Six Day Fund - Direct Growth", plan_type="direct",
+    )
+    for inst in (within, too_old):
+        _event(conn, acc, inst, "BUY", "2025-01-01", "10", "10", "100.00")
+    # 11 Dec -> 16 Dec is 5 calendar days (shown); 10 Dec -> 16 Dec is 6 (not shown).
+    _price(conn, within, "2026-12-11", "10", source="amfi_nav")
+    _price(conn, within, "2026-12-16", "12", source="amfi_nav")
+    _price(conn, too_old, "2026-12-10", "10", source="amfi_nav")
+    _price(conn, too_old, "2026-12-16", "12", source="amfi_nav")
+
+    with _client(cfg, conn) as client:
+        hs = {h["instrument_id"]: h for h in client.get("/api/holdings").json()}
+        assert hs[within]["day_change"] == "20.00"
+        assert hs[within]["day_change_pct"] == "20.0"
+        assert hs[too_old]["day_change"] is None
+        assert hs[too_old]["day_change_pct"] is None
+        ov = client.get("/api/overview").json()
+        assert ov["day_change"] == "20.00"
+        assert ov["day_change_pct"] == "20.0"
+        assert ov["day_change_holdings_count"] == 1
+        assert ov["day_change_dates"] == ["2026-12-16"]
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["day_change"] == "20.00"
+    assert mcp_ov["day_change_holdings_count"] == 1
+    conn.close()
+
+
+def test_stock_and_etf_without_feed_prev_close_have_no_day_change(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    stock = _instrument(
+        conn, kind="equity", isin="INE040A01034", ticker="HDFCBANK", name="HDFC Bank Ltd"
+    )
+    etf = _instrument(
+        conn, kind="etf", isin="INF204KB17I5", ticker="GOLDBEES", name="Nippon India ETF Gold BeES"
+    )
+    for inst in (stock, etf):
+        _event(conn, acc, inst, "BUY", "2025-01-01", "10", "100", "1000.00")
+        # An earlier stored price exists, but the latest row has no feed prev_close.
+        _price(conn, inst, "2026-12-15", "100", source="nse_bhavcopy", prev_close="99")
+        _price(conn, inst, "2026-12-16", "80", source="yahoo_historical")
+
+    with _client(cfg, conn) as client:
+        hs = {h["instrument_id"]: h for h in client.get("/api/holdings").json()}
+        for inst in (stock, etf):
+            assert hs[inst]["day_change"] is None
+            assert hs[inst]["day_change_pct"] is None
+        ov = client.get("/api/overview").json()
+        assert ov["day_change"] is None
+        assert ov["day_change_pct"] is None
+        assert ov["day_change_holdings_count"] == 0
+        assert ov["day_change_dates"] == []
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["day_change"] is None
+    assert mcp_ov["day_change_holdings_count"] == 0
+    conn.close()
+
+
 # --------------------------------------------------------------------------------------
 # Holdings with no price are left out of both invested and gain, with a count
 # --------------------------------------------------------------------------------------
@@ -492,6 +561,7 @@ def test_double_count_and_regular_plan_keys_track_affected_holdings_and_size(
         instrument_id=21,
         market_value=Decimal("100000.00"),
         estimated_annual_drag=Decimal("750.00"),
+        units=Decimal("100.0000"),
     )
     lt1 = _lt([row1])
     notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt1)
@@ -505,11 +575,55 @@ def test_double_count_and_regular_plan_keys_track_affected_holdings_and_size(
         lookthrough=lt1,
     )
     assert not any(n.note_key.startswith("plan:regular_drag") for n in hidden)
+
+    # A price/NAV move changes value and drag but not the units held: same key, stays dismissed.
+    row1_price = SimpleNamespace(
+        plan_type="regular",
+        instrument_id=21,
+        market_value=Decimal("120000.00"),
+        estimated_annual_drag=Decimal("900.00"),
+        units=Decimal("100.0000"),
+    )
+    lt_price = _lt([row1_price])
+    priced = compute_risk_notes(
+        ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt_price
+    )
+    assert _key(priced, "plan:regular_drag") == plan_key1
+    still_hidden = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={plan_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_price,
+    )
+    assert not any(n.note_key.startswith("plan:regular_drag") for n in still_hidden)
+
+    # Buying more units brings the note back.
+    row1_more = SimpleNamespace(
+        plan_type="regular",
+        instrument_id=21,
+        market_value=Decimal("120000.00"),
+        estimated_annual_drag=Decimal("900.00"),
+        units=Decimal("160.0000"),
+    )
+    lt_more = _lt([row1_more])
+    shown = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={plan_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_more,
+    )
+    plan_key_more = _key(shown, "plan:regular_drag")
+    assert plan_key_more != plan_key1
+
+    # A new regular fund also gives a new key.
     row2 = SimpleNamespace(
         plan_type="regular",
         instrument_id=22,
         market_value=Decimal("50000.00"),
         estimated_annual_drag=Decimal("375.00"),
+        units=Decimal("40.0000"),
     )
     lt2 = _lt([row1, row2])
     shown = compute_risk_notes(
@@ -522,6 +636,30 @@ def test_double_count_and_regular_plan_keys_track_affected_holdings_and_size(
     plan_key2 = _key(shown, "plan:regular_drag")
     assert plan_key2 != plan_key1
     assert "ACCT-998877" not in plan_key2
+
+    # If plan_audit has no units field, units come from the holdings for the same instrument.
+    row_no_units = SimpleNamespace(
+        plan_type="regular",
+        instrument_id=23,
+        market_value=Decimal("100000.00"),
+        estimated_annual_drag=Decimal("750.00"),
+    )
+    lt_no_units = _lt([row_no_units])
+    h7 = [SimpleNamespace(instrument_id=23, units=Decimal("7.0000"))]
+    h9 = [SimpleNamespace(instrument_id=23, units=Decimal("9.0000"))]
+    key_h7 = _key(
+        compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt_no_units, holdings_list=h7
+        ),
+        "plan:regular_drag",
+    )
+    key_h9 = _key(
+        compute_risk_notes(
+            ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt_no_units, holdings_list=h9
+        ),
+        "plan:regular_drag",
+    )
+    assert key_h7 != key_h9
     conn.close()
 
 
@@ -655,20 +793,38 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
     )
     assert _key(shown, "tax:approaching_ltcg:") != key1
 
-    def _lt(*, overlap_pct: Decimal, stocks: list[Any] | None = None) -> Any:
+    def _lt(
+        *,
+        overlap_pct: Decimal,
+        stocks: list[Any] | None = None,
+        common_stocks: int = 5,
+        second_pair: bool = False,
+    ) -> Any:
         pair = SimpleNamespace(
             scheme_a_id=31,
             scheme_b_id=32,
             scheme_a_name="Example Fund A",
             scheme_b_name="Example Fund B",
             overlap_pct=overlap_pct,
-            common_stocks=5,
+            common_stocks=common_stocks,
         )
+        matrix = [pair]
+        if second_pair:
+            matrix.append(
+                SimpleNamespace(
+                    scheme_a_id=31,
+                    scheme_b_id=33,
+                    scheme_a_name="Example Fund A",
+                    scheme_b_name="Example Fund C",
+                    overlap_pct=overlap_pct,
+                    common_stocks=common_stocks,
+                )
+            )
         return SimpleNamespace(
             regular_plan_value=ZERO,
             estimated_annual_commission_drag=ZERO,
             plan_audit=[],
-            overlap_matrix=[pair],
+            overlap_matrix=matrix,
             underlying_stocks=stocks or [],
         )
 
@@ -683,6 +839,23 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
         lookthrough=lt1,
     )
     assert not any(n.note_key.startswith("overlap:high:") for n in hidden)
+
+    # Same 10-point band even when the percentage and common-stock count move: same key.
+    lt_band = _lt(overlap_pct=Decimal("48.5"), common_stocks=8)
+    banded = compute_risk_notes(
+        ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt_band
+    )
+    assert _key(banded, "overlap:high:") == overlap_key1
+    still_hidden = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={overlap_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_band,
+    )
+    assert not any(n.note_key.startswith("overlap:high:") for n in still_hidden)
+
+    # Moving into a higher band reappears.
     lt2 = _lt(overlap_pct=Decimal("55.0"))
     shown = compute_risk_notes(
         ledger,
@@ -690,6 +863,16 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
         dismissed={overlap_key1: ("dismiss", None)},
         pan_ids=ids,
         lookthrough=lt2,
+    )
+    assert _key(shown, "overlap:high:") != overlap_key1
+    # A new overlapping pair also reappears.
+    lt_new_pair = _lt(overlap_pct=Decimal("45.0"), second_pair=True)
+    shown = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={overlap_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_new_pair,
     )
     assert _key(shown, "overlap:high:") != overlap_key1
 
@@ -705,7 +888,27 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
         lookthrough=lt3,
     )
     assert not any(n.note_key.startswith("concentration:") for n in hidden)
-    stock2 = SimpleNamespace(isin="INE040A01034", name="HDFC Bank Ltd", total_pct=Decimal("18.4"))
+
+    # Weight moving inside the 5-point band (15-19.99 is band 3) keeps the same key.
+    stock_same_band = SimpleNamespace(
+        isin="INE040A01034", name="HDFC Bank Ltd", total_pct=Decimal("17.9")
+    )
+    lt_same_band = _lt(overlap_pct=Decimal("45.0"), stocks=[stock_same_band])
+    banded = compute_risk_notes(
+        ledger, cfg, dismissed={}, pan_ids=ids, lookthrough=lt_same_band
+    )
+    assert _key(banded, "concentration:") == conc_key1
+    still_hidden = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={conc_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_same_band,
+    )
+    assert not any(n.note_key.startswith("concentration:") for n in still_hidden)
+
+    # Crossing into the next band (20-24.99 is band 4) reappears.
+    stock2 = SimpleNamespace(isin="INE040A01034", name="HDFC Bank Ltd", total_pct=Decimal("20.2"))
     lt4 = _lt(overlap_pct=Decimal("45.0"), stocks=[stock2])
     shown = compute_risk_notes(
         ledger,
@@ -713,6 +916,17 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
         dismissed={conc_key1: ("dismiss", None)},
         pan_ids=ids,
         lookthrough=lt4,
+    )
+    assert _key(shown, "concentration:") != conc_key1
+    # A new stock above 10% also reappears.
+    stock_other = SimpleNamespace(isin="INE009A01021", name="Infosys Ltd", total_pct=Decimal("11.2"))
+    lt_new_stock = _lt(overlap_pct=Decimal("45.0"), stocks=[stock1, stock_other])
+    shown = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={conc_key1: ("dismiss", None)},
+        pan_ids=ids,
+        lookthrough=lt_new_stock,
     )
     assert _key(shown, "concentration:") != conc_key1
 
@@ -737,4 +951,58 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
     assert _key(shown, "stale:") != stale_key1
     for key in (key1, overlap_key1, conc_key1, stale_key1):
         _assert_key_has_no_pan_or_account(key, ledger)
+    conn.close()
+
+
+def test_other_alert_keys_ignore_a_day_passing_and_prices_moving(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg, conn = _seeded(tmp_path)
+    ledger1 = load_ledger(conn, as_of=date(2026, 12, 16))
+    ids = pan_ids(conn)
+    dc = PossibleDoubleCount(
+        pan=PAN,
+        instrument_id=11,
+        instrument_name="Reliance Industries Ltd",
+        isin="INE002A01018",
+        units=Decimal("10.000"),
+        depository_event_ids=(101,),
+        depository_import_ids=(1,),
+        broker_event_ids=(201,),
+        depository_accounts=("Example Broker · ACCT-998877",),
+        broker_accounts=("Example Broker · ACCT-998877",),
+        depository_noun="depository credit",
+    )
+    monkeypatch.setattr(risk_notes_mod, "find_possible_double_counts", lambda _ledger: [dc])
+    prefixes = [
+        "reconcile:mismatches",
+        "reconcile:double_counts",
+        "plan:regular_drag",
+        "tax:headroom_unknown",
+        "tax:headroom:",
+        "tax:approaching_ltcg",
+        "concentration:",
+        "stale:",
+    ]
+    keys1 = {
+        p: _key(compute_risk_notes(ledger1, cfg, dismissed={}, pan_ids=ids), p)
+        for p in prefixes
+    }
+
+    # Next day and every latest price 1% higher: unchanged problems keep their keys.
+    with write_tx(conn):
+        rows = conn.execute(
+            "SELECT instrument_id, as_of, source, price FROM prices WHERE as_of = '2026-12-16'"
+        ).fetchall()
+        for r in rows:
+            conn.execute(
+                "UPDATE prices SET price = ? WHERE instrument_id = ? AND as_of = ? AND source = ?",
+                (str(Decimal(r["price"]) * Decimal("1.01")), r["instrument_id"], r["as_of"], r["source"]),
+            )
+    ledger2 = load_ledger(conn, as_of=date(2026, 12, 17))
+    keys2 = {
+        p: _key(compute_risk_notes(ledger2, cfg, dismissed={}, pan_ids=ids), p)
+        for p in prefixes
+    }
+    assert keys2 == keys1
     conn.close()
