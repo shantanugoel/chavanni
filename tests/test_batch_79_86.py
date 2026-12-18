@@ -41,6 +41,7 @@ from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
     load_ledger,
+    price_on,
     replay_lots,
 )
 from chavanni.core.ledger.quality import is_bonus_credit
@@ -771,6 +772,7 @@ def test_importing_the_same_files_in_every_order_gives_the_same_holdings_and_wea
             "5,50,250,0\n"
         ).encode(),
     }
+    expected_px = Decimal(qty_a * px_a + qty_b * px_b) / Decimal(qty_a + qty_b)
     outcomes = []
     for idx, order in enumerate(itertools.permutations(files)):
         cfg, conn = _setup(tmp_path / f"perm_{seed}_{idx}")
@@ -782,6 +784,9 @@ def test_importing_the_same_files_in_every_order_gives_the_same_holdings_and_wea
             (h.isin or "", h.units, h.cost_basis, h.cost_known)
             for h in compute_holdings(ledger, rep, pan=PAN)
         )
+        hdfc_id = int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (HDFC,)).fetchone()[0])
+        pt = price_on(ledger, hdfc_id, date(2025, 5, 1), pan=PAN)
+        assert pt is not None and pt.price == expected_px
         twr = twr_and_series(
             ledger, date(2025, 4, 1), date(2026, 12, 10), pan=PAN, bucket="all"
         )

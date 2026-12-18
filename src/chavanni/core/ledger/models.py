@@ -177,6 +177,8 @@ class PanInfo:
     pan: str
     label: str
     is_primary: bool
+    # Opaque URL-safe id (p<12 digits>); never the PAN.
+    pan_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -352,6 +354,17 @@ class StatementSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class ImportCoverage:
+    """One statement file's coverage for one account, with its own and import dates."""
+
+    source_kind: str
+    account_id: int
+    coverage_start: date | None
+    coverage_end: date | None
+    import_date: date | None
+
+
+@dataclass(frozen=True, slots=True)
 class MfHoldingRow:
     scheme_id: int
     month: str
@@ -524,6 +537,7 @@ class Ledger:
     snapshots: list[StatementSnapshot]
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
+    import_coverage: list[ImportCoverage] = field(default_factory=list)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.

@@ -74,9 +74,11 @@ from chavanni.core.ledger.engine import (
     compute_unmatched_sales,
     event_facts,
     fy_bounds,
+    has_scope_events,
     held_instrument_ids,
     indian_fy,
     load_ledger,
+    open_lot_tax_context,
     replay_lots,
     scheme_class_on,
 )
@@ -113,8 +115,23 @@ from chavanni.core.ledger.quality import (
     PURCHASE_DATE_UNKNOWN,
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
+    UNITS_MISMATCH,
     UNMATCHED_SALE_NOTE,
+    event_quality,
+    figure_quality,
+    gains_report_quality,
+    harvest_candidate_quality,
+    holding_quality,
+    incomplete_row_quality,
+    lot_quality,
+    mismatch_reasons,
     plain_units,
+    provenance_dates,
+    quality_payload,
+    realized_row_quality,
+    reasons_except,
+    reconcile_row_quality,
+    returns_quality,
     statement_balance_note,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
@@ -142,7 +159,7 @@ from chavanni.core.tax.class_override import (
     set_user_override,
     user_override,
 )
-from chavanni.core.tax.fund_class import BASES, GUESSED_NOTE
+from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
     LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
@@ -156,11 +173,7 @@ from chavanni.core.tax.gains import (
     tax_harvesting,
 )
 from chavanni.core.tax.rules import (
-    TaxRuleDecision,
     fy_tax_labels,
-    guessed_term_unknown_note,
-    open_lot_term,
-    split_term_unknown_note,
 )
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
@@ -213,6 +226,7 @@ from chavanni.web.schemas import (
     HealthResponse,
     HoldingDetailResponse,
     HoldingDto,
+    HoldingsSummaryResponse,
     IgnoredInstrumentDto,
     ImportCommitResponse,
     ImportFileDto,
@@ -249,6 +263,7 @@ from chavanni.web.schemas import (
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
     PricePointDto,
+    QualityDto,
     RealizedGainRowDto,
     ReassignPanRequest,
     RecentEventDto,
@@ -498,8 +513,37 @@ def _s(v: Decimal | None, places: int = 2) -> str | None:
     return f"{v:.2f}"
 
 
+def _pan_id_for(ledger: Ledger, pan: str | None) -> str | None:
+    if not pan:
+        return None
+    info = ledger.pans.get(pan)
+    return info.pan_id if info and info.pan_id else None
+
+
+def _owner_pan_id(ledger: Ledger, owner_pans) -> str | None:
+    pans = [p for p in (owner_pans or ()) if p]
+    if len(pans) != 1:
+        return None
+    return _pan_id_for(ledger, pans[0])
+
+
+def _quality_dto(q, *, pan_id: str | None = None, instrument_id: int | None = None) -> QualityDto:
+    return QualityDto(**quality_payload(q, pan_id=pan_id, instrument_id=instrument_id))
+
+
+def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
+    """The live Settings limits, in calendar days, the way the freshness chips read them."""
+    prefs = get_app_settings(conn)
+    return {
+        "amfi_nav": int(prefs.get("staleness_nav_days", cfg.staleness_days.get("amfi_nav", 3))),
+        "nse_bhavcopy": int(
+            prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
+        ),
+    }
+
+
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
-    """Cost/purchase-date knowledge fields of RecentEventDto (see core/ledger/quality.py)."""
+    """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
     facts = event_facts(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
@@ -511,12 +555,15 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
         )
         else None
     )
+    acc = ledger.accounts.get(ev.account_id)
+    pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
     return {
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
         "quality_reasons": list(facts.reasons),
         "quality_note": facts.note,
+        "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
     }
 
 
@@ -552,45 +599,24 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     )
 
 
-def _lot_rule_note(
-    lot: OpenLot, decision: TaxRuleDecision | None, *, guessed: bool = False
-) -> str | None:
-    """The "not verified" line of a lot: the decision's, or why a split/guessed lot has no term."""
-    if decision is not None:
-        if decision.not_verified_note is None and guessed:
-            return GUESSED_NOTE
-        return decision.not_verified_note
-    if lot.split_date is not None and lot.acquired_known:
-        return split_term_unknown_note(lot.split_date)
-    if guessed and lot.acquired_known:
-        return guessed_term_unknown_note()
-    return None
-
-
 def _lot_figures(
-    ledger: Ledger, lot: OpenLot, scheme_basis: str, price: Decimal | None
+    ledger: Ledger,
+    lot: OpenLot,
+    scheme_basis: str,
+    price: Decimal | None,
+    *,
+    price_date=None,
+    kind: str | None = None,
+    price_source: str | None = None,
+    staleness_days=None,
 ) -> dict[str, object]:
     """LotDto fields that depend on whether the lot's cost and purchase date are known.
 
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     mv = (lot.remaining_units * price) if price is not None else None
-    cls = scheme_class_on(ledger, lot.instrument_id, ledger.as_of)
-    # The term of a split lot or a guessed fund depends on whether it is at a gain: with no price
-    # or an unknown cost it is unknown, never one of the readings (#68, #21).
-    decision = (
-        open_lot_term(
-            kind=ledger.instruments[lot.instrument_id].effective_kind,
-            scheme_basis=scheme_basis,
-            acq_date=lot.acq_date,
-            on_date=ledger.as_of,
-            split_date=lot.split_date,
-            market_value=mv,
-            cost=lot.cost_with_fees if lot.cost_known else None,
-            guessed=cls.guessed,
-        )
-        if lot.acquired_known
-        else None
+    decision, rule_note, cls = open_lot_tax_context(
+        ledger, lot, price=price, scheme_basis=scheme_basis
     )
     known = lot.cost_known
     return {
@@ -601,7 +627,7 @@ def _lot_figures(
         "holding_days": decision.holding_days if decision else None,
         "holding_from": decision.holding_from.isoformat() if decision else None,
         "term_status": decision.term if decision else None,
-        "rule_note": _lot_rule_note(lot, decision, guessed=cls.guessed),
+        "rule_note": rule_note,
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -610,16 +636,57 @@ def _lot_figures(
         "acquired_known": lot.acquired_known,
         "quality_reasons": list(lot.quality_reasons),
         "quality_note": lot.quality_note,
+        "quality": quality_payload(
+            lot_quality(
+                ledger,
+                lot,
+                price=price,
+                price_date=price_date,
+                kind=kind,
+                price_source=price_source,
+                scheme_basis=scheme_basis,
+                pan_id=_pan_id_for(ledger, lot.owner_pan),
+                classification_guessed=cls.guessed,
+                rule_note=rule_note,
+                staleness_days=staleness_days,
+            ),
+            pan_id=_pan_id_for(ledger, lot.owner_pan),
+            instrument_id=lot.instrument_id,
+        ),
     }
 
 
-def _holding_quality(h) -> dict[str, object]:
+def _holding_quality(
+    ledger: Ledger,
+    h,
+    *,
+    replay=None,
+    reconcile_rows=(),
+    pan: str | None = None,
+    bucket: str | None = None,
+    staleness_days=None,
+) -> dict[str, object]:
+    pan_id = _pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans)
     return {
         "cost_known": h.cost_known,
         "acquired_known": h.acquired_known,
         "cost_unknown_units": f"{h.cost_unknown_units:.4f}",
         "quality_reasons": list(h.quality_reasons),
         "quality_note": h.quality_note,
+        "quality": quality_payload(
+            holding_quality(
+                ledger,
+                h,
+                replay=replay,
+                reconcile_rows=reconcile_rows,
+                pan=pan,
+                bucket=bucket,
+                pan_id=pan_id,
+                staleness_days=staleness_days,
+            ),
+            pan_id=pan_id,
+            instrument_id=h.instrument_id,
+        ),
         "unmatched_sales": [_unmatched_sale_dto(s) for s in h.unmatched_sales],
     }
 
@@ -641,7 +708,16 @@ def _unmatched_sale_dto(s: UnmatchedSale) -> UnmatchedSaleDto:
     )
 
 
-def _holding_dto(h: HoldingSummary) -> HoldingDto:
+def _holding_dto(
+    ledger: Ledger,
+    h: HoldingSummary,
+    *,
+    replay=None,
+    reconcile_rows=(),
+    pan: str | None = None,
+    bucket: str | None = None,
+    staleness_days=None,
+) -> HoldingDto:
     return HoldingDto(
         instrument_id=h.instrument_id,
         isin=h.isin,
@@ -675,12 +751,20 @@ def _holding_dto(h: HoldingSummary) -> HoldingDto:
         owner_pans=list(h.owner_pans),
         scheme_basis=h.scheme_basis,
         scheme_basis_source=h.scheme_basis_source,
+        **_holding_quality(
+            ledger,
+            h,
+            replay=replay,
+            reconcile_rows=reconcile_rows,
+            pan=pan,
+            bucket=bucket,
+            staleness_days=staleness_days,
+        ),
         pending_bonus_units=_units_text(h.pending_bonus_units),
         pending_bonus_due_on=(
             h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
         ),
         pending_bonus_note=h.pending_bonus_note,
-        **_holding_quality(h),
     )
 
 
@@ -1154,13 +1238,92 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         )
         xirr_res = totals.xirr
 
+        staleness = _staleness_limits(conn, cfg)
+        reconcile_rows_ov = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+        hq_by_inst = {
+            h.instrument_id: holding_quality(
+                ledger,
+                h,
+                replay=rep,
+                reconcile_rows=reconcile_rows_ov,
+                pan=pan or None,
+                bucket=bucket,
+                pan_id=_pan_id_for(ledger, pan) or _owner_pan_id(ledger, h.owner_pans),
+                staleness_days=staleness,
+            )
+            for h in holdings_list
+        }
+        ov_pid = _pan_id_for(ledger, pan)
+        has_events_ov = has_scope_events(ledger, pan=pan or None, bucket=bucket)
+        scope_mismatches = mismatch_reasons(ledger, reconcile_rows_ov, pan=pan or None)
+        is_empty_ov = not holdings_list and not has_events_ov and not scope_mismatches
+        total_parts = reasons_except(hq_by_inst.values(), {UNITS_MISMATCH}) + scope_mismatches
+        net_quality = figure_quality(
+            "net_worth",
+            total_parts,
+            figure_known=net_worth_opt is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        day_quality = figure_quality(
+            "day_change",
+            total_parts,
+            figure_known=day_change is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        invested_quality = figure_quality(
+            "invested",
+            hq_by_inst.values(),
+            figure_known=totals.invested is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        gain_quality = figure_quality(
+            "unrealized_gain",
+            total_parts,
+            figure_known=total_gain is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+        )
+        ov_left_out = returns_left_out(ledger, rep, pan=pan or None, bucket=bucket)
+        xirr_quality = returns_quality(
+            ov_left_out,
+            holdings_list,
+            hq_by_inst,
+            ledger=ledger,
+            reconcile_rows=reconcile_rows_ov,
+            pan=pan or None,
+            mode="xirr",
+            figure_known=xirr_res.rate_pct is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+            has_events=has_events_ov,
+        )
+        twr_quality = returns_quality(
+            ov_left_out,
+            holdings_list,
+            hq_by_inst,
+            ledger=ledger,
+            reconcile_rows=reconcile_rows_ov,
+            pan=pan or None,
+            mode="twr",
+            figure_known=twr_res.twr_pct is not None,
+            empty=is_empty_ov,
+            pan_id=ov_pid,
+            has_events=has_events_ov,
+        )
+        provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
+
         scope_label = (
             f"PAN {redact_pans(ledger.pans[pan].label)}" if pan and pan in ledger.pans else "Family"
         )
         if bucket != "all":
             scope_label = f"{scope_label} · {_bucket_label(bucket)}"
 
-        if net_worth_opt is None:
+        if is_empty_ov:
+            lead = f"{scope_label} has no holdings yet."
+        elif net_worth_opt is None:
             lead = f"{scope_label} has no priced holdings yet. Sync AMFI NAVs or NSE Bhavcopy to value positions."
         else:
             twr_txt = f"{twr_res.twr_pct:.1f}%{' p.a.' if twr_res.annualised else ''}" if twr_res.twr_pct is not None else "—"
@@ -1211,11 +1374,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
                 "with an unknown cost for units already sold."
             )
-        n_sales = totals.twr_excluded_count
+        n_price_missing = sum(n for code, n in totals.left_out_counts if code == "price_missing")
+        n_sales = max(0, totals.twr_excluded_count - n_price_missing)
         if n_sales > 0:
             lead += (
                 f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
                 "with a sale or transfer out whose price, value or earlier purchase is unknown."
+            )
+        if n_price_missing > 0:
+            lead += (
+                f" XIRR and TWR also leave out {n_price_missing} instrument"
+                f"{'s' if n_price_missing != 1 else ''} with no price."
             )
 
         # Freshness chips (honoring live app_settings staleness overrides)
@@ -1298,7 +1467,37 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
 
         # Allocation table
         lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
+        scope_mismatches_by_label: dict[str, list] = {}
+        for r in reconcile_rows_ov:
+            if r.status != "mismatch":
+                continue
+            hm = next((h for h in holdings_list if h.instrument_id == r.instrument_id), None)
+            if hm is not None:
+                lbl = classify_asset_label(
+                    hm.kind,
+                    hm.scheme_basis,
+                    name=hm.name,
+                    category=hm.category,
+                    sub_category=hm.sub_category,
+                    ticker=hm.ticker,
+                )
+            else:
+                inst = ledger.instruments.get(r.instrument_id)
+                if inst is None:
+                    continue
+                lbl = classify_asset_label(
+                    inst.kind,
+                    scheme_class_on(ledger, inst.id, ledger.as_of).basis,
+                    name=inst.name,
+                    category=inst.category,
+                    sub_category=inst.sub_category,
+                    ticker=inst.ticker,
+                )
+            scope_mismatches_by_label.setdefault(lbl, []).extend(
+                mismatch_reasons(ledger, [r], pan=pan or None)
+            )
         alloc_map: dict[str, dict[str, Decimal]] = {}
+        alloc_holdings: dict[str, list] = {}
         for h in holdings_list:
             lbl = classify_asset_label(
                 h.kind,
@@ -1309,6 +1508,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 ticker=h.ticker,
                 guessed=h.scheme_basis_source == "guess",
             )
+            alloc_holdings.setdefault(lbl, []).append(h)
             entry = alloc_map.setdefault(
                 lbl,
                 {
@@ -1367,6 +1567,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
                     unpriced_count=int(d["unpriced"]),
+                    quality=_quality_dto(
+                        figure_quality(
+                            "allocation",
+                            reasons_except(
+                                (hq_by_inst[h.instrument_id] for h in alloc_holdings.get(lbl, ())),
+                                {UNITS_MISMATCH},
+                            )
+                            + scope_mismatches_by_label.get(lbl, []),
+                            figure_known=bool(alloc_holdings.get(lbl))
+                            and any(h.market_value is not None for h in alloc_holdings.get(lbl, ())),
+                            pan_id=ov_pid,
+                        ),
+                        pan_id=ov_pid,
+                    ),
                 )
             )
 
@@ -1584,6 +1798,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 )
                 for code, n in totals.left_out_counts
             ],
+            net_worth_quality=_quality_dto(net_quality, pan_id=ov_pid),
+            day_change_quality=_quality_dto(day_quality, pan_id=ov_pid),
+            invested_quality=_quality_dto(invested_quality, pan_id=ov_pid),
+            gain_quality=_quality_dto(gain_quality, pan_id=ov_pid),
+            xirr_quality=_quality_dto(xirr_quality, pan_id=ov_pid),
+            twr_quality=_quality_dto(twr_quality, pan_id=ov_pid),
+            price_dates=list(provenance["price_dates"]),
+            statement_dates=dict(provenance["statement_dates"]),
+            import_dates=dict(provenance["import_dates"]),
+            look_through_dates=list(provenance["look_through_dates"]),
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])
@@ -1596,8 +1820,88 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
-        rows = compute_holdings(ledger, pan=pan or None, bucket=bucket)
-        return [_holding_dto(h) for h in rows]
+        rep = replay_lots(ledger)
+        rows = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
+        rec_rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+        staleness = _staleness_limits(conn, cfg)
+        return [
+            _holding_dto(
+                ledger,
+                h,
+                replay=rep,
+                reconcile_rows=rec_rows,
+                pan=pan or None,
+                bucket=bucket,
+                staleness_days=staleness,
+            )
+            for h in rows
+        ]
+
+    @app.get("/api/holdings/summary", response_model=HoldingsSummaryResponse, tags=["portfolio"])
+    def get_holdings_summary(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        bucket: str = Query(default="all"),
+    ) -> HoldingsSummaryResponse:
+        """Quality of the Holdings ribbon totals, from the same model/table as Overview."""
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
+        rep = replay_lots(ledger)
+        rows = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
+        rec_rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
+        staleness = _staleness_limits(conn, cfg)
+        hq = {
+            h.instrument_id: holding_quality(
+                ledger,
+                h,
+                replay=rep,
+                reconcile_rows=rec_rows,
+                pan=pan or None,
+                bucket=bucket,
+                staleness_days=staleness,
+            )
+            for h in rows
+        }
+        tot = portfolio_totals(ledger, rows, pan=pan or None, bucket=bucket, replay=rep)
+        mismatches = mismatch_reasons(ledger, rec_rows, pan=pan or None)
+        has_events = has_scope_events(ledger, pan=pan or None, bucket=bucket)
+        is_empty = not rows and not has_events and not mismatches
+        parts = reasons_except(hq.values(), {UNITS_MISMATCH}) + mismatches
+        pid = _pan_id_for(ledger, pan)
+        return HoldingsSummaryResponse(
+            invested_quality=_quality_dto(
+                figure_quality(
+                    "invested",
+                    hq.values(),
+                    figure_known=tot.invested is not None,
+                    empty=is_empty,
+                    pan_id=pid,
+                ),
+                pan_id=pid,
+            ),
+            market_value_quality=_quality_dto(
+                figure_quality(
+                    "net_worth",
+                    parts,
+                    figure_known=tot.net_worth is not None,
+                    empty=is_empty,
+                    pan_id=pid,
+                ),
+                pan_id=pid,
+            ),
+            gain_quality=_quality_dto(
+                figure_quality(
+                    "unrealized_gain",
+                    parts,
+                    figure_known=tot.gain is not None,
+                    empty=is_empty,
+                    pan_id=pid,
+                ),
+                pan_id=pid,
+            ),
+        )
 
     @app.get("/api/unmatched-sales", response_model=list[UnmatchedSaleDto], tags=["portfolio"])
     def get_unmatched_sales(
@@ -1627,6 +1931,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         if instrument_id not in ledger.instruments:
             raise HTTPException(status_code=404, detail="Instrument not found.")
         rep = replay_lots(ledger)
+        rec_rows = compute_reconcile(ledger, pan=pan or None)
+        staleness = _staleness_limits(conn, cfg)
         hs = [h for h in compute_holdings(ledger, rep, pan=pan or None) if h.instrument_id == instrument_id]
         if hs:
             h = hs[0]
@@ -1684,7 +1990,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     event_type=lot.event_type,
                     original_units=f"{lot.original_units:.4f}",
                     remaining_units=f"{lot.remaining_units:.4f}",
-                    **_lot_figures(ledger, lot, h.scheme_basis, cur_px),
+                    **_lot_figures(
+                        ledger,
+                        lot,
+                        h.scheme_basis,
+                        cur_px,
+                        price_date=h.price_date,
+                        kind=h.kind,
+                        price_source=h.price_source,
+                        staleness_days=staleness,
+                    ),
                 )
             )
 
@@ -1747,7 +2062,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         fmv18 = ledger.nav_2018.get(instrument_id)
 
         return HoldingDetailResponse(
-            holding=_holding_dto(h),
+            holding=_holding_dto(
+                ledger,
+                h,
+                replay=rep,
+                reconcile_rows=rec_rows,
+                pan=pan or None,
+                staleness_days=staleness,
+            ),
             lots=lots_out,
             events=evs_out,
             price_history=px_hist,
@@ -1768,6 +2090,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = ledger_cache.get()
         rep = replay_lots(ledger)
         holdings_map = {h.instrument_id: h for h in compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)}
+        staleness = _staleness_limits(conn, cfg)
         out: list[LotDto] = []
         for lot in rep.open_lots:
             if pan and lot.owner_pan != pan:
@@ -1791,7 +2114,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     event_type=lot.event_type,
                     original_units=f"{lot.original_units:.4f}",
                     remaining_units=f"{lot.remaining_units:.4f}",
-                    **_lot_figures(ledger, lot, h.scheme_basis, h.latest_price),
+                    **_lot_figures(
+                        ledger,
+                        lot,
+                        h.scheme_basis,
+                        h.latest_price,
+                        price_date=h.price_date,
+                        kind=h.kind,
+                        price_source=h.price_source,
+                        staleness_days=staleness,
+                    ),
                 )
             )
         # Lots with an unknown purchase date sort by the date they were recorded.
@@ -1894,11 +2226,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _schedule_price_refresh_if_needed(conn)
+        updated = dict(updated)
         after = load_ledger(conn)
         updated_id = int(updated["id"])
         fresh = next((ev for ev in after.events if ev.id == updated_id), None)
+        source_event = after.memo.get("_source_events", {}).get(updated_id)
+        ev = fresh or source_event
         if fresh is not None:
             return _event_dto(after, fresh)
+        if ev is not None:
+            acc = after.accounts.get(ev.account_id)
+            updated["quality"] = quality_payload(
+                event_quality(after, ev, pan_id=_pan_id_for(after, acc.owner_pan if acc else None)),
+                pan_id=_pan_id_for(after, acc.owner_pan if acc else None),
+                instrument_id=ev.instrument_id,
+            )
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -2127,6 +2469,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         rows = compute_reconcile(ledger, pan=pan or None, bucket=bucket)
         return [
             ReconcileRowDto(
+                quality=_quality_dto(
+                    reconcile_row_quality(
+                        r, ledger=ledger, pan_id=_pan_id_for(ledger, r.owner_pan)
+                    ),
+                    pan_id=_pan_id_for(ledger, r.owner_pan),
+                ),
                 account_id=r.account_id,
                 account_label=r.account_label,
                 owner_pan=r.owner_pan,
@@ -2231,6 +2579,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         rep = realized_gains(ledger, clean_fy, pan, bucket=bucket)
+        full_rep = rep if rep.rows_filter == "all" else realized_gains(ledger, clean_fy, pan)
+        g_pan_id = _pan_id_for(ledger, pan)
         lot_events = (
             {
                 ev.id: ledger.settlement_remainders.get(ev.id, ev)
@@ -2272,6 +2622,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
                     rule_note=r.rule_note,
+                    quality=_quality_dto(
+                        realized_row_quality(ledger, r, pan_id=g_pan_id),
+                        pan_id=g_pan_id,
+                        instrument_id=r.instrument_id,
+                    ),
                 )
                 for r in rep.rows
             ],
@@ -2304,6 +2659,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         _event_dto(ledger, lot_events[r.lot_id])
                         if r.lot_id is not None and r.lot_id in lot_events
                         else None
+                    ),
+                    quality=_quality_dto(
+                        incomplete_row_quality(r, pan_id=g_pan_id),
+                        pan_id=g_pan_id,
+                        instrument_id=r.instrument_id,
                     ),
                 )
                 for r in rep.incomplete_rows
@@ -2357,6 +2717,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
             rows_filter=rep.rows_filter,
+            gains_quality=_quality_dto(
+                gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=False),
+                pan_id=g_pan_id,
+            ),
+            tax_quality=_quality_dto(
+                gains_report_quality(ledger, full_rep, pan_id=g_pan_id, tax=True),
+                pan_id=g_pan_id,
+            ),
         )
 
     @app.get("/api/gains/schedule-112a.csv", tags=["tax"])
@@ -2397,6 +2765,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         clean_fy = _validate_fy_param(fy)
         ledger = ledger_cache.get()
         res = tax_harvesting(ledger, clean_fy, pan, bucket=bucket)
+        h_pan_id = _pan_id_for(ledger, pan)
+        h_gains = realized_gains(ledger, clean_fy, pan)
+        staleness = _staleness_limits(conn, cfg)
 
         def _map_cand(c) -> HarvestCandidateDto:
             return HarvestCandidateDto(
@@ -2416,6 +2787,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 unrealized_gain=_s(c.unrealized_gain) or "0.00",
                 term=c.term,
                 eligible_for=c.eligible_for,
+                quality=_quality_dto(
+                    harvest_candidate_quality(
+                        ledger, c, pan_id=h_pan_id, staleness_days=staleness
+                    ),
+                    pan_id=h_pan_id,
+                    instrument_id=c.instrument_id,
+                ),
             )
 
         return TaxHarvestResponse(
@@ -2431,6 +2809,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             gain_harvest_candidates=[_map_cand(c) for c in res.gain_harvest_candidates],
             loss_harvest_candidates=[_map_cand(c) for c in res.loss_harvest_candidates],
             rows_filter=res.rows_filter,
+            quality=_quality_dto(
+                gains_report_quality(
+                    ledger, h_gains, pan_id=h_pan_id, tax=True, figure="harvesting"
+                ),
+                pan_id=h_pan_id,
+            ),
         )
 
     @app.get("/api/analytics/look-through", response_model=LookThroughResponse, tags=["analytics"])
@@ -2443,7 +2827,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket)
+        rep = replay_lots(ledger)
+        holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
+        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
+        provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
         return LookThroughResponse(
             total_equity_value=_s(lt.total_equity_value) or "0.00",
             total_portfolio_value=_s(lt.total_portfolio_value) or "0.00",
@@ -2506,6 +2893,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ],
             regular_plan_value=_s(lt.regular_plan_value) or "0.00",
             estimated_annual_commission_drag=_s(lt.estimated_annual_commission_drag) or "0.00",
+            look_through_dates=list(provenance["look_through_dates"]),
         )
 
     # --- Inbox / Ingestion ---

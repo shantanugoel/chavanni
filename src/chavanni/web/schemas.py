@@ -37,12 +37,47 @@ SqliteId = Annotated[int, BeforeValidator(_check_sqlite_id)]
 ActionNumber = str | int | float | bool
 
 QUALITY_REASONS_DESC = (
-    "Why a figure is missing: `cost_unknown` (the statement gave no cost), "
-    "`purchase_date_unknown` (no purchase date), `sale_price_unknown` (a depository market "
-    "sale lists no price) and/or `unmatched_disposal` (a taxable sale with no earlier purchase "
-    "on record). Codes follow the planned data-quality model (#17)."
+    "Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, "
+    "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
+    "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed` and "
+    "`holding_period_unverified`. The `quality` object carries the state, counts and affected "
+    "value; see core/ledger/quality.py (issue #17)."
 )
 
+
+class QualityReasonDto(BaseModel):
+    """One reason once, with how many items it affects and the value (null = amount not known)."""
+
+    code: str
+    label: str = Field(description="Short plain-language label, from core/ledger/quality.py.")
+    note: str = Field(description="Plain-language explanation and what to do.")
+    count: int = Field(description="How many items this reason affects.")
+    value: str | None = Field(
+        description="Affected rupee value (2 decimals), or null when the amount is not known."
+    )
+    value_unknown: bool = Field(
+        description="True when the affected rupee amount itself is not known; never a made-up zero."
+    )
+    link_path: str | None = Field(description="Screen that fixes this reason, or null.")
+    link_label: str | None = None
+
+
+class QualityDto(BaseModel):
+    """The app-wide data-quality state of one figure or total (issue #17).
+
+    States: `exact` (all inputs known), `estimated` (a figure given from a guess, old price or an
+    unverified rule), `unknown` (the figure cannot be given and is shown as —, never ₹0) and
+    `incomplete` (a total that leaves something out; `reasons` says how much value / how many
+    items are affected). A total takes the worst state of its parts, with every reason once.
+    An empty portfolio is `unknown` (nothing to judge), never `exact`.
+    """
+
+    state: str = Field(description="exact | estimated | unknown | incomplete")
+    label: str = Field(description="Short label for the state or its single reason.")
+    note: str | None = Field(description="Plain-language summary, including affected values.")
+    link_path: str | None = Field(description="The main screen that fixes this figure, or null.")
+    link_label: str | None = None
+    reasons: list[QualityReasonDto] = Field(default_factory=list)
 
 SCHEME_BASIS_SOURCE_DESC = (
     "Who decided scheme_basis: `user` (your own choice), `amfi` (the AMFI category, and for a mixed "
@@ -209,6 +244,7 @@ class AllocationRowDto(BaseModel):
             "cost_unknown_count and are left out of invested, gain and day change."
         ),
     )
+    quality: QualityDto
 
 
 class TwrPointDto(BaseModel):
@@ -242,6 +278,7 @@ class RecentEventDto(BaseModel):
     )
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
     statement_units: str | None = Field(
         default=None,
         description="For a statement opening balance: the units the statement says, when adjusted.",
@@ -284,7 +321,7 @@ class ReturnsLeftOutDto(BaseModel):
     """One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84)."""
 
     code: str = Field(description="A reason code: cost_unknown, purchase_date_unknown, sale_price_unknown, "
-        "disposal_value_unknown or unmatched_disposal.")
+        "disposal_value_unknown, price_missing or unmatched_disposal.")
     label: str = Field(description="The reason in words, for example 'a sale has no known price'.")
     count: int = Field(description="Instruments left out for this reason; one instrument can have several.")
     twr: bool = Field(description="Whether TWR leaves those instruments out too.")
@@ -381,17 +418,33 @@ class OverviewResponse(BaseModel):
         default=0,
         description=(
             "Instruments XIRR leaves out in this scope: those with an unknown cost or purchase date, "
-            "a sale with no known price, a transfer out with no value, or a sale with no matching "
-            "earlier purchase. The reasons are in `returns_left_out`."
+            "a sale with no known price, a transfer out with no value, a holding with no price, or a sale "
+            "with no matching earlier purchase. The reasons are in `returns_left_out`."
         ),
     )
     twr_excluded_count: int = Field(
         default=0,
-        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price, value or purchase.",
+        description="Instruments TWR leaves out: those with a sale or transfer out that has no known price or value, a holding with no price, or a sale with no matching earlier purchase.",
     )
     returns_left_out: list[ReturnsLeftOutDto] = Field(
         default_factory=list, description="Why instruments are left out of XIRR and TWR, with counts."
     )
+    net_worth_quality: QualityDto
+    day_change_quality: QualityDto
+    invested_quality: QualityDto
+    gain_quality: QualityDto
+    xirr_quality: QualityDto
+    twr_quality: QualityDto
+    price_dates: list[str] = Field(default_factory=list, description="Distinct latest price dates of holdings in scope.")
+    statement_dates: dict[str, str] = Field(
+        default_factory=dict,
+        description="Latest statement date (coverage end or snapshot date) per source kind, in scope.",
+    )
+    import_dates: dict[str, str] = Field(
+        default_factory=dict,
+        description="Latest import date per source kind, in scope (not the statement date).",
+    )
+    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
     pending_bonus_note: str | None = Field(
         default=None,
         description="Holdings with bonus shares due, for example 'Includes 100 bonus shares due on 15 Dec 2026.'",
@@ -471,6 +524,7 @@ class HoldingDto(BaseModel):
     cost_unknown_units: str = "0.0000"
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
     unmatched_sales: list[UnmatchedSaleDto] = Field(
         default_factory=list,
         description="Sales/disposals of this instrument not covered by an earlier purchase on record.",
@@ -484,6 +538,14 @@ class HoldingDto(BaseModel):
         default=None,
         description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
     )
+
+
+class HoldingsSummaryResponse(BaseModel):
+    """Aggregate data-quality state for the Holdings page ribbon (same model as Overview)."""
+
+    invested_quality: QualityDto
+    market_value_quality: QualityDto
+    gain_quality: QualityDto
 
 
 class LotDto(BaseModel):
@@ -532,6 +594,7 @@ class LotDto(BaseModel):
     acquired_known: bool = True
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
+    quality: QualityDto
 
 
 class PricePointDto(BaseModel):
@@ -654,6 +717,7 @@ class ReconcileRowDto(BaseModel):
     )
     breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
     note: str = Field(default="", description="Why a row can't be compared, or how mixed dates were compared.")
+    quality: QualityDto
 
 
 class RealizedGainRowDto(BaseModel):
@@ -696,6 +760,7 @@ class RealizedGainRowDto(BaseModel):
             "fund whose class is guessed (scheme_basis_source `guess`)."
         ),
     )
+    quality: QualityDto
 
 
 class IncompleteGainRowDto(BaseModel):
@@ -740,6 +805,7 @@ class IncompleteGainRowDto(BaseModel):
         default=None,
         description="The event that opened the lot, to enter its cost and purchase date with PATCH /api/events/{id}.",
     )
+    quality: QualityDto
 
 
 class SpeculativeGainRowDto(BaseModel):
@@ -878,6 +944,8 @@ class GainsResponse(BaseModel):
             "against gains, and that it is not verified."
         ),
     )
+    gains_quality: QualityDto
+    tax_quality: QualityDto
 
 
 class HarvestCandidateDto(BaseModel):
@@ -900,6 +968,7 @@ class HarvestCandidateDto(BaseModel):
     unrealized_gain: str
     term: str
     eligible_for: str
+    quality: QualityDto
 
 
 class TaxHarvestResponse(BaseModel):
@@ -940,6 +1009,7 @@ class TaxHarvestResponse(BaseModel):
             "headroom always cover all of the PAN's assets."
         ),
     )
+    quality: QualityDto
 
 
 class UnderlyingStockDto(BaseModel):
@@ -995,6 +1065,7 @@ class LookThroughResponse(BaseModel):
     plan_audit: list[PlanAuditRowDto]
     regular_plan_value: str
     estimated_annual_commission_drag: str
+    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
 
 
 class UnconfirmedAccountDto(BaseModel):

@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import math
-from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
+    HELD_UNITS_MIN,
     acquisition_date,
     event_facts,
     latest_price,
+    price_on,
     replay_checkpoints,
     replay_lots,
 )
@@ -28,7 +29,9 @@ from chavanni.core.ledger.models import (
     ReplayResult,
 )
 from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
+    PRICE_MISSING,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
     TWR_LEFT_OUT_REASONS,
@@ -194,15 +197,15 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
 class ReturnsLeftOut:
     """The instruments XIRR and TWR leave out, and why (issue #84). The one rule is `returns_left_out()`.
 
-    `reasons` maps each instrument in the PAN and bucket scope to the reason codes of
-    `core/ledger/quality.py`. XIRR leaves out every instrument listed. TWR leaves out the ones with a
-    disposal reason (`TWR_LEFT_OUT_REASONS`); an unknown cost alone does not matter to TWR, which
-    values those units at market. Left out means everything of the instrument: its current value,
-    its cashflows and its value history, so a return never mixes a flow of one with the value of
-    another.
+    `reasons` maps each instrument in the PAN and bucket scope to the reason codes for XIRR.
+    `twr_reasons` maps the instruments TWR leaves out to their reasons: the disposal reasons plus
+    `cost_unknown` when a no-known-cost arrival cannot be valued on its own date (decision 7).
+    Left out means everything of the instrument: its current value, its cashflows and its value
+    history, so a return never mixes a flow of one with the value of another.
     """
 
     reasons: Mapping[int, tuple[str, ...]]
+    twr_reasons: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def xirr_ids(self) -> frozenset[int]:
@@ -210,7 +213,7 @@ class ReturnsLeftOut:
 
     @property
     def twr_ids(self) -> frozenset[int]:
-        return frozenset(i for i, codes in self.reasons.items() if TWR_LEFT_OUT_REASONS.intersection(codes))
+        return frozenset(self.twr_reasons)
 
     def counted_ids(self, held_ids: Collection[int]) -> frozenset[int]:
         """The instruments to count and name: those still held, and any left out for a disposal.
@@ -292,14 +295,56 @@ def returns_left_out(
         if pan and acc.owner_pan != pan:
             continue
         found.setdefault(ud.instrument_id, set()).add(UNMATCHED_DISPOSAL)
+    # A holding with units but no price cannot be valued (issue #111): leave it out of XIRR and TWR
+    # with `price_missing`, so its flows are not counted without a terminal value.
+    units_by_inst: dict[int, Decimal] = defaultdict(Decimal)
+    for lot in rep.open_lots:
+        if lot.remaining_units <= HELD_UNITS_MIN:
+            continue
+        if pan and lot.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(lot.instrument_id)
+        if inst is None or inst.kind in CASH_LEDGER_KINDS:
+            continue
+        if not inst.matches_bucket(bucket):
+            continue
+        units_by_inst[lot.instrument_id] += lot.remaining_units
+    for inst_id, units in units_by_inst.items():
+        if units <= HELD_UNITS_MIN:
+            continue
+        if latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None) is None:
+            found.setdefault(inst_id, set()).add(PRICE_MISSING)
+    # Decision 7: a no-known-cost arrival that cannot be valued on its own date leaves the
+    # instrument out of TWR with cost_unknown, as XIRR does.
+    twr_cost_unknown: set[int] = set()
+    for ev in ledger.events:
+        if ev.trade_date > ledger.as_of or ev.event_type not in ACQUISITION_EVENTS:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if not ledger.instruments[ev.instrument_id].matches_bucket(bucket):
+            continue
+        if not event_facts(ledger, ev).cost_known and price_on(
+            ledger, ev.instrument_id, ev.trade_date, pan=pan
+        ) is None:
+            twr_cost_unknown.add(ev.instrument_id)
     order = list(RETURN_LEFT_OUT_LABELS)
-    return ReturnsLeftOut(
-        reasons={
-            i: tuple(sorted(codes, key=order.index))
-            for i, codes in sorted(found.items())
-            if ledger.instruments[i].matches_bucket(bucket)
-        }
-    )
+    scoped = {
+        i: tuple(sorted(codes, key=order.index))
+        for i, codes in sorted(found.items())
+        if ledger.instruments[i].matches_bucket(bucket)
+    }
+    twr_scoped: dict[int, tuple[str, ...]] = {}
+    for i, codes in scoped.items():
+        twr_codes = [c for c in codes if c in TWR_LEFT_OUT_REASONS]
+        if i in twr_cost_unknown and COST_UNKNOWN not in twr_codes:
+            twr_codes.append(COST_UNKNOWN)
+        if twr_codes:
+            twr_scoped[i] = tuple(sorted(twr_codes, key=order.index))
+    return ReturnsLeftOut(reasons=scoped, twr_reasons=twr_scoped)
 
 
 def _events_for_instrument(ledger: Ledger, instrument_id: int) -> list[LedgerEvent]:
@@ -382,14 +427,15 @@ def xirr_for_instrument(
     return xirr(cfs)
 
 
-def _inflow_value(ledger: Ledger, ev: LedgerEvent) -> Decimal:
+def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) -> Decimal:
     """Value an inflow brought into the portfolio, for TWR.
 
     For units whose cost is unknown (a zero-cost transfer, an opening balance) the stored amount is
-    not what they were worth, so use their market value on the day when a price exists.
+    not what they were worth, so use their market value on the day when a price exists (decision 7;
+    an arrival that cannot be valued is left out of TWR in returns_left_out).
     """
     if not event_facts(ledger, ev).cost_known:
-        pt = latest_price(ledger, ev.instrument_id, ev.trade_date, max_step_back_days=45)
+        pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
         if pt is not None:
             return abs(ev.quantity) * pt.price
     return ev.amount + ev.fees
@@ -417,50 +463,11 @@ def _portfolio_values_on_dates(
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
     `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
-    does for their flows.
+    does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
     """
     if not dates:
         return []
     cps = replay_checkpoints(ledger, dates)
-
-    # Fallback price when no stored market price exists on a date: a trade price from the last
-    # trade date on or before it. Trades on the same day are averaged weighted by units, so the
-    # chosen price comes from the trades themselves and not from import / event-id order
-    # (issue #79, from #110).
-    trade_px_totals: dict[int, dict[date, tuple[Decimal, Decimal]]] = defaultdict(dict)
-    for ev in ledger.events:
-        if ev.event_type in ("BUY", "SELL") and ev.price > ZERO:
-            acc = ledger.accounts.get(ev.account_id)
-            if acc is None or acc.status == "superseded":
-                continue
-            if pan and acc.owner_pan != pan:
-                continue
-            weight = abs(ev.quantity)
-            if weight <= ZERO:
-                continue
-            by_date = trade_px_totals[ev.instrument_id]
-            prev = by_date.get(ev.trade_date)
-            if prev is None:
-                by_date[ev.trade_date] = (ev.price * weight, weight)
-            else:
-                by_date[ev.trade_date] = (prev[0] + ev.price * weight, prev[1] + weight)
-
-    trade_px_dates: dict[int, list[date]] = {}
-    trade_px_vals: dict[int, list[Decimal]] = {}
-    for inst_id, by_date in trade_px_totals.items():
-        dates_for_inst = sorted(by_date)
-        trade_px_dates[inst_id] = dates_for_inst
-        trade_px_vals[inst_id] = [
-            by_date[day][0] / by_date[day][1] for day in dates_for_inst
-        ]
-
-    ca_dates_by_inst: dict[int, list[date]] = {}
-    for inst_id, cas in ledger.corporate_actions.items():
-        ca_ds = sorted(
-            ca.ex_date for ca in cas if ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
-        )
-        if ca_ds:
-            ca_dates_by_inst[inst_id] = ca_ds
 
     scoped: list[tuple[int, list]] = []
     for (acc_id, inst_id), series in cps.items():
@@ -489,28 +496,12 @@ def _portfolio_values_on_dates(
             # "Invested" counts only lots whose cost is known; an unknown cost is not money in.
             total_cost += known_cost
             if inst_id not in px_cache:
-                pt = latest_price(ledger, inst_id, d, max_step_back_days=45)
-                if pt is not None:
-                    px_cache[inst_id] = pt.price
-                else:
-                    td_list = trade_px_dates.get(inst_id)
-                    t_idx = bisect_right(td_list, d) - 1 if td_list else -1
-                    if t_idx >= 0:
-                        td = td_list[t_idx]  # type: ignore[index]
-                        ca_ds = ca_dates_by_inst.get(inst_id)
-                        ca_crosses = (
-                            bisect_right(ca_ds, d) > bisect_right(ca_ds, td)
-                            if ca_ds
-                            else False
-                        )
-                        px_cache[inst_id] = None if ca_crosses else trade_px_vals[inst_id][t_idx]
-                    else:
-                        px_cache[inst_id] = None
+                pt = price_on(ledger, inst_id, d, pan=pan)
+                px_cache[inst_id] = pt.price if pt is not None else None
             px = px_cache[inst_id]
             total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
     return out
-
 
 def _downsample(points: list[TwrPoint], max_points: int) -> list[TwrPoint]:
     if max_points < 2 or len(points) <= max_points:
@@ -603,7 +594,7 @@ def twr_and_series(
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
         if ev.event_type in INFLOW_TYPES:
-            flows_by_date[ev.trade_date] += _inflow_value(ledger, ev)
+            flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)
         elif ev.event_type in OUTFLOW_TYPES:
             flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
         elif ev.event_type == "INTEREST":
