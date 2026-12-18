@@ -1188,7 +1188,7 @@ def test_depository_row_changed_by_user_then_undo_and_reimport(tmp_path: Path, c
 # Demat opening balances that real trades supersede
 # --------------------------------------------------------------------------------------
 
-DEMAT = "12081600-99998888"
+DEMAT = "1208160099998888"
 
 
 def _opening_balance_files() -> dict[str, tuple[bytes, str, dict[str, object]]]:

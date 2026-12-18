@@ -285,6 +285,11 @@ class LedgerEvent:
     dedup_key: str
     occurrence_index: int
     detail: dict[str, Any]
+    # Set on a statement opening balance when part of its balance is already explained at its date.
+    # `quantity` is then the units actually added, `statement_units` the balance the statement says
+    # and `statement_explained` the units already in the records at that date.
+    statement_units: Decimal | None = None
+    statement_explained: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -360,6 +365,18 @@ class StatementSnapshot:
     as_of: date
     reported_units: Decimal
     reported_value: Decimal | None
+    source_kind: str
+
+
+@dataclass(frozen=True, slots=True)
+class StatementAccountList:
+    """One demat account a complete depository CAS listed for a statement date."""
+
+    id: int
+    import_file_id: int
+    account_id: int
+    as_of: date
+    complete: bool
     source_kind: str
 
 
@@ -595,6 +612,7 @@ class Ledger:
     mf_holdings: dict[int, list[MfHoldingRow]]
     import_latest_dates: dict[str, date]
     import_coverage: list[ImportCoverage] = field(default_factory=list)
+    statement_account_lists: list[StatementAccountList] = field(default_factory=list)
     # Where each 31-Jan-2018 value came from (user entry, exchange list, feed); aligned with nav_2018.
     nav_2018_source: dict[int, str] = field(default_factory=dict)
     # Derived read-only indexes (price date lists, events by instrument) built lazily.
@@ -739,6 +757,7 @@ class ReconcileAccountPart:
     account_label: str
     computed_units: Decimal
     reported_units: Decimal | None  # None when this account has no statement of its own
+    as_of: date | None = None  # this account's own statement date, when it has one
 
 
 @dataclass(frozen=True, slots=True)
@@ -755,8 +774,9 @@ class ReconcileRow:
     computed_units: Decimal
     diff_units: Decimal
     reported_value: Decimal | None
-    status: str  # match | mismatch
+    status: str  # match | mismatch | can't compare
     # Demat and broker rows compare all of the PAN's demat accounts with the statements (issue #14), so
     # the same shares held as broker trades and as a depository credit cannot both look right.
     scope: str = "account"  # account | pan
     breakdown: tuple[ReconcileAccountPart, ...] = ()
+    note: str = ""

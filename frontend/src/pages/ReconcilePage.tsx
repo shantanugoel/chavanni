@@ -19,13 +19,15 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
   privacy,
   onFixOpeningLot,
 }) => {
-  const [filter, setFilter] = useState<"all" | "mismatch" | "ok">("all");
+  const [filter, setFilter] = useState<"all" | "mismatch" | "ok" | "compare">("all");
   const mismatchCount = rows.filter((r) => r.status === "mismatch").length;
-  const matchedCount = rows.length - mismatchCount;
+  const compareCount = rows.filter((r) => r.status === "can't compare").length;
+  const matchedCount = rows.filter((r) => r.status === "match").length;
 
   const filteredRows = useMemo(() => {
     if (filter === "mismatch") return rows.filter((r) => r.status === "mismatch");
-    if (filter === "ok") return rows.filter((r) => r.status !== "mismatch");
+    if (filter === "ok") return rows.filter((r) => r.status === "match");
+    if (filter === "compare") return rows.filter((r) => r.status === "can't compare");
     return rows;
   }, [rows, filter]);
 
@@ -38,27 +40,34 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
           </h1>
           <p className="text-[13px] text-[var(--cv-ink-muted)]">
             Compares closing unit balances from CAMS/KFintech CAS and CDSL statements against FIFO
-            ledger replay as of each statement date. Demat statements are checked against all units
-            held for the PAN across its demat and broker accounts, so shares listed both by your broker
-            and by your depository cannot both look right.
+            ledger replay as of each statement date. Demat statements with the same date are checked
+            against all units held for the PAN across its demat and broker accounts, so shares listed
+            both by your broker and by your depository cannot both look right. With different
+            statement dates, each account is compared at its own date and the other accounts' units
+            are added when they were the same at every date; otherwise the row says it can't be
+            compared. A second broker account whose demat has no statement shows up as a difference.
           </p>
         </div>
         <span
           className={`px-3 py-1 rounded-[6px] border text-[12px] font-semibold whitespace-nowrap ${
             mismatchCount > 0
               ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+              : compareCount > 0
+              ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
               : "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
           }`}
         >
           {mismatchCount > 0
             ? `${mismatchCount} mismatch${mismatchCount > 1 ? "es" : ""} found`
+            : compareCount > 0
+            ? `${compareCount} can't compare`
             : "All statements match"}
         </span>
       </div>
 
-      {/* 3-Stat Summary Strip + Filter */}
+      {/* Summary Strip + Filter */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="grid grid-cols-3 gap-3 w-full sm:w-auto">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 w-full sm:w-auto">
           <div className="cv-card px-3.5 py-2.5">
             <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Checked
@@ -83,14 +92,27 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               {mismatchCount}
             </div>
           </div>
+          <div className="cv-card px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
+              Can&apos;t compare
+            </div>
+            <div
+              className={`text-[17px] font-semibold ${
+                compareCount > 0 ? "text-[var(--cv-warning)]" : "text-[var(--cv-ink-muted)]"
+              }`}
+            >
+              {compareCount}
+            </div>
+          </div>
         </div>
 
-        <div className="inline-flex items-center border border-[var(--cv-rule)] rounded-[8px] bg-[var(--cv-surface-raised)] p-1 text-[12px] shadow-[var(--cv-shadow-card)]">
+        <div className="inline-flex flex-wrap items-center border border-[var(--cv-rule)] rounded-[8px] bg-[var(--cv-surface-raised)] p-1 text-[12px] shadow-[var(--cv-shadow-card)]">
           {(
             [
               ["all", `All (${rows.length})`],
               ["mismatch", `Mismatches (${mismatchCount})`],
               ["ok", `Matched (${matchedCount})`],
+              ["compare", `Can't compare (${compareCount})`],
             ] as const
           ).map(([id, lbl]) => (
             <button
@@ -153,7 +175,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
       )}
 
       <div className="cv-card overflow-x-auto">
-        <table className="cv-ledger-table">
+        <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
           <thead>
             <tr>
               <th>Status</th>
@@ -164,7 +186,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <th className="num">Computed units</th>
               <th className="num">Difference</th>
               <th className="num">Statement value</th>
-              <th>Action</th>
+              <th className="sticky right-0 z-[4] bg-[var(--cv-surface-sunken)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -180,9 +202,10 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               filteredRows.map((r) => {
                 const diff = Number(r.diff_units);
                 const isMismatch = r.status === "mismatch";
+                const isCompare = r.status === "can't compare";
                 return (
                   <tr
-                    key={`${r.account_id}-${r.instrument_id}-${r.as_of}`}
+                    key={`${r.account_id}-${r.instrument_id}-${r.as_of}-${r.status}`}
                     className={isMismatch ? "bg-[var(--cv-warning-soft)]/35" : ""}
                   >
                     <td>
@@ -191,27 +214,46 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                           <AlertTriangle className="w-3 h-3" />
                           Mismatch
                         </span>
+                      ) : isCompare ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)] text-[11px] font-semibold whitespace-nowrap">
+                          <AlertTriangle className="w-3 h-3" />
+                          Can&apos;t compare
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)] text-[11px] font-semibold whitespace-nowrap">
                           <CheckCircle2 className="w-3 h-3" />✓ Matches
                         </span>
                       )}
                     </td>
-                    <td>
-                      <div className="font-semibold">{r.instrument_name}</div>
+                    <td className="max-w-[170px]">
+                      <div className="font-semibold break-words">{r.instrument_name}</div>
                       <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
                         {r.isin || r.source_kind}
                       </div>
                     </td>
-                    <td className="text-[12px]">
+                    <td className="text-[12px] max-w-[220px] break-words">
                       <div>{r.account_label}</div>
-                      {r.scope === "pan" && (r.breakdown ?? []).length > 1 && (
-                        <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
-                          Ledger holds:{" "}
-                          {(r.breakdown ?? [])
-                            .map((b) => `${Number(b.computed_units).toFixed(4)} in ${b.account_label}`)
-                            .join(" + ")}
-                        </div>
+                      {((r.breakdown ?? []).length > 0 || r.note) && (
+                        <details className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
+                          <summary className="cursor-pointer text-[var(--cv-accent)] font-semibold whitespace-nowrap">
+                            Details
+                          </summary>
+                          {(r.breakdown ?? []).length > 0 && (
+                            <div className="mt-0.5">
+                              {(r.breakdown ?? [])
+                                .map(
+                                  (b) =>
+                                    `${b.account_label}${b.as_of ? ` (${b.as_of})` : ""}: ${
+                                      b.reported_units != null
+                                        ? `${Number(b.reported_units).toFixed(4)} statement, `
+                                        : ""
+                                    }${Number(b.computed_units).toFixed(4)} ledger`
+                                )
+                                .join(" · ")}
+                            </div>
+                          )}
+                          {r.note && <div className="mt-0.5">{r.note}</div>}
+                        </details>
                       )}
                     </td>
                     <td className="font-mono-code text-[12px] whitespace-nowrap">{r.as_of}</td>
@@ -222,14 +264,16 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         isMismatch ? "text-[var(--cv-loss)]" : "text-[var(--cv-ink-muted)]"
                       }`}
                     >
-                      {isMismatch
+                      {isCompare
+                        ? "—"
+                        : isMismatch
                         ? `${diff > 0 ? "▲ +" : "▼ −"}${Math.abs(diff).toFixed(4)}`
                         : "0.0000"}
                     </td>
                     <td className="num">
                       <Money value={r.reported_value} privacy={privacy} />
                     </td>
-                    <td className="whitespace-nowrap">
+                    <td className="whitespace-nowrap pr-2 sticky right-0 z-[2] bg-[var(--cv-surface)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">
                       {isMismatch && (
                         <button
                           type="button"

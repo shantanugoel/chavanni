@@ -313,6 +313,18 @@ class RecentEventDto(BaseModel):
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)
     quality_note: str | None = None
     quality: QualityDto
+    statement_units: str | None = Field(
+        default=None,
+        description="For a statement opening balance: the units the statement says, when adjusted.",
+    )
+    statement_explained: str | None = Field(
+        default=None,
+        description="Units of the statement balance already in the records at its date.",
+    )
+    statement_note: str | None = Field(
+        default=None,
+        description="For a partly/fully explained statement balance: 'Statement says Q units, N already in your records.'",
+    )
 
 
 class OverviewHoldingDto(BaseModel):
@@ -805,6 +817,9 @@ class ReconcileAccountPartDto(BaseModel):
     account_label: str
     computed_units: str
     reported_units: str | None = Field(description="None when this account has no statement of its own.")
+    as_of: str | None = Field(
+        default=None, description="This account's own statement date, when it has a statement."
+    )
 
 
 class PossibleDoubleCountDto(BaseModel):
@@ -837,13 +852,17 @@ class ReconcileRowDto(BaseModel):
     computed_units: str
     diff_units: str
     reported_value: str | None
-    status: str
+    status: str = Field(
+        description="match, mismatch, or can't compare when the files leave more than one answer "
+        "open; note says why."
+    )
     scope: str = Field(
         default="account",
         description="'pan': the statement balances of all of a PAN's demat accounts are compared with all "
         "units the ledger holds in them; 'account': one folio on its own.",
     )
     breakdown: list[ReconcileAccountPartDto] = Field(default_factory=list)
+    note: str = Field(default="", description="Why a row can't be compared, or how mixed dates were compared.")
     quality: QualityDto
 
 
@@ -1649,6 +1668,14 @@ class DiffEventDto(BaseModel):
     group_key: str | None = Field(
         default=None,
         description="The (PAN, instrument) depository group this row belongs to, if any.",
+    )
+    statement_units: str | None = Field(
+        default=None,
+        description="For a statement opening balance: units the statement says.",
+    )
+    statement_explained: str | None = Field(
+        default=None,
+        description="Units of a statement balance already in the records at its date.",
     )
 
 

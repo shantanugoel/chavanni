@@ -148,12 +148,15 @@ from chavanni.core.ledger.quality import (
     instrument_fmv_2018_applicable,
     lot_quality,
     mismatch_reasons,
+    plain_units,
     provenance_dates,
     quality_payload,
     realized_row_quality,
     reasons_except,
     reconcile_row_quality,
     returns_quality,
+    statement_balance_note,
+    statement_display_amount,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.ledger_export import export_ledger_archive
@@ -618,7 +621,11 @@ def _event_amount_detail(ev: LedgerEvent, key: str) -> str | None:
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
     facts = event_facts(ledger, ev)
-    acq_on = ev.detail.get(ACQUIRED_ON_KEY) if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") else None
+    acq_on = (
+        ev.detail.get(ACQUIRED_ON_KEY)
+        if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") and facts.acquired_known
+        else None
+    )
     acc = ledger.accounts.get(ev.account_id)
     inst = ledger.instruments.get(ev.instrument_id)
     pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
@@ -636,6 +643,27 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     }
 
 
+def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
+    su = ev.statement_units
+    se = ev.statement_explained
+    note = statement_balance_note(su, se) if su is not None and se is not None else None
+    return {
+        "statement_units": plain_units(su) if su is not None else None,
+        "statement_explained": plain_units(se) if se is not None else None,
+        "statement_note": note,
+    }
+
+
+def _display_event_amount(ev: LedgerEvent) -> Decimal:
+    """Amount shown for an event: a statement balance shows the amount for its added units."""
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("entered_for_units") is not None or ev.source_kind == "manual_edit":
+            return ev.amount
+        return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
+    return ev.amount
+
+
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
@@ -649,10 +677,11 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
-        amount=format_event_decimal(ev.amount, 2),
+        amount=format_event_decimal(_display_event_amount(ev), 2),
         fees=format_event_decimal(ev.fees, 2),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
+        **_statement_fields(ev),
     )
 
 
@@ -1714,10 +1743,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
+                    **_statement_fields(ev),
                 )
             )
             if len(recent) >= 12:
@@ -2163,10 +2193,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
+                    **_statement_fields(ev),
                 )
             )
 
@@ -2401,10 +2432,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
+                    **_statement_fields(ev),
                 )
             )
             if len(out) >= limit:
@@ -2419,18 +2451,61 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
     ) -> RecentEventDto:
         require_full_session(request, conn, cfg)
+        ledger = load_ledger(conn)
+        shown = next((ev for ev in ledger.events if ev.id == event_id), None)
+        patch_quantity = body.quantity
+        patch_amount = body.amount
+        display_units = None
+        if (
+            shown is not None
+            and shown.event_type == "OPENING_LOT"
+            and shown.statement_units is not None
+        ):
+            shown_units = abs(shown.quantity)
+            display_units = shown_units
+            if patch_amount is not None and body.cost_known is not True:
+                # The screen shows the amount for the units this balance adds. Sending that amount
+                # back unchanged is a no-op, not a change to the stored full statement amount.
+                try:
+                    sent_amt = parse_event_decimal("amount", patch_amount)
+                except ValueError:
+                    sent_amt = None
+                shown_amt = statement_display_amount(
+                    shown.statement_units, shown_units, shown.amount
+                )
+                if sent_amt is not None and sent_amt == shown_amt:
+                    patch_amount = None
+            if (
+                patch_quantity is not None
+                and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
+            ):
+                # The screen shows the units this statement balance adds. Sending that number back
+                # means "unchanged": keep the stored statement balance Q so the replay still explains
+                # the same units. A different added number is saved as Q = added + already explained.
+                try:
+                    sent_qty = parse_event_decimal("quantity", patch_quantity)
+                except ValueError:
+                    sent_qty = None
+                if sent_qty is not None:
+                    display_units = sent_qty
+                    if sent_qty == shown_units:
+                        patch_quantity = None
+                    else:
+                        explained = shown.statement_explained or ZERO
+                        patch_quantity = str(sent_qty + explained)
         try:
             updated = edit_event(
                 conn,
                 event_id,
                 event_type=body.event_type,
                 trade_date=body.trade_date,
-                quantity=body.quantity,
+                quantity=patch_quantity,
                 price=body.price,
-                amount=body.amount,
+                amount=patch_amount,
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                display_units=display_units,
                 employee_amount=body.employee_amount,
                 employer_amount=body.employer_amount,
                 taxable_corpus=body.taxable_corpus,
@@ -2445,14 +2520,18 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         _schedule_price_refresh_if_needed(conn)
         updated = dict(updated)
-        ledger = ledger_cache.get()
-        source_event = ledger.memo.get("_source_events", {}).get(updated.get("id"))
-        ev = source_event or next((e for e in ledger.events if e.id == updated.get("id")), None)
+        after = load_ledger(conn)
+        updated_id = int(updated["id"])
+        fresh = next((ev for ev in after.events if ev.id == updated_id), None)
+        source_event = after.memo.get("_source_events", {}).get(updated_id)
+        ev = fresh or source_event
+        if fresh is not None:
+            return _event_dto(after, fresh)
         if ev is not None:
-            acc = ledger.accounts.get(ev.account_id)
+            acc = after.accounts.get(ev.account_id)
             updated["quality"] = quality_payload(
-                event_quality(ledger, ev, pan_id=_pan_id_for(ledger, acc.owner_pan if acc else None)),
-                pan_id=_pan_id_for(ledger, acc.owner_pan if acc else None),
+                event_quality(after, ev, pan_id=_pan_id_for(after, acc.owner_pan if acc else None)),
+                pan_id=_pan_id_for(after, acc.owner_pan if acc else None),
                 instrument_id=ev.instrument_id,
             )
         return RecentEventDto(**updated)
@@ -2776,9 +2855,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         reported_units=(
                             f"{pt.reported_units:.4f}" if pt.reported_units is not None else None
                         ),
+                        as_of=pt.as_of.isoformat() if pt.as_of is not None else None,
                     )
                     for pt in r.breakdown
                 ],
+                note=r.note,
             )
             for r in rows
         ]
@@ -3312,6 +3393,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         public_by_internal.get(d.group_key, redact_pans(d.group_key))
                         if d.group_key
                         else None
+                    ),
+                    statement_units=(
+                        plain_units(d.statement_units) if d.statement_units is not None else None
+                    ),
+                    statement_explained=(
+                        plain_units(d.statement_explained) if d.statement_explained is not None else None
                     ),
                 )
                 for d in prev.diff_events

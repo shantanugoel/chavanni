@@ -26,6 +26,7 @@ from chavanni.core.ledger.mutations import (
     validate_epf_opening_balance,
     validate_event_values,
 )
+from chavanni.core.ledger.quality import normalize_demat_id
 
 PARSER_VERSION = "chavanni-csv-v5"
 
@@ -136,6 +137,8 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         ext_acc = row.get("account") or ("MANUAL" if not pan else f"MANUAL-{pan[-4:]}")
         institution = row.get("institution") or ("Manual" if inst_kind in ("epf", "ppf", "custom") else "Broker")
         acc_kind = "fixed_income" if inst_kind in ("epf", "ppf", "custom") else "demat"
+        if acc_kind == "demat" and sum(ch.isdigit() for ch in ext_acc) >= 8:
+            ext_acc = normalize_demat_id(ext_acc)
         acc_key = f"{acc_kind}:{institution}:{ext_acc}"
 
         if acc_key not in accounts_map:

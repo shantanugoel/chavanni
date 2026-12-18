@@ -38,6 +38,7 @@ from chavanni.core.ingest.depository import (
     group_question_kind,
     group_reason,
     load_accounts,
+    qty_text,
     question_kind_for,
     select_settled_rows,
     snapshot_without_rows,
@@ -76,6 +77,12 @@ from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     match_ignored_instrument,
     remove_instrument_events,
+)
+from chavanni.core.ledger.quality import (
+    folio_covers,
+    folio_parts,
+    normalize_demat_id,
+    statement_display_amount,
 )
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
@@ -126,6 +133,7 @@ ACQUISITION_TYPES = frozenset(
 DISPOSAL_TYPES = frozenset(
     {"SELL", "SWITCH_OUT", "SWITCH_OUT_MERGER", "REDEMPTION", "TRANSFER_OUT"}
 )
+ZERO_DEC = Decimal("0")
 
 
 def _is_cdsl_csv_head(head: str) -> bool:
@@ -236,6 +244,28 @@ def _amc_first_token(inst: str) -> str:
     return tokens[0] if tokens else ""
 
 
+def _preferred_folio_external(old: str, new: str) -> str:
+    """A deterministic label when a no-suffix and a full folio (or their zero-padded forms) merge."""
+    op = folio_parts(old)
+    np = folio_parts(new)
+    if op is None or np is None:
+        return old
+    if op[1] and not np[1]:
+        return old
+    if np[1] and not op[1]:
+        return new
+    if op[1] == "" and np[1] == "" and op[0] == np[0]:
+        return np[0]
+    return old
+
+
+def _preferred_institution(old: str, new: str) -> str:
+    generic = {"", "mutual fund", "unknown"}
+    if old.strip().lower() in generic and new.strip().lower() not in generic:
+        return new
+    return old
+
+
 def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
     row = conn.execute(
         """
@@ -247,28 +277,45 @@ def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqli
     if row is not None:
         return row
 
+    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
+        wanted = normalize_demat_id(acc.external_id)
+        if wanted:
+            for cand in conn.execute(
+                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
+            ).fetchall():
+                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
+                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                        if acc.holding_pattern != "joint":
+                            continue
+                    return cand
+
     if acc.kind == "mf_folio":
-        base, suf = _split_folio(acc.external_id)
+        parts = folio_parts(acc.external_id)
         amc_tok = _amc_first_token(acc.institution)
         candidates = conn.execute(
-            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active'"
+            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
         ).fetchall()
         generic_amcs = {"mutual fund", "unknown", ""}
         is_acc_generic = acc.institution.strip().lower() in generic_amcs
+        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
         for cand in candidates:
-            cand_base, cand_suf = _split_folio(cand["external_id"])
             cand_tok = _amc_first_token(cand["institution"])
             is_cand_generic = cand["institution"].strip().lower() in generic_amcs
             if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
                 if acc.holding_pattern != "joint":
                     continue
-            if not base or cand_base != base:
+            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
                 continue
-            if suf and cand_suf and suf != cand_suf:
-                continue
-            if is_acc_generic or is_cand_generic:
-                return cand
-            if amc_tok and cand_tok == amc_tok:
+            eligible.append((cand, folio_parts(cand["external_id"])))
+        if parts is None:
+            for cand, cand_parts in eligible:
+                if cand_parts is None:
+                    return cand
+            return None
+        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
+        # The replay compares and moves lots between covering folios (fix122d point 3).
+        for cand, cand_parts in eligible:
+            if cand_parts == parts:
                 return cand
     return None
 
@@ -324,41 +371,6 @@ def _has_active_history(
         (account_id, instrument_id, exclude_openings_of, exclude_openings_of),
     ).fetchone()
     return row is not None
-
-
-def _find_other_pan_history_account(
-    conn: sqlite3.Connection,
-    pan: str,
-    instrument_id: int,
-    exclude_account_id: int | None,
-    inst_kind: str,
-) -> sqlite3.Row | None:
-    allowed_kinds = ("mf_folio", "demat", "broker") if inst_kind == "mutual_fund" else ("demat", "broker")
-    placeholders = ",".join("?" for _ in allowed_kinds)
-    params: list[object] = [pan, instrument_id, *allowed_kinds]
-    excl_sql = ""
-    if exclude_account_id is not None:
-        excl_sql = "AND a.id != ?"
-        params.append(exclude_account_id)
-    return conn.execute(
-        f"""
-        SELECT a.id, a.institution, a.external_id
-        FROM ledger_events le
-        JOIN accounts a ON a.id = le.account_id
-        WHERE a.owner_pan = ? AND a.status = 'active'
-          AND le.instrument_id = ?
-          AND le.event_type != 'REVERSAL'
-          AND a.kind IN ({placeholders})
-          {excl_sql}
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
-        ORDER BY CASE WHEN a.institution = 'Zerodha' THEN 0 WHEN a.kind = 'mf_folio' THEN 0 ELSE 1 END, a.id ASC
-        LIMIT 1
-        """,
-        tuple(params),
-    ).fetchone()
 
 
 def _active_events_for_dedup(
@@ -477,6 +489,11 @@ def _cross_source_conflicts(
     target_types = ACQUISITION_TYPES if ev.event_type in ACQUISITION_TYPES else DISPOSAL_TYPES
     if ev.event_type not in ACQUISITION_TYPES and ev.event_type not in DISPOSAL_TYPES:
         return []
+    ev_detail = getattr(ev, "detail", None) or {}
+    if isinstance(ev_detail, Mapping) and _is_opening_only(ev_detail):
+        # A statement balance is a fact for its date; replay works out what it adds. It is never
+        # a possible copy of a purchase (fix122d point 4).
+        return []
     placeholders = ",".join("?" for _ in target_types)
     params: list[object] = [
         pan,
@@ -492,7 +509,7 @@ def _cross_source_conflicts(
     for crow in conn.execute(
         f"""
         SELECT le.id, le.account_id, le.dedup_key, le.trade_date, le.event_type, le.quantity,
-               le.amount, a.institution, a.external_id,
+               le.amount, le.detail, a.institution, a.external_id,
                json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
@@ -511,11 +528,72 @@ def _cross_source_conflicts(
     ):
         if crow["depository_txn"]:
             continue  # settled by the depository rule, not a row-by-row conflict
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue  # statement balances are never copies of purchases
         if abs(Decimal(crow["quantity"])) != abs(ev.quantity):
             continue
         camt = abs(Decimal(crow["amount"]))
         if abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0:
             found.append(crow)
+    return found
+
+
+def _covering_folio_duplicates(
+    conn: sqlite3.Connection,
+    pan: str,
+    instrument_id: int,
+    incoming: ParsedAccount,
+    ev: ParsedEvent,
+    existing_account_id: int | None = None,
+) -> list[sqlite3.Row]:
+    """Active rows of covering folios that are the same transaction as `ev`.
+
+    A folio number without a suffix and its suffixed folios are separate accounts at import; a
+    transaction that appears once under the short number and once under its full number is the
+    same transaction (fix122d point 3).
+    """
+    if incoming.kind != "mf_folio" or _is_opening_only(ev.detail):
+        return []
+    generic_amcs = {"mutual fund", "unknown", ""}
+    incoming_generic = incoming.institution.strip().lower() in generic_amcs
+    incoming_amc = _amc_first_token(incoming.institution)
+    found: list[sqlite3.Row] = []
+    for crow in conn.execute(
+        """
+        SELECT le.id, le.account_id, le.quantity, le.amount, le.detail,
+               a.institution, a.external_id
+        FROM ledger_events le
+        JOIN accounts a ON a.id = le.account_id
+        WHERE a.owner_pan = ? AND a.status = 'active' AND a.kind = 'mf_folio'
+          AND le.instrument_id = ? AND le.trade_date = ? AND le.event_type = ?
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.id
+        """,
+        (pan, instrument_id, ev.trade_date.isoformat(), ev.event_type),
+    ):
+        if existing_account_id is not None and int(crow["account_id"]) == existing_account_id:
+            continue
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue
+        cand_generic = str(crow["institution"] or "").strip().lower() in generic_amcs
+        cand_amc = _amc_first_token(str(crow["institution"] or ""))
+        if not (incoming_generic or cand_generic or (incoming_amc and incoming_amc == cand_amc)):
+            continue
+        cand_ext = str(crow["external_id"] or "")
+        if not (
+            folio_covers(incoming.external_id, cand_ext)
+            or folio_covers(cand_ext, incoming.external_id)
+        ):
+            continue
+        if abs(abs(Decimal(crow["quantity"])) - abs(ev.quantity)) > Decimal("0.0000001"):
+            continue
+        if abs(abs(Decimal(crow["amount"])) - abs(ev.amount)) > Decimal("0.01"):
+            continue
+        found.append(crow)
     return found
 
 
@@ -596,6 +674,8 @@ def preview_statement(
     )
 
     acc_by_key = {a.account_key: a for a in parsed.accounts}
+    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
+    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     unconfirmed: list[UnconfirmedAccount] = []
     existing_acc_ids: dict[str, int] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
@@ -664,15 +744,13 @@ def preview_statement(
             sample_names = ", ".join(demat_overlap_names[:5])
             warnings.append(
                 f"Existing Demat CAS opening balances found for {sample_names}. "
-                "Link this Zerodha import to the existing Demat account or reverse the Demat opening-lot import to avoid double-counting shares."
+                "If this Zerodha account and the demat account describe the same holdings, link this import to the demat account; the statement balance adds only the units not already explained at its date."
             )
 
     diff_events: list[DiffEvent] = []
     incoming_rows: list[IncomingRow] = []
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
-    known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
-    assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
     suppressed_cache: dict[tuple[str, int, str], int] = {}
     ignored_list = list_ignored_instruments(conn)
@@ -775,28 +853,36 @@ def preview_statement(
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
         )
-        if status == "new" and is_opening_only and inst_row is not None:
-            inst_id = int(inst_row["id"])
-            if acc_id is not None and _has_active_history(conn, acc_id, inst_id):
+        covering_duplicate = False
+        if (
+            status == "new"
+            and eff_pan
+            and inst_row is not None
+            and not is_opening_only
+        ):
+            cover_rows = _covering_folio_duplicates(
+                conn,
+                eff_pan,
+                int(inst_row["id"]),
+                acc,
+                ev,
+                existing_acc_ids.get(ev.account_key),
+            )
+            if cover_rows:
+                crow = cover_rows[0]
                 status = "duplicate"
-                reason = "Account already has ledger history (closing balance saved for Reconcile only)"
-            elif eff_pan:
-                other_acc = _find_other_pan_history_account(
-                    conn, eff_pan, inst_id, acc_id, inst.kind
+                held_id = int(crow["id"])
+                covering_duplicate = True
+                reason = (
+                    f"Same transaction in covering folio {crow['institution']} · "
+                    f"{crow['external_id']} (#{crow['id']})"
                 )
-                if other_acc is not None:
-                    status = "duplicate"
-                    other_lbl = f"{other_acc['institution']} · {other_acc['external_id']}"
-                    reason = (
-                        f"PAN already has ledger history in {other_lbl} "
-                        "(closing balance saved for Reconcile only)"
-                    )
-
         clashing: list[int] = []
         if (
             status == "new"
             and acc_id is not None
             and inst_row is not None
+            and not is_opening_only
             and not ev.detail.get("cdsl_depository_txn")
         ):
             srows = _same_day_conflicts(conn, acc_id, int(inst_row["id"]), ev)
@@ -852,7 +938,7 @@ def preview_statement(
                 row_index=row_idx,
                 conflicting_event_id=conflicting_id,
                 clashing_event_ids=tuple(clashing),
-                held_duplicate=status == "duplicate",
+                held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
             )
         )
@@ -1007,6 +1093,7 @@ def _dry_run_import(
     force_reparse: bool,
     pre_live_override: LiveState | None = None,
     snapshot_as_of: date | None = None,
+    inspect: Callable[[_RunOutcome], None] | None = None,
 ) -> _RunOutcome:
     sp = f"chavanni_preview_{answer}"
     conn.execute(f"SAVEPOINT {sp}")
@@ -1026,6 +1113,8 @@ def _dry_run_import(
             pre_live_override=pre_live_override,
             snapshot_as_of=snapshot_as_of,
         )
+        if inspect is not None:
+            inspect(outcome)
     except BaseException:
         conn.execute(f"ROLLBACK TO {sp}")
         conn.execute(f"RELEASE {sp}")
@@ -1034,6 +1123,31 @@ def _dry_run_import(
         conn.execute(f"ROLLBACK TO {sp}")
         conn.execute(f"RELEASE {sp}")
         return outcome
+
+
+def _delta_words(change: Decimal) -> str:
+    if change > Decimal("0"):
+        return f"adds {qty_text(change)} units"
+    if change < Decimal("0"):
+        return f"removes {qty_text(abs(change))} units"
+    return "leaves holdings unchanged"
+
+
+def _change_sentence(add: Decimal, skip: Decimal) -> str:
+    if add == skip:
+        if add == Decimal("0"):
+            return "Holdings unchanged."
+        return f"The holding {_delta_words(add)}."
+    return (
+        f"If added, the holding {_delta_words(add)}; "
+        f"if skipped, the holding {_delta_words(skip)}."
+    )
+
+
+def _statement_note(units: Decimal, explained: Decimal) -> str:
+    return (
+        f"Statement says {qty_text(units)} units, {qty_text(explained)} already in your records."
+    )
 
 
 def _outcome_row_state(
@@ -1121,6 +1235,47 @@ def _preview_depository_groups(
     if started:
         conn.execute("BEGIN IMMEDIATE")
     try:
+        from chavanni.core.ledger.engine import load_ledger, replay_lots
+
+        existing_ids = set(relevant_ids)
+        for inst in parsed.instruments.values():
+            row = _find_existing_instrument(conn, inst)
+            if row is not None:
+                existing_ids.add(int(row["id"]))
+        before_ledger = (
+            load_ledger(conn, as_of=as_of, instrument_ids=sorted(existing_ids))
+            if existing_ids and not already_imported
+            else None
+        )
+        after_capture: dict[str, tuple[object | None, dict[int, int]]] = {}
+
+        def _capture_after(kind: str) -> Callable[[_RunOutcome], None]:
+            def capture(out: _RunOutcome) -> None:
+                ids = set(existing_ids)
+                for inst in parsed.instruments.values():
+                    row = _find_existing_instrument(conn, inst)
+                    if row is not None:
+                        ids.add(int(row["id"]))
+                after_ledger = (
+                    load_ledger(conn, as_of=as_of, instrument_ids=sorted(ids)) if ids else None
+                )
+                new_rows: dict[int, int] = {}
+                file_id = out.result.import_file_id
+                for r in conn.execute(
+                    "SELECT id, origin FROM ledger_events WHERE import_file_id = ? "
+                    "AND event_type = 'OPENING_LOT'",
+                    (file_id,),
+                ):
+                    origin_text = str(r["origin"] or "")
+                    if origin_text.startswith("c") and ":" in origin_text:
+                        try:
+                            new_rows[int(origin_text.split(":", 1)[1])] = int(r["id"])
+                        except ValueError:
+                            pass
+                after_capture[kind] = (after_ledger, new_rows)
+
+            return capture
+
         baseline_live: LiveState | None = None
         baseline_snapshots: dict[str, GroupSnapshot] = {}
         if potential:
@@ -1135,6 +1290,7 @@ def _preview_depository_groups(
             force_reparse=force_reparse,
             pre_live_override=baseline_live,
             snapshot_as_of=as_of,
+            inspect=_capture_after("add"),
         )
         if potential or add_out.groups:
             skip_out = _dry_run_import(
@@ -1145,6 +1301,7 @@ def _preview_depository_groups(
                 force_reparse=force_reparse,
                 pre_live_override=baseline_live,
                 snapshot_as_of=as_of,
+                inspect=_capture_after("skip"),
             )
         else:
             skip_out = add_out
@@ -1198,14 +1355,19 @@ def _preview_depository_groups(
             if needs_question:
                 dropped = [r for r in dep_rows if r.row_index not in set(skip_ids)]
                 qkind = group_question_kind(dep_rows, dropped)
-                reason = group_reason(ginfo.instrument_name, qkind, add_change - skip_change)
+                base_reason = group_reason(ginfo.instrument_name, qkind, add_change - skip_change)
+                reason = f"{base_reason} {_change_sentence(add_change, skip_change)}"
             else:
                 qkind = None
-                reason = ""
                 # A group without a question always stores all its rows.
                 skip_ids = all_indices
                 skip_snap = add_snap
                 skip_change = add_change
+                reason = (
+                    f"This file leaves holdings unchanged for {ginfo.instrument_name}."
+                    if add_change == Decimal("0")
+                    else f"This file {_delta_words(add_change)} of {ginfo.instrument_name}."
+                )
             groups_by_key[gkey] = DepositoryGroupPreview(
                 group_key=gkey,
                 pan=ginfo.pan,
@@ -1235,6 +1397,12 @@ def _preview_depository_groups(
             ginfo = add_out.groups[gkey]
             group_preview = groups_by_key[gkey]
             if not ginfo.has_broker_trades:
+                updated_diffs[idx] = dataclasses.replace(
+                    d,
+                    reason=(
+                        f"New transaction. {_change_sentence(group_preview.add_units, group_preview.skip_units)}"
+                    ),
+                )
                 continue
             skip_state = None
             if d.row_index in set(group_preview.skip_row_indices):
@@ -1248,7 +1416,10 @@ def _preview_depository_groups(
             )
             if d.row_index in set(group_preview.skip_row_indices) and full_skip:
                 _settled, remainder, alloc_text = skip_state
-                row_reason = f"Settles existing broker trades: {alloc_text}. No units are added."
+                row_reason = (
+                    f"Settles existing broker trades: {alloc_text}. "
+                    f"{_change_sentence(group_preview.add_units, group_preview.skip_units)}"
+                )
                 settled_qty = max(Decimal("0"), abs(d.quantity) - remainder)
                 updated_diffs[idx] = dataclasses.replace(
                     d,
@@ -1274,6 +1445,198 @@ def _preview_depository_groups(
                     group_key=gkey,
                 )
                 updated_diffs[idx] = updated_diff
+
+        # Preview changes: holdings after minus holdings before from the same replay, plus the
+        # statement balances whose counted units change. The dry runs above already hold the
+        # committed state inside their savepoints.
+        if not already_imported and "add" in after_capture:
+            add_ledger, add_new_rows = after_capture["add"]
+            skip_ledger, skip_new_rows = after_capture.get("skip", after_capture["add"])
+
+            def _opening_map(ledger_obj) -> dict[int, object]:
+                if ledger_obj is None:
+                    return {}
+                return {
+                    ev.id: ev
+                    for ev in ledger_obj.events
+                    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
+                }
+
+            def _opening_lines(ledger_obj, new_rows: dict[int, int]):
+                if ledger_obj is None:
+                    return []
+                before_open = _opening_map(before_ledger)
+                after_open = _opening_map(ledger_obj)
+                lines: list[tuple[int | None, str, str, Decimal]] = []
+                for eid, ev in after_open.items():
+                    acc = ledger_obj.accounts.get(ev.account_id)
+                    inst_obj = ledger_obj.instruments.get(ev.instrument_id)
+                    label = f"{acc.institution} · {acc.external_id}" if acc else "account"
+                    name = inst_obj.name if inst_obj else "holding"
+                    q = ev.statement_units or ZERO_DEC
+                    explained = ev.statement_explained or ZERO_DEC
+                    added = abs(ev.quantity)
+                    old_ev = before_open.get(eid)
+                    row_index = next((ri for ri, nid in new_rows.items() if nid == eid), None)
+                    if old_ev is not None:
+                        old_added = abs(old_ev.quantity)
+                        if old_added != added:
+                            removed = old_added - added
+                            if removed > 0:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"removes {qty_text(removed)} units from the balance counted "
+                                    f"({_statement_note(q, explained)} It now adds {qty_text(added)} units.)"
+                                )
+                                lines.append((None, line, "lowered", removed))
+                            else:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"adds {qty_text(-removed)} more units ({_statement_note(q, explained)} "
+                                    f"It now adds {qty_text(added)} units.)"
+                                )
+                                lines.append((None, line, "raised", -removed))
+                    else:
+                        if added <= ZERO_DEC:
+                            if explained > 0:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"{_statement_note(q, explained)} Already counted."
+                                )
+                            else:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"already counted."
+                                )
+                        elif explained > 0:
+                            line = (
+                                f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                f"{_statement_note(q, explained)} Adds {qty_text(added)} units."
+                            )
+                        else:
+                            line = (
+                                f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                f"adds {qty_text(added)} units."
+                            )
+                        lines.append((row_index, line, "added" if added > ZERO_DEC else "unchanged", added))
+                return lines
+
+            def _opening_warning_lines(lines) -> list[str]:
+                if len(lines) <= 5:
+                    return [line for _, line, _, _ in lines]
+                added_n = sum(1 for _, _, kind, _ in lines if kind == "added")
+                lowered_n = sum(1 for _, _, kind, _ in lines if kind == "lowered")
+                raised_n = sum(1 for _, _, kind, _ in lines if kind == "raised")
+                unchanged_n = sum(1 for _, _, kind, _ in lines if kind == "unchanged")
+                parts: list[str] = []
+                if added_n:
+                    parts.append(f"{added_n} added")
+                if lowered_n:
+                    parts.append(f"{lowered_n} lowered")
+                if raised_n:
+                    parts.append(f"{raised_n} raised")
+                if unchanged_n:
+                    parts.append(f"{unchanged_n} unchanged")
+                return [f"Opening balances: {', '.join(parts)}."]
+
+            add_lines = _opening_lines(add_ledger, add_new_rows)
+            skip_lines = (
+                _opening_lines(skip_ledger, skip_new_rows)
+                if skip_ledger is not add_ledger
+                else add_lines
+            )
+            for row_index, line, _kind, _units in add_lines:
+                if row_index is not None:
+                    for idx, d in enumerate(updated_diffs):
+                        if d.row_index == row_index:
+                            ev_obj = after_capture["add"][0]
+                            after_ev = None
+                            if ev_obj is not None:
+                                for candidate in ev_obj.events:
+                                    if candidate.id == add_new_rows.get(row_index):
+                                        after_ev = candidate
+                                        break
+                            if after_ev is not None:
+                                added_units = abs(after_ev.quantity)
+                                display_amt = statement_display_amount(
+                                    after_ev.statement_units, added_units, after_ev.amount
+                                )
+                                updated_diffs[idx] = dataclasses.replace(
+                                    d,
+                                    quantity=added_units,
+                                    amount=display_amt,
+                                    reason=line,
+                                    statement_units=after_ev.statement_units,
+                                    statement_explained=after_ev.statement_explained,
+                                )
+                            break
+
+            def _unit_map(ledger_obj) -> dict[tuple[str | None, int], Decimal]:
+                if ledger_obj is None:
+                    return {}
+                rep = replay_lots(ledger_obj)
+                out: dict[tuple[str | None, int], Decimal] = defaultdict(lambda: ZERO_DEC)
+                for (aid, iid), value in rep.units_by_acc_inst.items():
+                    acc = ledger_obj.accounts.get(aid)
+                    out[(acc.owner_pan if acc else None, iid)] += value
+                return out
+
+            before_units = _unit_map(before_ledger)
+            add_units = _unit_map(add_ledger)
+            skip_units = _unit_map(skip_ledger)
+            keys = set(before_units) | set(add_units) | set(skip_units)
+            if skip_ledger is not add_ledger and skip_lines != add_lines:
+                warnings.extend(f"If added: {line}" for line in _opening_warning_lines(add_lines))
+                warnings.extend(f"If skipped: {line}" for line in _opening_warning_lines(skip_lines))
+            else:
+                warnings.extend(_opening_warning_lines(add_lines))
+            affected: list[tuple[str, Decimal, Decimal]] = []
+            for k in sorted(keys, key=lambda x: (x[0] or "", x[1])):
+                d_add = add_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
+                d_skip = skip_units.get(k, ZERO_DEC) - before_units.get(k, ZERO_DEC)
+                if d_add == 0 and d_skip == 0:
+                    continue
+                name = "holding"
+                any_ledger = add_ledger or skip_ledger
+                if any_ledger is not None and k[1] in any_ledger.instruments:
+                    name = any_ledger.instruments[k[1]].name
+                affected.append((name, d_add, d_skip))
+            if len(affected) <= 5:
+                for name, d_add, d_skip in affected:
+                    if d_add == d_skip:
+                        if d_add == ZERO_DEC:
+                            warnings.append(f"Holdings unchanged for {name}.")
+                        else:
+                            warnings.append(f"Holdings for {name}: {_delta_words(d_add)}.")
+                    else:
+                        warnings.append(
+                            f"Holdings for {name}: if added, {_delta_words(d_add)}; "
+                            f"if skipped, {_delta_words(d_skip)}."
+                        )
+            else:
+                def _counts(ds: list[Decimal]) -> str:
+                    pos = sum(1 for d in ds if d > 0)
+                    neg = sum(1 for d in ds if d < 0)
+                    zero = sum(1 for d in ds if d == 0)
+                    bits = []
+                    if pos:
+                        bits.append(f"{pos} add units")
+                    if neg:
+                        bits.append(f"{neg} remove units")
+                    if zero:
+                        bits.append(f"{zero} unchanged")
+                    return ", ".join(bits)
+
+                if all(a == s for _, a, s in affected):
+                    warnings.append(
+                        f"Holdings change: {_counts([a for _, a, _ in affected])}."
+                    )
+                else:
+                    warnings.append(
+                        "Holdings change: if added, "
+                        f"{_counts([a for _, a, _ in affected])}; if skipped, "
+                        f"{_counts([s for _, _, s in affected])}."
+                    )
 
         settled_stored = [
             SettledDepositoryRow(
@@ -1400,6 +1763,18 @@ def _upsert_account(
     acc, row = _resolve_account(conn, acc, confirmed_pan)
     if row is not None:
         acc_id = int(row["id"])
+        if acc.kind == "mf_folio":
+            old_parts = folio_parts(str(row["external_id"] or ""))
+            new_parts = folio_parts(acc.external_id)
+            new_ext = str(row["external_id"] or "")
+            if old_parts is not None and old_parts == new_parts:
+                new_ext = new_parts[0] + (f"/{new_parts[1]}" if new_parts[1] else "")
+            new_inst = _preferred_institution(str(row["institution"] or ""), acc.institution)
+            if new_ext != row["external_id"] or new_inst != row["institution"]:
+                conn.execute(
+                    "UPDATE accounts SET external_id = ?, institution = ? WHERE id = ?",
+                    (new_ext, new_inst, acc_id),
+                )
         if confirmed_pan and row["owner_pan"] is None:
             conn.execute(
                 "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE id = ?",
@@ -1780,6 +2155,10 @@ def _import_transaction(
             "DELETE FROM statement_snapshots WHERE import_file_id = ?",
             (import_file_id,),
         )
+        conn.execute(
+            "DELETE FROM statement_account_lists WHERE import_file_id = ?",
+            (import_file_id,),
+        )
     else:
         cur = conn.execute(
             """
@@ -1840,12 +2219,34 @@ def _import_transaction(
                 acc.coverage_end.isoformat() if acc.coverage_end else None,
             ),
         )
+        if (
+            preview.source_kind in ("cas_cdsl", "cas_nsdl")
+            and acc.kind == "demat"
+            and acc.coverage_end is not None
+            and acc.account_key not in secondary_joint_keys
+        ):
+            conn.execute(
+                """
+                INSERT INTO statement_account_lists (
+                    import_file_id, account_id, as_of, complete, source_kind
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(import_file_id, account_id, as_of) DO UPDATE SET
+                    complete = excluded.complete,
+                    source_kind = excluded.source_kind
+                """,
+                (
+                    import_file_id,
+                    acc_id,
+                    acc.coverage_end.isoformat(),
+                    1 if acc.listing_complete else 0,
+                    preview.source_kind,
+                ),
+            )
 
     instrument_ids: dict[str, int] = {}
     for inst_key, inst in preview.instruments.items():
         instrument_ids[inst_key] = _upsert_instrument(conn, inst)
 
-    reversed_demat_pairs: set[tuple[int, int]] = set()
     active_count_cache: dict[tuple[str, int, str], int] = {}
 
     def _occurrences_held(acc_id: int, ev: ParsedEvent) -> int:
@@ -1863,47 +2264,7 @@ def _import_transaction(
         ev = diff.event
         if ev.occurrence_index < _occurrences_held(acc_id, ev):
             return
-        pan = account_pans[ev.account_key]
-        if _is_opening_only(ev.detail) and (
-            _has_active_history(conn, acc_id, inst_id)
-            or (
-                pan
-                and _find_other_pan_history_account(
-                    conn, pan, inst_id, acc_id, preview.instruments[ev.instrument_key].kind
-                )
-            )
-        ):
-            return
         raise IngestionError("Commit refused: a duplicate row changed. Preview the file again.")
-
-    def _supersede_opening_balances(acc_id: int, inst_id: int) -> None:
-        if (acc_id, inst_id) in reversed_demat_pairs:
-            return
-        reversed_demat_pairs.add((acc_id, inst_id))
-        superseded_lots = conn.execute(
-            """
-            SELECT le.id FROM ledger_events le
-            WHERE le.account_id = ? AND le.instrument_id = ?
-              AND le.event_type = 'OPENING_LOT'
-              AND (
-                  json_extract(le.detail, '$.demat_opening_balance') = 1
-                  OR json_extract(le.detail, '$.opening_balance_only') = 1
-              )
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-              )
-            """,
-            (acc_id, inst_id),
-        ).fetchall()
-        for slot in superseded_lots:
-            _append_reversal_for_event(
-                conn,
-                int(slot["id"]),
-                import_file_id,
-                now,
-                {"reason": "superseded_opening_balance"},
-            )
 
     if not dry_run:
         for diff in preview.diff_events:
@@ -2187,10 +2548,6 @@ def _import_transaction(
         ev = diff.event
         acc_id = account_ids[ev.account_key]
         inst_id = instrument_ids[ev.instrument_key]
-        is_opening_only = bool(
-            ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
-        )
-
         ckey = (preview.source_kind, acc_id, ev.dedup_key)
         held = _occurrences_held(acc_id, ev)
         if action != "keep_both" and ev.occurrence_index < held:
@@ -2216,8 +2573,6 @@ def _import_transaction(
                 and chosen_answers.get(gkey) == "add"
             ):
                 detail[USER_ADDED_KEY] = True
-        if not is_opening_only:
-            _supersede_opening_balances(acc_id, inst_id)
         eid = _append_import_event(
             conn, import_file_id, preview.source_kind, acc_id, inst_id,
             ev.dedup_key, ev.occurrence_index, _import_event_values(ev, detail), now,
@@ -2240,44 +2595,6 @@ def _import_transaction(
             continue
         acc_id = account_ids[snap.account_key]
         inst_id = instrument_ids[snap.instrument_key]
-        inst_obj = preview.instruments[snap.instrument_key]
-        eff_pan = account_pans.get(snap.account_key)
-
-        snap_acc_id = acc_id
-        if preview.source_kind != "cdsl_dpc9" and eff_pan and not _has_active_history(conn, acc_id, inst_id):
-            allowed_kinds = (
-                ("mf_folio", "demat", "broker")
-                if inst_obj.kind == "mutual_fund"
-                else ("demat", "broker")
-            )
-            placeholders = ",".join("?" for _ in allowed_kinds)
-            primary_matches = conn.execute(
-                f"""
-                SELECT DISTINCT a.id, a.institution, a.kind
-                FROM ledger_events le
-                JOIN accounts a ON a.id = le.account_id
-                WHERE a.owner_pan = ? AND a.status = 'active' AND a.id != ?
-                  AND a.kind IN ({placeholders})
-                  AND le.instrument_id = ?
-                  AND le.event_type != 'REVERSAL'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM ledger_events rev
-                      WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-                  )
-                ORDER BY CASE WHEN a.institution = 'Zerodha' THEN 0 WHEN a.kind = 'mf_folio' THEN 0 ELSE 1 END, a.id ASC
-                """,
-                (eff_pan, acc_id, *allowed_kinds, inst_id),
-            ).fetchall()
-            if len(primary_matches) == 1:
-                snap_acc_id = int(primary_matches[0]["id"])
-            elif len(primary_matches) > 1:
-                preferred = [
-                    r
-                    for r in primary_matches
-                    if r["institution"] == "Zerodha" or r["kind"] == "mf_folio"
-                ]
-                if len(preferred) == 1:
-                    snap_acc_id = int(preferred[0]["id"])
 
         conn.execute(
             """
@@ -2288,7 +2605,7 @@ def _import_transaction(
             """,
             (
                 import_file_id,
-                snap_acc_id,
+                acc_id,
                 inst_id,
                 snap.as_of.isoformat(),
                 str(snap.reported_units),
@@ -2541,6 +2858,7 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
         "'reversed' AS status FROM import_files",
         "import_files",
     )
+    _copy_rows(conn, db, "SELECT * FROM statement_account_lists", "statement_account_lists")
     for table in ("corporate_actions", "prices", "scheme_classification", "nav_2018_01_31"):
         for part in _chunks(scope):
             marks = ",".join("?" * len(part))
@@ -2962,6 +3280,9 @@ class _Replay:
         self.scope = set(scope)
         self.now = now
         self.db = _scratch_db(conn, scope)
+        self.db.execute(
+            "DELETE FROM statement_account_lists WHERE import_file_id = ?", (target,)
+        )
         # What was decided where nobody was ever asked, until the replay is over and it is known
         # whether the result still stands: (file, row or group, what it was, the rows it is about).
         self._decided: list[tuple[int, str, Callable[[Decimal], UndoDecision], list[int], list[int]]] = []
@@ -3015,7 +3336,11 @@ class _Replay:
         ids = c.instrument_ids
         keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
-        if not keep and not snapshots:
+        has_account_lists = (
+            full.source_kind in ("cas_cdsl", "cas_nsdl")
+            and any(a.kind == "demat" for a in full.accounts)
+        )
+        if not keep and not snapshots and not has_account_lists:
             return
         parsed = dataclasses.replace(
             full, events=[full.events[i] for i in keep], snapshots=snapshots
@@ -3280,7 +3605,10 @@ def _save_answers(conn: sqlite3.Connection, revised: list[tuple[int, str, str, s
 
 
 def _apply_replay(
-    conn: sqlite3.Connection, replay: _Replay, scope: list[int], now: str
+    conn: sqlite3.Connection,
+    replay: _Replay,
+    scope: list[int],
+    now: str,
 ) -> tuple[int, int]:
     """Make the live ledger hold what the replay holds, by appending. Returns (reversed, restored).
 
@@ -3432,6 +3760,36 @@ def _apply_replay(
                 s["reported_units"], s["reported_value"], s["source_kind"],
             ),
         )
+    # Account lists are account-level facts, not instrument-level: refresh only the undone file
+    # and the commits that were replayed for it; other files keep their rows.
+    account_list_files = getattr(replay, "account_list_files", None)
+    if account_list_files:
+        for part in _chunks(sorted(account_list_files)):
+            marks = ",".join("?" * len(part))
+            conn.execute(f"DELETE FROM statement_account_lists WHERE import_file_id IN ({marks})", part)
+            for r in replay.db.execute(
+                f"""
+                SELECT l.account_id, l.as_of, l.complete, l.source_kind, l.import_file_id
+                FROM statement_account_lists l
+                JOIN import_files f ON f.id = l.import_file_id
+                WHERE f.status = 'committed' AND l.import_file_id IN ({marks})
+                ORDER BY l.id
+                """,
+                part,
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO statement_account_lists (
+                        import_file_id, account_id, as_of, complete, source_kind
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(import_file_id, account_id, as_of) DO UPDATE SET
+                        complete = excluded.complete, source_kind = excluded.source_kind
+                    """,
+                    (
+                        r["import_file_id"], r["account_id"], r["as_of"], r["complete"],
+                        r["source_kind"],
+                    ),
+                )
     return reversed_count, restored
 
 
@@ -3534,6 +3892,12 @@ def _reverse_import(
             for q in (
                 "SELECT DISTINCT instrument_id FROM ledger_events WHERE import_file_id = ?",
                 "SELECT DISTINCT instrument_id FROM statement_snapshots WHERE import_file_id = ?",
+                "SELECT DISTINCT le.instrument_id FROM ledger_events le "
+                "JOIN statement_account_lists l ON l.account_id = le.account_id "
+                "WHERE l.import_file_id = ?",
+                "SELECT DISTINCT s.instrument_id FROM statement_snapshots s "
+                "JOIN statement_account_lists l ON l.account_id = s.account_id "
+                "WHERE l.import_file_id = ?",
             )
             for r in conn.execute(q, (import_file_id,))
         }
@@ -3589,6 +3953,10 @@ def _reverse_import(
         replay = _Replay(conn, import_file_id, ids, now)
         try:
             replay.run(others, actions)
+            replay.account_list_files = {import_file_id} | {
+                c["import_file_id"] for c in commits if c["import_file_id"] != import_file_id
+                and scope & touches[int(c["seq"])]
+            }
             reversed_count, restored = _apply_replay(conn, replay, ids, now)
             _save_answers(conn, replay.revised)
         finally:

@@ -127,6 +127,14 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "reported_value",
         "source_kind",
     ),
+    "statement_account_lists.csv": (
+        "id",
+        "import_file_id",
+        "account_id",
+        "as_of",
+        "complete",
+        "source_kind",
+    ),
     "prices.csv": ("instrument_id", "as_of", "source", "price", "prev_close", "currency"),
     "corporate_actions.csv": (
         "id",
@@ -200,6 +208,7 @@ EXPORTED_TABLES = frozenset(
         "import_file_coverage",
         "ledger_events",
         "statement_snapshots",
+        "statement_account_lists",
         "prices",
         "corporate_actions",
         "scheme_classification",

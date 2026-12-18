@@ -708,11 +708,11 @@ def test_r8_nb1_identical_add_skip_snapshots_do_not_ask_question(env) -> None:
     prev = preview(conn, raw, "nb1.csv")
     g = groups(prev, INFY)
     assert g.add_snapshot == g.skip_snapshot
-    assert g.add_units == g.skip_units == Decimal("-10")
+    assert g.add_units == g.skip_units == Decimal("0")
     assert not g.needs_answer and g.question_kind is None
     assert prev.question_count == 0
     commit(env, prev, raw, {})
-    assert units(conn, INFY) == Decimal("10")
+    assert units(conn, INFY) == Decimal("20")
     stored = conn.execute(
         "SELECT count(*) FROM ledger_events WHERE json_extract(detail, '$.cdsl_depository_txn') = 1"
     ).fetchone()[0]

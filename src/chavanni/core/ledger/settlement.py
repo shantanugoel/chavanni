@@ -13,8 +13,10 @@ The rule (deterministic, one to one, documented in docs/architecture.md):
    `SETTLEMENT_WINDOW_DAYS` (5) calendar days before the row's date. That covers T+1 and T+2 settlement
    over weekends and holidays. A row never settles a trade that happened after it.
 3. Rows are taken in date order (credits before debits on the same date, then a stable source key).
-   Each row takes quantity from the nearest matching trade day first, then earlier days in the
-   window. A trade day's quantity can be used once.
+   Each row takes quantity from the earliest matching trade day in the window first, then later
+   ones: trades settle in the order they were made. With one window length for every row this also
+   settles as much as any pairing can, so busy weeks leave no false remainder. A trade day's
+   quantity can be used once.
 4. A row whose narration says off-market, gift, IPO, bonus, corporate action and so on is never matched:
    those units did not come from a broker trade. It is asked about instead.
 5. Whatever a row could not settle is its remainder. The importer asks the user what to do with it.
@@ -53,6 +55,9 @@ USER_ADDED_KEY = "user_added"
 KIND_MARKET = "market"
 KIND_OFF_MARKET = "off_market"
 KIND_UNKNOWN = "unknown"
+# A DPC9 row whose own words could not be told apart from its name/other columns: never settle
+# silently, always ask the group.
+KIND_UNCLEAR = "unclear"
 
 _OFF_MARKET_RE = re.compile(
     r"off\s*market|inter\s*depository|\bgift|\bipo\b|\ballot|\bbonus\b|corporate\s+action"
@@ -72,7 +77,7 @@ _SEPARATOR_RE = re.compile(r"[\s_-]+")
 def _normalize_narration(text: str) -> str:
     return _SEPARATOR_RE.sub(" ", text).strip()
 # The parser's own placeholder when a row has no narration: not text from the statement.
-_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
+_PLACEHOLDER_RE = re.compile(r"^CDSL\s+(?:DPC9\s+)?(CR|DR|C|D|IN|OUT|CREDIT|DEBIT)\b", re.IGNORECASE)
 
 
 def narration_of(detail: Mapping[str, Any]) -> str:
@@ -82,7 +87,9 @@ def narration_of(detail: Mapping[str, Any]) -> str:
 
 
 def classify_narration(detail: Mapping[str, Any]) -> str:
-    """`off_market`, `market` or `unknown` from the statement's narration."""
+    """`off_market`, `market`, `unclear` or `unknown` from the statement's narration."""
+    if detail.get("narration_unclear"):
+        return KIND_UNCLEAR
     text = narration_of(detail)
     if not text:
         return KIND_UNKNOWN
@@ -196,12 +203,11 @@ def match_settlements(
     out: list[RowMatch] = []
     for row in ordered:
         allocations: list[Allocation] = []
-        if row.kind != KIND_OFF_MARKET and row.quantity > ZERO:
+        if row.kind not in (KIND_OFF_MARKET, KIND_UNCLEAR) and row.quantity > ZERO:
             side = _side_for(row)
             need = row.quantity
-            # Nearest trade day on or before the row first.
-            nearest = row.trade_date.toordinal()
-            for ordinal in range(nearest, nearest - window_days - 1, -1):
+            row_day = row.trade_date.toordinal()
+            for ordinal in range(row_day - window_days, row_day + 1):
                 if need <= ZERO:
                     break
                 key = (side, ordinal)

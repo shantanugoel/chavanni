@@ -38,7 +38,7 @@ PAN = "QQQQQ1111Q"  # allow-listed made-up sample PAN
 FY = "2026-27"
 TODAY = date(2026, 12, 10)
 STMT_END = "2026-11-30"
-DEMAT_EXT = "12081600-99998888"
+DEMAT_EXT = "1208160099998888"
 
 HDFC = "INE040A01034"
 INFY = "INE009A01021"
@@ -734,7 +734,9 @@ def test_undo_restores_a_user_entered_cost(tmp_path: Path) -> None:
         conn, cfg, prev, zerodha, account_overrides={prev.unconfirmed_accounts[0].account_key: demat_acc}
     )
     undo = reverse_import(conn, res.import_file_id)
-    assert undo.restored_events == 1
+    # The broker trade is after the statement date, so the edited opening balance was never
+    # rewritten; removing the trade leaves the edit in place.
+    assert undo.restored_events == 0
     lot = next(
         lot for lot in replay_lots(load_ledger(conn)).open_lots if lot.instrument_id == _inst_id(conn, INFY)
     )

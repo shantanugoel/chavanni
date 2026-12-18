@@ -43,12 +43,140 @@ PRICE_MISSING = "price_missing"
 COST_KNOWN_KEY = "cost_known"
 ACQUIRED_KNOWN_KEY = "acquired_known"
 ACQUIRED_ON_KEY = "original_acq_date"
+ENTERED_FOR_UNITS_KEY = "entered_for_units"
 # Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
 USER_ENTERED_COST_KEY = "cost_entered_by_user"
 
 OPENING_BALANCE_NOTE = (
     "Opening balance from a statement that lists units and value, not what was paid or when."
 )
+OPENING_PARTIAL_NOTE = (
+    "Only the units not already in your records were added from this statement balance; "
+    "their cost and purchase date are unknown."
+)
+
+_FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
+_UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})
+
+
+def normalize_folio_key(folio: str) -> str:
+    """Compare folio numbers without spaces, slashes or dashes."""
+    return _FOLIO_SEPARATOR_RE.sub("", str(folio or "")).upper()
+
+
+def folio_parts(folio: str) -> tuple[str, str] | None:
+    """(base, suffix) of a folio number; None when it has no number (SOA-MF/blank/unknown).
+
+    Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
+    dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
+    """
+    raw = str(folio or "")
+    if normalize_folio_key(raw) in _UNNUMBERED_FOLIO_KEYS:
+        return None
+    compact = re.sub(r"\s+", "", raw.upper())
+    if "/" in compact:
+        base_raw, suffix_raw = compact.split("/", 1)
+    else:
+        base_raw, suffix_raw = compact, ""
+    base = re.sub(r"[^A-Z0-9]", "", base_raw).lstrip("0")
+    suffix = re.sub(r"[^A-Z0-9]", "", suffix_raw).lstrip("0")
+    if not base:
+        base = base_raw.strip() or "0"
+    return base, suffix
+
+
+def is_unnumbered_folio(folio: str) -> bool:
+    """True for a balance/folder with no folio number (the parser uses SOA-MF)."""
+    return folio_parts(folio) is None
+
+
+def folio_covers(less: str, more: str) -> bool:
+    """Whether the folio number `less` covers the more exact `more` of the same person/scheme."""
+    lp = folio_parts(less)
+    mp = folio_parts(more)
+    if lp is None:
+        return True
+    if mp is None:
+        return False
+    if lp[1] == "":
+        return lp[0] == mp[0]
+    return lp == mp
+
+
+def folio_exactness(folio: str) -> int:
+    """0 no number, 1 number without suffix, 2 full number with suffix."""
+    parts = folio_parts(folio)
+    if parts is None:
+        return 0
+    return 1 if parts[1] == "" else 2
+
+
+_DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def normalize_demat_id(value: str) -> str:
+    """Compare demat/depository account numbers without dashes, spaces or letter case."""
+    return _DEMAT_ID_JUNK_RE.sub("", str(value or "")).upper()
+
+
+def plain_units(value: Decimal) -> str:
+    if value == Decimal("0"):
+        return "0"
+    text = format(value, "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def statement_display_amount(
+    statement_units: Decimal | None, added_units: Decimal, amount: Decimal
+) -> Decimal:
+    """The statement amount for the units actually added (zero when the balance adds nothing).
+
+    A statement balance event stores the statement's full amount and Q units, while replay stores
+    the added units in `quantity`. Screens show the amount for those added units (fix122d point 5).
+    """
+    if statement_units is None or statement_units <= Decimal("0"):
+        return amount
+    added = abs(added_units)
+    if added >= statement_units:
+        return amount
+    return amount * added / statement_units
+
+
+def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str | None:
+    """The note shown where a statement balance event is listed (only when some was already known)."""
+    if explained <= Decimal("0"):
+        return None
+    return (
+        f"Statement says {plain_units(statement_units)} units, "
+        f"{plain_units(explained)} already in your records."
+    )
+
+
+def _inr_text(value: Decimal) -> str:
+    text = f"{abs(value):,.2f}"
+    return text[:-3] if text.endswith(".00") else text
+
+
+def entered_units_mismatch_note(
+    amount: Decimal, entered_units: Decimal, added_units: Decimal
+) -> str:
+    """Plain note when a user-entered cost was for a different number of units than the balance adds."""
+    money = _inr_text(amount)
+    entered = plain_units(entered_units)
+    added = plain_units(added_units)
+    if added_units < entered_units:
+        gone = plain_units(entered_units - added_units)
+        return (
+            f"You entered ₹{money} for {entered} units, and {gone} of them are now in your "
+            f"other records. Enter the cost of the other {added}."
+        )
+    more = plain_units(added_units - entered_units)
+    return (
+        f"You entered ₹{money} for {entered} units, and the balance now adds {added} units "
+        f"({more} more). Enter the cost of the {added} units."
+    )
 TRANSFER_NOTE = "Units transferred in: the statement does not say what they cost or when they were bought."
 USER_NOTE = "Cost or purchase date entered by you."
 UNMATCHED_SALE_NOTE = (

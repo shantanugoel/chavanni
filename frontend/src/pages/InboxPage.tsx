@@ -106,7 +106,14 @@ const JOB_LIST: Array<{ name: string; label: string; onDemand?: boolean }> = [
   { name: "backup", label: "SQLite WAL Backup & Integrity Check" },
 ];
 
-type DiffFilter = "all" | "new" | "settles" | "question" | "conflict" | "duplicate";
+type DiffFilter =
+  | "all"
+  | "new"
+  | "already_counted"
+  | "settles"
+  | "question"
+  | "conflict"
+  | "duplicate";
 
 export const InboxPage: React.FC<InboxPageProps> = ({
   imports,
@@ -1160,9 +1167,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
                   const visibleDiffs = prev
-                    ? prev.diff_events.filter((d) =>
-                        activeDiffFilter === "all" ? true : d.status === activeDiffFilter
-                      )
+                    ? prev.diff_events.filter((d) => {
+                        const alreadyCounted =
+                          d.event_type === "OPENING_LOT" &&
+                          d.statement_units != null &&
+                          Number(d.quantity) === 0;
+                        if (activeDiffFilter === "all") return true;
+                        if (activeDiffFilter === "already_counted") return alreadyCounted;
+                        if (activeDiffFilter === "new") return d.status === "new" && !alreadyCounted;
+                        return d.status === activeDiffFilter;
+                      })
                     : [];
                   return (
                     <div
@@ -1349,7 +1363,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                     </>
                                   ) : (
                                     <div className="text-[var(--cv-ink-muted)]">
-                                      {g.has_broker_trades
+                                      {g.reason
+                                        ? g.reason
+                                        : g.has_broker_trades
                                         ? "No question: these rows settle broker trades."
                                         : "No question: no broker trades exist for this holding, so these rows are recorded as new."}
                                     </div>
@@ -1402,12 +1418,18 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   <tbody>
                                     {visibleDiffs.map((d, idx) => {
                                       const rowIdx = d.row_index ?? idx;
+                                      const alreadyCounted =
+                                        d.event_type === "OPENING_LOT" &&
+                                        d.statement_units != null &&
+                                        Number(d.quantity) === 0;
                                       return (
                                         <tr key={rowIdx}>
                                           <td>
                                             <span
                                               className={`px-1.5 py-0.5 text-[11px] rounded-[4px] border font-semibold whitespace-nowrap ${
-                                                d.status === "new"
+                                                alreadyCounted
+                                                  ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                                                  : d.status === "new"
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
@@ -1416,7 +1438,9 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                                               }`}
                                             >
-                                              {d.status === "new"
+                                              {alreadyCounted
+                                                ? "Already counted"
+                                                : d.status === "new"
                                                 ? "+ New"
                                                 : d.status === "settles"
                                                 ? "≈ Settles trades"
@@ -1437,7 +1461,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                           </td>
                                           <td className="num">{Number(d.quantity).toFixed(4)}</td>
                                           <td className="num">
-                                            <Money value={d.amount} privacy={privacy} decimals={2} />
+                                            {alreadyCounted ? (
+                                              <span className="text-[var(--cv-ink-muted)]">—</span>
+                                            ) : (
+                                              <Money value={d.amount} privacy={privacy} decimals={2} />
+                                            )}
                                           </td>
                                           <td className="text-[12px] text-[var(--cv-ink-muted)]">
                                             <div>{d.reason}</div>

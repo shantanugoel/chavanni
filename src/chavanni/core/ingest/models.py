@@ -68,6 +68,9 @@ class ParsedAccount:
     holder_names: tuple[str, ...] = ()
     coverage_start: date | None = None
     coverage_end: date | None = None
+    # For a depository CAS demat account: whether every holding row in this account was read
+    # (no row skipped or unreadable), so a share missing from the account list is a fact of 0.
+    listing_complete: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +173,9 @@ class DiffEvent:
     settled_quantity: Decimal = Decimal("0")
     question_kind: str | None = None
     group_key: str | None = None
+    # A statement opening balance: what the statement says and what was already in the records.
+    statement_units: Decimal | None = None
+    statement_explained: Decimal | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +376,7 @@ def statement_from_json(
                     "holder_names": tuple(a["holder_names"]),
                     "coverage_start": _opt_date(a["coverage_start"]),
                     "coverage_end": _opt_date(a["coverage_end"]),
+                    "listing_complete": bool(a.get("listing_complete", True)),
                 }
             )
             for a in data["accounts"]

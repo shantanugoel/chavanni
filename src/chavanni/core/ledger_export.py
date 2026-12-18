@@ -68,6 +68,7 @@ _TABLE_ORDER: dict[str, str] = {
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
     "statement_snapshots": "id",
+    "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
     "corporate_actions": "id",
     "scheme_classification": "instrument_id, effective_from",
@@ -94,6 +95,10 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "statement_snapshots": (
         "statement_snapshots.csv",
         TABLE_COLUMNS["statement_snapshots.csv"],
+    ),
+    "statement_account_lists": (
+        "statement_account_lists.csv",
+        TABLE_COLUMNS["statement_account_lists.csv"],
     ),
     "prices": ("prices.csv", TABLE_COLUMNS["prices.csv"]),
     "corporate_actions": ("corporate_actions.csv", TABLE_COLUMNS["corporate_actions.csv"]),
@@ -410,10 +415,13 @@ def _need_decimal(file: str, line: int, col: str, value: str, *, nullable: bool 
 def _need_date(file: str, line: int, col: str, value: str, *, nullable: bool = False) -> str | None:
     if value == "" and nullable:
         return None
+    # Dates are stored and compared as text, so another valid form (20250131) would sort wrongly.
     try:
-        date.fromisoformat(value)
-    except ValueError as exc:
-        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.") from exc
+        exact = date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        exact = False
+    if not exact:
+        raise IngestionError(f"{file} line {line}: {col} must be a date written YYYY-MM-DD.")
     return value
 
 
@@ -647,6 +655,22 @@ def _convert_table(
                 "reported_value": dec("reported_value", nullable=True),
                 "source_kind": row["source_kind"],
             }
+        elif table == "statement_account_lists":
+            complete = i("complete")
+            if complete not in (0, 1):
+                raise IngestionError(f"{file} line {index}: complete must be 0 or 1.")
+            if row["source_kind"] not in ("cas_cdsl", "cas_nsdl"):
+                raise IngestionError(
+                    f"{file} line {index}: source_kind must be cas_cdsl or cas_nsdl."
+                )
+            rec = {
+                "id": i("id"),
+                "import_file_id": i("import_file_id"),
+                "account_id": i("account_id"),
+                "as_of": d("as_of"),
+                "complete": complete,
+                "source_kind": row["source_kind"],
+            }
         elif table == "prices":
             rec = {
                 "instrument_id": i("instrument_id"),
@@ -862,6 +886,11 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: a statement snapshot names a missing row."
             )
+    for row in tables["statement_account_lists"]:
+        if row["account_id"] not in accounts or row["import_file_id"] not in import_files:
+            raise IngestionError(
+                "The ledger archive is damaged: a statement's account list names a missing row."
+            )
     for row in tables["corporate_actions"]:
         if row["instrument_id"] not in instruments:
             raise IngestionError(
@@ -1041,6 +1070,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("accounts", ""),
         ("ledger_events", ""),
         ("statement_snapshots", ""),
+        ("statement_account_lists", ""),
         ("corporate_actions", ""),
         ("scheme_classification", "WHERE source = 'user'"),
         ("import_files", ""),
@@ -1141,6 +1171,12 @@ def commit_ledger_export(
                 "statement_snapshots",
                 TABLE_COLUMNS["statement_snapshots.csv"],
                 tables["statement_snapshots"],
+            )
+            _insert_rows(
+                conn,
+                "statement_account_lists",
+                TABLE_COLUMNS["statement_account_lists.csv"],
+                tables["statement_account_lists"],
             )
             _insert_rows(conn, "prices", TABLE_COLUMNS["prices.csv"], tables["prices"])
             _insert_rows(
