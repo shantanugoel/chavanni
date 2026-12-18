@@ -420,7 +420,11 @@ def _cross_source_conflicts(
     account_id: int | None,
     ev: ParsedEvent,
 ) -> list[sqlite3.Row]:
-    """Active rows of the PAN's other accounts within two days with the same units and amount."""
+    """Active rows of the PAN's other accounts within two days with the same units and amount.
+
+    Nearest day first: which of two candidates comes first must not depend on which of them an
+    earlier undo appended later.
+    """
     target_types = ACQUISITION_TYPES if ev.event_type in ACQUISITION_TYPES else DISPOSAL_TYPES
     if ev.event_type not in ACQUISITION_TYPES and ev.event_type not in DISPOSAL_TYPES:
         return []
@@ -434,6 +438,7 @@ def _cross_source_conflicts(
     ]
     if account_id is not None:
         params.append(account_id)
+    params.append(ev.trade_date.isoformat())
     found = []
     for crow in conn.execute(
         f"""
@@ -451,7 +456,7 @@ def _cross_source_conflicts(
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
-        ORDER BY le.id
+        ORDER BY ABS(julianday(le.trade_date) - julianday(?)), le.id
         """,
         tuple(params),
     ):

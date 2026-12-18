@@ -761,6 +761,42 @@ def test_edit_of_a_put_back_edit_is_kept_by_the_next_undo(tmp_path: Path) -> Non
     sc.close()
 
 
+def test_cross_source_conflict_candidates_come_nearest_day_first(tmp_path: Path) -> None:
+    """Found by the random search: candidates came in id order, and an undo appends a restored row
+    after rows of files committed later, so the partner a conflict named differed from a fresh run."""
+    from types import SimpleNamespace
+
+    from chavanni.core.ingest.pipeline import _cross_source_conflicts
+
+    _, conn = _setup(tmp_path)
+    now = "2026-01-01T00:00:00+00:00"
+    conn.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'P', 1, ?)", (PAN, now))
+    accounts = [
+        int(
+            conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, status, "
+                "created_at) VALUES ('demat', 'B', ?, ?, 'single', 'active', ?)",
+                (name, PAN, now),
+            ).lastrowid
+        )
+        for name in ("one", "two")
+    ]
+    inst = conn.execute(
+        "INSERT INTO instruments (kind, isin, exchange, name) VALUES ('equity', ?, 'NSE', 'I')", (INFY,)
+    ).lastrowid
+    for day in ("2026-04-14", "2026-04-12"):  # the farther day has the lower id
+        conn.execute(
+            "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price, "
+            "amount, fees, currency, source_kind, dedup_key, occurrence_index, detail, created_at) "
+            "VALUES ('BUY', ?, ?, ?, '5', '1800', '9000', '0', 'INR', 'chavanni_csv', ?, 0, '{}', ?)",
+            (accounts[1], inst, day, f"K|{day}", now),
+        )
+    event = SimpleNamespace(event_type="BUY", trade_date=date(2026, 4, 12), quantity=Decimal("5"), amount=Decimal("9000"))
+    found = _cross_source_conflicts(conn, PAN, int(inst), accounts[0], event)  # type: ignore[arg-type]
+    assert [str(r["trade_date"]) for r in found] == ["2026-04-12", "2026-04-14"]
+    conn.close()
+
+
 # --------------------------------------------------------------------------------------
 # Randomised: overlapping imports, undo and re-import against the fresh database
 # --------------------------------------------------------------------------------------
