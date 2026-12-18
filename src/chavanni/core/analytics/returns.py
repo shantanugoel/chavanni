@@ -782,6 +782,7 @@ class PortfolioTotals:
     xirr_excluded_count: int
     twr_excluded_count: int = 0
     left_out_counts: tuple[tuple[str, int], ...] = ()
+    bonus_stripping_adjustment: Decimal = ZERO
 
 
 def _portfolio_totals_impl(
@@ -813,8 +814,29 @@ def _portfolio_totals_impl(
     )
     gain: Decimal | None = None
     if net_worth is not None and invested is not None and eligible:
-        gain = sum((h.market_value for h in eligible if h.market_value is not None), ZERO) - invested
-    gain_pct = (gain / invested * HUNDRED) if gain is not None and invested and invested > ZERO else None
+        # Unrealized gain follows the tax cost (which includes a bonus-stripping adjustment),
+        # while invested stays what the person paid.
+        gain = sum(
+            (
+                h.unrealized_gain
+                for h in eligible
+                if h.unrealized_gain is not None
+            ),
+            ZERO,
+        )
+    tax_invested = sum(
+        (
+            h.tax_cost_basis
+            for h in eligible
+            if getattr(h, "tax_cost_basis", None) is not None
+        ),
+        ZERO,
+    )
+    gain_pct = (
+        (gain / tax_invested * HUNDRED)
+        if gain is not None and tax_invested and tax_invested > ZERO
+        else None
+    )
 
     # XIRR needs the value and the flows of the same instruments: both leave out `left_out`.
     left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket)
@@ -844,6 +866,9 @@ def _portfolio_totals_impl(
         xirr_excluded_count=len(counted),
         twr_excluded_count=len(left_out.twr_ids),
         left_out_counts=left_out.reason_counts(counted),
+        bonus_stripping_adjustment=sum(
+            (h.bonus_stripping_adjustment for h in holdings_list), ZERO
+        ),
     )
 
 
