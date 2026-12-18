@@ -65,6 +65,14 @@ def is_unnumbered_folio(folio: str) -> bool:
     return normalize_folio_key(folio) in _UNNUMBERED_FOLIO_KEYS
 
 
+_DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")
+
+
+def normalize_demat_id(value: str) -> str:
+    """Compare demat/depository account numbers without dashes, spaces or letter case."""
+    return _DEMAT_ID_JUNK_RE.sub("", str(value or "")).upper()
+
+
 def plain_units(value: Decimal) -> str:
     if value == Decimal("0"):
         return "0"

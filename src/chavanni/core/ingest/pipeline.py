@@ -73,7 +73,7 @@ from chavanni.core.ledger.mutations import (
     match_ignored_instrument,
     remove_instrument_events,
 )
-from chavanni.core.ledger.quality import normalize_folio_key
+from chavanni.core.ledger.quality import normalize_demat_id, normalize_folio_key
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
@@ -236,6 +236,18 @@ def _find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqli
     ).fetchone()
     if row is not None:
         return row
+
+    if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
+        wanted = normalize_demat_id(acc.external_id)
+        if wanted:
+            for cand in conn.execute(
+                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
+            ).fetchall():
+                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
+                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
+                        if acc.holding_pattern != "joint":
+                            continue
+                    return cand
 
     if acc.kind == "mf_folio":
         folio_key = normalize_folio_key(acc.external_id)

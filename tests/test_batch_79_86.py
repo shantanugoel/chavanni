@@ -1156,7 +1156,7 @@ def test_linked_broker_trades_explain_only_their_own_demat_balance(tmp_path: Pat
     )
     _import(conn, cfg, b"%PDF-1.4 linked-cas", "cas.pdf", cas_model=cas)
     acc_a = conn.execute(
-        "SELECT id FROM accounts WHERE external_id = '12081600-AAAA1111'"
+        "SELECT id FROM accounts WHERE external_id = '12081600AAAA1111'"
     ).fetchone()[0]
     broker = _zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "Z1")])
     prev = preview_import(conn, broker, "z.csv")
@@ -1620,7 +1620,7 @@ def _lot_snapshot(conn) -> tuple[list[tuple[object, ...]], list[tuple[object, ..
 @pytest.mark.parametrize(
     ("opening_day", "expected_units", "expected_adj_by_ext"),
     [
-        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600-AAAA1111": Decimal("3333.34")}),
+        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600AAAA1111": Decimal("3333.34")}),
         ("2025-07-01", Decimal("150"), {"ZERODHA-PRIMARY": Decimal("10000")}),
         ("2025-06-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
     ],

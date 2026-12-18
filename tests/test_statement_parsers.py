@@ -946,7 +946,7 @@ def test_review_regressions_account_override_reversal_negative_cas_and_retry(tmp
         commit_import(conn, cfg, p_demat, b"%PDF-1.4 demat_first")
 
     demat_acc_id = conn.execute(
-        "SELECT id FROM accounts WHERE external_id = '12081600-99998888'"
+        "SELECT id FROM accounts WHERE external_id = '1208160099998888'"
     ).fetchone()["id"]
     conn.close()
 

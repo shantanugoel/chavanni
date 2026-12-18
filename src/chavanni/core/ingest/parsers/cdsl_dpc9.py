@@ -19,7 +19,7 @@ from chavanni.core.ingest.models import (
     ParsedStatement,
     compute_dedup_key,
 )
-from chavanni.core.ledger.quality import is_bonus_credit
+from chavanni.core.ledger.quality import is_bonus_credit, normalize_demat_id
 from chavanni.core.ledger.settlement import classify_narration
 
 PARSER_VERSION = "cdsl-dpc9-v2"
@@ -46,6 +46,22 @@ def transfer_quality(ev_type: str, detail: dict[str, Any]) -> dict[str, bool]:
     if is_bonus_credit(detail):
         return {"cost_known": True, "acquired_known": True}
     return {"cost_known": False, "acquired_known": False}
+
+def _bo_norm(value: str) -> str:
+    return normalize_demat_id(value) or str(value or "").strip()
+
+
+def _is_bo_token(value: str) -> bool:
+    raw = str(value or "").strip()
+    if not raw or PAN_RE.match(raw.upper()) or ISIN_RE.match(raw.upper()):
+        return False
+    if _parse_cdsl_date(raw) is not None:
+        return False
+    norm = normalize_demat_id(raw)
+    if len(norm) < 12 or len(norm) > 20 or not any(ch.isdigit() for ch in norm):
+        return False
+    return raw == norm or any(ch in raw for ch in "-_ /")
+
 
 def _parse_cdsl_date(val: str) -> date | None:
     s = val.strip()
@@ -258,7 +274,7 @@ def _parse_dpc9_positional_fields(
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
     text = data.decode("utf-8-sig", errors="replace")
-    cur_bo_id = "CDSL-DEMAT"
+    cur_bo_id = _bo_norm("CDSL-DEMAT")
     cur_stmt_date = today_ist()
     cur_isin: str | None = None
     cur_name: str | None = None
@@ -291,8 +307,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             row_pan: str | None = None
             row_date: date | None = None
             if len(parts) <= 5 and len(parts) >= 3:
-                if parts[1]:
-                    cur_bo_id = parts[1]
+                if parts[1] and _is_bo_token(parts[1]):
+                    cur_bo_id = _bo_norm(parts[1])
                 if parts[2]:
                     cand_pan = parts[2].upper()
                     if PAN_RE.match(cand_pan):
@@ -302,8 +318,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             else:
                 for p in parts[1:]:
                     up = p.upper()
-                    if BOID_RE.match(p):
-                        cur_bo_id = p
+                    if BOID_RE.match(p) or _is_bo_token(p):
+                        cur_bo_id = _bo_norm(p)
                     elif PAN_RE.match(up):
                         row_pan = up
                     else:
@@ -319,8 +335,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
         elif rec in ("02", "03"):
             for p in parts[1:]:
                 up = p.upper()
-                if BOID_RE.match(p):
-                    cur_bo_id = p
+                if BOID_RE.match(p) or _is_bo_token(p):
+                    cur_bo_id = _bo_norm(p)
                 elif PAN_RE.match(up):
                     pan_by_bo[cur_bo_id] = up
             if rec == "02":
@@ -470,8 +486,8 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
         elif rec == "07" and len(parts) >= 4:
             row_bo = cur_bo_id
             for p in parts[1:]:
-                if BOID_RE.match(p):
-                    row_bo = p
+                if BOID_RE.match(p) or _is_bo_token(p):
+                    row_bo = _bo_norm(p)
                     break
             _register_bo(row_bo)
             isin_idx = next((i for i, p in enumerate(parts) if ISIN_RE.match(p.upper())), None)
@@ -597,7 +613,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
     text = data.decode("utf-8-sig", errors="replace")
     rows = list(csv.reader(io.StringIO(text)))
 
-    cur_bo_id = "CDSL-DEMAT"
+    cur_bo_id = _bo_norm("CDSL-DEMAT")
     pan_by_bo: dict[str, str] = {}
     holder_by_bo: dict[str, str] = {}
     cov_start_by_bo: dict[str, date] = {}
@@ -635,7 +651,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         if section is None:
             first = norm_cells[0] if norm_cells else ""
             if first in ("bo id", "boid", "demat account") and len(cells) >= 2 and cells[1]:
-                cur_bo_id = cells[1].strip()
+                cur_bo_id = _bo_norm(cells[1])
                 _register_bo(cur_bo_id)
                 continue
             if first in ("client name", "holder name", "name") and len(cells) >= 2 and cells[1]:
@@ -661,8 +677,8 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
                 continue
 
             for c in cells:
-                if BOID_RE.match(c):
-                    cur_bo_id = c
+                if BOID_RE.match(c) or _is_bo_token(c):
+                    cur_bo_id = _bo_norm(c)
                     _register_bo(cur_bo_id)
                 elif PAN_RE.match(c.upper()):
                     pan_by_bo[cur_bo_id] = c.upper()
@@ -682,7 +698,7 @@ def parse_cdsl_csv(data: bytes) -> ParsedStatement:
         if not ISIN_RE.match(isin):
             # Might be a sub-header banner between sections
             continue
-        row_bo = str(row_map.get("bo id") or row_map.get("boid") or cur_bo_id).strip() or cur_bo_id
+        row_bo = _bo_norm(str(row_map.get("bo id") or row_map.get("boid") or cur_bo_id).strip() or cur_bo_id)
         _register_bo(row_bo)
 
         name = str(

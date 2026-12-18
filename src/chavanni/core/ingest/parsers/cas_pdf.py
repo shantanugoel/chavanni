@@ -15,6 +15,7 @@ from casparser.exceptions import CASParseError, IncorrectPasswordError, ParserEx
 from casparser_isin import MFISINDb
 
 from chavanni.core.clock import today_ist
+from chavanni.core.ledger.quality import normalize_demat_id
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -304,7 +305,11 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
                 continue
 
             inst_label = "CDSL" if "CDSL" in acc_type or "CDSL" in file_type else "NSDL"
-            ext_id = f"{dp_id}-{client_id}".strip("-") or acc_name or "DEMAT"
+            ext_id = (
+                normalize_demat_id(f"{dp_id}{client_id}")
+                if (dp_id or client_id)
+                else (acc_name or "DEMAT")
+            )
             acc_key = f"demat:{inst_label}:{ext_id}"
             if acc_key not in accounts_by_key:
                 accounts_by_key[acc_key] = ParsedAccount(
