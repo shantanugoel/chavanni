@@ -1769,6 +1769,56 @@ def harvest_candidate_quality(
     )
 
 
+def harvest_suggestion_quality(
+    ledger,
+    suggestion,
+    *,
+    pan_id: str | None = None,
+    staleness_days: Mapping[str, int] | None = None,
+) -> Quality:
+    """Quality of one harvesting suggestion from the shared model (price, class, term, FMV)."""
+    reasons: list[QualityReason] = []
+    value = getattr(suggestion, "sale_amount", None)
+    price_date = getattr(suggestion, "price_date", None)
+    if price_date is not None and price_is_stale(
+        getattr(suggestion, "kind", None),
+        price_date,
+        ledger.as_of,
+        staleness_days=staleness_days,
+    ):
+        reasons.append(make_reason(PRICE_STALE, value=value))
+    rule_notes = list(getattr(suggestion, "rule_notes", ()) or ())
+    rule_note = "; ".join(rule_notes) if rule_notes else None
+    guessed = _is_guessed(suggestion)
+    if guessed:
+        reasons.append(
+            make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note)
+        )
+    elif rule_note:
+        reasons.append(
+            make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
+        )
+    bonus_note = getattr(suggestion, "bonus_stripping_note", None)
+    bonus_adjustment = getattr(suggestion, "bonus_stripping_adjustment", None)
+    if bonus_note or bonus_adjustment:
+        _add_bonus_stripping(
+            reasons,
+            {bonus_note} if bonus_note else set(),
+            value=value,
+        )
+    sold_lots = list(getattr(suggestion, "sold_lots", ()) or ())
+    missing_fmv = sum(
+        1
+        for acq_date, split_date in sold_lots
+        if fmv_2018_missing(
+            ledger, suggestion.instrument_id, acq_date, split_date
+        )
+    )
+    if missing_fmv:
+        reasons.append(make_reason(FMV_2018_MISSING, count=missing_fmv, value=value))
+    return build_quality(reasons, pan_id=pan_id)
+
+
 def returns_quality(
     left_out,
     holdings: Collection,
