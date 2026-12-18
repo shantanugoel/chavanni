@@ -471,6 +471,11 @@ def _cross_source_conflicts(
     target_types = ACQUISITION_TYPES if ev.event_type in ACQUISITION_TYPES else DISPOSAL_TYPES
     if ev.event_type not in ACQUISITION_TYPES and ev.event_type not in DISPOSAL_TYPES:
         return []
+    ev_detail = getattr(ev, "detail", None) or {}
+    if isinstance(ev_detail, Mapping) and _is_opening_only(ev_detail):
+        # A statement balance is a fact for its date; replay works out what it adds. It is never
+        # a possible copy of a purchase (fix122d point 4).
+        return []
     placeholders = ",".join("?" for _ in target_types)
     params: list[object] = [
         pan,
@@ -486,7 +491,7 @@ def _cross_source_conflicts(
     for crow in conn.execute(
         f"""
         SELECT le.id, le.account_id, le.dedup_key, le.trade_date, le.event_type, le.quantity,
-               le.amount, a.institution, a.external_id,
+               le.amount, le.detail, a.institution, a.external_id,
                json_extract(le.detail, '$.cdsl_depository_txn') AS depository_txn
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
@@ -505,6 +510,8 @@ def _cross_source_conflicts(
     ):
         if crow["depository_txn"]:
             continue  # settled by the depository rule, not a row-by-row conflict
+        if _is_opening_only(_detail_dict(crow["detail"])):
+            continue  # statement balances are never copies of purchases
         if abs(Decimal(crow["quantity"])) != abs(ev.quantity):
             continue
         camt = abs(Decimal(crow["amount"]))
