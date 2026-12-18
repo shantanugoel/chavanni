@@ -175,7 +175,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
       )}
 
       <div className="cv-card overflow-x-auto">
-        <table className="cv-ledger-table">
+        <table className="cv-ledger-table cv-ledger-table-compact text-[12px]">
           <thead>
             <tr>
               <th>Status</th>
@@ -186,7 +186,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
               <th className="num">Computed units</th>
               <th className="num">Difference</th>
               <th className="num">Statement value</th>
-              <th>Action</th>
+              <th className="sticky right-0 z-[4] bg-[var(--cv-surface-sunken)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">Action</th>
             </tr>
           </thead>
           <tbody>
@@ -225,13 +225,13 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                         </span>
                       )}
                     </td>
-                    <td>
-                      <div className="font-semibold">{r.instrument_name}</div>
+                    <td className="max-w-[170px]">
+                      <div className="font-semibold break-words">{r.instrument_name}</div>
                       <div className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]">
                         {r.isin || r.source_kind}
                       </div>
                     </td>
-                    <td className="text-[12px]">
+                    <td className="text-[12px] max-w-[220px] break-words">
                       <div>{r.account_label}</div>
                       {((r.breakdown ?? []).length > 0 || r.note) && (
                         <details className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
@@ -273,7 +273,7 @@ export const ReconcilePage: React.FC<ReconcilePageProps> = ({
                     <td className="num">
                       <Money value={r.reported_value} privacy={privacy} />
                     </td>
-                    <td className="whitespace-nowrap">
+                    <td className="whitespace-nowrap pr-2 sticky right-0 z-[2] bg-[var(--cv-surface)] shadow-[-6px_0_10px_-8px_rgba(0,0,0,0.25)]">
                       {isMismatch && (
                         <button
                           type="button"

@@ -106,7 +106,14 @@ const JOB_LIST: Array<{ name: string; label: string; onDemand?: boolean }> = [
   { name: "backup", label: "SQLite WAL Backup & Integrity Check" },
 ];
 
-type DiffFilter = "all" | "new" | "settles" | "question" | "conflict" | "duplicate";
+type DiffFilter =
+  | "all"
+  | "new"
+  | "already_counted"
+  | "settles"
+  | "question"
+  | "conflict"
+  | "duplicate";
 
 export const InboxPage: React.FC<InboxPageProps> = ({
   imports,
@@ -1160,9 +1167,16 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
                   const visibleDiffs = prev
-                    ? prev.diff_events.filter((d) =>
-                        activeDiffFilter === "all" ? true : d.status === activeDiffFilter
-                      )
+                    ? prev.diff_events.filter((d) => {
+                        const alreadyCounted =
+                          d.event_type === "OPENING_LOT" &&
+                          d.statement_units != null &&
+                          Number(d.quantity) === 0;
+                        if (activeDiffFilter === "all") return true;
+                        if (activeDiffFilter === "already_counted") return alreadyCounted;
+                        if (activeDiffFilter === "new") return d.status === "new" && !alreadyCounted;
+                        return d.status === activeDiffFilter;
+                      })
                     : [];
                   return (
                     <div
@@ -1259,11 +1273,21 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   [
                                     ["all", `All (${prev.diff_events.length})`],
                                     ["new", `+ New (${prev.new_count})`],
-                                    ...(prev.diff_events.some((d) => d.status === "already_counted")
+                                    ...(prev.diff_events.some(
+                                      (d) =>
+                                        d.event_type === "OPENING_LOT" &&
+                                        d.statement_units != null &&
+                                        Number(d.quantity) === 0
+                                    )
                                       ? ([
                                           [
                                             "already_counted",
-                                            `Already counted (${prev.diff_events.filter((d) => d.status === "already_counted").length})`,
+                                            `Already counted (${prev.diff_events.filter(
+                                              (d) =>
+                                                d.event_type === "OPENING_LOT" &&
+                                                d.statement_units != null &&
+                                                Number(d.quantity) === 0
+                                            ).length})`,
                                           ],
                                         ] as const)
                                       : []),
@@ -1412,28 +1436,32 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   <tbody>
                                     {visibleDiffs.map((d, idx) => {
                                       const rowIdx = d.row_index ?? idx;
+                                      const alreadyCounted =
+                                        d.event_type === "OPENING_LOT" &&
+                                        d.statement_units != null &&
+                                        Number(d.quantity) === 0;
                                       return (
                                         <tr key={rowIdx}>
                                           <td>
                                             <span
                                               className={`px-1.5 py-0.5 text-[11px] rounded-[4px] border font-semibold whitespace-nowrap ${
-                                                d.status === "new"
+                                                alreadyCounted
+                                                  ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
+                                                  : d.status === "new"
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
-                                                  : d.status === "already_counted"
-                                                  ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
                                                   : d.status === "conflict" || d.status === "question"
                                                   ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
                                                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                                               }`}
                                             >
-                                              {d.status === "new"
+                                              {alreadyCounted
+                                                ? "Already counted"
+                                                : d.status === "new"
                                                 ? "+ New"
                                                 : d.status === "settles"
                                                 ? "≈ Settles trades"
-                                                : d.status === "already_counted"
-                                                ? "Already counted"
                                                 : d.status === "question"
                                                 ? "? Needs answer"
                                                 : d.status === "conflict"
@@ -1451,7 +1479,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                           </td>
                                           <td className="num">{Number(d.quantity).toFixed(4)}</td>
                                           <td className="num">
-                                            {d.status === "already_counted" ? (
+                                            {alreadyCounted ? (
                                               <span className="text-[var(--cv-ink-muted)]">—</span>
                                             ) : (
                                               <Money value={d.amount} privacy={privacy} decimals={2} />

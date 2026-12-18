@@ -733,12 +733,12 @@ def test_demat_balance_and_price_matching_purchase_are_both_kept(tmp_path: Path)
 
 
 def test_zero_and_partial_statement_rows_show_right_badge_and_amount(tmp_path: Path) -> None:
-    from chavanni.core.db.connect import write_tx
+    from fastapi.testclient import TestClient
+
     from chavanni.core.ingest.pipeline import commit_import, preview_import
     from chavanni.core.ledger.engine import load_ledger
     from chavanni.web.app import create_app
     from chavanni.web.auth import create_session, session_cookie_name
-    from fastapi.testclient import TestClient
 
     cfg, conn = setup(tmp_path / "partial")
     import_file(
@@ -794,7 +794,6 @@ def test_zero_and_partial_statement_rows_show_right_badge_and_amount(tmp_path: P
     row2 = next(d for d in prev2.diff_events if d.event_type == "OPENING_LOT")
     assert row2.quantity == 0
     assert row2.amount == 0
-    assert row2.status == "already_counted"
     assert "Duplicate balance" not in row2.reason
     with patch(
         "chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas
@@ -868,12 +867,12 @@ def test_random_holidays_full_moves_and_zero_lists_against_truth(tmp_path: Path)
         }
         holiday_dates = {date.fromisoformat(day) for day in holidays}
 
-        def settle(trade_day: date) -> date:
+        def settle(trade_day: date, _holidays=frozenset(holiday_dates)) -> date:
             d = trade_day
             remaining = 1
             while remaining:
                 d += date.resolution
-                if d.weekday() < 5 and d not in holiday_dates:
+                if d.weekday() < 5 and d not in _holidays:
                     remaining -= 1
             return d
 
@@ -893,7 +892,7 @@ def test_random_holidays_full_moves_and_zero_lists_against_truth(tmp_path: Path)
             "2025-06-30",
         ]
         trades: list[tuple[str, str, int]] = []
-        for i, day in enumerate(trade_days):
+        for _i, day in enumerate(trade_days):
             qty = rng.randint(2, 12)
             if day == "2025-01-10":
                 qty = rng.randint(6, 12)
@@ -991,3 +990,31 @@ def test_random_holidays_full_moves_and_zero_lists_against_truth(tmp_path: Path)
             file_ids[idx] = res.import_file_id
             assert holdings_units(conn, HDFC) == D(total_truth), (seed, idx, trades, statements)
         conn.close()
+
+
+def test_statement_quantity_is_taken_back_by_depository_rows_before_cut(tmp_path: Path) -> None:
+    specs = [
+        {
+            "raw": zerodha_file(
+                [
+                    ("HDFCBANK", HDFC, "2025-01-06", "buy", "50", "100.00", "B1"),
+                    ("HDFCBANK", HDFC, "2025-08-29", "buy", "10", "110.00", "B2"),
+                ]
+            ),
+            "name": "tradebook.csv",
+        },
+        cas_spec(
+            "cas-sun",
+            demat_cas_model(
+                "2025-08-31",
+                [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 60, 110)]}],
+            ),
+        ),
+        {
+            "raw": _udiff_row("1208160012345678", "30-08-2025", 10, "CR", "Off-Market Transfer"),
+            "name": "cdsl.csv",
+        },
+    ]
+    first = assert_all_same(run_every_order(tmp_path, specs))
+    assert _units(first, HDFC) == 70
+    assert first["reconcile"] and all(r[6] == "match" for r in first["reconcile"])

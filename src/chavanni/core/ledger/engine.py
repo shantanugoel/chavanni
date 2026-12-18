@@ -1978,7 +1978,6 @@ def _build_statement_cut_plan(ledger: Ledger, cutoff: date) -> _CutPlan:
     schedule: dict[tuple[object, date], date] = {}
     for gkey, accounts in group_accounts.items():
         iid = group_instrument[gkey]
-        acc_list = [ledger.accounts[aid] for aid in accounts if aid in ledger.accounts]
         demat_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "demat"}
         broker_accounts = {aid for aid in accounts if _account_role(ledger.accounts[aid]) == "broker"}
         broker_trades = [
@@ -2115,34 +2114,48 @@ def _refine_statement_cut_schedule(
             if prev is not None and baseline < prev:
                 baseline = prev
 
-            def _states(t: date) -> tuple[dict[int, Decimal], dict[int, Decimal]] | None:
-                return pre_sink.get((gkey, t))
+            def _states(
+                t: date, _gkey=gkey, _sink=pre_sink
+            ) -> tuple[dict[int, Decimal], dict[int, Decimal]] | None:
+                return _sink.get((_gkey, t))
 
-            def _units(t: date) -> Decimal | None:
-                state = _states(t)
+            def _units(
+                t: date,
+                _states_fn=_states,
+                _S=frozenset(S),
+                _meta=meta,
+            ) -> Decimal | None:
+                state = _states_fn(t)
                 if state is None:
                     return None
                 units_map, assigned = state
                 own = sum(
-                    (units_map.get(aid, ZERO) for aid in S if aid in meta.demat_accounts), ZERO
+                    (units_map.get(aid, ZERO) for aid in _S if aid in _meta.demat_accounts), ZERO
                 )
                 total_broker = sum(
-                    (units_map.get(aid, ZERO) for aid in meta.broker_accounts), ZERO
+                    (units_map.get(aid, ZERO) for aid in _meta.broker_accounts), ZERO
                 )
                 outside = sum(
-                    (assigned.get(aid, ZERO) for aid in meta.demat_accounts if aid not in S), ZERO
+                    (assigned.get(aid, ZERO) for aid in _meta.demat_accounts if aid not in _S),
+                    ZERO,
                 )
                 return own + max(ZERO, total_broker - outside)
 
-            def _statement_total(t: date) -> Decimal:
+            def _statement_total(
+                t: date,
+                _S=frozenset(S),
+                _meta=meta,
+                _day_meta=day_meta,
+                _D=D,
+            ) -> Decimal:
                 total = ZERO
-                for aid in S:
-                    q = day_meta.q_by_account.get(aid, ZERO)
+                for aid in _S:
+                    q = _day_meta.q_by_account.get(aid, ZERO)
                     net = sum(
                         (
                             signed
-                            for dep_date, signed in meta.depository_rows.get(aid, ())
-                            if t < dep_date <= D
+                            for dep_date, signed in _meta.depository_rows.get(aid, ())
+                            if t < dep_date <= _D
                         ),
                         ZERO,
                     )
@@ -2619,10 +2632,14 @@ def _replay_core(
         next_lot_id = [-1]
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
-        def _capture_boundary() -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+        def _capture_boundary(
+            _lots=lots_by_acc,
+            _aids=all_account_ids,
+            _assigned=broker_assigned,
+        ) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
             return (
-                {aid: _units_in_lots(lots_by_acc[aid]) for aid in all_account_ids},
-                dict(broker_assigned),
+                {aid: _units_in_lots(_lots[aid]) for aid in _aids},
+                dict(_assigned),
             )
 
         ev_idx = 0
@@ -3927,7 +3944,21 @@ def compute_reconcile(
             state = boundary_states.get((gkey, cut))
             if state is not None:
                 units_map, _assigned = state
-                return units_map.get(acc_id, ZERO)
+                units = units_map.get(acc_id, ZERO)
+                # The statement quantity was taken back by its own depository rows between the
+                # cut point and D before solving; add those settled rows back when comparing at D.
+                for ev in ledger.events:
+                    if (
+                        ev.account_id == acc_id
+                        and ev.instrument_id == inst_id
+                        and is_depository_row(ev)
+                        and cut < ev.trade_date <= as_of
+                    ):
+                        signed = (
+                            abs(ev.quantity) if depository_side(ev) == "in" else -abs(ev.quantity)
+                        )
+                        units += signed
+                return units
         key_cps = cps.get((acc_id, inst_id))
         return key_cps[date_idx[as_of]][0] if key_cps else ZERO
 

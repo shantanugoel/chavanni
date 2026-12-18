@@ -1493,11 +1493,7 @@ class UnconfirmedAccountDto(BaseModel):
 class DiffEventDto(BaseModel):
     row_index: int = 0
     conflicting_event_id: int | None = None
-    status: str = Field(
-        description="new | duplicate | conflict | settles | question | already_counted. "
-        "already_counted is a statement balance whose units are all already in the records; its "
-        "amount is zero."
-    )
+    status: str
     reason: str
     account_key: str
     account_label: str

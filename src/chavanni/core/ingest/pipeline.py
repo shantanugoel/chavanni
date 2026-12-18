@@ -1538,17 +1538,8 @@ def _preview_depository_groups(
                                 display_amt = statement_display_amount(
                                     after_ev.statement_units, added_units, after_ev.amount
                                 )
-                                already_counted = (
-                                    after_ev.statement_units is not None
-                                    and added_units == ZERO_DEC
-                                )
                                 updated_diffs[idx] = dataclasses.replace(
                                     d,
-                                    status=(
-                                        "already_counted"
-                                        if already_counted and d.status == "new"
-                                        else d.status
-                                    ),
                                     quantity=added_units,
                                     amount=display_amt,
                                     reason=line,
@@ -3593,7 +3584,6 @@ def _apply_replay(
     replay: _Replay,
     scope: list[int],
     now: str,
-    account_list_files: set[int] | None = None,
 ) -> tuple[int, int]:
     """Make the live ledger hold what the replay holds, by appending. Returns (reversed, restored).
 
@@ -3747,6 +3737,7 @@ def _apply_replay(
         )
     # Account lists are account-level facts, not instrument-level: refresh only the undone file
     # and the commits that were replayed for it; other files keep their rows.
+    account_list_files = getattr(replay, "account_list_files", None)
     if account_list_files:
         for part in _chunks(sorted(account_list_files)):
             marks = ",".join("?" * len(part))
@@ -3937,13 +3928,11 @@ def _reverse_import(
         replay = _Replay(conn, import_file_id, ids, now)
         try:
             replay.run(others, actions)
-            account_list_files = {import_file_id} | {
+            replay.account_list_files = {import_file_id} | {
                 c["import_file_id"] for c in commits if c["import_file_id"] != import_file_id
                 and scope & touches[int(c["seq"])]
             }
-            reversed_count, restored = _apply_replay(
-                conn, replay, ids, now, account_list_files=account_list_files
-            )
+            reversed_count, restored = _apply_replay(conn, replay, ids, now)
             _save_answers(conn, replay.revised)
         finally:
             replay.db.close()
