@@ -83,7 +83,11 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
         loaded_p,
     )
     _hash_query(h, conn, "import_files", 'SELECT * FROM "import_files" ORDER BY rowid', ())
-    _hash_query(h, conn, "instruments", 'SELECT * FROM "instruments" ORDER BY rowid', ())
+    _hash_query(
+        h, conn, "instruments",
+        f'SELECT * FROM "instruments" WHERE id IN {loaded_in} ORDER BY rowid',
+        loaded_p,
+    )
     _hash_query(h, conn, "ledger_events", 'SELECT * FROM "ledger_events" ORDER BY rowid', ())
     _hash_query(
         h, conn, "mf_portfolio_holdings",

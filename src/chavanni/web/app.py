@@ -713,6 +713,10 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     app.state.auth_limits = AuthRateLimits()
     app.state.ledger_cache = ledger_cache
 
+    def _schedule_price_refresh_if_needed(conn: sqlite3.Connection) -> None:
+        if import_prices.instruments_needing_prices(conn):
+            import_prices.schedule_price_refresh(cfg)
+
     @app.middleware("http")
     async def _mcp_exact_path(request: Request, call_next):
         if request.scope.get("path") == "/mcp":
@@ -1519,6 +1523,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _schedule_price_refresh_if_needed(conn)
         return RecentEventDto(**updated)
 
     @app.delete("/api/events/{event_id}", response_model=BulkDeleteEventsResponse, tags=["portfolio"])
@@ -2149,10 +2154,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
         # The raw statement was saved under the server's umask; make it private to this user.
         harden_permissions(cfg.imports_dir)
-        if res.inserted_events > 0:
-            # Fetch prices/history for newly imported holdings in the background; never blocks/fails
-            # the commit when the network is slow or down.
-            import_prices.schedule_import_price_refresh(cfg, res.import_file_id)
+        # Fetch prices/history for any holding that now matters without a stored price; never blocks
+        # or fails the commit when the network is slow or down.
+        _schedule_price_refresh_if_needed(conn)
         with _PREVIEW_LOCK:
             _PREVIEW_CACHE.pop(body.preview_token, None)
         return ImportCommitResponse(
@@ -2196,6 +2200,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     def api_reverse_import(import_file_id: int, request: Request, conn: DbDep) -> dict:
         require_full_session(request, conn, cfg)
         res = reverse_import(conn, import_file_id)
+        _schedule_price_refresh_if_needed(conn)
         return {
             "import_file_id": import_file_id,
             "reversed_events": res.reversed_events,
@@ -2320,6 +2325,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
         except ShortfallRequiredError as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
+        _schedule_price_refresh_if_needed(conn)
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 
     @app.post("/api/corporate-actions", tags=["portfolio"])

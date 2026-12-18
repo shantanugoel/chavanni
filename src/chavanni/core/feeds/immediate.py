@@ -1,9 +1,10 @@
-"""Fetch prices and history for holdings added by a successful import (issue #29).
+"""Fetch prices and history for instruments that matter but have no stored prices (#29).
 
-An import that adds a holding should not stay blank until the nightly sync. The commit path calls
-`schedule_import_price_refresh()` after the transaction succeeds; it runs in a daemon thread and
-records failures instead of raising, so a slow or offline network never slows down or fails the
-import.
+One function, `instruments_needing_prices()`, answers the question: instruments with ledger events
+and no daily price row yet. Web actions (imports, manual add, event edits, undo) schedule a single
+background worker when that set is non-empty; the CLI import command runs the same refresh in the
+foreground after printing the committed line. Failures are recorded/logged and never change the
+import's exit status.
 """
 
 from __future__ import annotations
@@ -25,16 +26,26 @@ from chavanni.core.ledger.scope import instruments_that_matter
 
 log = logging.getLogger(__name__)
 
+_state_lock = threading.Lock()
+_running = False
+_pending = False
+_worker_thread: threading.Thread | None = None
+_exec_lock = threading.Lock()
 
-def imported_instrument_ids(conn: sqlite3.Connection, import_file_id: int) -> list[int]:
-    """Instruments touched by the events this committed import inserted."""
+
+def instruments_needing_prices(conn: sqlite3.Connection) -> list[int]:
+    """Instrument ids that have ledger events and no stored daily price yet."""
     rows = conn.execute(
         """
-        SELECT DISTINCT instrument_id FROM ledger_events
-        WHERE import_file_id = ? AND event_type != 'REVERSAL'
-        ORDER BY instrument_id
-        """,
-        (int(import_file_id),),
+        SELECT DISTINCT le.instrument_id
+        FROM ledger_events le
+        JOIN instruments i ON i.id = le.instrument_id
+        WHERE i.kind IN ('mutual_fund', 'equity', 'etf', 'sgb')
+          AND NOT EXISTS (
+              SELECT 1 FROM prices p WHERE p.instrument_id = le.instrument_id
+          )
+        ORDER BY le.instrument_id
+        """
     ).fetchall()
     return [int(r[0]) for r in rows]
 
@@ -111,45 +122,59 @@ def refresh_instruments(
     return {"instruments": ids, "results": results, "errors": errors}
 
 
-def refresh_imported_instruments(
+def refresh_missing_prices(
     conn: sqlite3.Connection,
     config: Config,
-    import_file_id: int,
     *,
     http: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Fetch prices/history for every instrument an import added."""
-    ids = imported_instrument_ids(conn, import_file_id)
-    return refresh_instruments(conn, config, ids, http=http)
+    """Fetch prices/history for every instrument that has events but no stored price."""
+    with _exec_lock:
+        ids = instruments_needing_prices(conn)
+        if not ids:
+            return {"instruments": [], "results": {}, "errors": {}}
+        return refresh_instruments(conn, config, ids, http=http)
 
 
-def _refresh_worker(config: Config, import_file_id: int) -> None:
-    conn: sqlite3.Connection | None = None
-    try:
-        config.ensure_dirs()
-        conn = connect_rw(config.db_path)
-        result = refresh_imported_instruments(conn, config, import_file_id)
-        if result["errors"]:
-            log.warning(
-                "Immediate price refresh after import #%s had errors: %s",
-                import_file_id,
-                result["errors"],
-            )
-    except Exception:
-        # Never let a background price fetch affect the already-committed import or the process.
-        log.warning("Immediate price refresh after import #%s failed", import_file_id, exc_info=True)
-    finally:
-        if conn is not None:
-            conn.close()
+def _worker_loop(config: Config) -> None:
+    global _running, _pending, _worker_thread
+    while True:
+        conn: sqlite3.Connection | None = None
+        try:
+            config.ensure_dirs()
+            conn = connect_rw(config.db_path)
+            result = refresh_missing_prices(conn, config)
+            if result["errors"]:
+                log.warning("Immediate price refresh had errors: %s", result["errors"])
+        except Exception:
+            # Never let a background price fetch affect the already-committed action or the process.
+            log.warning("Immediate price refresh failed", exc_info=True)
+        finally:
+            if conn is not None:
+                conn.close()
+        with _state_lock:
+            if not _pending:
+                _running = False
+                _worker_thread = None
+                return
+            _pending = False
 
 
-def schedule_import_price_refresh(config: Config, import_file_id: int) -> threading.Thread:
-    """Start the import price/history refresh in the background and return its thread."""
-    thread = threading.Thread(
-        target=_refresh_worker,
-        args=(config, int(import_file_id)),
-        name=f"chavanni-import-prices-{import_file_id}",
-        daemon=True,
-    )
+def schedule_price_refresh(config: Config) -> threading.Thread | None:
+    """Start one background refresh; if one is already running, queue one more run."""
+    global _running, _pending, _worker_thread
+    with _state_lock:
+        if _running:
+            _pending = True
+            return _worker_thread
+        _running = True
+        _pending = False
+        thread = threading.Thread(
+            target=_worker_loop,
+            args=(config,),
+            name="chavanni-price-refresh",
+            daemon=True,
+        )
+        _worker_thread = thread
     thread.start()
     return thread

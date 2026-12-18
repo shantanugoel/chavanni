@@ -59,8 +59,8 @@ def instruments_that_matter(conn: sqlite3.Connection) -> MatteringInstruments:
         for r in conn.execute(
             """
             SELECT DISTINCT i.id
-            FROM instruments i
-            JOIN mf_portfolio_holdings h
+            FROM mf_portfolio_holdings h
+            JOIN instruments i
               ON i.isin IS NOT NULL AND upper(i.isin) = upper(h.holding_isin)
             WHERE h.scheme_id IN (SELECT instrument_id FROM ledger_events)
             """

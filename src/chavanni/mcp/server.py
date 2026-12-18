@@ -352,6 +352,7 @@ def create_mcp_server(
 
     def _ledger(conn, as_of: date | None = None) -> Ledger:
         """Load the ledger, limited to the PANs the request's token may read (stdio: all)."""
+        shared = ledger_cache is not None
         if ledger_cache is not None:
             # Inside the web app, share the same cache (and invalidation) as /api endpoints.
             ledger = ledger_cache.get(as_of)
@@ -359,7 +360,9 @@ def create_mcp_server(
             ledger = load_ledger(conn, as_of=as_of) if as_of is not None else load_ledger(conn)
         scope = _TOKEN_SCOPE.get()
         if scope is None or scope.allowed_pan_ids is None:
-            return ledger
+            # MCP tools memoise derived indexes; give them a fresh memo so the cached Ledger is
+            # never changed by a read tool.
+            return dataclasses.replace(ledger, memo={}) if shared else ledger
         wanted = set(scope.allowed_pan_ids)
         allowed = {
             str(r["pan"]) for r in conn.execute("SELECT pan, pan_id FROM pans") if str(r["pan_id"]) in wanted

@@ -11,7 +11,6 @@ import httpx
 
 from chavanni.core.clock import IST
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ledger.scope import instruments_that_matter
 
 MFAPI_NIFTY50_URL = "https://api.mfapi.in/mf/120716"  # UTI Nifty 50 Index Fund - Direct Growth (TRI proxy)
 NIFTY_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?range=10y&interval=1d"
@@ -115,8 +114,6 @@ def sync_nifty_benchmark(
         else:
             bench_id = int(row["id"])
 
-        if bench_id not in instruments_that_matter(conn).priced:
-            raise RuntimeError("Benchmark instrument is not in the price scope.")
         # Remove benchmark prices from other sources (e.g., index-point Yahoo closes vs TRI NAVs)
         # so cumulative returns never mix incomparable price scales.
         conn.execute(

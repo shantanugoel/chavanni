@@ -656,8 +656,18 @@ def _run_command(
                     f"Committed import #{res.import_file_id}: "
                     f"inserted={res.inserted_events}, snapshots={res.inserted_snapshots}"
                 )
-                if res.inserted_events > 0:
-                    import_prices.schedule_import_price_refresh(cfg, res.import_file_id)
+                try:
+                    if import_prices.instruments_needing_prices(conn):
+                        print("Fetching prices…")
+                        refreshed = import_prices.refresh_missing_prices(conn, cfg)
+                        if refreshed["errors"]:
+                            detail = "; ".join(
+                                " ".join(str(v).split()) for v in refreshed["errors"].values()
+                            )
+                            print(f"Price fetch failed: {detail}", file=sys.stderr)
+                except Exception as exc:
+                    message = " ".join(str(exc).split()) or type(exc).__name__
+                    print(f"Price fetch failed: {message}", file=sys.stderr)
         except IngestionError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)
             raise SystemExit(1) from exc

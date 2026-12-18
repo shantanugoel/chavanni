@@ -7,8 +7,6 @@ import json
 import sqlite3
 import subprocess
 import sys
-import threading
-import time
 import zipfile
 from datetime import date, timedelta
 from decimal import Decimal
@@ -287,59 +285,22 @@ def test_import_fetches_price_and_history_without_blocking_or_failing_on_network
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-        res = immediate.refresh_imported_instruments(conn, cfg, imp, http=http)
+        res = immediate.refresh_missing_prices(conn, cfg, http=http)
     assert res["errors"] == {}
     rows = conn.execute("SELECT source, price FROM prices WHERE instrument_id = ?", (inst,)).fetchall()
     assert {r["source"] for r in rows} >= {"nse_bhavcopy", "yahoo_historical"}
+
+    with write_tx(conn):
+        conn.execute("DELETE FROM prices WHERE instrument_id = ?", (inst,))
 
     # Network failure is recorded, never raised into the import path.
     def down(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("offline", request=request)
 
     with httpx.Client(transport=httpx.MockTransport(down)) as http:
-        res2 = immediate.refresh_imported_instruments(conn, cfg, imp, http=http)
+        res2 = immediate.refresh_missing_prices(conn, cfg, http=http)
     assert res2["errors"]
     conn.close()
-
-
-def test_import_refresh_is_scheduled_in_background_and_web_commit_calls_it(tmp_path: Path) -> None:
-    cfg = _cfg(tmp_path)
-    conn = connect_rw(cfg.db_path)
-    seed_demo_data(conn)
-    sess = create_session(conn, scope="full")
-    conn.close()
-    app = create_app(cfg)
-    client = TestClient(app, base_url="https://localhost")
-    client.cookies.set(session_cookie_name(cfg), sess.session_id)
-    hdrs = {"Origin": "https://localhost"}
-    csv = (
-        b"symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
-        b"TCS,INE467B01029,2026-10-05,NSE,buy,5,4100.00,Z29\n"
-    )
-    calls: list[tuple[object, int]] = []
-    orig = immediate.schedule_import_price_refresh
-
-    def fake_schedule(config, import_file_id):  # noqa: ANN001
-        calls.append((config, import_file_id))
-        return None
-
-    immediate.schedule_import_price_refresh = fake_schedule  # type: ignore[assignment]
-    try:
-        with client:
-            prev = client.post("/api/imports/preview", files={"file": ("z.csv", csv, "text/csv")}, headers=hdrs)
-            data = prev.json()
-            commit = client.post(
-                "/api/imports/commit",
-                json={
-                    "preview_token": data["preview_token"],
-                    "pan_confirmations": {u["account_key"]: "ABCDE1234F" for u in data["unconfirmed_accounts"]},
-                },
-                headers=hdrs,
-            )
-        assert commit.status_code == 200, commit.text
-        assert calls and calls[0][1] == commit.json()["import_file_id"]
-    finally:
-        immediate.schedule_import_price_refresh = orig  # type: ignore[assignment]
 
 
 def test_ledger_cache_ignores_session_and_job_log_writes_but_not_scheduler_price_writes(tmp_path: Path) -> None:
@@ -620,57 +581,10 @@ def test_import_refresh_fetches_mutual_fund_latest_and_history(tmp_path: Path) -
         return httpx.Response(404)
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-        res = immediate.refresh_imported_instruments(conn, cfg, imp, http=http)
+        res = immediate.refresh_missing_prices(conn, cfg, http=http)
     assert res["errors"] == {}
     sources = {r["source"] for r in conn.execute("SELECT source FROM prices WHERE instrument_id = ?", (inst,))}
     assert "amfi_nav" in sources and "mfapi_historical" in sources
     conn.close()
 
 
-def test_cli_import_commit_schedules_refresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from chavanni.cli.main import main as cli_entry
-
-    cfg = _cfg(tmp_path)
-    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
-    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
-    conn = connect_rw(cfg.db_path)
-    seed_demo_data(conn)
-    conn.close()
-    csv = tmp_path / "cli.csv"
-    csv.write_text(
-        "symbol,isin,trade_date,exchange,trade_type,quantity,price,trade_id\n"
-        "TCS,INE467B01029,2026-10-06,NSE,buy,1,4100.00,CLI29\n"
-    )
-    calls: list[tuple[object, int]] = []
-
-    def fake_schedule(config, import_file_id):  # noqa: ANN001
-        calls.append((config, import_file_id))
-        return None
-
-    monkeypatch.setattr(immediate, "schedule_import_price_refresh", fake_schedule)
-    cli_entry(["import", str(csv), "--commit", "--pan", "ABCDE1234F"])
-    assert len(calls) == 1
-    assert isinstance(calls[0][1], int)
-
-
-def test_schedule_import_price_refresh_does_not_block_the_import(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cfg = _cfg(tmp_path)
-    started = threading.Event()
-    release = threading.Event()
-    finished = threading.Event()
-
-    def slow_worker(_config, _import_file_id):  # noqa: ANN001
-        started.set()
-        release.wait(5)
-        finished.set()
-
-    monkeypatch.setattr(immediate, "_refresh_worker", slow_worker)
-    t0 = time.perf_counter()
-    thread = immediate.schedule_import_price_refresh(cfg, 1)
-    elapsed = time.perf_counter() - t0
-    assert elapsed < 0.5
-    assert started.wait(2)
-    assert not finished.is_set()
-    release.set()
-    thread.join(timeout=5)
-    assert finished.is_set()

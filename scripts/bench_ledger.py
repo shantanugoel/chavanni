@@ -172,6 +172,32 @@ def main() -> None:
         f"load_ledger       {load_s:7.3f}s  peak={peak / (1024 * 1024):7.1f} MB  "
         f"instruments={len(ledger.instruments)} price_series={len(ledger.prices_by_inst)}"
     )
+    # Time one cache check after a write to an unrelated table (job_runs): the cache must notice
+    # the commit, hash only what load_ledger reads, keep its entries and return the same Ledger.
+    from chavanni.core.db.connect import write_tx
+    from chavanni.core.ledger.cache import LedgerCache
+
+    cache = LedgerCache(cfg.db_path)
+    try:
+        warm = cache.get()
+        other = connect_rw(cfg.db_path)
+        try:
+            with write_tx(other):
+                other.execute(
+                    "INSERT INTO job_runs (job_name, status, started_at, finished_at, summary) "
+                    "VALUES ('bench-unrelated', 'ok', '2026-01-01T00:00:00+00:00', "
+                    "'2026-01-01T00:00:00+00:00', '{}')"
+                )
+        finally:
+            other.close()
+        t = time.perf_counter()
+        checked = cache.get()
+        cache_check_ms = (time.perf_counter() - t) * 1000.0
+        assert checked is warm
+        print(f"cache check       {cache_check_ms:7.1f} ms  (after unrelated job_runs write)")
+    finally:
+        cache.close()
+
     t = time.perf_counter()
     rep = replay_lots(ledger)
     print(f"replay_lots       {time.perf_counter() - t:7.3f}s")
