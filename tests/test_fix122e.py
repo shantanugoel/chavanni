@@ -3,6 +3,9 @@ settlement only when they prove a holiday, and the cut-point search always settl
 
 from __future__ import annotations
 
+import csv
+import io
+import zipfile
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -11,9 +14,11 @@ from unittest.mock import patch
 import pytest
 from casparser.enums import TransactionType
 
+from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import compute_reconcile, load_ledger
 from chavanni.core.ledger.mutations import delete_events
+from chavanni.core.ledger_export import export_ledger_archive
 from fix122c_helpers import (
     HDFC,
     PAN,
@@ -336,3 +341,70 @@ def test_statements_of_two_demats_add_nothing_the_tradebook_has(
     specs = [_book(trades), *(_cas(day, (client, qty)) for day, client, qty in statements)]
     first = assert_all_same(run_every_order(tmp_path, specs))
     assert _units(first, HDFC) == units
+
+
+def test_the_ledger_archive_brings_the_statements_account_lists_back(tmp_path: Path) -> None:
+    """Without the list, a share missing from a later statement would keep its old balance."""
+    cfg, conn = setup(tmp_path / "from")
+    for spec in (
+        _cas("2025-04-30", ("11111111", 40), ("22222222", 0)),
+        _cas("2025-05-31", ("11111111", 0), ("22222222", 40)),
+    ):
+        import_file(conn, cfg, spec)
+    before = snapshot(conn)
+    archive = export_ledger_archive(conn)
+    rows = [tuple(r) for r in conn.execute("SELECT * FROM statement_account_lists ORDER BY id")]
+    conn.close()
+    assert len(rows) == 4
+
+    new_cfg, new = setup(tmp_path / "to")
+    commit_import(new, new_cfg, preview_import(new, archive, "ledger.zip"), archive)
+    assert [tuple(r) for r in new.execute("SELECT * FROM statement_account_lists ORDER BY id")] == rows
+    assert snapshot(new) == before
+    new.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("as_of", "20250531"),
+        ("as_of", "2025-W22-6"),
+        ("source_kind", ""),
+        ("source_kind", "cas_cams"),
+        ("complete", "2"),
+        ("account_id", "999"),
+        ("import_file_id", "999"),
+    ],
+)
+def test_a_damaged_account_list_in_an_archive_is_refused(
+    tmp_path: Path, column: str, value: str
+) -> None:
+    """A list the app ignores would silently count the moved shares twice."""
+    cfg, conn = setup(tmp_path / "from")
+    for spec in (
+        _cas("2025-04-30", ("11111111", 40), ("22222222", 0)),
+        _cas("2025-05-31", ("11111111", 0), ("22222222", 40)),
+    ):
+        import_file(conn, cfg, spec)
+    archive = export_ledger_archive(conn)
+    conn.close()
+    name = "statement_account_lists.csv"
+    damaged = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive)) as old, zipfile.ZipFile(damaged, "w") as new:
+        for info in old.infolist():
+            content = old.read(info.filename)
+            if info.filename == name:
+                rows = list(csv.reader(io.StringIO(content.decode("utf-8-sig"))))
+                rows[-1][rows[0].index(column)] = value
+                out = io.StringIO()
+                csv.writer(out).writerows(rows)
+                content = out.getvalue().encode()
+            new.writestr(info.filename, content)
+
+    new_cfg, new_conn = setup(tmp_path / "to")
+    before = list(new_conn.iterdump())
+    with pytest.raises(IngestionError, match="statement"):
+        prev = preview_import(new_conn, damaged.getvalue(), "ledger.zip")
+        commit_import(new_conn, new_cfg, prev, damaged.getvalue())
+    assert list(new_conn.iterdump()) == before
+    new_conn.close()

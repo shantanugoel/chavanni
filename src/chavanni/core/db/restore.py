@@ -45,6 +45,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from chavanni.core.clock import now_ist
@@ -62,6 +63,7 @@ from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.permissions import ensure_private_dir, open_private_lock_file
 
 LOCK_FILENAME = "database.lock"
+RESTORE_JOURNAL_FILENAME = ".restore-journal.json"
 PRE_RESTORE_DIRNAME = "pre-restore"
 REQUIRED_TABLES = frozenset({"pans", "accounts", "instruments", "ledger_events"})
 _SIDECARS = ("-wal", "-shm", "-journal")
@@ -89,8 +91,15 @@ class RestoreResult:
 
 
 @contextmanager
-def database_access_lock(config: Config, *, exclusive: bool = False) -> Iterator[None]:
-    """Hold the data directory's database lock: shared for app processes, exclusive for restore."""
+def database_access_lock(
+    config: Config, *, exclusive: bool = False, recovering: bool = False
+) -> Iterator[None]:
+    """Hold the data directory's database lock: shared for app processes, exclusive for restore.
+
+    A restore writes its journal only while it holds the lock exclusively. So a journal found after
+    getting the lock was left by a restore that was killed, and the files may be a mix of old and
+    new: only the recovery itself (`recovering`) may go on.
+    """
     ensure_private_dir(config.locks_dir)
     fh = open_private_lock_file(config.locks_dir / LOCK_FILENAME, "a")
     try:
@@ -108,6 +117,11 @@ def database_access_lock(config: Config, *, exclusive: bool = False) -> Iterator
                 "then try again."
             ) from exc
         try:
+            if not recovering and (config.data_dir / RESTORE_JOURNAL_FILENAME).exists():
+                raise DatabaseInUseError(
+                    "A restore was interrupted just now and has to be finished or undone first. "
+                    "Run the command again; that happens automatically at the start."
+                )
             yield
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
@@ -180,6 +194,34 @@ def _inspect(staged: Path, source: Path) -> int:
             f"{', '.join(sorted(REQUIRED_TABLES - tables)) or 'none'}). {_NOTHING_CHANGED}"
         )
     return version
+
+
+def _finish_running_jobs(staged: Path) -> None:
+    """Mark jobs that were still running when a backup was taken as interrupted by the restore.
+
+    A backup taken while the backup job (or any other job) was running contains its `running`
+    row with no finish time. Restoring that copy must not leave the job looking alive.
+    """
+    conn = sqlite3.connect(str(staged), isolation_level=None)
+    try:
+        now = datetime.now(UTC).isoformat()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            UPDATE job_runs
+            SET status = 'failed',
+                finished_at = ?,
+                error = CASE
+                    WHEN error IS NULL OR trim(error) = '' THEN 'Interrupted by restore'
+                    ELSE error
+                END
+            WHERE status = 'running'
+            """,
+            (now,),
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
 
 
 def check_backup_file(source: Path) -> None:
@@ -329,6 +371,10 @@ def _install(staged: Path, live: Path, *, live_existed: bool, live_damaged: bool
 def restore_database(config: Config, source: Path) -> RestoreResult:
     """Replace the live database with `source` after checking it. See the module docstring."""
     source = source.expanduser()
+    if source.is_dir():
+        from chavanni.core.db.atomic_restore import restore_bundle_atomically
+
+        return restore_bundle_atomically(config, source)  # type: ignore[return-value]
     if not source.is_file():
         raise RestoreError(f"Backup file not found: {source}. {_NOTHING_CHANGED}")
     live = config.db_path
@@ -351,6 +397,7 @@ def restore_database(config: Config, source: Path) -> RestoreResult:
                         f"{source} has schema version {source_version} and could not be upgraded to "
                         f"{SCHEMA_VERSION}: {exc} {_NOTHING_CHANGED}"
                     ) from exc
+            _finish_running_jobs(staged)
 
             saved, verified = _save_current(config)
             _install(

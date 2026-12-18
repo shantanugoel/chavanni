@@ -52,6 +52,7 @@ type SessionDto = components["schemas"]["SessionDto"];
 type RecoveryKeyStatusDto = components["schemas"]["RecoveryKeyStatusDto"];
 type RecoveryKeyCreatedResponse = components["schemas"]["RecoveryKeyCreatedResponse"];
 type DataHealthResponse = components["schemas"]["DataHealthResponse"];
+type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateResponse"];
 
 
 const TAB_LOADING_LABELS: Record<NavTab, string> = {
@@ -1285,13 +1286,17 @@ export const App: React.FC = () => {
               accounts={meta?.accounts || []}
               privacy={privacy}
               initialSubTab={settingsSubTabRequest ?? undefined}
-              onUpdatePreferences={async (prefs) => {
-                await apiJson("/api/settings/preferences", {
+              onUpdatePreferences={async (prefs, confirmBackupSecondDir = false) => {
+                const res = await apiJson<PreferencesUpdateResponse>("/api/settings/preferences", {
                   method: "PATCH",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ preferences: prefs }),
+                  body: JSON.stringify({
+                    preferences: prefs,
+                    confirm_backup_second_dir: confirmBackupSecondDir,
+                  }),
                 });
                 await refreshData();
+                return res;
               }}
               onCreateMcpToken={async (label, expiresInDays, panIds) => {
                 const res = await apiJson<McpTokenCreatedResponse>("/api/settings/mcp-tokens", {

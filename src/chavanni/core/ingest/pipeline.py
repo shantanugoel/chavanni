@@ -19,6 +19,11 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db import migrate as migrations
 from chavanni.core.db.connect import write_tx
+from chavanni.core.export_format import (
+    EXPORT_SOURCE_KIND,
+    LEDGER_CSV_SPREADSHEET_MESSAGE,
+    looks_like_exported_ledger_csv,
+)
 from chavanni.core.ingest.depository import (
     BROKER_EVENT_TYPES,
     DEPOSITORY_EVENT_TYPES,
@@ -98,6 +103,12 @@ from chavanni.core.ledger.user_actions import (
     row_values,
     saved_sets_off,
 )
+from chavanni.core.ledger_export import (
+    build_export_preview,
+    commit_ledger_export,
+    is_export_zip,
+    parse_ledger_export,
+)
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
 from chavanni.core.tax.bonus_stripping import statement_bonus_preview_messages
@@ -151,6 +162,8 @@ def detect_and_parse(
         raise IngestionError(f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB upload cap.")
     if not raw_bytes:
         raise IngestionError("Uploaded file is empty.")
+    if looks_like_exported_ledger_csv(raw_bytes):
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
 
     lower_name = filename.lower()
     kind = source_kind.strip().lower() if source_kind and source_kind.strip() else None
@@ -611,6 +624,16 @@ def preview_import(
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = _clean_confirmations(pan_confirmations)
+    if looks_like_exported_ledger_csv(raw_bytes):
+        raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
+    kind_hint = source_kind.strip().lower() if source_kind and source_kind.strip() else None
+    if (
+        kind_hint == EXPORT_SOURCE_KIND
+        or is_export_zip(raw_bytes, filename)
+        or (kind_hint is None and filename.lower().endswith(".zip"))
+    ):
+        archive = parse_ledger_export(raw_bytes)
+        return build_export_preview(conn, archive, raw_bytes, filename)
     parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
     return preview_statement(
         conn,
@@ -1952,6 +1975,8 @@ def commit_import(
     force_reparse: bool = False,
 ) -> ImportResult:
     """Atomically commit a previewed import in one BEGIN IMMEDIATE transaction."""
+    if preview.export_archive is not None:
+        return commit_ledger_export(conn, preview, preview.export_archive)
     if preview.already_imported and preview.existing_import_id is not None:
         return ImportResult(
             import_file_id=preview.existing_import_id,
