@@ -21,6 +21,10 @@ export interface EventEditPayload {
   cost_known?: boolean;
   /** Real purchase date of an opening balance or transfer in; "" clears it. */
   acquired_on?: string;
+  /** Employee share of an EPF CONTRIBUTION; "" clears it. */
+  employee_amount?: string;
+  /** Employer share of an EPF CONTRIBUTION; "" clears it. */
+  employer_amount?: string;
   /** True confirms a 409 shortfall (a sale or back-dated edit leaving unmatched units). */
   confirm_shortfall?: boolean;
 }
@@ -33,10 +37,24 @@ export interface EventFormValues {
   price: string;
   amount: string;
   fees: string;
+  employee_amount: string;
+  employer_amount: string;
+}
+
+/** An event DTO as loaded by the forms; EPF fields may be absent on non-EPF events. */
+export interface EventFormSource {
+  event_type: string;
+  trade_date: string;
+  quantity: string;
+  price: string;
+  amount: string;
+  fees: string;
+  employee_amount?: string | null;
+  employer_amount?: string | null;
 }
 
 /** Snapshot the editable fields of an event for change detection. */
-export function eventFormValues(ev: EventFormValues): EventFormValues {
+export function eventFormValues(ev: EventFormSource): EventFormValues {
   return {
     event_type: ev.event_type,
     trade_date: ev.trade_date,
@@ -44,6 +62,8 @@ export function eventFormValues(ev: EventFormValues): EventFormValues {
     price: ev.price,
     amount: ev.amount,
     fees: ev.fees,
+    employee_amount: ev.employee_amount ?? "",
+    employer_amount: ev.employer_amount ?? "",
   };
 }
 

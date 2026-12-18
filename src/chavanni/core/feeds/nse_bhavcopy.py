@@ -17,6 +17,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.scope import instruments_that_matter
+from chavanni.core.sgb import effective_sgb_details, sgb_accrued_interest
 
 NSE_BHAVCOPY_URL = (
     "https://nsearchives.nseindia.com/content/cm/BhavCopy_NSE_CM_0_0_0_{ymd}_F_0000.csv.zip"
@@ -111,38 +112,34 @@ def _extract_csv_from_zip(zip_bytes: bytes) -> str:
 
 
 def _sgb_clean_price(inst_row: sqlite3.Row | None, r: BhavcopyRow) -> Decimal:
-    """Close price, minus the accrued 2.5% SGB coupon when issue date and face value are known."""
+    """NSE Bhavcopy close, less the accrued SGB coupon when the ISIN's details are known.
+
+    NSE circular CMTR/32540 (9 June 2016) says trading in Sovereign Gold Bonds is inclusive of
+    accrued interest (a dirty price), so the Bhavcopy close contains the coupon accrued since the
+    last half-yearly coupon date. The tranche details come from the built-in table by ISIN, or from
+    the instrument's metadata for an unknown ISIN. The nominal issue price (face value) is only the
+    coupon base; it is never used as the holder's purchase cost.
+    """
     price = r.close_price
-    # If SGB row has issue_date & face_value metadata, strip accrued 2.5% coupon since last semi-annual coupon date
-    if inst_row is not None and inst_row["kind"] == "sgb" and inst_row["metadata"]:
-        try:
-            meta = json.loads(inst_row["metadata"])
-            if isinstance(meta, dict) and meta.get("issue_date") and meta.get("face_value"):
-                issue_d = date.fromisoformat(str(meta["issue_date"])[:10])
-                fv = Decimal(str(meta["face_value"]))
-                if fv > Decimal("0") and r.trade_date > issue_d:
-                    # Semi-annual coupon dates are at 6-month intervals from issue_date
-                    m = issue_d.month
-                    d_day = issue_d.day
-                    c_month1 = m
-                    c_month2 = ((m - 1 + 6) % 12) + 1
-                    candidates = []
-                    for yr in (r.trade_date.year - 1, r.trade_date.year):
-                        for cm in (c_month1, c_month2):
-                            try:
-                                cd = date(yr, cm, d_day)
-                            except ValueError:
-                                cd = date(yr, cm, 28)
-                            if cd <= r.trade_date:
-                                candidates.append(cd)
-                    last_coupon = max(candidates) if candidates else issue_d
-                    accrued_days = (r.trade_date - last_coupon).days
-                    if accrued_days > 0:
-                        accrued = (fv * Decimal("0.025") * Decimal(accrued_days) / Decimal("365")).quantize(Decimal("0.01"))
-                        if price > accrued:
-                            price = price - accrued
-        except (ValueError, TypeError, InvalidOperation):
-            pass
+    if inst_row is None or inst_row["kind"] != "sgb":
+        return price
+    meta: object = None
+    try:
+        raw_meta = inst_row["metadata"]
+        meta = json.loads(raw_meta) if raw_meta else None
+    except (KeyError, IndexError, TypeError, ValueError):
+        meta = None
+    try:
+        raw_isin = inst_row["isin"]
+    except (KeyError, IndexError):
+        raw_isin = None
+    details = effective_sgb_details(
+        str(raw_isin) if raw_isin is not None else None,
+        meta if isinstance(meta, dict) else None,
+    )
+    accrued = sgb_accrued_interest(details, r.trade_date)
+    if accrued > Decimal("0") and price > accrued:
+        return price - accrued
     return price
 
 

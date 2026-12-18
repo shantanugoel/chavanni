@@ -107,6 +107,7 @@ from chavanni.core.ledger.mutations import (
     remove_ignored_instrument,
     remove_instrument_events,
     unmatched_units_by_key,
+    validate_epf_amounts,
     validate_event_values,
 )
 from chavanni.core.ledger.quality import (
@@ -149,6 +150,7 @@ from chavanni.core.settings import (
     revoke_mcp_token,
     set_app_settings,
 )
+from chavanni.core.sgb import effective_sgb_details, tranche_for_isin
 from chavanni.core.tax.class_override import (
     ClassOverrideError,
     check_overridable,
@@ -283,6 +285,8 @@ from chavanni.web.schemas import (
     SessionDto,
     SettingsSummaryResponse,
     SettledDepositoryRowDto,
+    SgbDetailsDto,
+    SgbDetailsUpdateRequest,
     SignOutOthersResponse,
     SpeculativeGainRowDto,
     SqliteId,
@@ -540,13 +544,28 @@ def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
     }
 
 
+def _event_amount_detail(ev: LedgerEvent, key: str) -> str | None:
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    raw = detail.get(key)
+    if raw is None:
+        return None
+    try:
+        return format_event_decimal(Decimal(str(raw)), 2)
+    except (ValueError, ArithmeticError):
+        return str(raw)
+
+
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
     facts = event_facts(ledger, ev)
     acq_on = ev.detail.get(ACQUIRED_ON_KEY) if ev.event_type in ("OPENING_LOT", "TRANSFER_IN") else None
     acc = ledger.accounts.get(ev.account_id)
+    inst = ledger.instruments.get(ev.instrument_id)
     pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
     return {
+        "instrument_kind": inst.kind if inst is not None else None,
+        "employee_amount": _event_amount_detail(ev, "employee_amount"),
+        "employer_amount": _event_amount_detail(ev, "employer_amount"),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -685,6 +704,29 @@ def _unmatched_sale_dto(s: UnmatchedSale) -> UnmatchedSaleDto:
     )
 
 
+def _sgb_details_dto(isin: str | None, metadata: dict[str, object]) -> SgbDetailsDto:
+    details = effective_sgb_details(isin, metadata)
+    return SgbDetailsDto(
+        isin=details.isin,
+        nse_symbol=details.nse_symbol,
+        series_name=details.series_name,
+        issue_date=details.issue_date.isoformat() if details.issue_date else None,
+        maturity_date=details.maturity_date.isoformat() if details.maturity_date else None,
+        face_value=_s(details.face_value),
+        coupon_pct=_s(details.coupon_pct),
+        source_issue=details.source_issue,
+        source_isin=details.source_isin,
+        from_builtin_table=details.from_builtin_table,
+        can_edit=not details.from_builtin_table,
+    )
+
+
+def _sgb_details_for_instrument(inst) -> SgbDetailsDto | None:
+    if inst is None or inst.kind != "sgb":
+        return None
+    return _sgb_details_dto(inst.isin, inst.metadata if isinstance(inst.metadata, dict) else {})
+
+
 def _holding_dto(
     ledger: Ledger,
     h: HoldingSummary,
@@ -695,6 +737,7 @@ def _holding_dto(
     bucket: str | None = None,
     staleness_days=None,
 ) -> HoldingDto:
+    inst = ledger.instruments.get(h.instrument_id)
     return HoldingDto(
         instrument_id=h.instrument_id,
         isin=h.isin,
@@ -742,6 +785,7 @@ def _holding_dto(
             h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
         ),
         pending_bonus_note=h.pending_bonus_note,
+        sgb_details=_sgb_details_for_instrument(inst),
     )
 
 
@@ -2047,6 +2091,89 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             fmv_2018_01_31=_s(fmv18) if fmv18 is not None else None,
         )
 
+    @app.patch(
+        "/api/instruments/{instrument_id}/sgb-details",
+        response_model=SgbDetailsDto,
+        tags=["portfolio"],
+    )
+    def patch_sgb_details(
+        instrument_id: int,
+        body: SgbDetailsUpdateRequest,
+        request: Request,
+        conn: DbDep,
+    ) -> SgbDetailsDto:
+        require_full_session(request, conn, cfg)
+        row = conn.execute(
+            "SELECT id, kind, isin, metadata FROM instruments WHERE id = ?", (instrument_id,)
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Instrument not found.")
+        if str(row["kind"]) != "sgb":
+            raise HTTPException(
+                status_code=400, detail="SGB issue details apply only to Sovereign Gold Bonds."
+            )
+        isin = str(row["isin"]).strip().upper() if row["isin"] else None
+        if tranche_for_isin(isin) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "This ISIN's issue details come from the built-in SGB table and can't be "
+                    "changed. The table has the issue date, maturity date, nominal issue price "
+                    "and coupon."
+                ),
+            )
+        try:
+            metadata = json.loads(row["metadata"] or "{}")
+        except (TypeError, ValueError):
+            metadata = {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        try:
+            date_re = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", re.ASCII)
+            for field, label in (
+                ("issue_date", "issue date"),
+                ("maturity_date", "maturity date"),
+            ):
+                value = getattr(body, field)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if not text:
+                    metadata.pop(field, None)
+                    continue
+                if not date_re.match(text):
+                    raise ValueError(f"The {label} must be YYYY-MM-DD.")
+                try:
+                    parsed_date = date.fromisoformat(text)
+                except ValueError as exc:
+                    raise ValueError(f"The {label} must be a valid date in YYYY-MM-DD.") from exc
+                metadata[field] = parsed_date.isoformat()
+            for field, label in (("face_value", "face value"), ("coupon_pct", "coupon percent")):
+                value = getattr(body, field)
+                if value is None:
+                    continue
+                text = str(value).strip()
+                if not text:
+                    metadata.pop(field, None)
+                    continue
+                parsed_dec = parse_event_decimal(label, text)
+                if parsed_dec <= ZERO:
+                    raise ValueError(f"The {label} must be greater than zero.")
+                metadata[field] = format(parsed_dec, "f")
+            issue_s = metadata.get("issue_date")
+            maturity_s = metadata.get("maturity_date")
+            if issue_s and maturity_s:
+                if date.fromisoformat(str(issue_s)) >= date.fromisoformat(str(maturity_s)):
+                    raise ValueError("The issue date must be before the maturity date.")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with write_tx(conn):
+            conn.execute(
+                "UPDATE instruments SET metadata = ? WHERE id = ?",
+                (json.dumps(metadata, sort_keys=True), instrument_id),
+            )
+        return _sgb_details_dto(isin, metadata)
+
     @app.get("/api/lots", response_model=list[LotDto], tags=["portfolio"])
     def get_lots(
         request: Request,
@@ -2160,6 +2287,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
                 confirm_shortfall=body.confirm_shortfall,
             )
         except KeyError as exc:
@@ -3111,6 +3240,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             amt_d = parse_event_decimal("amount", body.amount)
             fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
             validate_event_values(ev_type, qty_d, px_d, amt_d)
+            epf_detail = validate_epf_amounts(
+                event_type=ev_type,
+                instrument_kind=kind,
+                total=amt_d,
+                employee_amount=body.employee_amount,
+                employer_amount=body.employer_amount,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -3150,6 +3286,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                         "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
                         (body.ticker.upper(), kind),
                     ).fetchone()
+                if inst is None and not body.isin and not body.ticker:
+                    # Manual EPF/PPF/custom entries have no ISIN or ticker; reuse the same
+                    # unnamed-identifier instrument by kind and name so later contributions and
+                    # interest land on the same fund.
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+                        "AND isin IS NULL AND ticker IS NULL",
+                        (kind, inst_name),
+                    ).fetchone()
                 if inst is None:
                     inst_id = int(
                         conn.execute(
@@ -3183,6 +3328,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     amount=amt_d,
                     fees=fees_d,
                     now=now,
+                    detail=epf_detail,
                 )
                 if before_unmatched is not None:
                     check_new_shortfalls(conn, [inst_id], before_unmatched)
@@ -3441,8 +3587,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_income=_s(rep.total_income) or "0.00",
             taxable_dividend=_s(rep.taxable_dividend) or "0.00",
             exempt_dividend=_s(rep.exempt_dividend) or "0.00",
-            taxable_interest=_s(rep.taxable_interest) or "0.00",
-            exempt_interest=_s(rep.exempt_interest) or "0.00",
+            taxable_interest=_s(rep.taxable_interest),
+            exempt_interest=_s(rep.exempt_interest),
             not_verified=rep.not_verified,
             dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
             rule_notes=[
@@ -3455,8 +3601,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     label=m.label,
                     taxable_dividend=_s(m.taxable_dividend) or "0.00",
                     exempt_dividend=_s(m.exempt_dividend) or "0.00",
-                    taxable_interest=_s(m.taxable_interest) or "0.00",
-                    exempt_interest=_s(m.exempt_interest) or "0.00",
+                    taxable_interest=_s(m.taxable_interest),
+                    exempt_interest=_s(m.exempt_interest),
                     total=_s(m.total) or "0.00",
                 )
                 for m in rep.monthly_series
@@ -3469,8 +3615,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     kind=r.kind,
                     events_count=r.events_count,
                     total_amount=_s(r.total_amount) or "0.00",
-                    taxable_amount=_s(r.taxable_amount) or "0.00",
-                    exempt_amount=_s(r.exempt_amount) or "0.00",
+                    taxable_amount=_s(r.taxable_amount),
+                    exempt_amount=_s(r.exempt_amount),
+                    quality=_quality_dto(r.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for r in rep.by_instrument
             ],
@@ -3486,14 +3633,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     account_label=e.account_label,
                     owner_pan=e.owner_pan,
                     amount=_s(e.amount) or "0.00",
-                    taxable_amount=_s(e.taxable_amount) or "0.00",
-                    exempt_amount=_s(e.exempt_amount) or "0.00",
+                    taxable_amount=_s(e.taxable_amount),
+                    exempt_amount=_s(e.exempt_amount),
                     tax_bucket=e.tax_bucket,
                     rule_section=e.rule_section,
                     rule_status=e.rule_status,
+                    quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for e in rep.events
             ],
+            quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
         )
 
     @app.get("/api/income.csv", tags=["tax"])

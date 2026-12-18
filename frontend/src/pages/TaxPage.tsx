@@ -130,7 +130,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             stack: "inc",
             barMaxWidth: 20,
             itemStyle: { color: tokens.gold },
-            data: pts.map((m) => Number(m.taxable_interest)),
+            data: pts.map((m) => (m.taxable_interest === null ? null : Number(m.taxable_interest))),
           },
           {
             name: "Exempt Interest",
@@ -138,7 +138,7 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             stack: "inc",
             barMaxWidth: 20,
             itemStyle: { color: tokens.gain },
-            data: pts.map((m) => Number(m.exempt_interest)),
+            data: pts.map((m) => (m.exempt_interest === null ? null : Number(m.exempt_interest))),
           },
         ],
       };
@@ -309,6 +309,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
     if (!income) return null;
     const exemptDivVal = Number(income.exempt_dividend || 0);
     const exemptVal = Number(income.exempt_interest || 0);
+    const interestUnknown =
+      income.taxable_interest === null || income.exempt_interest === null;
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -316,12 +318,13 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
               Total Income (FY {income.fy})
             </div>
-            <div className="text-[20px] font-semibold">
+            <div className="text-[20px] font-semibold flex items-center gap-1.5">
               <Money value={income.total_income} privacy={privacy} decimals={2} />
+              <QualityBadge quality={income.quality} subject="Income totals" compact />
             </div>
           </div>
           <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1">
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
               <span>Taxable IFOS</span>
               <InfoTip term="IFOS" />
               {income.not_verified && (
@@ -329,10 +332,15 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   Not verified
                 </span>
               )}
+              <QualityBadge quality={income.quality} subject="Taxable interest" compact />
             </div>
             <div className="text-[20px] font-semibold">
               <Money
-                value={Number(income.taxable_dividend) + Number(income.taxable_interest)}
+                value={
+                  interestUnknown
+                    ? null
+                    : Number(income.taxable_dividend) + Number(income.taxable_interest)
+                }
                 privacy={privacy}
                 decimals={2}
               />
@@ -355,8 +363,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
           </div>
           <div className="cv-card p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Exempt Interest (PPF / Exempt EPF)
+            <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)] flex items-center gap-1 flex-wrap">
+              <span>Exempt Interest (PPF / Exempt EPF)</span>
+              <QualityBadge quality={income.quality} subject="Exempt interest" compact />
             </div>
             <div
               className={`text-[20px] font-semibold ${
@@ -367,6 +376,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             </div>
           </div>
         </div>
+
+        {income.quality.state !== "exact" && (
+          <div
+            role="status"
+            className="p-3 rounded-[8px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12.5px] leading-relaxed text-[var(--cv-ink)] flex flex-wrap items-start gap-2"
+          >
+            <span className="min-w-0 flex-1">{qualitySummaryText(income.quality, privacy)}</span>
+            <QualityBadge quality={income.quality} subject="Income quality" compact />
+          </div>
+        )}
 
         {income.rule_notes.length > 0 && (
           <section
@@ -423,8 +442,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             m.label,
             privacy ? "₹ •••••" : m.taxable_dividend,
             privacy ? "₹ •••••" : m.exempt_dividend,
-            privacy ? "₹ •••••" : m.taxable_interest,
-            privacy ? "₹ •••••" : m.exempt_interest,
+            privacy ? "₹ •••••" : m.taxable_interest ?? "—",
+            privacy ? "₹ •••••" : m.exempt_interest ?? "—",
             privacy ? "₹ •••••" : m.total,
           ])}
         />
@@ -453,7 +472,16 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   ) : (
                     income.by_instrument.map((r) => (
                       <tr key={r.instrument_id}>
-                        <td className="font-semibold">{r.instrument_name}</td>
+                        <td className="font-semibold">
+                          <span className="inline-flex flex-wrap items-center gap-1.5">
+                            <span>{r.instrument_name}</span>
+                            <QualityBadge
+                              quality={r.quality}
+                              subject={`${r.instrument_name} income`}
+                              compact
+                            />
+                          </span>
+                        </td>
                         <td className="num">{r.events_count}</td>
                         <td className="num">
                           <Money value={r.taxable_amount} privacy={privacy} decimals={2} />
@@ -517,12 +545,19 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                           <Money value={e.exempt_amount} privacy={privacy} decimals={2} neutralZero />
                         </td>
                         <td className="text-[11.5px] whitespace-nowrap">
-                          {e.rule_section ?? e.tax_bucket}
-                          {e.rule_status === "not_verified" && (
-                            <span className="ml-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
-                              Not verified
-                            </span>
-                          )}
+                          <span className="inline-flex flex-wrap items-center gap-1">
+                            <span>{e.rule_section ?? e.tax_bucket}</span>
+                            {e.rule_status === "not_verified" && (
+                              <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[10px] font-semibold">
+                                Not verified
+                              </span>
+                            )}
+                            <QualityBadge
+                              quality={e.quality}
+                              subject={`Income on ${e.trade_date}`}
+                              compact
+                            />
+                          </span>
                         </td>
                       </tr>
                     ))

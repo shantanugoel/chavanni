@@ -505,6 +505,12 @@ class CashBalanceState:
     manual_valuation_date: date | None = None
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
     fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
+    # Per EPF INTEREST event: the exact taxable/exempt split computed when that credit accrued
+    # (issue #22 note 1). The income report uses this rather than the year's average ratio.
+    epf_interest_splits: dict[int, FyInterestSplit] = field(default_factory=dict)
+    # EPF contribution events on/after 1 April 2021 with no employee_amount recorded: the whole
+    # contribution is treated as the person's own (issue #22). Used by the data-quality model.
+    epf_missing_employee_events: set[int] = field(default_factory=set)
 
     @property
     def balance(self) -> Decimal:

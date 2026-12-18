@@ -16,6 +16,8 @@ from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import ACQUISITION_EVENTS as ACQUISITION_EVENT_TYPES
 from chavanni.core.ledger.engine import DISPOSAL_EVENTS as DISPOSAL_EVENT_TYPES
 from chavanni.core.ledger.engine import (
+    EPF_EMPLOYEE_KEY,
+    EPF_EMPLOYER_KEY,
     load_ledger,
     replay_lots,
 )
@@ -118,6 +120,7 @@ def insert_manual_event(
     amount: Decimal,
     fees: Decimal,
     now: str,
+    detail: dict[str, object] | None = None,
 ) -> int:
     """Append a row the user entered by hand, and save the action (inside a write transaction)."""
     dkey = hashlib.sha256(
@@ -128,7 +131,7 @@ def insert_manual_event(
         INSERT INTO ledger_events (
             event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
             currency, source_kind, dedup_key, occurrence_index, detail, created_at, origin
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, '{}', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'INR', 'manual', ?, 0, ?, ?, ?)
         """,
         (
             event_type,
@@ -140,6 +143,7 @@ def insert_manual_event(
             _plain_decimal(amount),
             _plain_decimal(fees),
             dkey,
+            json.dumps(detail or {}),
             now,
             added_origin(conn),
         ),
@@ -239,6 +243,66 @@ def _plain_decimal(value: Decimal) -> str:
     if value == ZERO:
         value = ZERO
     return format(value, "f")
+
+
+def _optional_amount_text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def validate_epf_amounts(
+    *,
+    event_type: str,
+    instrument_kind: str,
+    total: Decimal,
+    employee_amount: str | None,
+    employer_amount: str | None,
+) -> dict[str, str]:
+    """Validate optional employee/employer amounts for one EPF contribution.
+
+    Both amounts are optional. When both are present they must add up to the contribution total.
+    When one is present it cannot exceed the total, and the other is its remainder for the split
+    (not recorded, so the fund year does not get the ₹5,00,000 no-employer threshold). When the
+    employee amount is missing the engine treats the whole contribution as the person's own
+    (conservative) and the data-quality model marks the interest split estimated.
+    """
+    emp_text = _optional_amount_text(employee_amount)
+    emplr_text = _optional_amount_text(employer_amount)
+    is_epf_contribution = (
+        str(instrument_kind or "").strip().lower() == "epf"
+        and str(event_type or "").strip().upper() == "CONTRIBUTION"
+    )
+    if not is_epf_contribution:
+        if emp_text is not None or emplr_text is not None:
+            raise ValueError("Employee and employer amounts apply only to EPF CONTRIBUTION events.")
+        return {}
+    emp = parse_event_decimal("employee amount", emp_text) if emp_text is not None else None
+    emplr = parse_event_decimal("employer amount", emplr_text) if emplr_text is not None else None
+    if emp is not None and emplr is not None:
+        if emp + emplr != total:
+            raise ValueError(
+                f"The employee amount ({_plain_decimal(emp)}) and employer amount "
+                f"({_plain_decimal(emplr)}) must add up to the total amount "
+                f"({_plain_decimal(total)})."
+            )
+    elif emp is not None and emp > total:
+        raise ValueError(
+            f"The employee amount ({_plain_decimal(emp)}) can't be more than the total amount "
+            f"({_plain_decimal(total)})."
+        )
+    elif emplr is not None and emplr > total:
+        raise ValueError(
+            f"The employer amount ({_plain_decimal(emplr)}) can't be more than the total amount "
+            f"({_plain_decimal(total)})."
+        )
+    out: dict[str, str] = {}
+    if emp is not None:
+        out[EPF_EMPLOYEE_KEY] = _plain_decimal(emp)
+    if emplr is not None:
+        out[EPF_EMPLOYER_KEY] = _plain_decimal(emplr)
+    return out
 
 
 def format_event_decimal(value: Decimal, min_places: int) -> str:
@@ -626,12 +690,23 @@ def _event_result(
     facts: AcquisitionFacts,
 ) -> dict[str, object]:
     acq_on = detail.get(ACQUIRED_ON_KEY) if ev_type in ACQUIRED_ON_EVENT_TYPES else None
+
+    def _amount_field(key: str) -> str | None:
+        raw = detail.get(key)
+        if raw is None:
+            return None
+        try:
+            return format_event_decimal(Decimal(str(raw)), 2)
+        except (InvalidOperation, ValueError):
+            return str(raw)
+
     return {
         "id": event_id,
         "trade_date": trade_d.isoformat(),
         "event_type": ev_type,
         "instrument_id": int(row["instrument_id"]),
         "instrument_name": str(row["instrument_name"]),
+        "instrument_kind": str(row["instrument_kind"]) if "instrument_kind" in row.keys() else None,
         "account_label": f"{row['institution']} · {row['external_id']}",
         "owner_pan": str(row["owner_pan"]) if row["owner_pan"] else None,
         "quantity": format_event_decimal(qty_d, 4),
@@ -639,6 +714,8 @@ def _event_result(
         "amount": format_event_decimal(amt_d, 2),
         "fees": format_event_decimal(fees_d, 2),
         "source_kind": source_kind,
+        "employee_amount": _amount_field(EPF_EMPLOYEE_KEY),
+        "employer_amount": _amount_field(EPF_EMPLOYER_KEY),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
@@ -666,6 +743,8 @@ def edit_event(
     fees: str | None = None,
     cost_known: bool | None = None,
     acquired_on: str | None = None,
+    employee_amount: str | None = None,
+    employer_amount: str | None = None,
     confirm_shortfall: bool = False,
     origin: str | None = None,
 ) -> dict[str, object]:
@@ -709,7 +788,8 @@ def edit_event(
     """
     row = conn.execute(
         """
-        SELECT le.*, a.institution, a.external_id, a.owner_pan, i.name AS instrument_name
+        SELECT le.*, a.institution, a.external_id, a.owner_pan,
+               i.name AS instrument_name, i.kind AS instrument_kind
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         JOIN instruments i ON i.id = le.instrument_id
@@ -856,6 +936,50 @@ def edit_event(
             "recorded as a zero-rupee SELL."
         )
 
+    instrument_kind = str(row["instrument_kind"] or "").lower()
+    is_epf_contribution = (
+        instrument_kind == "epf" and ev_type == "CONTRIBUTION"
+    )
+    epf_detail_changed = False
+    new_epf_values: dict[str, str] = {}
+    if is_epf_contribution:
+        def _merged_text(sent: str | None, key: str) -> str | None:
+            if sent is not None:
+                return _optional_amount_text(sent)
+            old_v = old_detail.get(key)
+            return None if old_v is None else str(old_v)
+
+        new_epf_values = validate_epf_amounts(
+            event_type=ev_type,
+            instrument_kind=instrument_kind,
+            total=amt_d,
+            employee_amount=_merged_text(employee_amount, EPF_EMPLOYEE_KEY),
+            employer_amount=_merged_text(employer_amount, EPF_EMPLOYER_KEY),
+        )
+        for key in (EPF_EMPLOYEE_KEY, EPF_EMPLOYER_KEY):
+            old_v = old_detail.get(key)
+            new_v = new_epf_values.get(key)
+            if old_v is None and new_v is None:
+                continue
+            if old_v is not None and new_v is not None:
+                try:
+                    if Decimal(str(old_v)) == Decimal(str(new_v)):
+                        continue
+                except InvalidOperation:
+                    pass
+            epf_detail_changed = True
+    else:
+        if _optional_amount_text(employee_amount) is not None or _optional_amount_text(employer_amount) is not None:
+            validate_epf_amounts(
+                event_type=ev_type,
+                instrument_kind=instrument_kind,
+                total=amt_d,
+                employee_amount=employee_amount,
+                employer_amount=employer_amount,
+            )
+        if EPF_EMPLOYEE_KEY in old_detail or EPF_EMPLOYER_KEY in old_detail:
+            epf_detail_changed = True
+
     acq_on_provided = acquired_on is not None
     acq_on: str | None = None
     acq_d: date | None = None
@@ -927,6 +1051,7 @@ def edit_event(
         or fees_changed
         or px_changed
         or detail_changed
+        or epf_detail_changed
     ):
         facts = (
             _stored_facts(row, old_detail)
@@ -948,6 +1073,9 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    new_detail.pop(EPF_EMPLOYEE_KEY, None)
+    new_detail.pop(EPF_EMPLOYER_KEY, None)
+    new_detail.update(new_epf_values)
     if ev_type in ACQUISITION_EVENT_TYPES:
         if ev_type in TRADE_DATE_ACQUISITION_EVENT_TYPES:
             # Dated by its own trade date; never carry an unknown purchase date or stale date.
@@ -1013,6 +1141,8 @@ def edit_event(
                 "fees": fees,
                 "cost_known": cost_known,
                 "acquired_on": acquired_on,
+                "employee_amount": employee_amount,
+                "employer_amount": employer_amount,
             }
             origin = f"e{record_row_action(conn, 'edit', still_active, **{k: v for k, v in sent.items() if v is not None})}"
         cur = conn.execute(

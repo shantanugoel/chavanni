@@ -99,6 +99,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     price: "",
     amount: "",
     fees: "0",
+    employee_amount: "",
+    employer_amount: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
@@ -1094,6 +1096,44 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
                     className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
                   />
                 </label>
+                {editingEv.instrument_kind === "epf" && editDraft.event_type === "CONTRIBUTION" && (
+                  <>
+                    <label className="block space-y-0.5">
+                      <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        Employee amount (₹)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Optional"
+                        value={editDraft.employee_amount}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, employee_amount: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                      />
+                    </label>
+                    <label className="block space-y-0.5">
+                      <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+                        Employer amount (₹)
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Optional"
+                        value={editDraft.employer_amount}
+                        onChange={(e) =>
+                          setEditDraft({ ...editDraft, employer_amount: e.target.value })
+                        }
+                        className="w-full px-2 py-1.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                      />
+                    </label>
+                    <p className="col-span-2 text-[11px] text-[var(--cv-ink-muted)]">
+                      Employee + employer must add up to the total amount. Leave both empty if
+                      unknown; the interest split will be marked estimated.
+                    </p>
+                  </>
+                )}
               </div>
               {editHint && (
                 <p className="text-[11px] text-[var(--cv-ink-muted)]" aria-live="polite">

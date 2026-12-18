@@ -77,6 +77,80 @@ from chavanni.core.tax.fund_class import (
 
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
+# The second proviso to s.10(12) / Rule 277(3)(d): ₹5,00,000 where the employer makes no
+# contribution to the fund in that year. Used only when every contribution of the fund year has
+# both amounts recorded and the employer part is zero in all of them (issue #63).
+EPF_TAXABLE_THRESHOLD_NO_EMPLOYER = Decimal("500000")
+# Only the person's own contributions made on or after 1 April 2021 enter the threshold and the
+# taxable account; earlier contributions are wholly in the non-taxable account.
+EPF_TAXABLE_START = date(2021, 4, 1)
+EPF_EMPLOYEE_KEY = "employee_amount"
+EPF_EMPLOYER_KEY = "employer_amount"
+
+
+def _epf_nonneg_decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = Decimal(text)
+    except InvalidOperation:
+        return None
+    if not parsed.is_finite() or parsed < ZERO:
+        return None
+    return parsed
+
+
+def _epf_contribution_parts(ev: LedgerEvent) -> tuple[Decimal, Decimal, bool]:
+    """(employee, employer, employee_recorded) for one EPF contribution.
+
+    Where the split is incomplete, the whole amount is treated as the person's own contribution
+    (the reading that does not understate tax); the data-quality model marks such a split as
+    estimated. No arbitrary employee/employer split is invented.
+    """
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    emp = _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) if EPF_EMPLOYEE_KEY in detail else None
+    emplr = (
+        _epf_nonneg_decimal(detail.get(EPF_EMPLOYER_KEY))
+        if EPF_EMPLOYER_KEY in detail
+        else None
+    )
+    total = ev.amount
+    if emp is not None and emplr is not None:
+        return emp, emplr, True
+    if emp is not None:
+        return emp, max(ZERO, total - emp), True
+    if emplr is not None:
+        return max(ZERO, total - emplr), emplr, False
+    return total, ZERO, False
+
+
+def _epf_fund_year_has_no_employer(evs: Sequence[LedgerEvent]) -> dict[str, bool]:
+    """Whether every contribution of each fund year says both amounts and employer part is 0.
+
+    Only fund years from FY 2021-22 on are considered. A contribution without both amounts
+    recorded, or with any employer part, makes the whole year use the ₹2,50,000 threshold. The
+    scan sees the whole year before replay so a later contribution changes the year's earlier
+    entries too (docs/tax-rules.md#epf-taxable-interest, issue #63).
+    """
+    out: dict[str, bool] = {}
+    for ev in evs:
+        if ev.event_type not in ("CONTRIBUTION", "BUY") or ev.trade_date < EPF_TAXABLE_START:
+            continue
+        fy = indian_fy(ev.trade_date)
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        emp = _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) if EPF_EMPLOYEE_KEY in detail else None
+        emplr = (
+            _epf_nonneg_decimal(detail.get(EPF_EMPLOYER_KEY))
+            if EPF_EMPLOYER_KEY in detail
+            else None
+        )
+        both = emp is not None and emplr is not None
+        zero = both and emplr == ZERO
+        out[fy] = out.get(fy, True) and zero
+    return out
 
 ACQUISITION_EVENTS = frozenset(
     {
@@ -1179,6 +1253,17 @@ def _replay(
         )
         exempt_corpus = ZERO
         taxable_corpus = ZERO
+        employer_none_by_fy: dict[str, bool] = {}
+        if inst.kind == "epf":
+            employer_none_by_fy = _epf_fund_year_has_no_employer(evs)
+            for ev in evs:
+                if (
+                    ev.event_type in ("CONTRIBUTION", "BUY")
+                    and ev.trade_date >= EPF_TAXABLE_START
+                ):
+                    detail = ev.detail if isinstance(ev.detail, dict) else {}
+                    if _epf_nonneg_decimal(detail.get(EPF_EMPLOYEE_KEY)) is None:
+                        state.epf_missing_employee_events.add(ev.id)
         cash_cps: list[Checkpoint] = []
         for ev in evs:
             while len(cash_cps) < n_cps and cps[len(cash_cps)] < ev.trade_date:
@@ -1193,13 +1278,20 @@ def _replay(
                     if ev.event_type == "OPENING_LOT" and not ev.detail.get("current_fy_employee_contrib"):
                         exempt_corpus += Decimal(str(ev.detail.get("exempt_corpus", ev.amount)))
                         taxable_corpus += Decimal(str(ev.detail.get("taxable_corpus", "0")))
+                    elif ev.trade_date < EPF_TAXABLE_START:
+                        # Contributions before 1 April 2021 belong to the non-taxable account.
+                        exempt_corpus += ev.amount
                     else:
-                        emp_amt = Decimal(str(ev.detail.get("employee_amount", ev.amount)))
-                        emplr_amt = max(ZERO, ev.amount - emp_amt)
+                        emp_amt, emplr_amt, _employee_recorded = _epf_contribution_parts(ev)
                         fy = indian_fy(ev.trade_date)
                         prev_emp = state.fy_employee_contrib.get(fy, ZERO)
                         state.fy_employee_contrib[fy] = prev_emp + emp_amt
-                        rem_headroom = max(ZERO, EPF_TAXABLE_THRESHOLD - prev_emp)
+                        threshold = (
+                            EPF_TAXABLE_THRESHOLD_NO_EMPLOYER
+                            if employer_none_by_fy.get(fy, False)
+                            else EPF_TAXABLE_THRESHOLD
+                        )
+                        rem_headroom = max(ZERO, threshold - prev_emp)
                         emp_ex = min(emp_amt, rem_headroom)
                         emp_tax = emp_amt - emp_ex
                         exempt_corpus += emp_ex + emplr_amt
@@ -1208,12 +1300,15 @@ def _replay(
                 state.manual_valuation = None
                 state.total_withdrawals += ev.amount
                 if inst.kind == "epf":
-                    tot_c = exempt_corpus + taxable_corpus
-                    if tot_c > ZERO and ev.amount > ZERO:
-                        w = min(ev.amount, tot_c)
-                        tax_w = (w * taxable_corpus / tot_c).quantize(Decimal("0.01"))
-                        taxable_corpus = max(ZERO, taxable_corpus - tax_w)
-                        exempt_corpus = max(ZERO, exempt_corpus - (w - tax_w))
+                    # Unverified reading chosen so tax is not understated: withdrawals reduce the
+                    # non-taxable account first (docs/tax-rules.md#epf-taxable-interest).
+                    w = min(ev.amount, exempt_corpus + taxable_corpus)
+                    if w > ZERO:
+                        from_exempt = min(exempt_corpus, w)
+                        exempt_corpus -= from_exempt
+                        w -= from_exempt
+                        if w > ZERO:
+                            taxable_corpus = max(ZERO, taxable_corpus - min(taxable_corpus, w))
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
                 if inst.kind == "epf":
@@ -1221,14 +1316,13 @@ def _replay(
                     tot_c = exempt_corpus + taxable_corpus
                     if tot_c > ZERO and taxable_corpus > ZERO:
                         tax_int = (ev.amount * taxable_corpus / tot_c).quantize(Decimal("0.01"))
+                        tax_int = max(ZERO, min(ev.amount, tax_int))
                     else:
-                        emp_total = state.fy_employee_contrib.get(fy, ZERO)
-                        if emp_total > EPF_TAXABLE_THRESHOLD and emp_total > ZERO:
-                            taxable_share = (emp_total - EPF_TAXABLE_THRESHOLD) / emp_total
-                            tax_int = (ev.amount * taxable_share).quantize(Decimal("0.01"))
-                        else:
-                            tax_int = ZERO
+                        tax_int = ZERO
                     ex_int = ev.amount - tax_int
+                    state.epf_interest_splits[ev.id] = FyInterestSplit(
+                        taxable=tax_int, exempt=ex_int
+                    )
                     state.taxable_interest += tax_int
                     state.exempt_interest += ex_int
                     taxable_corpus += tax_int

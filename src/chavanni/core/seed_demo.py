@@ -95,7 +95,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, Decimal("2410.00")),
             ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Exchange Traded Funds (ETFs)", "Gold ETF", None, None, "Gold", "Commodity", "0.79", Decimal("64.80")),
             # SGB, EPF, PPF
-            ("SGB", "sgb", "IN0020200153", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
+            ("SGB", "sgb", "IN0020200195", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
             ("EPF", "epf", None, None, "EPF-AARAV", "EPFO", "Employees' Provident Fund (Aarav)", "EPFO", "Provident Fund", "EPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
             ("PPF", "ppf", None, None, "PPF-MEERA", "SBI", "Public Provident Fund (Meera)", "SBI", "Provident Fund", "PPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
             # Benchmark
@@ -369,10 +369,11 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         ):
             c_date = date(fy_prev_end.year - yr_off, 4, 30)
             i_date = date(fy_prev_end.year - yr_off + 1, 3, 31)
-            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", c_date, "1", "1", tot_amt, "0", "manual", None, {"employee_amount": emp_amt})
+            employer_amt = format(Decimal(tot_amt) - Decimal(emp_amt), "f")
+            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", c_date, "1", "1", tot_amt, "0", "manual", None, {"employee_amount": emp_amt, "employer_amount": employer_amt})
             add_ev("MH/BAN/0045123", "EPF", "INTEREST", i_date, "1", "1", int_amt, "0", "manual", None)
         if today > fy_start + timedelta(days=30):
-            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", fy_start + timedelta(days=29), "1", "1", "380000.00", "0", "manual", None, {"employee_amount": "260000.00"})
+            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", fy_start + timedelta(days=29), "1", "1", "380000.00", "0", "manual", None, {"employee_amount": "260000.00", "employer_amount": "120000.00"})
 
         add_ev("PPF-30991122", "PPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "850000.00", "0", "manual", None)
         add_ev("PPF-30991122", "PPF", "CONTRIBUTION", date(fy_prev_end.year - 2, 4, 5), "1", "1", "150000.00", "0", "manual", None)
