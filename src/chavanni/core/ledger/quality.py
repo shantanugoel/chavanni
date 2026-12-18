@@ -326,7 +326,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "be looked through. Sync MF monthly holdings from Inbox & Sync; its value stays in the "
         "look-through base as uncovered.",
         INCOMPLETE,
-        "/inbox",
+        "/inbox?tab=jobs",
         "Sync MF holdings",
     ),
     DISCLOSURE_STALE: ReasonSpec(
@@ -335,7 +335,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "The latest portfolio disclosure for this fund is older than the freshness limit, so its "
         "value is left out of look-through coverage. Sync MF monthly holdings from Inbox & Sync.",
         INCOMPLETE,
-        "/inbox",
+        "/inbox?tab=jobs",
         "Sync MF holdings",
     ),
     DISCLOSURE_INVALID: ReasonSpec(
@@ -364,7 +364,7 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "part is left out of covered value rather than called cash or debt. Sync MF monthly "
         "holdings or check the feed file.",
         INCOMPLETE,
-        "/inbox",
+        "/inbox?tab=jobs",
         "Sync MF holdings",
     ),
     UNKNOWN_CLASS: ReasonSpec(

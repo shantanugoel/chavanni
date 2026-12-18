@@ -1375,3 +1375,63 @@ def test_lookthrough_disclosure_and_unknown_class_reasons_but_not_not_equity(tmp
         assert gold_items == []
         assert _mcp(cfg, "get_data_health", {"pan": PAN_A}) == d
     conn.close()
+
+
+def test_affected_value_adds_every_sale_once_and_the_part_still_held(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    unknown = {"cost_known": False, "acquired_known": False}
+
+    sold = _inst(conn, isin="INE000A01011", ticker="TWO", name="Sold In Two Parts")
+    _event(conn, acc, sold, "OPENING_LOT", "2026-01-10", "30", "0", "0", detail=unknown)
+    _event(conn, acc, sold, "SELL", "2026-06-10", "10", "130", "1300.00")
+    _event(conn, acc, sold, "SELL", "2026-07-10", "20", "130", "2600.00")
+
+    # One of these sales is in the previous tax year.
+    naked = _inst(conn, isin="INE000A01012", ticker="NKD", name="Sold Without Purchase")
+    _event(conn, acc, naked, "SELL", "2026-01-12", "10", "100", "1000.00")
+    _event(conn, acc, naked, "SELL", "2026-06-12", "20", "100", "2000.00")
+
+    part = _inst(conn, isin="INE000A01013", ticker="PRT", name="Part Sold")
+    _event(conn, acc, part, "OPENING_LOT", "2026-01-10", "30", "0", "0", detail=unknown)
+    _event(conn, acc, part, "SELL", "2026-06-10", "20", "130", "2600.00")
+    _price(conn, part, "2026-12-17", "120")
+
+    # One sale that uses two unknown lots is one item, with its whole proceeds.
+    lots = _inst(conn, isin="INE000A01014", ticker="LOT", name="One Sale Two Lots")
+    _event(conn, acc, lots, "OPENING_LOT", "2026-01-10", "10", "0", "0", detail=unknown)
+    _event(conn, acc, lots, "OPENING_LOT", "2026-01-11", "10", "0", "0", detail=unknown)
+    _event(conn, acc, lots, "SELL", "2026-06-10", "20", "50", "1000.00")
+
+    with _client(cfg, conn) as client:
+        d = client.get(f"/api/data-health?pan_id={_pid(conn)}").json()
+        got = {(i["code"], i["subject"]): (i["count"], i["value"]) for i in d["items"]}
+        for code in ("cost_unknown", "purchase_date_unknown"):
+            assert got[(code, "Sold In Two Parts")] == (2, "3900.00")
+            assert got[(code, "Part Sold")] == (2, "3800.00")  # 2,600 sold + 1,200 held
+            assert got[(code, "One Sale Two Lots")] == (1, "1000.00")
+        assert got[("unmatched_disposal", "Sold Without Purchase")] == (2, "3000.00")
+        values = [Decimal(i["value"]) for i in d["items"] if i["value"] is not None]
+        assert values == sorted(values, reverse=True)
+        assert _mcp(cfg, "get_data_health", {"pan": PAN_A}) == d
+    conn.close()
+
+
+def test_a_backup_check_that_could_not_run_is_tried_again(tmp_path: Path, monkeypatch) -> None:
+    from chavanni.core.analytics import data_health as dh
+
+    path = tmp_path / "chavanni-2026-12-18.db"
+    path.write_bytes(b"x")
+    calls: list[int] = []
+
+    def check(_path: Path) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("could not copy") from OSError(28, "No space left on device")
+
+    monkeypatch.setattr(dh.restore_mod, "check_backup_file", check)
+    assert dh._backup_file_is_good(path) is False
+    assert dh._backup_file_is_good(path) is True
+    assert dh._backup_file_is_good(path) is True
+    assert len(calls) == 2

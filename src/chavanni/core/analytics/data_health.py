@@ -38,16 +38,15 @@ from chavanni.core.ledger.engine import (
 )
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
-    BONUS_STRIPPING,
-    CLASSIFICATION_GUESSED,
     DISCLOSURE_INVALID,
     DISCLOSURE_STALE,
-    FMV_2018_MISSING,
-    HOLDING_PERIOD_UNVERIFIED,
+    DISPOSAL_VALUE_UNKNOWN,
     NO_DISCLOSURE,
     PARTIAL_DISCLOSURE,
     REASON_ORDER,
+    SALE_PRICE_UNKNOWN,
     UNKNOWN_CLASS,
+    UNMATCHED_DISPOSAL,
     QualityReason,
     event_quality,
     event_reason_breakdowns,
@@ -117,9 +116,8 @@ _ITEM_RANK.update(
 
 BACKUP_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
 BACKUP_MAX_AGE_DAYS = 7
-_TAX_SUM_REASONS = frozenset(
-    {CLASSIFICATION_GUESSED, HOLDING_PERIOD_UNVERIFIED, FMV_2018_MISSING, BONUS_STRIPPING}
-)
+# Reasons that are about the sale itself: a held lot never adds to them.
+_DISPOSAL_REASONS = frozenset({UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN})
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
@@ -501,10 +499,11 @@ def _backup_candidates(backups_dir: Path) -> list[dict[str, Any]]:
     """Every backup file with its date, size and modification time, newest first."""
     out: list[dict[str, Any]] = []
     for kind in ("daily", "monthly"):
-        folder = backups_dir / kind
-        if not folder.is_dir():
-            continue
-        for path in folder.glob("chavanni-*.db"):
+        try:
+            paths = list((backups_dir / kind).glob("chavanni-*.db"))
+        except OSError:
+            continue  # missing or unreadable folder: no backup can be read from it
+        for path in paths:
             try:
                 st = path.stat()
             except OSError:
@@ -557,7 +556,9 @@ def _backup_file_is_good(path: Path) -> bool:
     try:
         restore_mod.check_backup_file(path)
         ok = True
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, OSError) or isinstance(exc.__cause__, OSError):
+            return False  # the check could not run (a full temp folder, say): try again next time
         ok = False
     with _BACKUP_CACHE_LOCK:
         _BACKUP_CHECK_CACHE[key] = ok
@@ -720,6 +721,30 @@ def _backup_facts(
         )
     return backup, items
 
+def _count_and_value(code: str, data: Mapping[str, Any]) -> tuple[int, Decimal | None]:
+    """How many things one item covers, and the rupees they affect (None when not all are known).
+
+    The same sale can be reported by the holding, its event and its tax rows, so each is kept
+    apart: units still held, tax-year sales (by sale), transactions (by id) and income totals.
+    Only units held, sales and income carry a value, and they never overlap.
+    """
+    held: list[tuple[int, Decimal | None]] = data["held"]
+    sales: dict[int, list[Decimal | None]] = data["sales"]
+    income: list[tuple[int, Decimal | None]] = data["income"]
+    parts = [v for values in sales.values() for v in values] + [v for _n, v in income]
+    if code in _DISPOSAL_REASONS:
+        count = max(sum(n for n, _v in held), len(sales), len(data["events"]), data["facts"])
+        parts = parts or [v for _n, v in held]
+    else:
+        parts += [v for _n, v in held]
+        count = sum(n for n, _v in held) + len(sales)
+        if not count:
+            count = max(len(data["events"]), sum(n for n, _v in income), data["facts"])
+    known = [v for v in parts if v is not None]
+    value = sum(known, ZERO) if known and len(known) == len(parts) else None
+    return max(1, count), value
+
+
 def _sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     def key(it: dict[str, Any]) -> tuple[int, Decimal, int, str, str]:
         val = Decimal(it["value"]) if it.get("value") is not None else None
@@ -781,51 +806,42 @@ def build_data_health(
         instrument_id: int,
         person_key: str,
         category: str,
-        from_tax: bool = False,
+        source: str = "held",
+        ref: int = 0,
     ) -> None:
         identity = (reason.code, instrument_id)
-        bucket = reason_buckets.get(identity)
-        persons = {p for p in person_key.split("+") if p} or {"family"}
-        if bucket is None:
-            reason_buckets[identity] = {
+        data = reason_buckets.setdefault(
+            identity,
+            {
                 "code": reason.code,
-                "count": max(1, int(reason.count)),
-                "value": reason.value,
-                "detail": reason.detail,
-                "link_path": getattr(reason, "link_path", None),
-                "link_label": getattr(reason, "link_label", None),
+                "detail": None,
+                "link_path": None,
+                "link_label": None,
                 "subject": subject,
                 "instrument_id": instrument_id,
-                "persons": persons,
+                "persons": set(),
                 "category": category,
-            }
-            return
-        bucket["persons"].update(persons)
-        if bucket.get("link_path") is None and getattr(reason, "link_path", None):
-            bucket["link_path"] = reason.link_path
-            bucket["link_label"] = getattr(reason, "link_label", None)
-        code = reason.code
-        if from_tax:
-            if code in _TAX_SUM_REASONS:
-                bucket["count"] = int(bucket["count"]) + max(1, int(reason.count))
-                current = bucket["value"]
-                incoming = reason.value
-                if current is None:
-                    bucket["value"] = incoming
-                elif incoming is not None:
-                    bucket["value"] = current + incoming
-            else:
-                bucket["count"] = max(int(bucket["count"]), max(1, int(reason.count)))
-                if bucket["value"] is None and reason.value is not None:
-                    bucket["value"] = reason.value
+                "held": [],
+                "sales": {},
+                "events": set(),
+                "income": [],
+                "facts": 0,
+            },
+        )
+        data["persons"].update({p for p in person_key.split("+") if p} or {"family"})
+        if data["link_path"] is None and reason.link_path:
+            data["link_path"] = reason.link_path
+            data["link_label"] = reason.link_label
+        if not data["detail"] and reason.detail:
+            data["detail"] = reason.detail
+        if source == "sale":
+            data["sales"].setdefault(ref, []).append(reason.value)
+        elif source == "event":
+            data["events"].add(ref)
+        elif source == "fact":
+            data["facts"] = max(data["facts"], int(reason.count))
         else:
-            bucket["count"] = int(bucket["count"]) + max(1, int(reason.count))
-            if bucket["value"] is None:
-                bucket["value"] = reason.value
-            elif reason.value is not None:
-                bucket["value"] = bucket["value"] + reason.value
-        if not bucket["detail"] and reason.detail:
-            bucket["detail"] = reason.detail
+            data[source].append((max(1, int(reason.count)), reason.value))
 
     priced_holdings = [h for h in holdings if h.market_value is not None]
     priced_value = sum((h.market_value for h in priced_holdings if h.market_value is not None), ZERO)
@@ -884,6 +900,7 @@ def build_data_health(
                     instrument_id=inst_id,
                     person_key=person_key,
                     category="holding",
+                    source="fact",
                 )
 
         # Tax-row reasons for every PAN in scope, current and previous FY, from the same quality
@@ -912,7 +929,8 @@ def build_data_health(
                                 if row.instrument_id in holding_ids
                                 else "tax"
                             ),
-                            from_tax=True,
+                            source="sale",
+                            ref=row.sell_event_id,
                         )
                 for row in report.incomplete_rows:
                     inst = ledger.instruments.get(row.instrument_id)
@@ -931,7 +949,8 @@ def build_data_health(
                                 if row.instrument_id in holding_ids
                                 else "tax"
                             ),
-                            from_tax=True,
+                            source="sale",
+                            ref=row.sell_event_id,
                         )
 
         # Event quality reasons (for example an EPF contribution without its employee amount),
@@ -961,7 +980,8 @@ def build_data_health(
                     instrument_id=ev.instrument_id,
                     person_key=person_key,
                     category="holding" if ev.instrument_id in holding_ids else "tax",
-                    from_tax=True,
+                    source="event",
+                    ref=ev.id,
                 )
 
         # Income quality reasons (EPF employee amount / split unknown) from the current and
@@ -988,7 +1008,7 @@ def build_data_health(
                                 if row.instrument_id in holding_ids
                                 else "income"
                             ),
-                            from_tax=True,
+                            source="income",
                         )
 
         # Look-through coverage reasons (missing/stale/invalid/partial disclosures and unknown fund
@@ -1045,6 +1065,7 @@ def build_data_health(
 
         for bucket_data in reason_buckets.values():
             code = str(bucket_data["code"])
+            count, value = _count_and_value(code, bucket_data)
             inst_id = int(bucket_data["instrument_id"])
             person_part = "+".join(sorted(bucket_data["persons"])) or "family"
             spec = reason_spec(code)
@@ -1066,8 +1087,8 @@ def build_data_health(
                     state=spec.state,
                     subject=str(bucket_data["subject"]),
                     subject_kind="instrument",
-                    count=int(bucket_data["count"]),
-                    value=bucket_data["value"],
+                    count=count,
+                    value=value,
                     explanation=spec.explanation,
                     detail=bucket_data["detail"],
                     instrument_id=inst_id,
