@@ -96,6 +96,21 @@ class Book:
             ).lastrowid
         )
 
+    def instrument(self, kind: str, basis: str, name: str) -> int:
+        with write_tx(self.conn):
+            inst = int(
+                self.conn.execute(
+                    "INSERT INTO instruments (kind, isin, name) VALUES (?, ?, ?)",
+                    (kind, f"INE000T{next(_dedup):05d}", name),
+                ).lastrowid
+            )
+            self.conn.execute(
+                "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"
+                " VALUES (?, '1990-01-01', ?, 'test')",
+                (inst, basis),
+            )
+        return inst
+
     def event(
         self,
         etype: str,
@@ -106,6 +121,8 @@ class Book:
         acc: int | None = None,
         detail: dict | None = None,
         source: str = "manual",
+        inst: int | None = None,
+        fees: str = "0",
     ) -> None:
         with write_tx(self.conn):
             self.conn.execute(
@@ -113,38 +130,50 @@ class Book:
                 INSERT INTO ledger_events (
                     event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
                     source_kind, dedup_key, detail, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, '2016-01-01')
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2016-01-01')
                 """,
                 (
                     etype,
                     acc or self.acc,
-                    self.inst,
+                    inst or self.inst,
                     day,
                     qty,
                     str(D(amount) / D(qty)),
                     amount,
+                    fees,
                     source,
                     f"k{next(_dedup)}",
                     json.dumps(detail or {}),
                 ),
             )
 
-    def buy(self, day: str, qty: str, amount: str, *, acc: int | None = None) -> None:
-        self.event("BUY", day, qty, amount, acc=acc)
+    def buy(
+        self, day: str, qty: str, amount: str, *, acc: int | None = None, inst: int | None = None
+    ) -> None:
+        self.event("BUY", day, qty, amount, acc=acc, inst=inst)
 
-    def sell(self, day: str, qty: str, amount: str, *, acc: int | None = None) -> None:
-        self.event("SELL", day, qty, amount, acc=acc)
+    def sell(
+        self,
+        day: str,
+        qty: str,
+        amount: str,
+        *,
+        acc: int | None = None,
+        inst: int | None = None,
+        fees: str = "0",
+    ) -> None:
+        self.event("SELL", day, qty, amount, acc=acc, inst=inst, fees=fees)
 
-    def action(self, kind: str, day: str, num: str, den: str) -> None:
+    def action(self, kind: str, day: str, num: str, den: str, *, inst: int | None = None) -> None:
         with write_tx(self.conn):
             self.conn.execute(
                 "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den,"
                 " source, created_at) VALUES (?, ?, ?, ?, ?, 'test', '2016-01-01')",
-                (self.inst, kind, day, num, den),
+                (inst or self.inst, kind, day, num, den),
             )
 
-    def split(self, day: str, num: str, den: str = "1") -> None:
-        self.action("SPLIT", day, num, den)
+    def split(self, day: str, num: str, den: str = "1", *, inst: int | None = None) -> None:
+        self.action("SPLIT", day, num, den, inst=inst)
 
     def price(self, day: str, price: str) -> None:
         with write_tx(self.conn):
@@ -244,6 +273,46 @@ def test_split_after_jan_2018_gets_no_31_jan_2018_value_on_a_gain(tmp_path: Path
     assert r.rule_note is not None and "31-Jan-2018" in r.rule_note
     assert "Schedule 112A" not in r.rule_note
     assert "After 31st Jan 2018" in export_schedule_112a_csv(rep)
+
+
+def _fees_book(tmp_path: Path, sale_amount: str) -> Book:
+    """100 shares bought 1 Jun 2016 for 1,00,000 (31-Jan-2018 value 5,000 each before a 1:2 split on
+    1 Jun 2021), sold as 200 on 1 Sep 2025 with 6,000 of selling costs; plus an unsplit long-term
+    lot sold the same year at a gain of 2,00,000."""
+    b = Book(tmp_path, nav_2018="5000")
+    b.buy("2016-06-01", "100", "100000")
+    b.split("2021-06-01", "2")
+    b.sell("2025-09-01", "200", sale_amount, fees="6000")
+    other = b.instrument("equity", "equity_oriented", "Test Plainco Ltd")
+    b.buy("2021-01-10", "100", "100000", inst=other)
+    b.sell("2025-09-01", "100", "300000", inst=other)
+    return b
+
+
+def test_split_after_jan_2018_never_gets_the_value_even_when_selling_costs_make_a_loss(
+    tmp_path: Path,
+) -> None:
+    """Sale 1,05,000 less 6,000 costs is 1,000 below the actual cost 1,00,000. Gross sale price
+    above the cost would let the 31-Jan-2018 value lift the cost to 1,05,000 and the loss to 6,000:
+    a lot split after 31 Jan 2018 gets no value at a gain or a loss."""
+    rep = _fees_book(tmp_path, "105000").gains(FY25, "2025-12-31")
+    row = next(r for r in rep.rows if r.units == D("200"))
+    assert not row.grandfathered and row.fmv_2018_total is None
+    assert row.cost_of_acquisition == D("100000.00") and row.gain == D("-1000.00")
+    assert row.holding_from == _d("2016-06-01") and row.term == "LTCG"
+    # 112A: 2,00,000 − 1,000 = 1,99,000, less the 1,25,000 exemption, at 12.5%.
+    assert rep.estimated_ltcg_112a_tax == D("9250.00")
+
+
+def test_a_split_lot_that_breaks_even_after_selling_costs_gets_no_value_and_is_not_called_a_loss(
+    tmp_path: Path,
+) -> None:
+    rep = _fees_book(tmp_path, "106000").gains(FY25, "2025-12-31")
+    row = next(r for r in rep.rows if r.units == D("200"))
+    assert row.gain == D("0.00") and not row.grandfathered and row.fmv_2018_total is None
+    assert row.rule_note is not None and "sold at a loss" not in row.rule_note
+    assert "break-even" in row.rule_note
+    assert rep.estimated_ltcg_112a_tax == D("9375.00")
 
 
 def test_gain_is_decided_before_the_31_jan_2018_value(tmp_path: Path) -> None:
@@ -474,15 +543,16 @@ def test_open_lot_term_needs_the_gain_for_a_split_lot() -> None:
         on_date=_d("2025-09-01"),
         split_date=_d("2025-03-01"),
     )
-    gain = open_lot_term(**kw, unrealized_gain=D("1"))
-    loss = open_lot_term(**kw, unrealized_gain=D("-1"))
-    flat = open_lot_term(**kw, unrealized_gain=D("0"))
+    gain = open_lot_term(**kw, market_value=D("101"), cost=D("100"))
+    loss = open_lot_term(**kw, market_value=D("99"), cost=D("100"))
+    flat = open_lot_term(**kw, market_value=D("100"), cost=D("100"))
     assert gain is not None and (gain.term, gain.holding_days) == ("STCG", 184)
     assert loss is not None and (loss.term, loss.holding_days) == ("LTCG", 823)
     assert flat is not None and flat.term == "LTCG"
     assert gain.not_verified_note and loss.not_verified_note
     # No price or an unknown cost: the term is unknown, not one of the two readings.
-    assert open_lot_term(**kw, unrealized_gain=None) is None
+    assert open_lot_term(**kw, market_value=None, cost=D("100")) is None
+    assert open_lot_term(**kw, market_value=D("101"), cost=None) is None
     # A lot that was never split does not need the gain.
     plain = open_lot_term(
         kind="equity", scheme_basis="equity_oriented", acq_date=_d("2023-06-01"), on_date=_d("2025-09-01")
@@ -634,7 +704,9 @@ def test_turns_long_term_alert_counts_from_the_split_for_a_gain(tmp_path: Path) 
     b.price("2026-02-20", "600")
     # The split anniversary is 1 Mar 2026; long-term from 2 Mar 2026, 10 days after 20 Feb.
     ledger = load_ledger(b.conn, as_of=_d("2026-02-20"))
-    assert has_approaching_ltcg_lot(ledger, pan=PAN) == [("Test Splitco Ltd", 10, _d("2026-03-02"))]
+    ((name, days, when, note),) = has_approaching_ltcg_lot(ledger, pan=PAN)
+    assert (name, days, when) == ("Test Splitco Ltd", 10, _d("2026-03-02"))
+    assert note is not None and note.startswith("Not verified") and "1 Mar 2025" in note
     # At a loss the lot is already long-term from its original date: nothing is approaching.
     b.price("2026-02-21", "100")
     ledger = load_ledger(b.conn, as_of=_d("2026-02-21"))
@@ -654,6 +726,8 @@ def test_overview_alert_text_for_a_split_gain(tmp_path: Path) -> None:
     notes = compute_risk_notes(ledger, b.cfg, dismissed={}, pan_ids=pan_ids(b.conn), pan=PAN)
     (n,) = [n for n in notes if n.note_key.startswith("tax:approaching_ltcg")]
     assert "turns long-term in 10 days (02 Mar 2026)" in n.body
+    # The date rests on a reading nothing settles: the alert says so and gives the reason.
+    assert "Not verified" in n.body and "split date, 1 Mar 2025" in n.body
     # At a loss the lot is already long-term: no alert.
     b.price("2026-02-21", "100")
     ledger = load_ledger(b.conn, as_of=_d("2026-02-21"))
@@ -733,3 +807,105 @@ def test_api_and_mcp_harvest_and_gains_carry_the_split_reading(
         assert (row["term"], row["holding_days"], row["holding_from"]) == ("LTCG", 823, "2023-06-01")
         assert row["rule_note"] == api_c["rule_note"]  # same loss reading, same one-line reason
     assert api_row["gain"] == "-10000.00"  # 100 shares: cost 20,000, sale 10,000
+
+
+# --- The other reading can give more tax in a few mixes (docs/tax-rules.md, decision 1) -------------
+
+
+def _tax(rep) -> Decimal:
+    return rep.estimated_stcg_111a_tax + rep.estimated_ltcg_112a_tax + rep.estimated_ltcg_112_tax
+
+
+def _gold_etf_mix(tmp_path: Path, *, split_lot_bought: str, split: bool) -> Book:
+    """FY 2025-26. A gold ETF gain of 1,00,000 (s.112) and an equity gain of 1,25,000 (112A, exactly
+    the exemption). A second gold ETF lot costing 2,00,000 sold for 1,00,000: a loss of 1,00,000."""
+    b = Book(tmp_path)
+    etf = b.instrument("etf", "other", "Test Gold ETF")
+    b.buy("2021-01-10", "100", "100000", inst=etf)
+    b.sell("2025-09-01", "100", "200000", inst=etf)
+    b.buy("2021-01-10", "100", "100000")
+    b.sell("2025-09-01", "100", "225000")
+    lossy = b.instrument("etf", "other", "Test Gold ETF Two")
+    b.buy(split_lot_bought, "100", "200000", inst=lossy)
+    if split:
+        b.split("2025-03-01", "2", inst=lossy)
+    b.sell("2025-09-01", "200" if split else "100", "100000", inst=lossy)
+    return b
+
+
+def test_review_mix_a_split_loss_nets_against_s112_gain_and_the_estimate_is_lower(tmp_path: Path) -> None:
+    """Original date: a long-term s.112 loss nets against the s.112 gain, leaving only the exempt 112A
+    gain: tax 0. Split date: a short-term loss is set off against the exempt 112A gain first, leaving
+    the s.112 gain at 12.5%: tax 12,500."""
+    original = _gold_etf_mix(tmp_path / "o", split_lot_bought="2021-01-10", split=True)
+    rep = original.gains(FY25, "2025-12-31")
+    loss = next(r for r in rep.rows if r.gain == D("-100000.00"))
+    assert (loss.section, loss.term) == ("112", "LTCG") and loss.rule_note is not None
+    assert "other reading gives more tax" in loss.rule_note
+    assert _tax(rep) == D("0.00")
+    other = _gold_etf_mix(tmp_path / "s", split_lot_bought="2025-03-01", split=False)
+    assert _tax(other.gains(FY25, "2025-12-31")) == D("12500.00")
+
+
+def test_review_mix_b_before_23_jul_2024_a_112a_loss_wipes_out_the_20_percent_gain(
+    tmp_path: Path,
+) -> None:
+    """FY 2023-24. s.112 gain 1,00,000 at 20%, 111A gain 1,00,000 at 15%, and a 1,00,000 equity loss.
+    Original date: a 112A loss can only be set off against long-term gains, so it removes the 20% gain:
+    tax 15,000. Split date: a 111A loss nets inside 111A, leaving the 20% gain: tax 20,000."""
+
+    def mix(root: Path, *, bought: str, split: bool) -> Book:
+        b = Book(root)
+        mf = b.instrument("mutual_fund", "other", "Test Other Fund")
+        b.buy("2019-01-10", "100", "100000", inst=mf)
+        b.sell("2024-02-01", "100", "200000", inst=mf)
+        b.buy("2023-10-01", "100", "100000")
+        b.sell("2024-02-01", "100", "200000")
+        lossy = b.instrument("equity", "equity_oriented", "Test Equity Two")
+        b.buy(bought, "100", "200000", inst=lossy)
+        if split:
+            b.split("2023-09-01", "2", inst=lossy)
+        b.sell("2024-02-01", "200" if split else "100", "100000", inst=lossy)
+        return b
+
+    rep = mix(tmp_path / "o", bought="2022-01-10", split=True).gains("2023-24", "2024-12-31")
+    loss = next(r for r in rep.rows if r.gain == D("-100000.00"))
+    assert (loss.section, loss.term) == ("112A", "LTCG") and loss.rule_note is not None
+    assert _tax(rep) == D("15000.00")
+    other = mix(tmp_path / "s", bought="2023-09-01", split=False)
+    assert _tax(other.gains("2023-24", "2024-12-31")) == D("20000.00")
+
+
+def test_a_split_loss_note_says_the_other_reading_can_give_more_tax(tmp_path: Path) -> None:
+    (r,) = _issue_example(tmp_path, "40000").gains(FY25, "2025-12-31").rows
+    assert r.rule_note is not None
+    assert "in some years the other reading gives more tax" in r.rule_note
+    assert "keep their original purchase date" in r.rule_note
+
+
+# --- One gain test for open and closed lots -------------------------------------------------------
+
+
+def test_open_lot_and_sale_round_the_gain_the_same_way(tmp_path: Path) -> None:
+    """10 shares bought for 100.00, split 1:3: 30 shares. At 3.3334 each they are worth 100.002, which
+    is 100.00 to the paisa: a break-even, not a gain, whether the lot is open or sold."""
+    b = Book(tmp_path)
+    b.buy("2023-06-01", "10", "100")
+    b.split("2025-03-01", "3")
+    ledger = load_ledger(b.conn, as_of=_d("2025-09-01"))
+    (lot,) = replay_lots(ledger).open_lots
+    kw = dict(
+        kind="equity",
+        scheme_basis="equity_oriented",
+        acq_date=lot.acq_date,
+        on_date=_d("2025-09-01"),
+        split_date=lot.split_date,
+    )
+    held = open_lot_term(**kw, market_value=D("100.002"), cost=lot.cost_with_fees)
+    assert held is not None and held.term == "LTCG" and held.holding_from == _d("2023-06-01")
+    b.sell("2025-09-01", "30", "100.002")
+    (r,) = b.gains(FY25, "2025-12-31").rows
+    assert r.gain == D("0.00") and r.term == held.term and r.holding_from == held.holding_from
+    # A paisa more is a gain for both.
+    up = open_lot_term(**kw, market_value=D("100.006"), cost=lot.cost_with_fees)
+    assert up is not None and up.term == "STCG"

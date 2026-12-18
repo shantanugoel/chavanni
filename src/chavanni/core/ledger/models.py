@@ -321,7 +321,6 @@ class OpenLot:
     unit_cost: Decimal
     remaining_cost: Decimal
     remaining_fees: Decimal
-    post_2018_split_factor: Decimal
     is_sgb_primary: bool = False
     is_epf_taxable: bool = False
     # See core/ledger/quality.py: False when the statement gave no real cost / purchase date.
@@ -378,7 +377,6 @@ class ClosedLotMatch:
     sale_amount: Decimal
     allocated_sell_fees: Decimal
     stt: Decimal
-    post_2018_split_factor: Decimal
     is_sgb_primary: bool
     cost_known: bool = True
     acquired_known: bool = True

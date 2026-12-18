@@ -31,7 +31,7 @@ export const GLOSSARY = {
   GRANDFATHERING: {
     term: "31 Jan 2018 Grandfathering",
     explanation:
-      "For equity shares and equity MFs bought before 1 Feb 2018, the cost of acquisition is stepped up to the Fair Market Value on 31 Jan 2018 (capped at sale price). It is not applied to a gain on shares split after 31 Jan 2018, which count as bought on the split date (not verified).",
+      "For equity shares and equity MFs bought before 1 Feb 2018, the cost of acquisition is stepped up to the Fair Market Value on 31 Jan 2018 (capped at sale price). It is not applied to shares split after 31 Jan 2018, at a gain or a loss (not verified).",
   },
   EFFECTIVE_STOCKS: {
     term: "Effective Stocks (1 / Σw²)",

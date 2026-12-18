@@ -59,8 +59,6 @@ from chavanni.core.ledger.settlement import (
     is_market_sale,
 )
 
-# See docs/tax-rules.md#grandfathering-31-jan-2018
-DATE_2018_01_31 = date(2018, 1, 31)
 # See docs/tax-rules.md#epf-taxable-interest
 EPF_TAXABLE_THRESHOLD = Decimal("250000")
 
@@ -478,8 +476,6 @@ def _apply_corporate_action(
                     else ZERO
                 )
                 lot.split_date = ca.ex_date
-                if ca.ex_date > DATE_2018_01_31:
-                    lot.post_2018_split_factor *= factor
     elif ca.action_kind == "BONUS":
         if ca.ratio_den <= ZERO or ca.ratio_num <= ZERO:
             return
@@ -503,7 +499,6 @@ def _apply_corporate_action(
                     unit_cost=ZERO,
                     remaining_cost=ZERO,
                     remaining_fees=ZERO,
-                    post_2018_split_factor=ONE,
                     fifo_key=(ca.ex_date, -1, ca.id),
                 )
             )
@@ -1082,7 +1077,6 @@ def _replay(
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     acq_date = acquisition_date(ev)
                     facts = event_facts(ledger, ev)
-                    split_factor = ONE
                     split_date: date | None = None
                     # See docs/tax-rules.md#corporate-actions-and-transfers
                     if ev.event_type in _ORIGINAL_DATE_EVENTS:
@@ -1097,10 +1091,6 @@ def _replay(
                                 and ca.ratio_num > ZERO
                             ):
                                 split_date = ca.ex_date
-                                if ca.ex_date > DATE_2018_01_31 and acq_date <= DATE_2018_01_31:
-                                    split_factor *= ca.ratio_num / ca.ratio_den
-                        if ev.detail.get("post_2018_split_factor") is not None:
-                            split_factor = Decimal(str(ev.detail["post_2018_split_factor"]))
                     unit_cost = amount / qty if qty > ZERO else ZERO
                     new_lot = OpenLot(
                         lot_id=ev.id,
@@ -1114,7 +1104,6 @@ def _replay(
                         unit_cost=unit_cost,
                         remaining_cost=amount,
                         remaining_fees=fees,
-                        post_2018_split_factor=split_factor,
                         # See docs/tax-rules.md#sgb-redemption-exemption
                         is_sgb_primary=(ev.event_type == "SGB_ISSUE"),
                         cost_known=facts.cost_known,
@@ -1223,7 +1212,6 @@ def _replay(
                                     sale_amount=slice_sale,
                                     allocated_sell_fees=slice_sell_fee,
                                     stt=slice_stt,
-                                    post_2018_split_factor=lot.post_2018_split_factor,
                                     is_sgb_primary=lot.is_sgb_primary,
                                     cost_known=lot.cost_known,
                                     acquired_known=lot.acquired_known,

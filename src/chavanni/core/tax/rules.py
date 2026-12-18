@@ -112,10 +112,32 @@ def _split_note(split_date: date, *, gain: bool) -> str:
             text += " The 31-Jan-2018 value does not apply."
     else:
         text = (
-            "Not verified: split shares sold at a loss keep their original purchase date. At a gain "
-            f"the term would run from the split, {when}."
+            "Not verified: split shares not sold at a gain (a loss or break-even) keep their original "
+            f"purchase date. At a gain the term would run from the split, {when}; in some years the "
+            "other reading gives more tax."
         )
     return f"{text} (docs/tax-rules.md#corporate-actions-and-transfers)"
+
+
+def split_lot_is_gain(*, sale: Decimal, sell_costs: Decimal, cost: Decimal) -> bool:
+    """Is a sale of split shares a gain? Above zero to the paisa, from the actual cost.
+
+    The one test for a closed sale (the Tax page) and an open lot (Holdings, Lots, MCP, harvesting and
+    the alert), so a lot shows the term a sale today would get. A gain of exactly zero is not a gain.
+    It never uses the 31-Jan-2018 value: a lot split after 31 Jan 2018 gets no value at all, so
+    nothing here depends on it. See docs/tax-rules.md#corporate-actions-and-transfers, decision 1.
+    """
+    paisa = Decimal("0.01")
+    return sale.quantize(paisa) - sell_costs.quantize(paisa) - cost.quantize(paisa) > 0
+
+
+def grandfathering_applies(acq_date: date, split_date: date | None) -> bool:
+    """Was the lot acquired before 1 Feb 2018, so that the 31-Jan-2018 value can apply?
+
+    Shares split after 31 Jan 2018 came into existence after it (docs/tax-rules.md, decision 1), so
+    they get no value, at a gain or a loss. See docs/tax-rules.md#grandfathering-31-jan-2018.
+    """
+    return acq_date <= GRANDFATHERING_DATE and (split_date is None or split_date <= GRANDFATHERING_DATE)
 
 
 def split_term_unknown_note(split_date: date) -> str:
@@ -296,7 +318,8 @@ def open_lot_term(
     acq_date: date,
     on_date: date,
     split_date: date | None = None,
-    unrealized_gain: Decimal | None = None,
+    market_value: Decimal | None = None,
+    cost: Decimal | None = None,
 ) -> TaxRuleDecision | None:
     """Term an open lot would have if sold on `on_date`.
 
@@ -305,14 +328,15 @@ def open_lot_term(
     market sale, where how the lot was acquired makes no difference.
 
     For a lot that went through a split (`split_date`), the term depends on whether the sale would
-    be a gain (`unrealized_gain`, market value less cost with fees). Without a price, or with an
-    unknown cost, that is not known, so neither reading is stated and this returns None.
+    be a gain (`market_value` against `cost`, with fees, tested by `split_lot_is_gain`). Without a
+    price (`market_value`), or with an unknown cost (`cost`), that is not known, so neither reading is
+    stated and this returns None.
     """
     gain: bool | None = None
     if split_date is not None:
-        if unrealized_gain is None:
+        if market_value is None or cost is None:
             return None
-        gain = unrealized_gain > 0
+        gain = split_lot_is_gain(sale=market_value, sell_costs=Decimal(0), cost=cost)
     return classify_disposal(
         kind=kind,
         scheme_basis=scheme_basis,

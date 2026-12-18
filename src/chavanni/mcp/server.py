@@ -598,7 +598,8 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     acq_date=lot.acq_date,
                     on_date=eff_date,
                     split_date=lot.split_date,
-                    unrealized_gain=lot.unrealized_gain(mv),
+                    market_value=mv,
+                    cost=lot.cost_with_fees if lot.cost_known else None,
                 )
                 if lot.acquired_known
                 else None

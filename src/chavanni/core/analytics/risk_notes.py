@@ -154,13 +154,16 @@ def compute_risk_notes(
     # 4. Approaching LTCG boundary
     approaching = has_approaching_ltcg_lot(ledger, pan=pan, within_days=30)
     if approaching:
-        name, days, ltcg_d = approaching[0]
+        name, days, ltcg_d, rule_note = approaching[0]
         notes.append(
             RiskNote(
                 note_key=f"tax:approaching_ltcg:{name}",
                 severity="info",
                 title="Lot crossing 1-year LTCG mark",
-                body=f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')}).",
+                body=(
+                    f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')})."
+                    + (f" {rule_note}" if rule_note else "")
+                ),
                 link_path="/holdings",
                 link_label="Check lots",
             )
