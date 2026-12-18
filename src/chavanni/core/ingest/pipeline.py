@@ -73,7 +73,12 @@ from chavanni.core.ledger.mutations import (
     match_ignored_instrument,
     remove_instrument_events,
 )
-from chavanni.core.ledger.quality import folio_covers, folio_parts, normalize_demat_id
+from chavanni.core.ledger.quality import (
+    folio_covers,
+    folio_parts,
+    normalize_demat_id,
+    statement_display_amount,
+)
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     DEPOSITORY_TXN_KEY,
@@ -1109,8 +1114,11 @@ def _change_sentence(add: Decimal, skip: Decimal) -> str:
     if add == skip:
         if add == Decimal("0"):
             return "Holdings unchanged."
-        return f"Holdings: {_delta_words(add)}."
-    return f"If added, {_delta_words(add)}; if skipped, {_delta_words(skip)}."
+        return f"The holding {_delta_words(add)}."
+    return (
+        f"If added, the holding {_delta_words(add)}; "
+        f"if skipped, the holding {_delta_words(skip)}."
+    )
 
 
 def _statement_note(units: Decimal, explained: Decimal) -> str:
@@ -1333,7 +1341,9 @@ def _preview_depository_groups(
                 skip_snap = add_snap
                 skip_change = add_change
                 reason = (
-                    f"This file {_delta_words(add_change)} of {ginfo.instrument_name}."
+                    f"This file leaves holdings unchanged for {ginfo.instrument_name}."
+                    if add_change == Decimal("0")
+                    else f"This file {_delta_words(add_change)} of {ginfo.instrument_name}."
                 )
             groups_by_key[gkey] = DepositoryGroupPreview(
                 group_key=gkey,
@@ -1464,7 +1474,18 @@ def _preview_depository_groups(
                                 )
                                 lines.append((None, line, "raised", -removed))
                     else:
-                        if explained > 0:
+                        if added <= ZERO_DEC:
+                            if explained > 0:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"{_statement_note(q, explained)} Already counted."
+                                )
+                            else:
+                                line = (
+                                    f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                    f"already counted."
+                                )
+                        elif explained > 0:
                             line = (
                                 f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
                                 f"{_statement_note(q, explained)} Adds {qty_text(added)} units."
@@ -1513,14 +1534,24 @@ def _preview_depository_groups(
                                         after_ev = candidate
                                         break
                             if after_ev is not None:
+                                added_units = abs(after_ev.quantity)
+                                display_amt = statement_display_amount(
+                                    after_ev.statement_units, added_units, after_ev.amount
+                                )
+                                already_counted = (
+                                    after_ev.statement_units is not None
+                                    and added_units == ZERO_DEC
+                                )
                                 updated_diffs[idx] = dataclasses.replace(
                                     d,
-                                    quantity=abs(after_ev.quantity),
-                                    reason=(
-                                        f"Duplicate balance: {line}"
-                                        if abs(after_ev.quantity) == ZERO_DEC
-                                        else line
+                                    status=(
+                                        "already_counted"
+                                        if already_counted and d.status == "new"
+                                        else d.status
                                     ),
+                                    quantity=added_units,
+                                    amount=display_amt,
+                                    reason=line,
                                     statement_units=after_ev.statement_units,
                                     statement_explained=after_ev.statement_explained,
                                 )
@@ -1559,9 +1590,15 @@ def _preview_depository_groups(
             if len(affected) <= 5:
                 for name, d_add, d_skip in affected:
                     if d_add == d_skip:
-                        warnings.append(f"Holdings change for {name}: {_change_sentence(d_add, d_add)}")
+                        if d_add == ZERO_DEC:
+                            warnings.append(f"Holdings unchanged for {name}.")
+                        else:
+                            warnings.append(f"Holdings for {name}: {_delta_words(d_add)}.")
                     else:
-                        warnings.append(f"Holdings change for {name}: {_change_sentence(d_add, d_skip)}")
+                        warnings.append(
+                            f"Holdings for {name}: if added, {_delta_words(d_add)}; "
+                            f"if skipped, {_delta_words(d_skip)}."
+                        )
             else:
                 def _counts(ds: list[Decimal]) -> str:
                     pos = sum(1 for d in ds if d > 0)

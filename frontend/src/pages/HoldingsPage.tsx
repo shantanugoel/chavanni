@@ -502,15 +502,29 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       {
         accessorKey: "event_type",
         header: "Event",
-        cell: ({ row }) => (
-          <span
-            className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
-              row.original.event_type
-            )}`}
-          >
-            {row.original.event_type}
-          </span>
-        ),
+        cell: ({ row }) => {
+          const ev = row.original;
+          const alreadyCounted =
+            ev.event_type === "OPENING_LOT" &&
+            ev.statement_units != null &&
+            Number(ev.quantity) === 0;
+          if (alreadyCounted) {
+            return (
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]">
+                Already counted
+              </span>
+            );
+          }
+          return (
+            <span
+              className={`px-1.5 py-0.5 text-[10px] font-semibold rounded-[4px] border whitespace-nowrap ${eventTypePillClass(
+                ev.event_type
+              )}`}
+            >
+              {ev.event_type}
+            </span>
+          );
+        },
       },
       {
         accessorKey: "instrument_name",
@@ -543,20 +557,32 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         id: "amount",
         accessorFn: (r) => Number(r.amount),
         header: "Amount",
-        cell: ({ row }) => (
+        cell: ({ row }) => {
+          const ev = row.original;
+          const statementOpening =
+            ev.event_type === "OPENING_LOT" && ev.statement_units != null;
+          const addedUnits = Number(ev.quantity);
+          const statementUnits = Number(ev.statement_units ?? "0");
+          const alreadyCounted = statementOpening && addedUnits === 0;
+          const partlyAdded =
+            statementOpening && addedUnits > 0 && addedUnits < statementUnits;
+          return (
           <span className="inline-flex flex-col items-end gap-0.5">
-            {row.original.cost_known ? (
-              <Money value={row.original.amount} privacy={privacy} decimals={2} />
+            {alreadyCounted ? (
+              <span className="text-[var(--cv-ink-muted)]">—</span>
+            ) : ev.cost_known || partlyAdded ? (
+              <Money value={ev.amount} privacy={privacy} decimals={2} />
             ) : (
               <span className="text-[var(--cv-ink-muted)]">—</span>
             )}
             <QualityBadge
               quality={row.original.quality}
-              subject={`${row.original.event_type} ${row.original.instrument_name} on ${row.original.trade_date}`}
+              subject={`${ev.event_type} ${ev.instrument_name} on ${ev.trade_date}`}
               compact
             />
           </span>
-        ),
+          );
+        },
       },
       { accessorKey: "source_kind", header: "Source" },
       {

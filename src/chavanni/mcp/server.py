@@ -69,6 +69,7 @@ from chavanni.core.ledger.quality import (
     reconcile_row_quality,
     returns_quality,
     statement_balance_note,
+    statement_display_amount,
     total_quality,
 )
 from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
@@ -1189,7 +1190,11 @@ def create_mcp_server(
                     "owner_pan": mask_pan(acc.owner_pan) if acc.owner_pan else None,
                     "quantity": f"{ev.quantity:.4f}",
                     "price": f"{ev.price:.2f}",
-                    "amount": f"{ev.amount:.2f}",
+                    "amount": (
+                        f"{statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount):.2f}"
+                        if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
+                        else f"{ev.amount:.2f}"
+                    ),
                     "fees": f"{ev.fees:.2f}",
                     "source_kind": ev.source_kind,
                     "quality_reasons": list(event_facts(ledger, ev).reasons),

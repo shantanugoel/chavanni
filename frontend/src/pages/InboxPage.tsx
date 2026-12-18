@@ -1259,6 +1259,14 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   [
                                     ["all", `All (${prev.diff_events.length})`],
                                     ["new", `+ New (${prev.new_count})`],
+                                    ...(prev.diff_events.some((d) => d.status === "already_counted")
+                                      ? ([
+                                          [
+                                            "already_counted",
+                                            `Already counted (${prev.diff_events.filter((d) => d.status === "already_counted").length})`,
+                                          ],
+                                        ] as const)
+                                      : []),
                                     ...(prev.settles_count > 0
                                       ? ([["settles", `≈ Settles (${prev.settles_count})`]] as const)
                                       : []),
@@ -1413,6 +1421,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
+                                                  : d.status === "already_counted"
+                                                  ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
                                                   : d.status === "conflict" || d.status === "question"
                                                   ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
                                                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
@@ -1422,6 +1432,8 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                                 ? "+ New"
                                                 : d.status === "settles"
                                                 ? "≈ Settles trades"
+                                                : d.status === "already_counted"
+                                                ? "Already counted"
                                                 : d.status === "question"
                                                 ? "? Needs answer"
                                                 : d.status === "conflict"
@@ -1439,7 +1451,11 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                           </td>
                                           <td className="num">{Number(d.quantity).toFixed(4)}</td>
                                           <td className="num">
-                                            <Money value={d.amount} privacy={privacy} decimals={2} />
+                                            {d.status === "already_counted" ? (
+                                              <span className="text-[var(--cv-ink-muted)]">—</span>
+                                            ) : (
+                                              <Money value={d.amount} privacy={privacy} decimals={2} />
+                                            )}
                                           </td>
                                           <td className="text-[12px] text-[var(--cv-ink-muted)]">
                                             <div>{d.reason}</div>

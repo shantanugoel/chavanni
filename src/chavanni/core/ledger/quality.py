@@ -125,6 +125,22 @@ def plain_units(value: Decimal) -> str:
     return text or "0"
 
 
+def statement_display_amount(
+    statement_units: Decimal | None, added_units: Decimal, amount: Decimal
+) -> Decimal:
+    """The statement amount for the units actually added (zero when the balance adds nothing).
+
+    A statement balance event stores the statement's full amount and Q units, while replay stores
+    the added units in `quantity`. Screens show the amount for those added units (fix122d point 5).
+    """
+    if statement_units is None or statement_units <= Decimal("0"):
+        return amount
+    added = abs(added_units)
+    if added >= statement_units:
+        return amount
+    return amount * added / statement_units
+
+
 def statement_balance_note(statement_units: Decimal, explained: Decimal) -> str | None:
     """The note shown where a statement balance event is listed (only when some was already known)."""
     if explained <= Decimal("0"):

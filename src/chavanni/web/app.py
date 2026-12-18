@@ -136,6 +136,7 @@ from chavanni.core.ledger.quality import (
     reconcile_row_quality,
     returns_quality,
     statement_balance_note,
+    statement_display_amount,
 )
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
@@ -615,6 +616,13 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
     }
 
 
+def _display_event_amount(ev: LedgerEvent) -> Decimal:
+    """Amount shown for an event: a statement balance shows the amount for its added units."""
+    if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
+    return ev.amount
+
+
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
@@ -628,7 +636,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
-        amount=format_event_decimal(ev.amount, 2),
+        amount=format_event_decimal(_display_event_amount(ev), 2),
         fees=format_event_decimal(ev.fees, 2),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
@@ -1690,7 +1698,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2140,7 +2148,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),
@@ -2373,7 +2381,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     owner_pan=acc.owner_pan,
                     quantity=format_event_decimal(ev.quantity, 4),
                     price=format_event_decimal(ev.price, 2),
-                    amount=format_event_decimal(ev.amount, 2),
+                    amount=format_event_decimal(_display_event_amount(ev), 2),
                     fees=format_event_decimal(ev.fees, 2),
                     source_kind=ev.source_kind,
                     **_event_quality(ledger, ev),

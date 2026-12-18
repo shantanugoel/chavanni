@@ -649,7 +649,7 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     if any(e.detail.get("demat_opening_balance") for e in events):
         warnings.append(
             "Demat CAS statements contain closing holdings (no trade dates). "
-            "Accounts/PANs with existing broker or RTA MF ledger history will update Reconcile snapshots only."
+            "A closing balance adds only the units not already explained by your other records and updates Reconcile."
         )
 
     return ParsedStatement(
@@ -699,7 +699,7 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
     if is_summary:
         warnings.append(
             "This is a SUMMARY CAS (closing balances only, no transaction history). "
-            "Upload a DETAILED CAS for accurate FIFO lots and capital gains; existing folios will update Reconcile snapshots only."
+            "A closing balance adds only the units not already explained by your other records and updates Reconcile; upload a DETAILED CAS for accurate FIFO lots and capital gains."
         )
 
     folios = cas_data.get("folios") or []
