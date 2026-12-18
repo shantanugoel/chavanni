@@ -18,7 +18,8 @@ import pytest
 
 from ca_world import PAN_A, World
 from chavanni.core import clock
-from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
+from chavanni.core.analytics.returns import day_change_summary, portfolio_totals, twr_and_series
+from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import compute_holdings, load_ledger
 
 TODAY = date(2026, 12, 10)
@@ -739,3 +740,77 @@ def test_preview_warns_when_a_imported_bonus_credit_already_exists(world: World)
         assert p.status_code == 200, p.text
         warnings = p.json()["warnings"]
     assert any("bonus credit" in w.lower() for w in warnings)
+
+
+# ---------------------------------------------------------------------------------------
+# Fix check of 6911670
+# ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("sold", "change"), [("0", "1000"), ("50", "750"), ("100", "500")])
+def test_day_change_percent_counts_the_shares_due_like_the_rupees_do(
+    world: World, sold: str, change: str
+) -> None:
+    """100 shares, 100 due: 50 to 55 is 10%, however many of the first 100 were sold since."""
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", "100", "10000")
+    world.action(inst, "BONUS", "2026-12-01", "1", "1", allotment="2026-12-20")
+    if sold != "0":
+        world.sell(world.acc_a, inst, "2026-12-03", sold, "2500")
+    world.price(inst, "55", "2026-12-09")
+    with write_tx(world.conn):
+        world.conn.execute("UPDATE prices SET prev_close = '50' WHERE instrument_id = ?", (inst,))
+    holdings = compute_holdings(load_ledger(world.conn, as_of=TODAY))
+    summary = day_change_summary(holdings)
+    assert (summary.change, summary.change_pct) == (D(change), D("10"))
+    (held,) = holdings
+    assert held.day_change_pct == D("10")
+
+
+@pytest.mark.parametrize(
+    ("held", "steps", "credited"),
+    [
+        ("999999", [("1", "1000")], ("1", "1000", "0")),  # 0.999999 of a share
+        ("999999999", [("1", "1000"), ("1", "1000")], ("1", "1", "999")),  # 999.999999
+        ("10", [("1", "3")], ("3", "1", "10")),  # 3.333... x 3 is exactly 10
+        ("1000000000000", [("1", "7"), ("1", "3")], ("21", "1", "1000000000000")),
+    ],
+)
+def test_a_real_fraction_is_never_rounded_up_and_a_repeating_decimal_is(
+    world: World, held: str, steps: list[tuple[str, str]], credited: tuple[str, str, str]
+) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2020-01-10", held, "50000")
+    for n, (num, den) in enumerate(steps):
+        world.action(inst, "SPLIT", f"2021-01-0{n + 1}", num, den)
+    world.action(inst, "BONUS", "2021-03-01", credited[0], credited[1])
+    (effect,) = world.replay().corporate_action_effects
+    assert effect.credited_units == D(credited[2])
+
+
+def test_the_units_limit_never_stops_a_wrong_action_from_being_taken_back(world: World) -> None:
+    """Five 1:1000 splits of one share, then an earlier purchase: any of the splits can go, or be
+    lowered, though what is left is still above the limit. Raising one is still refused."""
+    inst = _one_holder(world, "1")
+    split = {"action_kind": "SPLIT", "ratio_num": "1000", "ratio_den": "1"}
+    with world.client() as client:
+        for day in range(1, 6):
+            r = client.post(
+                "/api/corporate-actions", json=_body(inst, ex_date=f"2021-03-0{day}", **split), headers=ORIGIN
+            )
+            assert r.status_code == 200, r.text
+        world.buy(world.acc_a, inst, "2020-01-05", "2000000", "50000")
+        ids = [
+            int(r[0])
+            for r in world.conn.execute("SELECT id FROM corporate_actions WHERE retired_at IS NULL ORDER BY id")
+        ]
+        lower = {"ex_date": "2021-03-01", "ratio_num": "900", "ratio_den": "1"}
+        edited = client.put(f"/api/corporate-actions/{ids[0]}", json=lower, headers=ORIGIN)
+        assert edited.status_code == 200, edited.text
+        more = _body(inst, ex_date="2021-03-06", **split)
+        assert client.post("/api/corporate-actions", json=more, headers=ORIGIN).status_code == 400
+        preview = client.get(f"/api/corporate-actions/{ids[1]}/delete-preview")
+        assert preview.status_code == 200, preview.text
+        gone = client.delete(f"/api/corporate-actions/{ids[1]}", headers=ORIGIN)
+        assert gone.status_code == 200, gone.text
+        assert client.get("/api/holdings").status_code == 200

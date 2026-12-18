@@ -872,7 +872,8 @@ def portfolio_totals(
 class DayChangeSummary:
     """Portfolio day change over exactly the holdings that have a day change.
 
-    `change_pct` divides by the previous value of those holdings only (`units * previous price`),
+    `change_pct` divides by the previous value of those holdings only (units and bonus shares due,
+    times the previous price, as `day_change` counts them),
     never by total net worth, so one-NAV funds, unpriced holdings and cash-ledger buckets do not
     dilute it. `dates` are the distinct latest price dates of the contributing holdings.
     """
@@ -899,7 +900,12 @@ def day_change_summary(holdings_list: list[HoldingSummary]) -> DayChangeSummary:
             (h.day_change for h in contributors if h.day_change is not None), ZERO
         )
         previous_value = sum(
-            (h.units * h.prev_close for h in contributors if h.prev_close is not None), ZERO
+            (
+                (h.units + h.pending_bonus_units) * h.prev_close
+                for h in contributors
+                if h.prev_close is not None
+            ),
+            ZERO,
         )
         pct = (change / previous_value * HUNDRED) if previous_value > ZERO else None
         dates = tuple(sorted({h.price_date for h in contributors if h.price_date is not None}))

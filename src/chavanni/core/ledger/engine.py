@@ -511,15 +511,19 @@ def _action_steps(actions: Sequence[CorporateAction], cutoff: date) -> list[_Act
     return steps
 
 
-BONUS_ROUNDING_TOLERANCE = Decimal("0.000001")
+# How far a quotient may be from a whole number and still be it: the drift of 28-digit arithmetic,
+# which grows with the size of the number, and nothing a real fraction can be.
+BONUS_ROUNDING_TOLERANCE = Decimal("1e-12")
+BONUS_RELATIVE_TOLERANCE = Decimal("1e-24")
 
 
 def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple[Decimal, Decimal]:
     """(credited, dropped) units for `scaled / den` new units: whole shares for shares and ETFs.
 
     One function for replay, preview and dropped fractions. Exact arithmetic can drift by the
-    last digits of a repeating split/consolidation (10 x 1/3 x 3 is 9.999...); a quotient within
-    1e-6 of a whole number is that whole number, and no share is lost. `scaled` and `den` stay
+    last digits of a repeating split/consolidation (10 x 1/3 x 3 is 9.999...); a quotient
+    that close to a whole number is that whole number, and no share is lost. A real fraction
+    (0.999999 of a share) is never rounded up. `scaled` and `den` stay
     separate so the rounding is exact (3 x 1/3 is 1, not 0.999...).
     """
     if den <= ZERO or scaled <= ZERO:
@@ -529,7 +533,8 @@ def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple
         quotient = scaled / den
         if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
             nearest = quotient.to_integral_value(rounding=ROUND_HALF_UP)
-            if abs(quotient - nearest) <= BONUS_ROUNDING_TOLERANCE:
+            tolerance = max(BONUS_ROUNDING_TOLERANCE, nearest * BONUS_RELATIVE_TOLERANCE)
+            if abs(quotient - nearest) <= tolerance:
                 return nearest, ZERO
             credited = quotient.to_integral_value(rounding=ROUND_FLOOR)
             remainder = scaled - credited * den

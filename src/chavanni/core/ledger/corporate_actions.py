@@ -456,8 +456,8 @@ def _lots_by_account(rep: ReplayResult, instrument_id: int) -> dict[int, list[Op
     return lots
 
 
-def _check_units_limit(rep: ReplayResult) -> None:
-    """Refuse a corporate action that would leave an account above the units the app can show."""
+def _units_by_account(rep: ReplayResult) -> dict[int, Decimal]:
+    """Units held and bonus units due, per account."""
     units_by_account: dict[int, Decimal] = defaultdict(lambda: ZERO)
     for lot in rep.open_lots:
         if lot.remaining_units > ZERO:
@@ -467,8 +467,18 @@ def _check_units_limit(rep: ReplayResult) -> None:
         pending_by_account[effect.account_id].append(effect)
     for account_id, effects in pending_by_account.items():
         units_by_account[account_id] += pending_bonus_units(effects)
-    for units in units_by_account.values():
-        if units > MAX_UNITS:
+    return units_by_account
+
+
+def _check_units_limit(before: ReplayResult, after: ReplayResult) -> None:
+    """Refuse a new or changed action that would take an account above the units the app can show.
+
+    One that does not raise an account already above the limit is fine, and a delete is never checked: a
+    limit must not stop anyone from taking back a wrong action.
+    """
+    units_before = _units_by_account(before)
+    for account_id, units in _units_by_account(after).items():
+        if units > MAX_UNITS and units > units_before.get(account_id, ZERO):
             raise CorporateActionError(
                 f"This action would leave {plain(units)} units in one account, more than "
                 f"Chavanni can handle (at most {plain(MAX_UNITS)} units). Check the ratio."
@@ -487,16 +497,7 @@ def _validate_draft_units(
     rep = _replay_actions(
         ledger, draft.instrument_id, kept + [_action_from_draft(draft, new_id)]
     )
-    _check_units_limit(rep)
-
-
-def _validate_delete_units(
-    conn: sqlite3.Connection, instrument_id: int, action_id: int
-) -> None:
-    ledger = load_ledger(conn, instrument_ids=[instrument_id])
-    saved = list(ledger.corporate_actions.get(instrument_id, []))
-    rep = _replay_actions(ledger, instrument_id, [ca for ca in saved if ca.id != action_id])
-    _check_units_limit(rep)
+    _check_units_limit(_replay_actions(ledger, draft.instrument_id, saved), rep)
 
 
 def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
@@ -539,8 +540,7 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
 def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
     """Retire the action. Its row stays as history and is not replayed."""
     with write_tx(conn):
-        old = _live_row(conn, action_id)
-        _validate_delete_units(conn, int(old["instrument_id"]), action_id)
+        _live_row(conn, action_id)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",
             (clock.now_utc().isoformat(), action_id),
@@ -689,7 +689,8 @@ def preview_action(
         changed.append(_action_from_draft(draft, draft_id, instrument_id))
     before_rep = _replay_actions(ledger, instrument_id, saved)
     after_rep = _replay_actions(ledger, instrument_id, changed)
-    _check_units_limit(after_rep)
+    if draft is not None:
+        _check_units_limit(before_rep, after_rep)
     before_lots = _lots_by_account(before_rep, instrument_id)
     after_lots = _lots_by_account(after_rep, instrument_id)
     before_effect_list = [
