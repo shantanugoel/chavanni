@@ -40,8 +40,9 @@ QUALITY_REASONS_DESC = (
     "Reason codes for a missing or estimated figure: `cost_unknown`, `purchase_date_unknown`, "
     "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
     "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, "
-    "`holding_period_unverified` and `bonus_stripping`. The `quality` object carries the state, counts and affected "
-    "value; see core/ledger/quality.py (issue #17)."
+    "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, "
+    "`bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts "
+    "and affected value; see core/ledger/quality.py (issue #17)."
 )
 
 
@@ -264,12 +265,25 @@ class RecentEventDto(BaseModel):
     event_type: str
     instrument_id: int
     instrument_name: str
+    instrument_kind: str | None = Field(
+        default=None, description="Instrument kind, so edit forms know when to show EPF amounts."
+    )
     account_label: str
     owner_pan: str | None
     quantity: str
     price: str
     amount: str
     fees: str
+    employee_amount: str | None = Field(
+        default=None, description="Employee share of an EPF contribution, when recorded."
+    )
+    employer_amount: str | None = Field(
+        default=None, description="Employer share of an EPF contribution, when recorded."
+    )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description="Part of an EPF OPENING_LOT balance in the taxable account, if entered.",
+    )
     source_kind: str
     cost_known: bool = True
     acquired_known: bool = True
@@ -477,6 +491,33 @@ class UnmatchedSaleDto(BaseModel):
     )
 
 
+class SgbDetailsDto(BaseModel):
+    """Issue details of a Sovereign Gold Bond, taken from the built-in table by ISIN or, for an
+    unknown ISIN, from what the user entered. The nominal issue price is never a purchase cost."""
+
+    isin: str | None
+    nse_symbol: str | None = None
+    series_name: str | None = None
+    issue_date: str | None = None
+    maturity_date: str | None = None
+    face_value: str | None = Field(
+        default=None, description="Nominal issue price per gram (face value), before online discount."
+    )
+    coupon_pct: str | None = None
+    source_issue: str | None = None
+    source_isin: str | None = None
+    from_builtin_table: bool = Field(
+        description="True when the details come from the shipped RBI/NSE/BSE tranche table."
+    )
+    can_edit: bool = Field(
+        description="True only when the built-in table has no row for this ISIN and the user may enter details."
+    )
+    has_user_details: bool = Field(
+        default=False,
+        description="True only when the user has saved at least one detail for this SGB.",
+    )
+
+
 class HoldingDto(BaseModel):
     instrument_id: int
     isin: str | None
@@ -542,6 +583,10 @@ class HoldingDto(BaseModel):
     pending_bonus_note: str | None = Field(
         default=None,
         description="For example 'Includes 100 bonus shares due on 15 Dec 2026.'",
+    )
+    sgb_details: SgbDetailsDto | None = Field(
+        default=None,
+        description="For an SGB: issue date, maturity, nominal issue price and coupon from the built-in table by ISIN.",
     )
     bonus_stripping_adjustment: str = Field(
         default="0.00",
@@ -633,6 +678,10 @@ class PricePointDto(BaseModel):
     as_of: str
     price: str
     source: str
+    sgb_price_estimated: bool = Field(
+        default=False,
+        description="True when an exchange SGB price could not be cleaned because details/coupon are missing.",
+    )
 
 
 class CorporateActionEffectDto(BaseModel):
@@ -1068,17 +1117,68 @@ class TaxHarvestResponse(BaseModel):
 
 
 class UnderlyingStockDto(BaseModel):
-    isin: str
+    isin: str | None
     name: str
     sector: str
     market_cap: str
     direct_value: str
-    mf_value: str
+    fund_value: str
     total_value: str
     direct_pct: str
-    mf_pct: str
-    total_pct: str
-    fund_names: list[str]
+    fund_pct: str
+    total_pct: str = Field(
+        description="Share of look-through company exposure (real companies held directly or through funds/ETFs; not-in-shares cash/debt excluded)."
+    )
+    via_names: list[str]
+    no_isin: bool = Field(
+        default=False,
+        description="True when a holding or disclosure row had no ISIN; it is never merged by name.",
+    )
+    note: str | None = Field(default=None, description="Plain note, for example a missing ISIN.")
+
+
+class FundLookThroughDto(BaseModel):
+    instrument_id: int
+    name: str
+    isin: str | None
+    kind: str
+    asset_class: str = Field(
+        description="equity, gold, debt, hybrid, fund of funds, overseas, other or unknown, from the fund classifier and its AMFI category."
+    )
+    asset_class_source: str
+    market_value: str | None
+    status: str = Field(description="covered | partial | uncovered")
+    reason_code: str | None
+    reason_label: str | None
+    reason_detail: str | None
+    disclosure_month: str | None
+    disclosure_source: str | None
+    listed_weight_pct: str | None = Field(
+        description="Weight of the fund the disclosure actually lists (100.0 when within 0.5 rounding)."
+    )
+    covered_value: str | None = Field(description="Listed weight of the fund value that is covered.")
+    uncovered_value: str | None = Field(description="Unlisted part of the fund; uncovered partial disclosure.")
+    share_weight_pct: str | None = Field(description="Listed weight that is company shares, not trust units or other non-shares.")
+    not_in_shares_weight_pct: str | None
+    not_in_shares_value: str | None
+    trust_units_weight_pct: str | None = Field(description="Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.")
+    trust_units_value: str | None
+    stocks_count: int
+
+
+class UncoveredHoldingDto(BaseModel):
+    instrument_id: int
+    name: str
+    isin: str | None
+    kind: str
+    asset_class: str
+    value: str | None = Field(
+        description="Market value (2 decimals), or null when the holding has no price; never a made-up zero."
+    )
+    reason_code: str
+    reason_label: str
+    reason_detail: str | None
+    disclosure_month: str | None
 
 
 class OverlapCellDto(BaseModel):
@@ -1107,12 +1207,26 @@ class PlanAuditRowDto(BaseModel):
 
 
 class LookThroughResponse(BaseModel):
-    total_equity_value: str
-    total_portfolio_value: str
+    base_description: str = Field(
+        description="What is in the look-through base, in plain words: shares, ETFs and mutual funds at market value; excludes SGB, EPF, PPF, bonds and other assets."
+    )
+    coverage_description: str = Field(
+        description="What covered and uncovered mean, in plain words."
+    )
+    stock_pct_base: str = Field(description="The base every company percentage uses.")
+    total_value: str | None = Field(
+        description="Market value of priced shares, ETFs and mutual funds in scope; null when none is priced. Unpriced holdings are listed as uncovered with value null and quality says incomplete/unknown."
+    )
+    covered_value: str
+    uncovered_value: str
+    coverage_pct: str | None
+    not_in_shares_value: str
+    coverage_quality: QualityDto
     effective_stocks: str | None
     top_10_concentration_pct: str | None
     underlying_stocks: list[UnderlyingStockDto]
-    mf_schemes: list[dict[str, Any]]
+    funds: list[FundLookThroughDto]
+    uncovered_holdings: list[UncoveredHoldingDto]
     overlap_matrix: list[OverlapCellDto]
     asset_allocation: list[BreakdownSliceDto]
     sector_allocation: list[BreakdownSliceDto]
@@ -1120,7 +1234,6 @@ class LookThroughResponse(BaseModel):
     plan_audit: list[PlanAuditRowDto]
     regular_plan_value: str
     estimated_annual_commission_drag: str
-    look_through_dates: list[dict[str, Any]] = Field(default_factory=list, description="Fund portfolio disclosure months read for holdings in scope.")
 
 
 class UnconfirmedAccountDto(BaseModel):
@@ -1308,6 +1421,18 @@ class ManualEventRequest(BaseModel):
     price: str = "1"
     amount: str
     fees: str = "0"
+    employee_amount: str | None = Field(
+        default=None,
+        description="Optional employee share of an EPF CONTRIBUTION; with employer_amount it must add up to amount.",
+    )
+    employer_amount: str | None = Field(
+        default=None,
+        description="Optional employer share of an EPF CONTRIBUTION; with employee_amount it must add up to amount.",
+    )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description="Optional part of an EPF OPENING_LOT balance in the taxable account; blank leaves it unknown.",
+    )
     confirm_shortfall: StrictBool = Field(
         default=False,
         description=(
@@ -1315,6 +1440,19 @@ class ManualEventRequest(BaseModel):
             "Without it the API refuses with HTTP 409 and a structured shortfall body. "
             "Only JSON true/false."
         ),
+    )
+
+
+class SgbDetailsUpdateRequest(BaseModel):
+    """User-entered issue details for an SGB whose ISIN is not in the built-in table."""
+
+    issue_date: str | None = Field(default=None, description="YYYY-MM-DD, or empty string to clear.")
+    maturity_date: str | None = Field(default=None, description="YYYY-MM-DD, or empty string to clear.")
+    face_value: str | None = Field(
+        default=None, description="Nominal issue price per gram, plain decimal; empty string clears."
+    )
+    coupon_pct: str | None = Field(
+        default=None, description="Coupon percent per year from 0 to 20, plain decimal; empty string clears."
     )
 
 
@@ -1416,11 +1554,12 @@ class IncomeEventDto(BaseModel):
     account_label: str
     owner_pan: str | None
     amount: str
-    taxable_amount: str
-    exempt_amount: str
+    taxable_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
+    exempt_amount: str | None = Field(description="None when the EPF tax-year split is not recorded.")
     tax_bucket: str
     rule_section: str | None
     rule_status: str | None
+    quality: QualityDto
 
 
 class IncomeRuleNoteDto(BaseModel):
@@ -1436,8 +1575,12 @@ class InstrumentIncomeDto(BaseModel):
     kind: str
     events_count: int
     total_amount: str
-    taxable_amount: str
-    exempt_amount: str
+    taxable_amount: str | None
+    exempt_amount: str | None
+    quality: QualityDto
+    unknown_interest: str = Field(
+        default="0.00", description="Interest left out of the taxable/exempt totals because the split is unknown."
+    )
 
 
 class MonthlyIncomePointDto(BaseModel):
@@ -1445,9 +1588,10 @@ class MonthlyIncomePointDto(BaseModel):
     label: str
     taxable_dividend: str
     exempt_dividend: str
-    taxable_interest: str
-    exempt_interest: str
+    taxable_interest: str | None
+    exempt_interest: str | None
     total: str
+    unknown_interest: str = "0.00"
 
 
 class IncomeResponse(BaseModel):
@@ -1456,12 +1600,13 @@ class IncomeResponse(BaseModel):
     total_income: str
     taxable_dividend: str
     exempt_dividend: str
-    taxable_interest: str
-    exempt_interest: str
+    taxable_interest: str | None
+    exempt_interest: str | None
     not_verified: bool = Field(
         description=(
             "True when any figure rests on a rule_notes entry with status not_verified: the "
-            "s.115BBDA excess, or a pre-April-2020 dividend whose payer is unknown."
+            "s.115BBDA excess, a pre-April-2020 dividend whose payer is unknown, or the EPF "
+            "interest split."
         )
     )
     dividend_115bbda_taxable: str = Field(
@@ -1471,6 +1616,10 @@ class IncomeResponse(BaseModel):
     monthly_series: list[MonthlyIncomePointDto]
     by_instrument: list[InstrumentIncomeDto]
     events: list[IncomeEventDto]
+    quality: QualityDto
+    unknown_interest: str = Field(
+        default="0.00", description="EPF interest left out of taxable_interest/exempt_interest because its split is unknown."
+    )
 
 
 class InstrumentSearchDto(BaseModel):
@@ -1677,6 +1826,27 @@ class EventUpdateRequest(BaseModel):
         description=(
             "Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. "
             "A value numerically equal to the stored one counts as not sent."
+        ),
+    )
+    employee_amount: str | None = Field(
+        default=None,
+        description=(
+            "Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. "
+            "Together with employer_amount it must add up to the event's total amount."
+        ),
+    )
+    employer_amount: str | None = Field(
+        default=None,
+        description=(
+            "Employer share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. "
+            "Together with employee_amount it must add up to the event's total amount."
+        ),
+    )
+    taxable_corpus: str | None = Field(
+        default=None,
+        description=(
+            "Part of an EPF OPENING_LOT balance in the taxable account. Left out: unchanged; "
+            "empty string clears it (composition unknown). Refused on other events."
         ),
     )
     cost_known: StrictBool | None = Field(

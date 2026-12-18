@@ -330,6 +330,16 @@ def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) 
         ).fetchone()
         if row:
             return row
+    if not inst.isin and not inst.amfi_code and not inst.ticker:
+        # EPF/PPF/custom entries have no ISIN, AMFI code or ticker; the same fund is identified by
+        # kind and name so two CSV files for one EPF account land in one instrument/account.
+        row = conn.execute(
+            "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+            "AND isin IS NULL AND amfi_code IS NULL AND ticker IS NULL",
+            (inst.kind, inst.name.strip()),
+        ).fetchone()
+        if row:
+            return row
     return None
 
 

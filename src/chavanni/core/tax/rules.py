@@ -449,8 +449,18 @@ def _pct(rate: Decimal) -> str:
     return f"{text}%"
 
 
-def _inr(amount: Decimal) -> str:
-    digits = f"{int(amount):d}"
+def format_inr(amount: Decimal, decimals: int = 0) -> str:
+    """Indian digit grouping (₹4,93,98,115.20), with optional decimal places."""
+    sign = "−" if amount < 0 else ""
+    value = abs(amount)
+    if decimals > 0:
+        quant = Decimal(1).scaleb(-decimals)
+        text = f"{value.quantize(quant):.{decimals}f}"
+        whole, frac = text.split(".")
+        digits = whole.lstrip("0") or "0"
+    else:
+        digits = f"{int(value):d}"
+        frac = ""
     if len(digits) <= 3:
         grouped = digits
     else:
@@ -463,7 +473,12 @@ def _inr(amount: Decimal) -> str:
         if rest:
             parts.insert(0, rest)
         grouped = ",".join([*parts, last_three])
-    return f"₹{grouped}"
+    suffix = f".{frac}" if decimals > 0 else ""
+    return f"{sign}₹{grouped}{suffix}"
+
+
+def _inr(amount: Decimal) -> str:
+    return format_inr(amount)
 
 
 def fy_tax_labels(fy: str) -> TaxRateLabels:

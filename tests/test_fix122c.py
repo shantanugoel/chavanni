@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from fix122c_helpers import (
+    CHAV_HEADER,
     HDFC,
     PAN,
     SUMMARY_ISIN,
@@ -145,8 +146,7 @@ def test_sale_on_statement_day_gives_90_and_later_statement_matches(tmp_path: Pa
     first = assert_all_same(run_every_order(tmp_path, specs))
     assert holdings_units_from(first) == 90
     # The June statement of the same account matches after the March sale.
-    latest = [row for row in first["reconcile"] if "2025-06-30" in row[0] or row[2] == "2025-06-30"]
-    assert latest or all(row[6] == "match" for row in first["reconcile"])
+    assert first["reconcile"] and all(row[6] == "match" for row in first["reconcile"])
 
 
 def test_broker_units_do_not_explain_two_demats(tmp_path: Path) -> None:
@@ -364,6 +364,13 @@ def test_demat_number_normalisation_one_account_and_link_after_cas(tmp_path: Pat
         b"04~24112025~Market Purchase~C~5.000~5.000~S1~CS1~12345678~DIS1\n"
     )
     assert parse_cdsl_dpc9(dpc9).accounts[0].external_id == "1208160012345678"
+    chav_raw = (
+        CHAV_HEADER
+        + f"12081600-12345678,{PAN},equity,{HDFC},HDFCBANK,HDFC Bank Ltd,BUY,2025-01-10,5,100,500,0\n"
+    ).encode()
+    from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
+
+    assert parse_chavanni_csv(chav_raw).accounts[0].external_id == "1208160012345678"
     nsdl = demat_cas_model(
         "2025-03-31",
         [{"dp_id": "IN300123", "client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 100, 100)]}],
@@ -689,22 +696,30 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
     conn.close()
 
     # Splits and bonuses dated before and after statement balances: preview always equals saved.
-    for idx, (kind, ex_day, opening_day) in enumerate(
-        [
-            ("SPLIT", "2025-02-03", "2025-03-31"),
-            ("SPLIT", "2025-04-15", "2025-03-31"),
-            ("SPLIT", "2025-03-31", "2025-03-31"),
-            ("BONUS", "2025-02-03", "2025-03-31"),
-            ("BONUS", "2025-04-15", "2025-03-31"),
-            ("BONUS", "2025-03-31", "2025-03-31"),
-            ("SPLIT", "2025-05-05", "2025-04-30"),
-        ]
-    ):
+    import random
+
+    ca_cases = [
+        ("SPLIT", "2025-02-03", "2025-03-31", 10, 10),
+        ("SPLIT", "2025-04-15", "2025-03-31", 10, 10),
+        ("SPLIT", "2025-03-31", "2025-03-31", 10, 10),
+        ("BONUS", "2025-02-03", "2025-03-31", 10, 10),
+        ("BONUS", "2025-04-15", "2025-03-31", 10, 10),
+        ("BONUS", "2025-03-31", "2025-03-31", 10, 10),
+        ("SPLIT", "2025-05-05", "2025-04-30", 10, 10),
+    ]
+    rng = random.Random(84000)
+    for _ in range(15):
+        kind = rng.choice(["SPLIT", "BONUS"])
+        opening_day = rng.choice(["2025-03-31", "2025-04-30", "2025-05-31"])
+        ex_day = rng.choice(["2025-02-03", "2025-03-15", "2025-04-15", "2025-05-05", "2025-06-10"])
+        ca_cases.append((kind, ex_day, opening_day, rng.randint(1, 30), rng.randint(1, 30)))
+    for idx, (kind, ex_day, opening_day, buy_qty, opening_qty) in enumerate(ca_cases):
         cfg, conn = setup(tmp_path / f"ca_{idx}")
+        buy_day = "2025-01-10" if opening_day >= "2025-03-31" else "2025-03-01"
         import_file(
             conn,
             cfg,
-            {"raw": zerodha_file([("HDFCBANK", HDFC, "2025-01-10", "buy", "10", "100.00", "B1")]), "name": "z.csv"},
+            {"raw": zerodha_file([("HDFCBANK", HDFC, buy_day, "buy", str(buy_qty), "100.00", "B1")]), "name": "z.csv"},
         )
         import_file(
             conn,
@@ -713,7 +728,7 @@ def test_corporate_action_preview_recomputes_statement_balances(tmp_path: Path) 
                 f"cas{idx}",
                 demat_cas_model(
                     opening_day,
-                    [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", 10, 100)]}],
+                    [{"client_id": "12345678", "equities": [(HDFC, "HDFC Bank Ltd", opening_qty, 100)]}],
                 ),
             ),
         )

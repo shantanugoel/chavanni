@@ -95,7 +95,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ("ASIANPAINT", "equity", "INE021A01026", None, "ASIANPAINT", "NSE", "Asian Paints Ltd", None, "Equity", "Paints", None, None, "Materials", "Large Cap", None, Decimal("2410.00")),
             ("GOLDBEES", "etf", "INF204KB17I5", None, "GOLDBEES", "NSE", "Nippon India ETF Gold BeES", "Nippon India", "Exchange Traded Funds (ETFs)", "Gold ETF", None, None, "Gold", "Commodity", "0.79", Decimal("64.80")),
             # SGB, EPF, PPF
-            ("SGB", "sgb", "IN0020200153", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
+            ("SGB", "sgb", "IN0020200195", None, "SGBSEP28VI", "NSE", "Sovereign Gold Bond 2.50% Sep 2028", "RBI", "Sovereign Gold Bond", "SGB", None, None, "Gold", "Sovereign", None, Decimal("7850.00")),
             ("EPF", "epf", None, None, "EPF-AARAV", "EPFO", "Employees' Provident Fund (Aarav)", "EPFO", "Provident Fund", "EPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
             ("PPF", "ppf", None, None, "PPF-MEERA", "SBI", "Public Provident Fund (Meera)", "SBI", "Provident Fund", "PPF", None, None, "Fixed Income", "Fixed Income", None, Decimal("1.00")),
             # Benchmark
@@ -362,17 +362,18 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
         add_ev("ZRD-MEERA-02", "ICICIBANK", "DIVIDEND", max(fy_start, today - timedelta(days=10)), "550", "10.00", "5500.00", "0", "manual", None)
 
         # EPF (>₹2.5L/yr employee contribution taxable-interest split) & PPF (~₹50L combined)
-        add_ev("MH/BAN/0045123", "EPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "1350000.00", "0", "manual", None, {"exempt_corpus": "1350000.00"})
+        add_ev("MH/BAN/0045123", "EPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "1350000.00", "0", "manual", None, {"taxable_corpus": "0"})
         for yr_off, emp_amt, tot_amt, int_amt in (
             (2, "340000.00", "500000.00", "142000.00"),
             (1, "380000.00", "560000.00", "198000.00"),
         ):
             c_date = date(fy_prev_end.year - yr_off, 4, 30)
             i_date = date(fy_prev_end.year - yr_off + 1, 3, 31)
-            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", c_date, "1", "1", tot_amt, "0", "manual", None, {"employee_amount": emp_amt})
+            employer_amt = format(Decimal(tot_amt) - Decimal(emp_amt), "f")
+            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", c_date, "1", "1", tot_amt, "0", "manual", None, {"employee_amount": emp_amt, "employer_amount": employer_amt})
             add_ev("MH/BAN/0045123", "EPF", "INTEREST", i_date, "1", "1", int_amt, "0", "manual", None)
         if today > fy_start + timedelta(days=30):
-            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", fy_start + timedelta(days=29), "1", "1", "380000.00", "0", "manual", None, {"employee_amount": "260000.00"})
+            add_ev("MH/BAN/0045123", "EPF", "CONTRIBUTION", fy_start + timedelta(days=29), "1", "1", "380000.00", "0", "manual", None, {"employee_amount": "260000.00", "employer_amount": "120000.00"})
 
         add_ev("PPF-30991122", "PPF", "OPENING_LOT", date(fy_prev_end.year - 2, 4, 1), "1", "1", "850000.00", "0", "manual", None)
         add_ev("PPF-30991122", "PPF", "CONTRIBUTION", date(fy_prev_end.year - 2, 4, 5), "1", "1", "150000.00", "0", "manual", None)
@@ -479,7 +480,16 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ],
         }
         for skey, rows in mf_portfolios.items():
-            for hisin, hname, wt, sec, mcap in rows:
+            # Make the demo funds fully listed: 95% in the listed shares and 5% in a listed cash
+            # row (never call an unlisted remainder cash or debt).
+            total_w = sum((Decimal(wt) for _hisin, _hname, wt, _sec, _mcap in rows), Decimal("0"))
+            remaining = Decimal("95")
+            for idx, (hisin, hname, wt, sec, mcap) in enumerate(rows):
+                if idx < len(rows) - 1 and total_w > 0:
+                    weight = (Decimal(wt) / total_w * remaining).quantize(Decimal("0.01"))
+                else:
+                    weight = remaining
+                remaining -= weight
                 conn.execute(
                     """
                     INSERT INTO mf_portfolio_holdings (
@@ -487,8 +497,17 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                         asset_type, sector, market_cap, is_hedged, source
                     ) VALUES (?, ?, ?, ?, ?, 'equity', ?, ?, 0, 'india_mf_info')
                     """,
-                    (inst_ids[skey], month, hisin, hname, wt, sec, mcap),
+                    (inst_ids[skey], month, hisin, hname, str(weight), sec, mcap),
                 )
+            conn.execute(
+                """
+                INSERT INTO mf_portfolio_holdings (
+                    scheme_id, month, holding_isin, holding_name, weight,
+                    asset_type, sector, market_cap, is_hedged, source
+                ) VALUES (?, ?, '', 'Cash & equivalents', '5.00', 'debt', NULL, NULL, 0, 'india_mf_info')
+                """,
+                (inst_ids[skey], month),
+            )
 
         # Record sample recent job runs
         nav_summary = json.dumps(
