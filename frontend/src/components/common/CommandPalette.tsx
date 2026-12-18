@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeftRight,
   Eye,
   FileSpreadsheet,
@@ -59,6 +60,7 @@ const SHORTCUTS_LIST: Array<{ keys: string[]; label: string }> = [
   { keys: ["Esc"], label: "Close active drawer or dialog" },
   { keys: ["g", "o"], label: "Go to Overview" },
   { keys: ["g", "h"], label: "Go to Holdings" },
+  { keys: ["g", "d"], label: "Go to Data Health" },
   { keys: ["g", "t"], label: "Go to Tax & Income" },
   { keys: ["g", "i"], label: "Go to Inbox & Sync" },
   { keys: ["g", "r"], label: "Go to Reconcile" },
@@ -138,6 +140,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         shortcut: "g h",
         icon: Layers,
         onSelect: () => onNavigate("holdings"),
+      },
+      {
+        id: "nav-health",
+        section: "Navigate",
+        label: "Data Health",
+        sub: "Completeness, what to fix first, sources, feeds & backups",
+        shortcut: "g d",
+        icon: Activity,
+        onSelect: () => onNavigate("health"),
       },
       {
         id: "nav-tax",

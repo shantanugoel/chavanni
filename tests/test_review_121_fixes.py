@@ -836,8 +836,8 @@ def test_fix_links_only_where_the_app_can_fix_and_split_gets_no_2018_reason(tmp_
     with _client(cfg, conn) as client:
         hs = {h["ticker"]: h for h in client.get(f"/api/holdings?pan_id={_pid(conn)}").json()}
         p_reason = _reason(hs["NOP"]["quality"], "price_missing")
-        assert p_reason["link_path"] is None
-        assert p_reason["link_label"] is None
+        assert p_reason["link_path"] == "/inbox?tab=jobs"
+        assert p_reason["link_label"]
         assert "price" in p_reason["note"].lower()
         fmv = _reason(hs["OLD"]["quality"], "fmv_2018_missing")
         assert fmv["link_path"] == "/holdings"

@@ -44,6 +44,8 @@ export interface SettingsPageProps {
   accounts: AccountDto[];
   /** Privacy mode: PANs stay masked and cannot be revealed. */
   privacy: boolean;
+  /** Open a specific tab when arriving from a Data Health fix link. */
+  initialSubTab?: "family" | "system" | "security" | "mcp";
   onUpdatePreferences: (prefs: Record<string, string>) => Promise<void>;
   /** `expiresInDays` null = never expires; `panIds` null = every PAN. */
   onCreateMcpToken: (
@@ -92,6 +94,7 @@ function base64urlToBuffer(b64u: string): ArrayBuffer {
 
 export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
+  initialSubTab,
   summary,
   mcpTokens,
   passkeys,
@@ -118,7 +121,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onResetNotes,
   onRefresh,
 }) => {
-  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">("family");
+  const [subTab, setSubTab] = useState<"family" | "system" | "security" | "mcp">(
+    initialSubTab ?? "family"
+  );
   const [tokenLabel, setTokenLabel] = useState("Remote Claude / Cursor");
   const [createdToken, setCreatedToken] = useState<McpTokenCreatedResponse | null>(null);
   // "" = never expires; otherwise a number of days. New tokens expire after 90 days unless changed.
@@ -153,6 +158,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [cronDraft, setCronDraft] = useState<Record<string, string>>({});
   const [schedBusyJob, setSchedBusyJob] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialSubTab) setSubTab(initialSubTab);
+  }, [initialSubTab]);
 
   useEffect(() => {
     if (summary?.preferences) {

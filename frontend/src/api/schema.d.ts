@@ -174,6 +174,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/data-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Data Health */
+        get: operations["get_data_health_api_data_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/holdings": {
         parameters: {
             query?: never;
@@ -1668,6 +1685,290 @@ export interface components {
             ratio_den: string | number | boolean;
             /** Retained Cost Pct */
             retained_cost_pct?: string | number | boolean | null;
+        };
+        /** DataHealthBackupDto */
+        DataHealthBackupDto: {
+            /** Last Good Date */
+            last_good_date: string | null;
+            /** File */
+            file: string | null;
+            /** Kind */
+            kind: string | null;
+            /** Size Bytes */
+            size_bytes: number | null;
+            /** Modified At */
+            modified_at: string | null;
+            /**
+             * Limit Days
+             * @description Backup age limit in days (7 days).
+             */
+            limit_days: number | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Status
+             * @description ok | missing | old.
+             */
+            status: string;
+            /**
+             * Damaged Files
+             * @description Newer backup files that failed the same check restore uses.
+             */
+            damaged_files?: components["schemas"]["DataHealthDamagedBackupDto"][];
+            /**
+             * Last Run At
+             * @description Latest backup job run time, UTC ISO.
+             */
+            last_run_at?: string | null;
+            /** Last Run Status */
+            last_run_status?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+        };
+        /**
+         * DataHealthCheckedDto
+         * @description What the page checked, so an all-clear state can say what was checked.
+         */
+        DataHealthCheckedDto: {
+            /** Holdings */
+            holdings: number;
+            /** Reconcile Rows */
+            reconcile_rows: number;
+            /** Sources */
+            sources: number;
+            /** Feeds */
+            feeds: number;
+            /** Backup */
+            backup: boolean;
+        };
+        /**
+         * DataHealthDamagedBackupDto
+         * @description A backup file newer than the last good one that restore's check refused.
+         */
+        DataHealthDamagedBackupDto: {
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Date */
+            date: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Modified At */
+            modified_at: string;
+        };
+        /** DataHealthFeedDto */
+        DataHealthFeedDto: {
+            /** Job Name */
+            job_name: string;
+            /** Label */
+            label: string;
+            /**
+             * Data Date
+             * @description Date of the data fetched (trading/NAV date), not the run time.
+             */
+            data_date: string | null;
+            /** Age Days */
+            age_days: number | null;
+            /** Limit Days */
+            limit_days: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Last Run At
+             * @description Latest run (including a failed one), UTC ISO timestamp.
+             */
+            last_run_at: string | null;
+            /** Last Run Status */
+            last_run_status: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /**
+             * Last Success At
+             * @description Latest successful check, UTC ISO timestamp.
+             */
+            last_success_at: string | null;
+        };
+        /** DataHealthGapDto */
+        DataHealthGapDto: {
+            /** Start */
+            start: string;
+            /** End */
+            end: string;
+            /** Days */
+            days: number;
+        };
+        /**
+         * DataHealthItemDto
+         * @description One item in the Data Health to-do list: one per reason and instrument (or account).
+         */
+        DataHealthItemDto: {
+            /** Key */
+            key: string;
+            /**
+             * Category
+             * @description holding | tax | income | reconcile | source | feed | backup.
+             */
+            category: string;
+            /**
+             * Code
+             * @description Reason code (from core/ledger/quality.py) or source/feed/backup code.
+             */
+            code: string;
+            /** Label */
+            label: string;
+            /**
+             * State
+             * @description exact | estimated | incomplete | unknown.
+             */
+            state: string;
+            /**
+             * Subject
+             * @description Instrument, account/source, feed or backup name.
+             */
+            subject: string;
+            /**
+             * Subject Kind
+             * @description instrument | account | feed | backup.
+             */
+            subject_kind: string;
+            /** Instrument Id */
+            instrument_id?: number | null;
+            /** Account Id */
+            account_id?: number | null;
+            /** Account Label */
+            account_label?: string | null;
+            /**
+             * Count
+             * @default 1
+             */
+            count: number;
+            /**
+             * Value
+             * @description Affected rupee value (2 decimals), or null when not known.
+             */
+            value: string | null;
+            /**
+             * Value Unknown
+             * @description True when value is null; shown as 'value not known'.
+             */
+            value_unknown: boolean;
+            /**
+             * Explanation
+             * @description Plain words on what the problem means and what helps.
+             */
+            explanation: string;
+            /** Detail */
+            detail?: string | null;
+            /**
+             * Link Path
+             * @description Screen path that fixes this item, keeping the person filter; null when the app has no fix.
+             */
+            link_path: string | null;
+            /** Link Label */
+            link_label?: string | null;
+        };
+        /** DataHealthPeriodDto */
+        DataHealthPeriodDto: {
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+        };
+        /** DataHealthResponse */
+        DataHealthResponse: {
+            /** As Of */
+            as_of: string;
+            /**
+             * Scope
+             * @description Masked PAN or Family/Selected PANs; never a raw PAN.
+             */
+            scope: string;
+            /**
+             * Pan Id
+             * @description Opaque PAN id of the person filter, or null for the household.
+             */
+            pan_id: string | null;
+            /** Bucket */
+            bucket: string;
+            /**
+             * Empty
+             * @description True when there is no portfolio data to check yet.
+             */
+            empty: boolean;
+            summary: components["schemas"]["DataHealthSummaryDto"];
+            /** Items */
+            items?: components["schemas"]["DataHealthItemDto"][];
+            /** Sources */
+            sources?: components["schemas"]["DataHealthSourceDto"][];
+            /** Feeds */
+            feeds?: components["schemas"]["DataHealthFeedDto"][];
+            backup: components["schemas"]["DataHealthBackupDto"];
+        };
+        /** DataHealthSourceDto */
+        DataHealthSourceDto: {
+            /** Source Kind */
+            source_kind: string;
+            /** Source Label */
+            source_label: string;
+            /** Account Id */
+            account_id: number;
+            /** Account Label */
+            account_label: string;
+            /** Last Import Date */
+            last_import_date: string | null;
+            /** Days Since Import */
+            days_since_import: number | null;
+            /**
+             * Limit Days
+             * @description Live Settings limit for this statement kind, or null when none applies.
+             */
+            limit_days: number | null;
+            /** Due */
+            due: boolean;
+            /** Coverage Periods */
+            coverage_periods?: components["schemas"]["DataHealthPeriodDto"][];
+            /** Gaps */
+            gaps?: components["schemas"]["DataHealthGapDto"][];
+        };
+        /** DataHealthSummaryDto */
+        DataHealthSummaryDto: {
+            /** Holdings Count */
+            holdings_count: number;
+            /** Priced Holdings Count */
+            priced_holdings_count: number;
+            /** Complete Holdings Count */
+            complete_holdings_count: number;
+            /**
+             * Unpriced Count
+             * @description Holdings with no price; not counted in the percentage.
+             */
+            unpriced_count: number;
+            /**
+             * Priced Value
+             * @description Market value of all priced holdings, or null when none have a price.
+             */
+            priced_value: string | null;
+            /**
+             * Complete Value
+             * @description Market value of priced holdings without any quality reason.
+             */
+            complete_value: string | null;
+            /**
+             * Complete Pct
+             * @description Percentage of priced value whose holdings have no reason (1 decimal); null when no holding has a price.
+             */
+            complete_pct: string | null;
+            /**
+             * Attention Count
+             * @description Number of items in the to-do list.
+             */
+            attention_count: number;
+            /** All Clear */
+            all_clear: boolean;
+            checked: components["schemas"]["DataHealthCheckedDto"];
         };
         /** DeleteEventRequest */
         DeleteEventRequest: {
@@ -4771,6 +5072,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OverviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_data_health_api_data_health_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DataHealthResponse"];
                 };
             };
             /** @description Validation Error */

@@ -413,6 +413,27 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                 (imp_cdsl, acc_ids["ZRD-AARAV-01"], inst_ids[tk], (today - timedelta(days=10)).isoformat(), qty_s),
             )
 
+        # Import file coverage (dates each statement covers, per account) for Data Health.
+        cas_start = today - timedelta(days=365)
+        cas_end = snap_date
+        for ext in (
+            "10293847/01", "44991122/18", "77123456/09", "66778899/04",
+            "55889900/12", "33445566/07", "88224466/15",
+        ):
+            conn.execute(
+                "INSERT OR REPLACE INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) VALUES (?, ?, ?, ?)",
+                (imp_cas, acc_ids[ext], cas_start.isoformat(), cas_end.isoformat()),
+            )
+        for ext in ("ZRD-AARAV-01", "ZRD-MEERA-02"):
+            conn.execute(
+                "INSERT OR REPLACE INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) VALUES (?, ?, ?, ?)",
+                (imp_zrd, acc_ids[ext], (today - timedelta(days=1100)).isoformat(), (today - timedelta(days=6)).isoformat()),
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO import_file_coverage (import_file_id, account_id, coverage_start, coverage_end) VALUES (?, ?, ?, ?)",
+            (imp_cdsl, acc_ids["ZRD-AARAV-01"], (today - timedelta(days=90)).isoformat(), (today - timedelta(days=10)).isoformat()),
+        )
+
         # MF underlying portfolio disclosures (for Look-through & SEBI Feb-2026 Overlap Matrix)
         month = today.strftime("%Y-%m")
         mf_portfolios = {
