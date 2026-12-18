@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = r"""
 import assert from "node:assert/strict";
 import {
+  buySellAmountsAgree,
   changedEventFields,
   derivedAmountHint,
   derivedPriceHint,
@@ -118,6 +119,68 @@ assert.equal(
 assert.equal(
   eventEditHint(lt, { ...lt, amount: "1000.01" }),
   "Price will become ₹3.33"
+);
+
+// BUY/SELL all-three tolerance uses the same fixed rule as the API.
+const lt102 = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2023-11-14",
+  quantity: "70",
+  price: "6180.00",
+  amount: "432600.00",
+  fees: "216.00",
+});
+const mismatch =
+  "The amount doesn't match quantity × price. Change one of them, or leave the amount empty so it can be calculated from quantity × price.";
+assert.equal(
+  eventEditHint(lt102, { ...lt102, price: "6200.00", amount: "431000.00" }),
+  mismatch
+);
+assert.equal(
+  eventEditHint(lt102, { ...lt102, quantity: "1", price: "100000", amount: "50000" }),
+  mismatch
+);
+assert.equal(
+  eventEditHint(lt102, { ...lt102, quantity: "3", price: "0.00", amount: "1" }),
+  "The price must be greater than zero when the amount is not zero."
+);
+assert.equal(buySellAmountsAgree("593.1520", "185.45", "110000.00"), true);
+assert.equal(buySellAmountsAgree("10", "100", "1000.06"), true);
+assert.equal(buySellAmountsAgree("10", "100", "1000.07"), false);
+assert.equal(buySellAmountsAgree("1", "100000", "50000"), false);
+assert.equal(
+  eventEditHint(lt102, { ...lt102, quantity: "593.1520", price: "185.45", amount: "110000.00" }),
+  null
+);
+assert.equal(
+  eventEditHint(lt102, { ...lt102, quantity: "10", price: "100", amount: "1000.07" }),
+  mismatch
+);
+
+// Derived price/amount rounding to zero is refused with the API's message.
+const lt85 = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2017-11-20",
+  quantity: "400",
+  price: "975.00",
+  amount: "390000.00",
+  fees: "195.00",
+});
+assert.equal(
+  eventEditHint(lt85, { ...lt85, quantity: "999999999999999" }),
+  "The price would round to zero. Increase the amount or decrease the quantity."
+);
+const tiny = eventFormValues({
+  event_type: "BUY",
+  trade_date: "2025-01-10",
+  quantity: "0.00000001",
+  price: "100000000000",
+  amount: "1000",
+  fees: "0",
+});
+assert.equal(
+  eventEditHint(tiny, { ...tiny, price: "0.00000001" }),
+  "The amount would round to zero. Increase the quantity or price."
 );
 
 // A save that changes nothing says so instead of claiming an update.

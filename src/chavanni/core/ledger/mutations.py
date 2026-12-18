@@ -134,7 +134,10 @@ MAX_INTEGER_DIGITS = 15
 MAX_DECIMAL_PLACES = 8
 _PRICE_QUANTUM = Decimal("0.00000001")
 _MIN_TOLERANCE = Decimal("0.01")
-_HALF = Decimal("0.5")
+# Rounding allowance for prices typed to 4 decimals and quantities to 3 decimals, whatever
+# precision the client sent: |q x p - a| <= q x 0.00005 + p x 0.0005 + 0.01.
+_PRICE_ROUNDING_ALLOWANCE = Decimal("0.00005")
+_UNIT_ROUNDING_ALLOWANCE = Decimal("0.0005")
 
 _PLAIN_DECIMAL_RE = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$", re.ASCII)
 # Exponent forms, including PEP 515 underscores anywhere in the mantissa or exponent.
@@ -173,25 +176,29 @@ def format_event_decimal(value: Decimal, min_places: int) -> str:
     return f"{sign}{int_part}.{frac}"
 
 
-def _decimal_places(value: Decimal) -> int:
-    exponent = value.as_tuple().exponent
-    return -exponent if isinstance(exponent, int) and exponent < 0 else 0
-
-
 def _buy_sell_tolerance(qty_d: Decimal, px_d: Decimal) -> Decimal:
-    """Rounding tolerance from the precision of the values themselves.
+    """Fixed rounding tolerance for BUY/SELL quantity x price = amount.
 
-    |q x p - a| <= q * 0.5 * 10^-dp(p) + p * 0.5 * 10^-dp(q) + 0.01
+    Allows prices rounded to 4 decimals and units rounded to 3 decimals, whatever precision was
+    typed: |q x p - a| <= q x 0.00005 + p x 0.0005 + 0.01.
     """
     with localcontext() as ctx:
         ctx.prec = 100
-        qty_half_ulp = _HALF.scaleb(-_decimal_places(qty_d))
-        price_half_ulp = _HALF.scaleb(-_decimal_places(px_d))
-        return qty_d * price_half_ulp + px_d * qty_half_ulp + _MIN_TOLERANCE
+        return (
+            qty_d * _PRICE_ROUNDING_ALLOWANCE
+            + px_d * _UNIT_ROUNDING_ALLOWANCE
+            + _MIN_TOLERANCE
+        )
 
 
-def _parse_plain_decimal(fld_name: str, value: object) -> Decimal:
-    """Parse a user-entered quantity, price, amount or fee as a bounded plain ASCII decimal."""
+def _parse_plain_decimal(
+    fld_name: str, value: object, *, stored: Decimal | None = None
+) -> Decimal:
+    """Parse a user-entered quantity, price, amount or fee as a bounded plain ASCII decimal.
+
+    A value numerically equal to the stored one is a no-op even if it has more than 8 decimals
+    (for example a CAS opening balance's long division price sent back unchanged).
+    """
     text = str(value).strip()
     if not text:
         raise ValueError(f"The {fld_name} must be a number, e.g. 120000.50.")
@@ -217,10 +224,6 @@ def _parse_plain_decimal(fld_name: str, value: object) -> Decimal:
         raise ValueError(
             f"The {fld_name} can have at most {MAX_INTEGER_DIGITS} digits before the decimal point."
         )
-    if len(frac_part) > MAX_DECIMAL_PLACES:
-        raise ValueError(
-            f"The {fld_name} can have at most {MAX_DECIMAL_PLACES} decimal places."
-        )
     try:
         val_d = Decimal(text)
     except InvalidOperation as exc:
@@ -229,6 +232,14 @@ def _parse_plain_decimal(fld_name: str, value: object) -> Decimal:
         raise ValueError(f"The {fld_name} must be a finite number.")
     if val_d < ZERO:
         raise ValueError(f"The {fld_name} can't be negative.")
+    if stored is not None and val_d == stored:
+        # Numerically equal to the stored value: compare before the decimal-place bound so a
+        # stored value with > 8 decimals (such as a long CAS division price) round-trips as a no-op.
+        return stored
+    if len(frac_part) > MAX_DECIMAL_PLACES:
+        raise ValueError(
+            f"The {fld_name} can have at most {MAX_DECIMAL_PLACES} decimal places."
+        )
     if val_d == ZERO:
         val_d = ZERO
     return val_d
@@ -375,10 +386,13 @@ def edit_event(
     - quantity only: the amount is kept and price = amount / quantity (stored to up to 8 decimals);
     - amount only (or quantity + amount): price = amount / quantity (stored to up to 8 decimals);
     - price only (or quantity + price without amount): amount = quantity x price;
-    - all three given: |quantity x price - amount| <= quantity x 0.5*10^-dp(price)
-      + price x 0.5*10^-dp(quantity) + 0.01, otherwise HTTP 400;
+    - all three given: |quantity x price - amount| <= quantity x 0.00005 + price x 0.0005
+      + 0.01 (prices rounded to 4 decimals, units rounded to 3 decimals), otherwise HTTP 400;
     - changing another event type to BUY/SELL without enough fields to resolve a mismatch is refused;
-    - quantity must be greater than zero on BUY and SELL.
+    - quantity must be greater than zero on BUY and SELL;
+    - a non-zero amount requires a price greater than zero; a derived price must not round to zero
+      when the amount is non-zero, and a derived amount must not round to zero while quantity and
+      price are non-zero.
 
     Numbers sent by the client are plain ASCII decimals with an optional sign, at most 15 integer
     digits and 8 decimal places; exponents, underscores, Unicode digits, non-finite values and
@@ -389,6 +403,8 @@ def edit_event(
     `cost_known=True` says the amount and fees are what was paid; `acquired_on` (YYYY-MM-DD) is the
     real purchase date of an opening balance or transfer, kept apart from the trade date the
     statement recorded; only an explicit empty string clears it (whitespace-only is an invalid date).
+    A BUY's acquisition date is its trade date: switching to BUY or changing a BUY's trade date sets
+    acquired_known true and drops any stale original_acq_date.
     """
     row = conn.execute(
         """
@@ -433,7 +449,7 @@ def edit_event(
     def _effective(fld_name: str, given: str | None, stored: Decimal) -> tuple[Decimal, bool]:
         if given is None:
             return stored, False
-        parsed = _parse_plain_decimal(fld_name, given)
+        parsed = _parse_plain_decimal(fld_name, given, stored=stored)
         if parsed == stored:
             # Numerically equal counts as not sent: no derivation, and no-op if nothing else changes.
             return stored, False
@@ -447,6 +463,8 @@ def edit_event(
     if ev_type in _BUY_SELL_EVENT_TYPES and qty_d <= ZERO:
         raise ValueError("The quantity must be greater than zero for a buy or sell.")
 
+    price_derived = False
+    amount_derived = False
     try:
         if ev_type in _BUY_SELL_EVENT_TYPES:
             if px_changed and amt_changed:
@@ -457,13 +475,16 @@ def edit_event(
                     ctx.prec = 60
                     new_amount = qty_d * px_d
                 amt_d = _limit_decimal_places("amount", new_amount, MAX_DECIMAL_PLACES)
+                amount_derived = True
                 amt_changed = amt_d != stored_amt_d
             elif qty_changed or amt_changed:
                 px_d = _derive_price(amt_d, qty_d)
+                price_derived = True
                 px_changed = px_d != stored_px_d
         else:
             if not px_changed and (qty_changed or amt_changed) and qty_d > ZERO:
                 px_d = _derive_price(amt_d, qty_d)
+                price_derived = True
                 px_changed = px_d != stored_px_d
     except DecimalException as exc:
         raise ValueError(
@@ -471,6 +492,16 @@ def edit_event(
         ) from exc
 
     if ev_type in _BUY_SELL_EVENT_TYPES:
+        if price_derived and px_d == ZERO and amt_d > ZERO:
+            raise ValueError(
+                "The price would round to zero. Increase the amount or decrease the quantity."
+            )
+        if amt_d > ZERO and px_d == ZERO:
+            raise ValueError("The price must be greater than zero when the amount is not zero.")
+        if amount_derived and amt_d == ZERO and qty_d > ZERO and px_d > ZERO:
+            raise ValueError(
+                "The amount would round to zero. Increase the quantity or price."
+            )
         try:
             with localcontext() as ctx:
                 ctx.prec = 100
@@ -495,6 +526,12 @@ def edit_event(
             old_detail = {}
     except json.JSONDecodeError:
         old_detail = {}
+
+    date_changed = trade_d.isoformat() != str(row["trade_date"])
+    qty_changed = qty_d != stored_qty_d
+    amt_changed = amt_d != stored_amt_d
+    fees_changed = fees_d != stored_fees_d
+    px_changed = px_d != stored_px_d
 
     acq_on_provided = acquired_on is not None
     acq_on: str | None = None
@@ -536,16 +573,28 @@ def edit_event(
                     detail_changed = True
             elif ACQUIRED_ON_KEY in old_detail or old_facts.acquired_known:
                 detail_changed = True
+        if ev_type == "BUY":
+            # A BUY's acquisition date is its trade date. Switching to BUY or changing its trade
+            # date must not leave an unknown purchase date or a stale original_acq_date behind.
+            any_edit = (
+                type_changed
+                or date_changed
+                or qty_changed
+                or amt_changed
+                or fees_changed
+                or px_changed
+                or acq_on_provided
+                or cost_known is not None
+            )
+            stale_buy_date = (
+                old_detail.get(ACQUIRED_KNOWN_KEY) is False or ACQUIRED_ON_KEY in old_detail
+            )
+            if any_edit and stale_buy_date:
+                detail_changed = True
     elif cost_known is not None:
         raise ValueError(
             "Cost and purchase date apply only to purchases, opening balances and transfers in."
         )
-
-    date_changed = trade_d.isoformat() != str(row["trade_date"])
-    qty_changed = qty_d != stored_qty_d
-    amt_changed = amt_d != stored_amt_d
-    fees_changed = fees_d != stored_fees_d
-    px_changed = px_d != stored_px_d
 
     if not (
         type_changed
@@ -577,7 +626,11 @@ def edit_event(
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
     if ev_type in ACQUISITION_EVENT_TYPES:
-        if acq_on_provided:
+        if ev_type == "BUY":
+            # A BUY's acquisition date is its trade date; never carry an unknown purchase date.
+            new_detail.pop(ACQUIRED_ON_KEY, None)
+            new_detail[ACQUIRED_KNOWN_KEY] = True
+        elif acq_on_provided:
             if acq_on:
                 assert acq_d is not None
                 new_detail[ACQUIRED_ON_KEY] = acq_d.isoformat()

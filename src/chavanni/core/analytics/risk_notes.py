@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from chavanni.core.analytics.lookthrough import LookThroughReport, compute_look_through
 from chavanni.core.config import Config
@@ -26,11 +26,15 @@ class RiskNote:
 
 
 def _fmt_inr_compact(val: Decimal) -> str:
-    if val >= Decimal("10000000"):
-        return f"₹{(val / Decimal('10000000')):.2f} Cr"
-    if val >= Decimal("100000"):
-        return f"₹{(val / Decimal('100000')):.2f} L"
-    return f"₹{val:,.0f}"
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        if val >= Decimal("10000000"):
+            return f"₹{(val / Decimal('10000000')):.2f} Cr"
+        if val >= Decimal("100000"):
+            return f"₹{(val / Decimal('100000')):.2f} L"
+        return f"₹{val:,.0f}"
 
 
 def compute_risk_notes(

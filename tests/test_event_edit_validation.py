@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -341,7 +342,7 @@ def test_buy_sell_edit_rules_keep_quantity_times_price_equal_amount(demo) -> Non
     b = r.json()
     assert b["amount"] == "500.00" and b["price"] == "125.00"
 
-    # All three agree within the precision-based rounding tolerance.
+    # All three agree within the fixed rounding tolerance.
     r = _patch(
         client,
         b["id"],
@@ -353,15 +354,15 @@ def test_buy_sell_edit_rules_keep_quantity_times_price_equal_amount(demo) -> Non
     ).fetchone()
     assert Decimal(row["quantity"]) * Decimal(row["price"]) == Decimal(row["amount"])
 
-    # The tolerance is q x 0.5*10^-dp(price) + price x 0.5*10^-dp(qty) + 0.01.
-    # Here q=1.0000 (dp=4), price=100.0000 (dp=4): 0.00005 + 0.005 + 0.01 = 0.01505.
+    # The tolerance is q x 0.00005 + price x 0.0005 + 0.01, independent of typed precision.
+    # Here q=1, price=100: 0.00005 + 0.05 + 0.01 = 0.06005.
     r = _patch(
-        client, r.json()["id"], {"quantity": "1.0000", "price": "100.0000", "amount": "100.01"}
+        client, r.json()["id"], {"quantity": "1", "price": "100", "amount": "100.05"}
     )
     assert r.status_code == 200, r.text
     ev_tol = r.json()["id"]
     r = _patch(
-        client, ev_tol, {"quantity": "2.0000", "price": "101.0000", "amount": "202.02"}
+        client, ev_tol, {"quantity": "2", "price": "101", "amount": "202.07"}
     )
     assert r.status_code == 400, r.text
     assert "match" in r.json()["detail"].lower()
@@ -436,12 +437,10 @@ def _check_buy_sell_consistency(conn) -> None:
         q = Decimal(row["quantity"])
         p = Decimal(row["price"])
         a = Decimal(row["amount"])
-        tolerance = (
-            q * Decimal("0.5") * (Decimal(10) ** -_dec_places(str(row["price"])))
-            + p * Decimal("0.5") * (Decimal(10) ** -_dec_places(str(row["quantity"])))
-            + Decimal("0.01")
-        )
+        tolerance = q * Decimal("0.00005") + p * Decimal("0.0005") + Decimal("0.01")
         assert abs(q * p - a) <= tolerance, (row["id"], q, p, a, abs(q * p - a), tolerance)
+        if a > 0:
+            assert p > 0, (row["id"], q, p, a)
 
 def test_seeded_patch_payload_property(demo) -> None:
     _cfg, conn, client = demo
@@ -451,9 +450,16 @@ def test_seeded_patch_payload_property(demo) -> None:
     pan_ids = [p["pan_id"] for p in meta["pans"]]
 
     def check_reads() -> None:
-        for path in ("/api/overview", "/api/holdings"):
-            r = client.get(path)
-            assert r.status_code == 200, (path, r.status_code, r.text[:300])
+        r = client.get("/api/overview")
+        assert r.status_code == 200, ("/api/overview", r.status_code, r.text[:300])
+        r = client.get("/api/holdings")
+        assert r.status_code == 200, ("/api/holdings", r.status_code, r.text[:300])
+        for holding in r.json()[:2]:
+            path = f"/api/holdings/{holding['instrument_id']}"
+            rr = client.get(path)
+            assert rr.status_code == 200, (path, rr.status_code, rr.text[:300])
+        r = client.get("/api/analytics/look-through")
+        assert r.status_code == 200, ("/api/analytics/look-through", r.status_code, r.text[:300])
         for pid in pan_ids:
             for path in (
                 f"/api/gains?fy={fy}&pan_id={pid}",
@@ -466,9 +472,17 @@ def test_seeded_patch_payload_property(demo) -> None:
     numbers = [
         "1",
         "2",
+        "3",
         "10",
+        "70",
+        "100",
+        "300",
+        "1000",
+        "6200.00",
         "0",
         "-1",
+        "0.00",
+        "0.00000000",
         "0.00000001",
         "999999999999999",
         "1000000000000000",
@@ -487,6 +501,16 @@ def test_seeded_patch_payload_property(demo) -> None:
         "",
     ]
     large_numbers = ["999999999999999", "0.00000001", "100000000000000", "999999999999999.99999999"]
+    qty_numbers = [
+        "1", "3", "10", "70", "300", "100000", "100000.0000", "0.00000001", "999999999999999",
+    ]
+    price_numbers = [
+        "0.00", "0.00000000", "0.00000001", "1", "100", "185.45", "1000", "6200.00",
+        "100000", "999999999999999",
+    ]
+    amount_numbers = [
+        "0", "0.00", "1", "1000", "1000.06", "50000", "110000.00", "500000", "999999999999999",
+    ]
     dates = ["2025-01-10", "2026-04-01", "2027-01-01", "20260115", "2020-W03-1", "bad"]
     acquired = ["", "   ", "2020-01-15", "20200115", "2030-01-01", "03/06/2024"]
 
@@ -535,10 +559,18 @@ def test_seeded_patch_payload_property(demo) -> None:
 
         body = {}
         for field in ("quantity", "price", "amount", "fees"):
-            if rng.random() < 0.55:
-                body[field] = (
-                    rng.choice(large_numbers) if rng.random() < 0.25 else rng.choice(numbers)
-                )
+            if rng.random() < 0.60:
+                if field == "quantity" and rng.random() < 0.55:
+                    value = rng.choice(qty_numbers)
+                elif field == "price" and rng.random() < 0.55:
+                    value = rng.choice(price_numbers)
+                elif field == "amount" and rng.random() < 0.55:
+                    value = rng.choice(amount_numbers)
+                elif rng.random() < 0.25:
+                    value = rng.choice(large_numbers)
+                else:
+                    value = rng.choice(numbers)
+                body[field] = value
         if rng.random() < 0.35:
             body["trade_date"] = rng.choice(dates)
         if rng.random() < 0.45:
@@ -730,10 +762,10 @@ def test_all_seed_buy_sell_events_accept_own_values_as_noop(demo) -> None:
         assert _rows(conn) == before
 
 
-def test_all_three_tolerance_uses_value_precision(demo) -> None:
+def test_all_three_tolerance_is_fixed(demo) -> None:
     _cfg, conn, client = demo
     ev = _manual(client)
-    # 3-decimal MF units with a 2-decimal NAV: tolerance covers q * 0.005 + p * 0.0005 + 0.01.
+    # 3-decimal MF units with a 2-decimal NAV: tolerance covers q * 0.00005 + p * 0.0005 + 0.01.
     r = _patch(
         client,
         ev,
@@ -741,32 +773,32 @@ def test_all_three_tolerance_uses_value_precision(demo) -> None:
     )
     assert r.status_code == 200, r.text
 
-    # 3-decimal qty and 2-decimal price: q*0.005 = 0.05, p*0.0005 = 0.05, +0.01 = 0.11.
     def fresh() -> int:
         return _manual(client, quantity="7", price="77", amount="539")
 
+    # q=10, p=100: tolerance = 10*0.00005 + 100*0.0005 + 0.01 = 0.0605.
     r = _patch(
-        client, fresh(), {"quantity": "10.000", "price": "100.00", "amount": "1000.10"}
+        client, fresh(), {"quantity": "10", "price": "100", "amount": "1000.06"}
     )
     assert r.status_code == 200, r.text
     ev = fresh()
     before = _rows(conn)
     r = _patch(
-        client, ev, {"quantity": "10.000", "price": "100.00", "amount": "1000.12"}
+        client, ev, {"quantity": "10", "price": "100", "amount": "1000.07"}
     )
     assert r.status_code == 400, r.text
     assert "match" in r.json()["detail"].lower()
     assert _rows(conn) == before
 
-    # 4-decimal qty and price: tolerance is 10*0.00005 + 100*0.00005 + 0.01 = 0.0155.
+    # Same tolerance whatever precision was typed: q=1, p=100 -> 0.06005.
     r = _patch(
-        client, fresh(), {"quantity": "10.0000", "price": "100.0000", "amount": "1000.01"}
+        client, fresh(), {"quantity": "1.0000", "price": "100.0000", "amount": "100.06"}
     )
     assert r.status_code == 200, r.text
     ev = fresh()
     before = _rows(conn)
     r = _patch(
-        client, ev, {"quantity": "10.0000", "price": "100.0000", "amount": "1000.02"}
+        client, ev, {"quantity": "1.0000", "price": "100.0000", "amount": "100.07"}
     )
     assert r.status_code == 400, r.text
     assert "match" in r.json()["detail"].lower()
@@ -885,3 +917,288 @@ def test_whitespace_acquired_on_is_rejected_and_empty_clears(demo) -> None:
     body = r.json()
     assert body["acquired_on"] is None
     assert body["acquired_known"] is False
+
+# --------------------------------------------------------------------------------------
+# Round-3 review repros: fixed tolerance, zero price/amount, XIRR overflow, long stored
+# decimals, TWR annualisation and BUY purchase-date knowledge
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("event_id", "body"),
+    [
+        (102, {"price": "6200.00", "amount": "431000.00"}),
+        (90, {"quantity": "1", "price": "100000", "amount": "50000"}),
+        (90, {"quantity": "1", "price": "100000", "amount": "150000"}),
+        (90, {"quantity": "100000.0000", "price": "0.00", "amount": "50000.00"}),
+        (81, {"quantity": "3", "price": "0.00", "amount": "1"}),
+        (81, {"quantity": "1000000", "price": "0.00000000", "amount": "500000"}),
+        (81, {"quantity": "1000000000000", "price": "0.00000000", "amount": "500000000000"}),
+    ],
+)
+def test_round3_fixed_tolerance_rejects_repros(demo, event_id: int, body: dict[str, object]) -> None:
+    _cfg, conn, client = demo
+    before = _rows(conn)
+    r = _patch(client, event_id, body)
+    assert r.status_code == 400, (event_id, body, r.status_code, r.text)
+    assert _rows(conn) == before
+
+
+def test_round3_switching_opening_lot_to_buy_rejects_mismatch(demo) -> None:
+    _cfg, conn, client = demo
+    opening = _manual(
+        client,
+        event_type="OPENING_LOT",
+        quantity="10",
+        price="1000",
+        amount="9500",
+    )
+    before = _rows(conn)
+    r = _patch(client, opening, {"event_type": "BUY"})
+    assert r.status_code == 400, r.text
+    assert "Give the amount (or price) too when changing to BUY" in r.json()["detail"]
+    assert _rows(conn) == before
+
+
+def test_round3_zero_price_and_derived_zero_are_rejected(demo) -> None:
+    _cfg, conn, client = demo
+    before = _rows(conn)
+    # Quantity-only edit whose derived price rounds to zero (#85).
+    r = _patch(client, 85, {"quantity": "999999999999999"})
+    assert r.status_code == 400, r.text
+    assert "price" in r.json()["detail"].lower()
+    assert _rows(conn) == before
+
+    # Explicit zero price with a non-zero amount is refused even when the fixed tolerance would
+    # otherwise contain the difference (huge quantity).
+    r = _patch(
+        client,
+        85,
+        {"quantity": "999999999999999", "price": "0.00", "amount": "1000000000"},
+    )
+    assert r.status_code == 400, r.text
+    assert "price" in r.json()["detail"].lower()
+    assert _rows(conn) == before
+
+    # Price-only edit whose derived amount rounds to zero while quantity and price are non-zero.
+    ev = _manual(client, quantity="0.00000001", price="100000000000", amount="1000")
+    before2 = _rows(conn)
+    r = _patch(client, ev, {"price": "0.00000001"})
+    assert r.status_code == 400, r.text
+    assert "amount" in r.json()["detail"].lower()
+    assert _rows(conn) == before2
+
+
+def test_round3_extreme_opening_lot_keeps_read_endpoints_200(demo) -> None:
+    _cfg, conn, client = demo
+    r = _patch(
+        client,
+        59,
+        {
+            "event_type": "OPENING_LOT",
+            "trade_date": "2026-10-01",
+            "acquired_on": "2026-10-01",
+            "cost_known": True,
+            "quantity": "999999999999999",
+            "amount": "0.00000001",
+            "fees": "0",
+        },
+    )
+    assert r.status_code == 200, r.text
+    for path in (
+        "/api/overview",
+        "/api/holdings",
+        "/api/holdings/6",
+        "/api/analytics/look-through",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 200, (path, resp.status_code, resp.text[:300])
+
+
+def test_round3_xirr_overflow_reports_unknown_not_raises() -> None:
+    from chavanni.core.analytics.returns import xirr
+
+    res = xirr(
+        [
+            (date(2025, 1, 1), Decimal("-1e-400")),
+            (date(2025, 6, 1), Decimal("1e400")),
+        ]
+    )
+    assert res.rate_pct is None
+    assert res.annualised is False
+
+
+def test_round3_twr_annualised_rate_non_finite_guard() -> None:
+    from chavanni.core.analytics import returns as returns_mod
+
+    assert returns_mod._annualised_twr_pct(Decimal("1e400"), 365) is None
+    assert returns_mod._annualised_twr_pct(Decimal("1.21"), 730) == Decimal("10.0")
+
+
+def test_round3_resending_long_stored_price_is_noop(demo) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    _cfg, conn, client = demo
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    inst = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"])
+    long_price = "3333.333333333333333333333333"
+    with write_tx(conn):
+        eid = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (
+                    'OPENING_LOT', ?, ?, '2025-03-31', NULL,
+                    '3', ?, '10000', '0', 'INR', 'cas_nsdl',
+                    'long-price-roundtrip', 0,
+                    '{"opening_balance_only": true, "demat_opening_balance": true,
+                      "cost_known": false, "acquired_known": false}',
+                    '2025-04-01T00:00:00+00:00'
+                )
+                """,
+                (acc, inst, long_price),
+            ).lastrowid,
+        )
+    ev = next(e for e in client.get("/api/events?limit=5000").json() if e["id"] == eid)
+    assert ev["price"] == long_price
+    before = _rows(conn)
+    for price_text in (long_price, long_price + "00"):
+        r = _patch(
+            client,
+            eid,
+            {
+                "quantity": ev["quantity"],
+                "price": price_text,
+                "amount": ev["amount"],
+                "fees": ev["fees"],
+            },
+        )
+        assert r.status_code == 200, (price_text, r.text)
+        assert r.json()["id"] == eid
+        assert _rows(conn) == before
+
+    # A different value with more than 8 decimals is still refused.
+    r = _patch(client, eid, {"price": long_price + "01"})
+    assert r.status_code == 400, r.text
+    assert "8 decimal places" in r.json()["detail"]
+    assert _rows(conn) == before
+
+
+def test_round3_switching_to_buy_clears_unknown_purchase_date(demo) -> None:
+    from chavanni.core.db.connect import write_tx
+
+    _cfg, conn, client = demo
+    events = {e["id"]: e for e in client.get("/api/events?limit=5000").json()}
+    assert events[98]["event_type"] == "OPENING_LOT"
+    assert events[98]["acquired_known"] is False
+    assert "purchase_date_unknown" in events[98]["quality_reasons"]
+
+    r = _patch(
+        client,
+        98,
+        {"event_type": "BUY", "cost_known": True, "amount": "288000", "price": "240"},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["event_type"] == "BUY"
+    assert body["acquired_known"] is True
+    assert body["acquired_on"] is None
+    assert "purchase_date_unknown" not in body["quality_reasons"]
+    detail = json.loads(
+        conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (body["id"],)).fetchone()[
+            "detail"
+        ]
+    )
+    assert detail.get("acquired_known") is True
+    assert detail.get("original_acq_date") is None
+
+    # Changing trade_date on the BUY still leaves the purchase date known.
+    r = _patch(client, body["id"], {"trade_date": "2024-01-15"})
+    assert r.status_code == 200, r.text
+    body2 = r.json()
+    assert body2["trade_date"] == "2024-01-15"
+    assert body2["acquired_known"] is True
+    assert body2["acquired_on"] is None
+    assert "purchase_date_unknown" not in body2["quality_reasons"]
+    detail2 = json.loads(
+        conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (body2["id"],)).fetchone()[
+            "detail"
+        ]
+    )
+    assert detail2.get("acquired_known") is True
+    assert detail2.get("original_acq_date") is None
+
+    # TRANSFER_IN with an unknown purchase date switching to BUY is cleared too.
+    r = _patch(
+        client,
+        100,
+        {
+            "event_type": "BUY",
+            "cost_known": True,
+            "quantity": "50",
+            "price": "240",
+            "amount": "12000",
+        },
+    )
+    assert r.status_code == 200, r.text
+    tb = r.json()
+    assert tb["event_type"] == "BUY"
+    assert tb["acquired_known"] is True
+    assert tb["acquired_on"] is None
+
+    # An OPENING_LOT with a known separate purchase date drops it when switched to BUY.
+    opening = _manual(client, event_type="OPENING_LOT", quantity="10", price="100", amount="1000")
+    r = _patch(client, opening, {"acquired_on": "2020-01-15"})
+    assert r.status_code == 200, r.text
+    opened_id = r.json()["id"]
+    r = _patch(client, opened_id, {"event_type": "BUY"})
+    assert r.status_code == 200, r.text
+    ob = r.json()
+    assert ob["acquired_known"] is True
+    assert ob["acquired_on"] is None
+    odetail = json.loads(
+        conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (ob["id"],)).fetchone()[
+            "detail"
+        ]
+    )
+    assert odetail.get("original_acq_date") is None
+
+    # A stored legacy BUY marked purchase-date-unknown is fixed by changing its trade date.
+    acc = int(conn.execute("SELECT id FROM accounts LIMIT 1").fetchone()["id"])
+    inst = int(conn.execute("SELECT id FROM instruments LIMIT 1").fetchone()["id"])
+    with write_tx(conn):
+        legacy_id = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, settle_date,
+                    quantity, price, amount, fees, currency, source_kind,
+                    dedup_key, occurrence_index, detail, created_at
+                ) VALUES (
+                    'BUY', ?, ?, '2025-01-10', NULL,
+                    '10', '100', '1000', '0', 'INR', 'manual',
+                    'legacy-buy-unknown-date', 0,
+                    '{"cost_known": true, "acquired_known": false,
+                      "original_acq_date": "2020-01-01"}',
+                    '2025-01-10T00:00:00+00:00'
+                )
+                """,
+                (acc, inst),
+            ).lastrowid,
+        )
+    r = _patch(client, legacy_id, {"trade_date": "2025-02-10"})
+    assert r.status_code == 200, r.text
+    lb = r.json()
+    assert lb["acquired_known"] is True
+    assert lb["acquired_on"] is None
+    assert "purchase_date_unknown" not in lb["quality_reasons"]
+    ldetail = json.loads(
+        conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (lb["id"],)).fetchone()[
+            "detail"
+        ]
+    )
+    assert ldetail.get("acquired_known") is True
+    assert ldetail.get("original_acq_date") is None

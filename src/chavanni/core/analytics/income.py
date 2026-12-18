@@ -7,7 +7,7 @@ import io
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from chavanni.core.ledger.engine import fy_bounds, replay_lots
 from chavanni.core.ledger.models import ZERO, Ledger
@@ -85,7 +85,11 @@ class IncomeReport:
 
 
 def _q2(v: Decimal) -> Decimal:
-    return v.quantize(Decimal("0.01"))
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        return v.quantize(Decimal("0.01"))
 
 
 def compute_income(
@@ -96,6 +100,21 @@ def compute_income(
     bucket: str | None = None,
 ) -> IncomeReport:
     """Aggregate dividends, SGB coupons, and EPF/PPF interest for an Indian FY."""
+    with localcontext() as ctx:
+        # Accepted 15-digit event edits can make values exceed the default 28-digit context.
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        return _compute_income(ledger, fy, pan=pan, bucket=bucket)
+
+
+def _compute_income(
+    ledger: Ledger,
+    fy: str,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> IncomeReport:
     fy_start, fy_end = fy_bounds(fy)
     rep = replay_lots(ledger)
 
