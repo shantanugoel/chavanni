@@ -152,6 +152,7 @@ export const App: React.FC = () => {
   >(null);
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
+  const [pendingEditEventId, setPendingEditEventId] = useState<number | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -759,17 +760,35 @@ export const App: React.FC = () => {
         setSettingsSubTabRequest(null);
       }
     }
-    const instParam = params.get("instrument");
-    const instId = instParam && /^\d+$/.test(instParam) ? Number(instParam) : null;
-    if ((target === "holdings" || target === "tax") && instId !== null) {
-      setSelectedInstrumentId(instId);
+    if (target === "holdings" || target === "tax") {
+      const inst = params.get("instrument");
+      setSelectedInstrumentId(inst && /^\d+$/.test(inst) ? Number(inst) : null);
+      const editEvent = params.get("edit_event");
+      setPendingEditEventId(
+        target === "holdings" && editEvent && /^\d+$/.test(editEvent)
+          ? Number(editEvent)
+          : null
+      );
       setManualPanelOpen(false);
-    } else if (target !== "holdings" || instId === null) {
+    } else {
       setSelectedInstrumentId(null);
+      setPendingEditEventId(null);
       setManualPanelOpen(false);
     }
     setTab(target);
   }, []);
+
+  const handleSgbDetailsChanged = useCallback(
+    async (instrumentId: number, payload: Record<string, string>) => {
+      await apiJson(`/api/instruments/${instrumentId}/sgb-details`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      await refreshData();
+    },
+    [refreshData]
+  );
 
   const qualityUi = useMemo(
     () => ({ privacy, navigate: navigateQualityPath }),
@@ -849,7 +868,10 @@ export const App: React.FC = () => {
         privacy={privacy}
         allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
-        onClose={() => setSelectedInstrumentId(null)}
+        onClose={() => {
+          setSelectedInstrumentId(null);
+          setPendingEditEventId(null);
+        }}
         onQuickAddTransaction={(holding) => {
           setSelectedInstrumentId(null);
           setManualPrefill({
@@ -866,6 +888,9 @@ export const App: React.FC = () => {
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}
         onTaxClassChanged={refreshData}
+        onSgbDetailsChanged={handleSgbDetailsChanged}
+        editEventId={pendingEditEventId}
+        onEditEventHandled={() => setPendingEditEventId(null)}
         pans={pans}
       />
     ) : undefined;
@@ -879,6 +904,7 @@ export const App: React.FC = () => {
         setTab(t);
         if (t !== "holdings") {
           setSelectedInstrumentId(null);
+          setPendingEditEventId(null);
           setManualPanelOpen(false);
         }
       }}

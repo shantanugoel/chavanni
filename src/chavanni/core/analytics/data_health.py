@@ -771,6 +771,8 @@ def build_data_health(
                 "count": max(1, int(reason.count)),
                 "value": reason.value,
                 "detail": reason.detail,
+                "link_path": getattr(reason, "link_path", None),
+                "link_label": getattr(reason, "link_label", None),
                 "subject": subject,
                 "instrument_id": instrument_id,
                 "persons": persons,
@@ -778,6 +780,9 @@ def build_data_health(
             }
             return
         bucket["persons"].update(persons)
+        if bucket.get("link_path") is None and getattr(reason, "link_path", None):
+            bucket["link_path"] = reason.link_path
+            bucket["link_label"] = getattr(reason, "link_label", None)
         code = reason.code
         if from_tax:
             if code in _TAX_SUM_REASONS:
@@ -933,11 +938,14 @@ def build_data_health(
             inst_id = int(bucket_data["instrument_id"])
             person_part = "+".join(sorted(bucket_data["persons"])) or "family"
             spec = reason_spec(code)
+            override_path = bucket_data.get("link_path")
+            override_label = bucket_data.get("link_label")
             link_path = _link(
-                spec.link_path,
+                override_path or spec.link_path,
                 pan_id=pan_id,
                 instrument_id=inst_id,
             )
+            link_label = (override_label or spec.link_label) if link_path else None
             category = str(bucket_data["category"])
             items.append(
                 _item(
@@ -954,7 +962,7 @@ def build_data_health(
                     detail=bucket_data["detail"],
                     instrument_id=inst_id,
                     link_path=link_path,
-                    link_label=spec.link_label if link_path else None,
+                    link_label=link_label,
                 )
             )
 

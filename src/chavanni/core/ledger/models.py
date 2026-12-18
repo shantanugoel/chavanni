@@ -335,6 +335,9 @@ class PricePoint:
     price: Decimal
     prev_close: Decimal | None
     currency: str
+    # An exchange SGB price whose accrued coupon could not be removed (details/coupon missing):
+    # price is as published and its clean value is an estimate.
+    sgb_price_estimated: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -544,10 +547,23 @@ class CashBalanceState:
     total_withdrawals: Decimal = ZERO
     exempt_interest: Decimal = ZERO
     taxable_interest: Decimal = ZERO
+    # EPF interest whose taxable/exempt split cannot be known from the balance/composition on
+    # record (no balance, unknown opening composition, or credited after a full withdrawal).
+    # Its taxable part is never treated as 0 (issue #22 fix round).
+    unknown_interest: Decimal = ZERO
     manual_valuation: Decimal | None = None
     manual_valuation_date: date | None = None
     fy_employee_contrib: dict[str, Decimal] = field(default_factory=dict)
     fy_interest: dict[str, FyInterestSplit] = field(default_factory=dict)
+    # Per EPF INTEREST event: the exact taxable/exempt split computed when that credit accrued
+    # (issue #22 note 1). The income report uses this rather than the year's average ratio.
+    # Events absent here with a non-zero amount are unknown (not 0 taxable).
+    epf_interest_splits: dict[int, FyInterestSplit] = field(default_factory=dict)
+    epf_unknown_interest_events: set[int] = field(default_factory=set)
+    # EPF contribution events for this person on/after 1 April 2021 with no employee_amount
+    # recorded: the whole contribution is treated as the person's own (issue #22), and interest
+    # in that year or later is marked estimated because the split is based on an estimate.
+    epf_missing_employee_events: set[int] = field(default_factory=set)
 
     @property
     def balance(self) -> Decimal:
@@ -558,6 +574,7 @@ class CashBalanceState:
             - self.total_withdrawals
             + self.exempt_interest
             + self.taxable_interest
+            + self.unknown_interest
         )
 
 
