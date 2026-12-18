@@ -9,7 +9,7 @@ import type { QualityLike } from "../../lib/quality";
 import { Money, ReturnBadge } from "../money/Money";
 import { RightPanel } from "../shell/RightPanel";
 import { ApiError, type Shortfall } from "../../lib/api";
-import { todayIst } from "../../lib/istDate";
+import { formatDayMonth, todayIst } from "../../lib/istDate";
 import { unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { TaxClassPanel } from "./TaxClassPanel";
@@ -381,6 +381,25 @@ export interface HoldingDetailPanelProps {
   /** Reload every figure after the 31-Jan-2018 value is saved or removed. */
   onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
+}
+
+/**
+ * The app gives shares split after 31 Jan 2018 no value for that day, so a value is then used only
+ * for sales before the first such split, in the units of that time (docs/tax-rules.md).
+ */
+function firstSplitAfterJan2018(detail: HoldingDetailResponse): string | null {
+  const today = todayIst();
+  const dates = detail.corporate_actions
+    .filter(
+      (a) =>
+        a.status === "live" &&
+        a.action_kind === "SPLIT" &&
+        a.ex_date > "2018-01-31" &&
+        a.ex_date <= today
+    )
+    .map((a) => a.ex_date)
+    .sort();
+  return dates.length > 0 ? formatDayMonth(dates[0]) : null;
 }
 
 export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
@@ -834,6 +853,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 enteredByUser={detail.fmv_2018_entered_by_user}
                 privacy={privacy}
                 canEnter={detail.fmv_2018_applicable || fmvMissing(detail)}
+                splitOn={firstSplitAfterJan2018(detail)}
                 editSignal={fmvEditSignal}
                 onChanged={onFmvChanged}
               />
