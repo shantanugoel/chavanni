@@ -196,6 +196,9 @@ export interface HoldingDetailPanelProps {
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   /** Reload every figure after the fund's tax class is saved or removed. */
   onTaxClassChanged: () => Promise<void>;
+  /** Open the bonus form prefilled from a statement bonus credit with this date (#125). */
+  openBonusCreditDate?: string | null;
+  onOpenedBonusCredit?: () => void;
   pans?: PanDto[];
 }
 
@@ -212,6 +215,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onDeleteEvent,
   onRemoveInstrument,
   onTaxClassChanged,
+  openBonusCreditDate = null,
+  onOpenedBonusCredit,
   pans,
 }) => {
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
@@ -240,6 +245,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     message: string;
     eventId: number;
   } | null>(null);
+  const [panelBonusCreditDate, setPanelBonusCreditDate] = useState<string | null>(null);
   const taxClassRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -248,6 +254,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     setCostEntryEvId(null);
     setDangerOpen(false);
     setRemoveConfirmOpen(false);
+    setPanelBonusCreditDate(null);
     setIgnoreOnImport(true);
     setMutErr(null);
     setEditShortfall(null);
@@ -285,6 +292,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
         (e) => e.event_type === "TRANSFER_OUT" && Number(e.amount) === 0
       );
     }
+    if (codes.has("bonus_stripping")) {
+      return (detail.bonus_credit_prefills ?? []).length > 0;
+    }
     return false;
   };
   const handlePanelFix = (q: QualityLike): boolean => {
@@ -321,6 +331,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       setCostEntryEvId(null);
       setEditingEvId(ev.id);
       setEvDraft(eventFormValues(ev));
+      return true;
+    }
+    if (codes.has("bonus_stripping")) {
+      if ((detail.bonus_credit_prefills ?? []).length === 0) return false;
+      const match = /[?&]bonus_credit=([^&]+)/.exec(q.link_path ?? "");
+      setPanelBonusCreditDate(match ? decodeURIComponent(match[1]) : null);
       return true;
     }
     return false;
@@ -604,6 +620,12 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             allotmentLeadDays={allotmentLeadDays}
             selectedPan={selectedPan}
             privacy={privacy}
+            bonusCreditPrefills={detail.bonus_credit_prefills ?? []}
+            openBonusCreditDate={openBonusCreditDate ?? panelBonusCreditDate}
+            onOpenedBonusCredit={() => {
+              setPanelBonusCreditDate(null);
+              onOpenedBonusCredit?.();
+            }}
             onChanged={onCorporateActionsChanged}
           />
 

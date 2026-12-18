@@ -341,8 +341,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         BONUS_STRIPPING,
         "Bonus stripping",
         "The bonus-stripping rule ignores a loss on the original units and adds it to the cost of the "
-        "bonus units. How it applies here rests on readings the docs mark not verified, so treat the "
-        "gain and tax as an estimate.",
+        "bonus units. For a bonus credit from a statement with no saved bonus action, the rule may "
+        "apply and the loss shown is not settled until the bonus is saved with its record date. How it "
+        "applies here rests on readings the docs mark not verified, so treat the gain and tax as an "
+        "estimate.",
         ESTIMATED,
         None,
         None,
@@ -1229,9 +1231,13 @@ def holding_quality(
             )
     else:
         if not h.cost_known:
+            unknown_due_units = sum(
+                (e.credited_units for e in due if e.bonus_stripping_cost_unknown), _ZERO
+            )
+            cost_unknown_units = getattr(h, "cost_unknown_units", _ZERO) + unknown_due_units
             cost_value = (
-                h.cost_unknown_units * price
-                if price is not None and getattr(h, "cost_unknown_units", _ZERO) > _ZERO
+                cost_unknown_units * price
+                if price is not None and cost_unknown_units > _ZERO
                 else (market_value if market_value is not None else None)
             )
             reasons.append(make_reason(COST_UNKNOWN, value=cost_value, detail=h.quality_note))
@@ -1327,6 +1333,13 @@ def _add_bonus_stripping(
     reasons.append(make_reason(BONUS_STRIPPING, count=count, value=value, detail=detail))
 
 
+def _statement_bonus_fix_link(instrument_id: int | None, credit_date) -> tuple[str, str]:
+    path = f"/holdings?instrument={int(instrument_id)}"
+    if credit_date is not None:
+        path += f"&bonus_credit={credit_date.isoformat()}"
+    return path, "Save bonus with record date"
+
+
 def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
@@ -1361,9 +1374,17 @@ def realized_row_quality(
         getattr(row, "split_date", None),
     ):
         reasons.append(make_reason(FMV_2018_MISSING, value=value))
+    link_path = link_label = None
+    if getattr(row, "bonus_stripping_pending", False):
+        link_path, link_label = _statement_bonus_fix_link(
+            getattr(row, "instrument_id", None),
+            getattr(row, "bonus_stripping_credit_date", None),
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
+        link_path=link_path,
+        link_label=link_label,
     )
 
 
@@ -1378,10 +1399,18 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     ]
     if _is_guessed(row):
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=row.sale_consideration))
+    link_path = link_label = None
+    if getattr(row, "bonus_stripping_pending", False):
+        link_path, link_label = _statement_bonus_fix_link(
+            getattr(row, "instrument_id", None),
+            getattr(row, "bonus_stripping_credit_date", None),
+        )
     return build_quality(
         reasons,
         figure_known=False,
         pan_id=pan_id,
+        link_path=link_path,
+        link_label=link_label,
     )
 
 
@@ -1476,6 +1505,14 @@ def gains_report_quality(
             lk_p, lk_l = _reason_link(r.code)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
+                break
+    if state != EXACT and any(r.code == BONUS_STRIPPING for r in merged):
+        for row in getattr(report, "rows", ()):
+            if getattr(row, "bonus_stripping_pending", False):
+                link_path, link_label = _statement_bonus_fix_link(
+                    getattr(row, "instrument_id", None),
+                    getattr(row, "bonus_stripping_credit_date", None),
+                )
                 break
     note = _figure_note(
         figure,

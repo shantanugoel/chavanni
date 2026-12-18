@@ -74,8 +74,12 @@ from chavanni.core.ledger.settlement import (
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
+    StatementBonusCredit,
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
+    is_statement_bonus_credit_event,
+    statement_bonus_credit_matches_action,
+    updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
     SOURCE_GUESS,
@@ -1338,6 +1342,7 @@ def _replay(
     speculative_matches: list[SpeculativeMatch] = []
     corporate_action_effects: list[BonusEffect] = []
     pending_bonus_credits: list[BonusEffect] = []
+    matched_statement_bonus_credits: dict[int, int] = {}
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
@@ -1559,7 +1564,20 @@ def _replay(
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
+        action_by_id = {ca.id: ca for ca in actions}
         action_steps = _action_steps(actions, cutoff)
+        statement_credits = [
+            StatementBonusCredit(
+                event_id=ev.id,
+                account_id=ev.account_id,
+                instrument_id=ev.instrument_id,
+                credit_date=ev.trade_date,
+                units=abs(ev.quantity),
+            )
+            for ev in events_all
+            if is_statement_bonus_credit_event(ev)
+        ]
+        matched_bonus_effects: set[tuple[int, int]] = set()
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
@@ -1658,6 +1676,28 @@ def _replay(
                         fees = ev.fees
                     if qty <= ZERO:
                         continue
+                    is_statement_bonus = is_statement_bonus_credit_event(ev)
+                    if is_statement_bonus:
+                        matched_effect: BonusEffect | None = None
+                        for eff in corporate_action_effects:
+                            if eff.instrument_id != instrument_id or eff.account_id != aid:
+                                continue
+                            effect_key = (eff.action_id, eff.account_id)
+                            if effect_key in matched_bonus_effects:
+                                continue
+                            ca_match = action_by_id.get(eff.action_id)
+                            if ca_match is None or ca_match.action_kind != "BONUS":
+                                continue
+                            if statement_bonus_credit_matches_action(
+                                ev.trade_date, abs(ev.quantity), ca_match, eff
+                            ):
+                                matched_effect = eff
+                                matched_bonus_effects.add(effect_key)
+                                matched_statement_bonus_credits[ev.id] = eff.action_id
+                                break
+                        if matched_effect is not None:
+                            # The saved bonus action already credits these units (account by account).
+                            continue
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     acq_date = acquisition_date(ev)
@@ -1701,6 +1741,7 @@ def _replay(
                         quality_note=facts.note,
                         recorded_on=ev.trade_date,
                         split_date=split_date,
+                        statement_bonus_credit_id=(ev.id if is_statement_bonus else None),
                     )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     if lots and new_lot.acq_date < lots[-1].acq_date:
@@ -1777,10 +1818,12 @@ def _replay(
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
                                 lot.bonus_stripping_adjustment -= adj_amt
-                                if adj_amt > ZERO and lot.cost_known and lot.bonus_stripping_note:
-                                    # The note quotes what is left on this lot, not what was sold.
-                                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
-                                        lot.bonus_stripping_adjustment
+                                if adj_amt > ZERO and lot.bonus_stripping_note:
+                                    # The note quotes what is left on this lot, not what was sold,
+                                    # even when the lot's cost is unknown (issue #125).
+                                    lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                                        lot.bonus_stripping_note,
+                                        lot.bonus_stripping_adjustment,
                                     )
 
                             if take == qty_to_close:
@@ -1822,6 +1865,7 @@ def _replay(
                                     bonus_action_id=lot.bonus_action_id,
                                     lot_account_id=lot.account_id,
                                     bonus_stripping_adjustment=adj_amt,
+                                    statement_bonus_credit_id=lot.statement_bonus_credit_id,
                                 )
                             )
                             qty_to_close -= take
@@ -1867,6 +1911,7 @@ def _replay(
                 tracker=transfer_tracker,
                 transfer_in_events=transfer_in_events,
                 scheme_class_fn=scheme_class_on,
+                statement_credits=statement_credits,
             )
             if updates:
                 _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
@@ -1913,6 +1958,7 @@ def _replay(
             speculative_matches=speculative_matches,
             corporate_action_effects=corporate_action_effects,
             pending_bonus_credits=pending_bonus_credits,
+            matched_statement_bonus_credits=matched_statement_bonus_credits,
         ),
         cp_out,
     )

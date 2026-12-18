@@ -141,6 +141,23 @@ export const App: React.FC = () => {
       window.location.search.match(/[?&]instrument=(\d+)/);
     return m ? Number(m[1]) : null;
   });
+  const [bonusCreditOpen, setBonusCreditOpen] = useState<{
+    instrumentId: number | null;
+    date: string;
+  } | null>(() => {
+    if (typeof window === "undefined") return null;
+    const search = new URLSearchParams(window.location.search);
+    const hashQuery = window.location.hash.includes("?")
+      ? new URLSearchParams(window.location.hash.split("?")[1])
+      : null;
+    const date = search.get("bonus_credit") || hashQuery?.get("bonus_credit");
+    if (!date) return null;
+    const instTxt = search.get("instrument") || hashQuery?.get("instrument");
+    return {
+      instrumentId: instTxt && /^\d+$/.test(instTxt) ? Number(instTxt) : null,
+      date,
+    };
+  });
   const [inboxSubTab, setInboxSubTab] = useState<InboxSubTab>("upload");
   const [manualPanelOpen, setManualPanelOpen] = useState(false);
   const [manualPrefill, setManualPrefill] = useState<ManualPrefill | null>(null);
@@ -661,10 +678,27 @@ export const App: React.FC = () => {
     };
     const target = map[clean];
     if (!target) return;
+    let instrumentId: number | null = null;
+    let bonusCreditDate: string | null = null;
+    try {
+      const u = new URL(path, window.location.origin);
+      const inst = u.searchParams.get("instrument");
+      if (inst && /^\d+$/.test(inst)) instrumentId = Number(inst);
+      bonusCreditDate = u.searchParams.get("bonus_credit");
+    } catch {
+      // A malformed link still opens the screen.
+    }
     setTab(target);
-    if (target !== "holdings") {
+    if (target === "holdings" && instrumentId !== null) {
+      setManualPanelOpen(false);
+      setSelectedInstrumentId(instrumentId);
+      setBonusCreditOpen(
+        bonusCreditDate ? { instrumentId, date: bonusCreditDate } : null
+      );
+    } else if (target !== "holdings") {
       setSelectedInstrumentId(null);
       setManualPanelOpen(false);
+      setBonusCreditOpen(null);
     }
   }, []);
 
@@ -742,9 +776,21 @@ export const App: React.FC = () => {
         privacy={privacy}
         allotmentLeadDays={meta?.corporate_action_allotment_lead_days ?? 0}
         themeKey={resolvedTheme}
-        onClose={() => setSelectedInstrumentId(null)}
+        onClose={() => {
+          setSelectedInstrumentId(null);
+          setBonusCreditOpen(null);
+        }}
+        openBonusCreditDate={
+          bonusCreditOpen &&
+          (bonusCreditOpen.instrumentId === null ||
+            bonusCreditOpen.instrumentId === holdingDetail?.holding.instrument_id)
+            ? bonusCreditOpen.date
+            : null
+        }
+        onOpenedBonusCredit={() => setBonusCreditOpen(null)}
         onQuickAddTransaction={(holding) => {
           setSelectedInstrumentId(null);
+          setBonusCreditOpen(null);
           setManualPrefill({
             kind: holding.kind,
             name: holding.name,

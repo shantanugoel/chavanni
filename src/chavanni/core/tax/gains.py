@@ -77,6 +77,9 @@ class RealizedGainRow:
     bonus_stripping_cost_adjustment: Decimal = ZERO
     bonus_stripping_unallocated_loss: Decimal = ZERO
     bonus_stripping_note: str | None = None
+    # True when a statement bonus credit makes the rule possibly apply and the loss is not settled (#125).
+    bonus_stripping_pending: bool = False
+    bonus_stripping_credit_date: date | None = None
     # Who decided `scheme_basis`: user | amfi | guess | kind. A guess is "not verified".
     basis_source: str = SOURCE_AMFI
     # Latest split/consolidation date of the lot, if any (used to decide grandfathering).
@@ -176,6 +179,8 @@ class IncompleteGainRow:
     note: str | None
     basis_source: str = SOURCE_AMFI
     bonus_stripping_note: str | None = None
+    bonus_stripping_pending: bool = False
+    bonus_stripping_credit_date: date | None = None
     split_date: date | None = None
 
     @property
@@ -309,6 +314,7 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
 
     flagged: list[tuple[RealizedGainRow, str]] = []
     bonus_sales: set[int] = set()
+    pending_bonus_sales: set[int] = set()
     for r in rows:
         if r.term == "EXEMPT":
             continue
@@ -321,7 +327,10 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
             or r.bonus_stripping_cost_adjustment != ZERO
             or r.bonus_stripping_unallocated_loss != ZERO
         ):
-            bonus_sales.add(r.sell_event_id)
+            if getattr(r, "bonus_stripping_pending", False):
+                pending_bonus_sales.add(r.sell_event_id)
+            else:
+                bonus_sales.add(r.sell_event_id)
 
     parts: list[str] = []
     if flagged:
@@ -378,6 +387,14 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
         parts.append(
             f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} affected by "
             "bonus stripping, whose spreading or transfer treatment no official source settles "
+            "(docs/tax-rules.md#bonus-stripping)."
+        )
+    if pending_bonus_sales:
+        m = len(pending_bonus_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} where the "
+            "bonus-stripping rule may apply to a bonus credit from a statement with no saved bonus "
+            "action; the loss shown is not settled until the bonus is saved with its record date "
             "(docs/tax-rules.md#bonus-stripping)."
         )
     return " ".join(parts) if parts else None
@@ -694,6 +711,8 @@ def realized_gains(
                     ),
                     note=_join_notes(SALE_PRICE_NOTE, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    bonus_stripping_pending=m.bonus_stripping_pending,
+                    bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                 )
             )
             continue
@@ -755,6 +774,8 @@ def realized_gains(
                     reasons=reasons,
                     note=_join_notes(m.quality_note, m.bonus_stripping_note),
                     bonus_stripping_note=m.bonus_stripping_note,
+                    bonus_stripping_pending=m.bonus_stripping_pending,
+                    bonus_stripping_credit_date=m.bonus_stripping_credit_date,
                 )
             )
             continue
@@ -846,6 +867,8 @@ def realized_gains(
                 bonus_stripping_cost_adjustment=_q2(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=_q2(m.bonus_stripping_unallocated_loss),
                 bonus_stripping_note=m.bonus_stripping_note,
+                bonus_stripping_pending=m.bonus_stripping_pending,
+                bonus_stripping_credit_date=m.bonus_stripping_credit_date,
             )
         )
 

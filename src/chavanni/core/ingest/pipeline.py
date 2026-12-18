@@ -95,6 +95,7 @@ from chavanni.core.ledger.user_actions import (
 )
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.secrets import get_secret, list_secret_names, mask_pan
+from chavanni.core.tax.bonus_stripping import statement_bonus_credit_warning_lines
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 PAN_FORMAT_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
@@ -1415,6 +1416,14 @@ def _preview_depository_groups(
                     f"Total holdings change: add {_delta_words(total_add)}; "
                     f"skip {_delta_words(total_skip)}."
                 )
+            before_warning_keys = (
+                {key for key, _text in statement_bonus_credit_warning_lines(before_ledger)}
+                if before_ledger is not None
+                else set()
+            )
+            for key, text in statement_bonus_credit_warning_lines(add_ledger):
+                if key not in before_warning_keys:
+                    warnings.append(text)
 
         settled_stored = [
             SettledDepositoryRow(

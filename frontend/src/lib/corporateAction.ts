@@ -104,6 +104,30 @@ export function formFromSaved(saved: {
     : { ...base, recordDate: saved.record_date ?? "" };
 }
 
+/** A statement bonus credit's suggested bonus form values (issue #125). */
+export interface BonusCreditPrefill {
+  credit_date: string;
+  ex_date: string;
+  record_date?: string | null;
+  allotment_date: string;
+  ratio_num: string;
+  ratio_den: string;
+  units: string;
+  account_labels?: string[];
+}
+
+/** The existing bonus form filled from a statement credit; its record date is left to the user. */
+export function formFromBonusCreditPrefill(prefill: BonusCreditPrefill): CorporateActionFormValues {
+  return {
+    kind: "BONUS",
+    exDate: prefill.ex_date,
+    recordDate: prefill.record_date ?? "",
+    allotmentDate: prefill.allotment_date,
+    held: prefill.ratio_den,
+    received: prefill.ratio_num,
+  };
+}
+
 /** Kinds this form can add or edit (demergers are entered in #26). */
 export function isEditableActionKind(kind: string): boolean {
   return kind === "BONUS" || kind === "SPLIT";

@@ -843,6 +843,7 @@ def preview_action(
                 ev.instrument_id == instrument_id
                 and ev.event_type in {"BUY", "TRANSFER_IN", "OPENING_LOT", "BONUS", "DIVIDEND_REINVEST"}
                 and is_bonus_credit(ev.detail)
+                and ev.id not in after_rep.matched_statement_bonus_credits
                 for ev in ledger.events
             ):
                 warnings.append(

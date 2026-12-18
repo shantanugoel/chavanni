@@ -1223,6 +1223,46 @@ export interface components {
             /** Pan Confirmations */
             pan_confirmations?: string | null;
         };
+        /**
+         * BonusCreditPrefillDto
+         * @description Suggested values for the existing bonus form from a statement bonus credit (issue #125).
+         */
+        BonusCreditPrefillDto: {
+            /** Credit Date */
+            credit_date: string;
+            /**
+             * Ex Date
+             * @description Credit date, to be checked or changed by the user.
+             */
+            ex_date: string;
+            /**
+             * Record Date
+             * @description Left empty for the user.
+             */
+            record_date?: string | null;
+            /**
+             * Allotment Date
+             * @description Statement credit date.
+             */
+            allotment_date: string;
+            /**
+             * Ratio Num
+             * @description New units received, or empty when the ratio is not clean.
+             */
+            ratio_num: string;
+            /**
+             * Ratio Den
+             * @description Units held, or empty when the ratio is not clean.
+             */
+            ratio_den: string;
+            /**
+             * Units
+             * @description Units the statement credited on this date.
+             */
+            units: string;
+            /** Account Labels */
+            account_labels?: string[];
+        };
         /** BreakdownSliceDto */
         BreakdownSliceDto: {
             /** Label */
@@ -2041,6 +2081,11 @@ export interface components {
             corporate_actions: components["schemas"]["CorporateActionDto"][];
             /** Pending Bonus */
             pending_bonus: components["schemas"]["PendingBonusDto"][];
+            /**
+             * Bonus Credit Prefills
+             * @description Statement bonus credits with no saved bonus action, with suggested form values.
+             */
+            bonus_credit_prefills?: components["schemas"]["BonusCreditPrefillDto"][];
             /** Fmv 2018 01 31 */
             fmv_2018_01_31: string | null;
         };

@@ -417,6 +417,8 @@ class OpenLot:
     split_date: date | None = None
     # The bonus action that created this lot, when it is a bonus lot (#62).
     bonus_action_id: int | None = None
+    # The statement bonus credit event that created this lot, when it came from a statement (#125).
+    statement_bonus_credit_id: int | None = None
     # Bonus-stripping loss added to this lot's cost, and the "not verified" note (#62).
     # `remaining_cost` includes this adjustment (it is the tax cost); `paid_remaining_cost` is
     # what the person paid (nil for a bonus lot).
@@ -498,6 +500,12 @@ class ClosedLotMatch:
     bonus_stripping_loss_ignored: Decimal = ZERO
     bonus_stripping_unallocated_loss: Decimal = ZERO
     bonus_stripping_note: str | None = None
+    # The statement bonus credit this slice came from, when it is a statement bonus lot (#125).
+    statement_bonus_credit_id: int | None = None
+    # True when a statement bonus credit makes the rule possibly apply, keeping the loss figure
+    # but marking it not settled (#125); the credit date is used only for the warning.
+    bonus_stripping_pending: bool = False
+    bonus_stripping_credit_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -642,6 +650,8 @@ class ReplayResult:
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
+    # Statement bonus credit event id -> saved bonus action id whose units replace it (#125).
+    matched_statement_bonus_credits: dict[int, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
