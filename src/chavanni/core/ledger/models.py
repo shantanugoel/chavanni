@@ -8,7 +8,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, NamedTuple
 
-from chavanni.core.ledger.quality import COST_UNKNOWN, PURCHASE_DATE_UNKNOWN, UNMATCHED_DISPOSAL
+from chavanni.core.ledger.quality import (
+    COST_UNKNOWN,
+    PURCHASE_DATE_UNKNOWN,
+    UNMATCHED_DISPOSAL,
+    left_out_note,
+)
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -594,6 +599,12 @@ class HoldingSummary:
     pending_bonus_units: Decimal = ZERO
     pending_bonus_due_on: date | None = None
     pending_bonus_note: str | None = None
+    # Why XIRR leaves this instrument out (reason codes; empty when it does not), issue #84.
+    xirr_left_out_reasons: tuple[str, ...] = ()
+
+    @property
+    def xirr_note(self) -> str | None:
+        return left_out_note(self.xirr_left_out_reasons)
 
     @property
     def quality_reasons(self) -> tuple[str, ...]:

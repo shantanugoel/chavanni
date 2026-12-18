@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -55,12 +55,15 @@ from chavanni.core.ledger.quality import (
     acquisition_facts,
     is_opening_balance,
 )
+from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_ACCOUNT_KINDS,
     POOLED_INSTRUMENT_KINDS,
     account_order_key,
     apply_settlement,
     depository_order_key,
+    depository_says_market_sale,
+    depository_side,
     event_content_hash,
     is_depository_row,
     is_market_sale,
@@ -135,16 +138,24 @@ def load_ledger(
     """
     effective_as_of = as_of or today_ist()
     as_of_iso = effective_as_of.isoformat()
-    allowed = sorted({int(i) for i in instrument_ids}) if instrument_ids is not None else None
-    inst_where = ""
-    inst_params: tuple[object, ...] = ()
-    if allowed is not None:
-        if allowed:
-            inst_where = f" AND instrument_id IN ({','.join('?' for _ in allowed)})"
-            inst_params = tuple(allowed)
-        else:
-            inst_where = " AND 0"
+    # Only instruments that matter are loaded: event instruments (held, sold out, bought again),
+    # benchmarks, and lookup/reconcile metadata. The full catalogue stays in `instruments` for search.
+    if instrument_ids is not None:
+        loaded_ids = sorted({int(i) for i in instrument_ids})
+        price_ids = loaded_ids
+    else:
+        matter = instruments_that_matter(conn)
+        loaded_ids = sorted(matter.loaded)
+        price_ids = sorted(matter.priced)
+
+    def _in(column: str, ids: list[int]) -> tuple[str, tuple[object, ...]]:
+        if not ids:
+            return " AND 0", ()
+        return f" AND {column} IN ({','.join('?' for _ in ids)})", tuple(ids)
+
+    inst_where, inst_params = _in("instrument_id", loaded_ids)
     inst_where_only = inst_where.replace(" AND ", " WHERE ", 1) if inst_where else ""
+    price_where, price_params = _in("instrument_id", price_ids)
 
     pans: dict[str, PanInfo] = {}
     for r in conn.execute("SELECT pan, label, is_primary FROM pans"):
@@ -170,11 +181,11 @@ def load_ledger(
 
     instruments: dict[int, Instrument] = {}
     inst_query = (
-        (f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT * FROM instruments WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM instruments"
+        f"SELECT * FROM instruments WHERE id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT * FROM instruments WHERE 0"
     )
-    for r in conn.execute(inst_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(inst_query, tuple(loaded_ids)):
         instruments[r["id"]] = Instrument(
             id=r["id"],
             kind=r["kind"],
@@ -274,7 +285,7 @@ def load_ledger(
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for r in conn.execute(
         f"""
-        SELECT * FROM prices WHERE as_of <= ?{inst_where}
+        SELECT * FROM prices WHERE as_of <= ?{price_where}
         ORDER BY instrument_id ASC, as_of ASC,
                  CASE source
                      WHEN 'amfi_nav' THEN 3
@@ -284,7 +295,7 @@ def load_ledger(
                  END ASC,
                  source ASC
         """,
-        (as_of_iso, *inst_params),
+        (as_of_iso, *price_params),
     ):
         prices_by_inst[r["instrument_id"]].append(
             PricePoint(
@@ -300,10 +311,10 @@ def load_ledger(
     scheme_classes: dict[int, list[SchemeClassRow]] = defaultdict(list)
     sc_query = (
         f"SELECT * FROM scheme_classification{inst_where_only} ORDER BY instrument_id ASC, effective_from ASC"
-        if allowed is not None
-        else "SELECT * FROM scheme_classification ORDER BY instrument_id ASC, effective_from ASC"
+        if loaded_ids
+        else "SELECT * FROM scheme_classification WHERE 0 ORDER BY instrument_id ASC, effective_from ASC"
     )
-    for r in conn.execute(sc_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(sc_query, tuple(inst_params)):
         scheme_classes[r["instrument_id"]].append(
             SchemeClassRow(
                 instrument_id=r["instrument_id"],
@@ -316,11 +327,11 @@ def load_ledger(
 
     nav_2018: dict[int, Decimal] = {}
     nav_query = (
-        (f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in allowed)})" if allowed else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0")
-        if allowed is not None
-        else "SELECT instrument_id, fmv FROM nav_2018_01_31"
+        f"SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        if loaded_ids
+        else "SELECT instrument_id, fmv FROM nav_2018_01_31 WHERE 0"
     )
-    for r in conn.execute(nav_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(nav_query, tuple(loaded_ids)):
         nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
 
     snapshots: list[StatementSnapshot] = []
@@ -350,11 +361,11 @@ def load_ledger(
 
     mf_holdings: dict[int, list[MfHoldingRow]] = defaultdict(list)
     mf_query = (
-        (f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in allowed)}) ORDER BY scheme_id, month DESC" if allowed else "SELECT * FROM mf_portfolio_holdings WHERE 0")
-        if allowed is not None
-        else "SELECT * FROM mf_portfolio_holdings ORDER BY scheme_id, month DESC"
+        f"SELECT * FROM mf_portfolio_holdings WHERE scheme_id IN ({','.join('?' for _ in loaded_ids)}) ORDER BY scheme_id, month DESC"
+        if loaded_ids
+        else "SELECT * FROM mf_portfolio_holdings WHERE 0 ORDER BY scheme_id, month DESC"
     )
-    for r in conn.execute(mf_query, tuple(allowed) if allowed else ()):
+    for r in conn.execute(mf_query, tuple(loaded_ids)):
         mf_holdings[r["scheme_id"]].append(
             MfHoldingRow(
                 scheme_id=r["scheme_id"],
@@ -810,7 +821,13 @@ def match_same_day_trades(
 
     by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
     for ev in events:
-        if ev.event_type in ("BUY", "SELL") and abs(ev.quantity) > ZERO:
+        # A depository row the user priced (a BUY or SELL with the marker) is the depository's
+        # own row, never a broker's intraday trade.
+        if (
+            ev.event_type in ("BUY", "SELL")
+            and not is_depository_row(ev)
+            and abs(ev.quantity) > ZERO
+        ):
             by_day[(ev.account_id, ev.instrument_id, ev.trade_date)].append(ev)
 
     matches: list[SpeculativeMatch] = []
@@ -1056,9 +1073,8 @@ def _deterministic_event_sort_key(ledger: Ledger, ev: LedgerEvent) -> tuple[obje
         else:
             dep = (
                 ev.trade_date,
-                1 if is_market_sale(ev.event_type, ev.detail) else 0,
-                ev.event_type,
-                "in" if ev.event_type == "TRANSFER_IN" else "out",
+                1 if depository_says_market_sale(ev) else 0,
+                depository_side(ev),
                 abs(ev.quantity),
                 "",
                 event_content_hash(ev, None),
@@ -1541,6 +1557,20 @@ def _replay(
     )
 
 
+# Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
+# than this is not a day change: a month-old NAV must not show a month's move as one day.
+DAY_CHANGE_MAX_PREVIOUS_DAYS = 5
+
+
+def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -> list[date]:
+    memo_key = ("price_dates", instrument_id)
+    dates = ledger.memo.get(memo_key)
+    if dates is None or len(dates) != len(series):
+        dates = [p.as_of for p in series]
+        ledger.memo[memo_key] = dates
+    return dates
+
+
 def latest_price(
     ledger: Ledger,
     instrument_id: int,
@@ -1553,11 +1583,7 @@ def latest_price(
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
         return None
-    memo_key = ("price_dates", instrument_id)
-    dates = ledger.memo.get(memo_key)
-    if dates is None or len(dates) != len(series):
-        dates = [p.as_of for p in series]
-        ledger.memo[memo_key] = dates
+    dates = _price_dates(ledger, instrument_id, series)
     idx = bisect_right(dates, target) - 1
     if idx < 0:
         return None
@@ -1565,6 +1591,29 @@ def latest_price(
     if target - pt.as_of > timedelta(days=max_step_back_days):
         return None
     return pt
+
+
+def previous_distinct_price(
+    ledger: Ledger, instrument_id: int, latest: PricePoint
+) -> PricePoint | None:
+    """Latest stored price on a strictly earlier date than `latest`, for a previous-day value.
+
+    Multiple rows on the latest date (for example two NAV sources) are all skipped, and the last
+    row of the latest earlier date is used, matching `latest_price`'s source ordering. The earlier
+    date must also be within `DAY_CHANGE_MAX_PREVIOUS_DAYS` calendar days of `latest`; otherwise
+    there is no day change.
+    """
+    series = ledger.prices_by_inst.get(instrument_id)
+    if not series:
+        return None
+    dates = _price_dates(ledger, instrument_id, series)
+    pos = bisect_left(dates, latest.as_of)
+    if pos <= 0:
+        return None
+    prev = series[pos - 1]
+    if (latest.as_of - prev.as_of).days > DAY_CHANGE_MAX_PREVIOUS_DAYS:
+        return None
+    return prev
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
@@ -1655,37 +1704,6 @@ def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
     return "other"
 
 
-def instruments_with_unknown_acquisition(ledger: Ledger, *, pan: str | None = None) -> frozenset[int]:
-    """Instruments with any acquisition in scope whose cost or purchase date is unknown.
-
-    Covers lots already sold too, so returns built from every cashflow (XIRR) can leave them out.
-    """
-    key = ("unknown_acq_insts", pan)
-    cached = ledger.memo.get(key)
-    if cached is not None:
-        return cached
-    found: set[int] = set()
-    for ev in ledger.events:
-        if ev.event_type not in ACQUISITION_EVENTS or ev.instrument_id in found:
-            continue
-        if ev.trade_date > ledger.as_of:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        if pan and acc.owner_pan != pan:
-            continue
-        if not event_facts(ledger, ev).complete:
-            found.add(ev.instrument_id)
-    result = frozenset(found)
-    ledger.memo[key] = result
-    return result
-
-
-def has_unknown_acquisition(ledger: Ledger, instrument_id: int, *, pan: str | None = None) -> bool:
-    return instrument_id in instruments_with_unknown_acquisition(ledger, pan=pan)
-
-
 # An instrument whose open units sum to no more than this is treated as sold out (dust left by
 # fractional redemptions). Holdings and the unmatched-sales read model share this one rule.
 HELD_UNITS_MIN = Decimal("0.0001")
@@ -1763,9 +1781,10 @@ def compute_holdings(
     bucket: str | None = None,
 ) -> list[HoldingSummary]:
     """Aggregate open lots and cash balances into per-instrument holdings."""
-    from chavanni.core.analytics.returns import xirr_for_instrument
+    from chavanni.core.analytics.returns import XirrResult, returns_left_out, xirr_for_instrument
 
     rep = replay or replay_lots(ledger)
+    left_out = returns_left_out(ledger, rep, pan=pan, bucket=bucket).reasons
     lots_by_inst: dict[int, list[OpenLot]] = defaultdict(list)
     for lot in rep.open_lots:
         if pan and lot.owner_pan != pan:
@@ -1821,7 +1840,11 @@ def compute_holdings(
             cost = sum((s.total_contributions - s.total_withdrawals for s in states), ZERO)
             gain = total_val - cost
             gain_pct = (gain / cost * HUNDRED) if cost > ZERO else None
-            xirr_res = xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
+            xirr_res = (
+                XirrResult(rate_pct=None, annualised=True)
+                if inst_id in left_out
+                else xirr_for_instrument(ledger, inst_id, pan=pan, current_value=total_val)
+            )
             results.append(
                 HoldingSummary(
                     instrument_id=inst_id,
@@ -1862,6 +1885,7 @@ def compute_holdings(
                     pending_bonus_units=pending_units,
                     pending_bonus_due_on=pending_due_on,
                     pending_bonus_note=pending_note,
+                    xirr_left_out_reasons=left_out.get(inst_id, ()),
                 )
             )
             continue
@@ -1892,9 +1916,22 @@ def compute_holdings(
         market_val = (valued_units * price_val) if price_val is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
-        if pt and pt.prev_close and pt.prev_close > ZERO:
-            day_chg = (pt.price - pt.prev_close) * valued_units
-            day_chg_pct = (pt.price - pt.prev_close) / pt.prev_close * HUNDRED
+        prev_price: Decimal | None = None
+        if pt is not None:
+            # AMFI NAVs carry no previous close: a fund's previous price is its last stored NAV on
+            # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
+            # previous close; without it there is no day change (an older stored price could be
+            # from before a split or bonus, or a hand-entered/statement price).
+            is_fund = inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
+            if is_fund:
+                prev_pt = previous_distinct_price(ledger, inst_id, pt)
+                if prev_pt is not None and prev_pt.price > ZERO:
+                    prev_price = prev_pt.price
+            elif pt.prev_close is not None and pt.prev_close > ZERO:
+                prev_price = pt.prev_close
+            if prev_price is not None:
+                day_chg = (pt.price - prev_price) * valued_units
+                day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
             (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
@@ -1904,10 +1941,11 @@ def compute_holdings(
             if unrealized is not None and cost_basis is not None and cost_basis > ZERO
             else None
         )
-        # XIRR needs every amount and date the money went in, including lots already sold.
+        # XIRR needs every amount and date the money went in, including lots already sold, and a
+        # known price for every sale (`returns_left_out`).
         xirr_res = (
             xirr_for_instrument(ledger, inst_id, pan=pan, current_value=market_val)
-            if market_val is not None and not has_unknown_acquisition(ledger, inst_id, pan=pan)
+            if market_val is not None and inst_id not in left_out
             else None
         )
 
@@ -1933,7 +1971,7 @@ def compute_holdings(
                 latest_price=price_val,
                 price_date=pt.as_of if pt else None,
                 price_source=pt.source if pt else None,
-                prev_close=pt.prev_close if pt else None,
+                prev_close=prev_price,
                 market_value=market_val,
                 day_change=day_chg,
                 day_change_pct=day_chg_pct,
@@ -1965,6 +2003,7 @@ def compute_holdings(
                 pending_bonus_units=pending_units,
                 pending_bonus_due_on=pending_due_on,
                 pending_bonus_note=pending_note,
+                xirr_left_out_reasons=left_out.get(inst_id, ()),
             )
         )
 

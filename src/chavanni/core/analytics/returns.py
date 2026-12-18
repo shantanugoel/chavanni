@@ -5,18 +5,36 @@ from __future__ import annotations
 import math
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, localcontext
 
 from chavanni.core.ledger.engine import (
+    ACQUISITION_EVENTS,
     CASH_LEDGER_KINDS,
     acquisition_date,
     event_facts,
     latest_price,
     replay_checkpoints,
+    replay_lots,
 )
-from chavanni.core.ledger.models import HUNDRED, ZERO, Ledger, LedgerEvent
+from chavanni.core.ledger.models import (
+    HUNDRED,
+    ZERO,
+    HoldingSummary,
+    Ledger,
+    LedgerEvent,
+    ReplayResult,
+)
+from chavanni.core.ledger.quality import (
+    DISPOSAL_VALUE_UNKNOWN,
+    RETURN_LEFT_OUT_LABELS,
+    SALE_PRICE_UNKNOWN,
+    TWR_LEFT_OUT_REASONS,
+    UNMATCHED_DISPOSAL,
+)
+from chavanni.core.ledger.settlement import is_market_sale
 
 INFLOW_TYPES = frozenset(
     {
@@ -44,7 +62,7 @@ class TwrPoint:
     as_of: date
     portfolio_value: Decimal
     invested: Decimal
-    twr_pct: Decimal
+    twr_pct: Decimal | None  # None when no return can be linked (see `twr_and_series`)
     benchmark_pct: Decimal | None
 
 
@@ -172,6 +190,118 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ReturnsLeftOut:
+    """The instruments XIRR and TWR leave out, and why (issue #84). The one rule is `returns_left_out()`.
+
+    `reasons` maps each instrument in the PAN and bucket scope to the reason codes of
+    `core/ledger/quality.py`. XIRR leaves out every instrument listed. TWR leaves out the ones with a
+    disposal reason (`TWR_LEFT_OUT_REASONS`); an unknown cost alone does not matter to TWR, which
+    values those units at market. Left out means everything of the instrument: its current value,
+    its cashflows and its value history, so a return never mixes a flow of one with the value of
+    another.
+    """
+
+    reasons: Mapping[int, tuple[str, ...]]
+
+    @property
+    def xirr_ids(self) -> frozenset[int]:
+        return frozenset(self.reasons)
+
+    @property
+    def twr_ids(self) -> frozenset[int]:
+        return frozenset(i for i, codes in self.reasons.items() if TWR_LEFT_OUT_REASONS.intersection(codes))
+
+    def counted_ids(self, held_ids: Collection[int]) -> frozenset[int]:
+        """The instruments to count and name: those still held, and any left out for a disposal.
+
+        An instrument no longer held that is left out only for an unknown cost or date was never
+        counted, and still is not.
+        """
+        held = set(held_ids)
+        return frozenset(i for i in self.reasons if i in held or i in self.twr_ids)
+
+    def reason_counts(self, ids: Collection[int]) -> tuple[tuple[str, int], ...]:
+        """(reason code, instruments with it) for `ids`, in a fixed order; an instrument may have several."""
+        out = []
+        for code in RETURN_LEFT_OUT_LABELS:
+            n = sum(1 for i in ids if code in self.reasons.get(i, ()))
+            if n:
+                out.append((code, n))
+        return tuple(out)
+
+
+def _event_reasons(ledger: Ledger, pan: str | None) -> dict[int, frozenset[str]]:
+    """Reasons that come from single events: an unknown cost or date, or a disposal with no value."""
+    key = ("returns_left_out_events", pan)
+    cached = ledger.memo.get(key)
+    if cached is not None:
+        return cached
+    found: dict[int, set[str]] = defaultdict(set)
+    for ev in ledger.events:
+        if ev.trade_date > ledger.as_of:
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        if ev.event_type in ACQUISITION_EVENTS:
+            found[ev.instrument_id].update(event_facts(ledger, ev).reasons)
+        elif is_market_sale(ev.event_type, ev.detail):
+            found[ev.instrument_id].add(SALE_PRICE_UNKNOWN)
+        elif is_unvalued_transfer_out(ev):
+            found[ev.instrument_id].add(DISPOSAL_VALUE_UNKNOWN)
+    result = {i: frozenset(codes) for i, codes in found.items() if codes}
+    ledger.memo[key] = result
+    return result
+
+
+def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
+    """A transfer out with no amount: the units left, but what they were worth is not recorded.
+
+    A fund merger's outgoing leg carries no amount by design and is not a disposal.
+    """
+    return ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger")
+
+
+def returns_left_out(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> ReturnsLeftOut:
+    """Which instruments XIRR and TWR leave out for a PAN and bucket scope, and why (issue #84).
+
+    One rule for the Overview, Holdings, the API and MCP. An instrument is left out when, in scope,
+
+    - an acquisition has an unknown cost or purchase date (XIRR only),
+    - a depository debit was a market sale with no price (`sale_price_unknown`),
+    - a transfer out has no amount and is not a fund merger (`disposal_value_unknown`), or
+    - a disposal is larger than the purchases before it (`unmatched_disposal`).
+
+    Entering the cost, date, sale price or earlier purchase removes the reason.
+    """
+    rep = replay or replay_lots(ledger)
+    found: dict[int, set[str]] = {i: set(codes) for i, codes in _event_reasons(ledger, pan).items()}
+    for ud in rep.unmatched_disposals:
+        acc = ledger.accounts.get(ud.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        found.setdefault(ud.instrument_id, set()).add(UNMATCHED_DISPOSAL)
+    order = list(RETURN_LEFT_OUT_LABELS)
+    return ReturnsLeftOut(
+        reasons={
+            i: tuple(sorted(codes, key=order.index))
+            for i, codes in sorted(found.items())
+            if ledger.instruments[i].matches_bucket(bucket)
+        }
+    )
+
+
 def _events_for_instrument(ledger: Ledger, instrument_id: int) -> list[LedgerEvent]:
     idx = ledger.memo.get("events_by_inst")
     if idx is None:
@@ -265,20 +395,6 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent) -> Decimal:
     return ev.amount + ev.fees
 
 
-def _outflow_value(ledger: Ledger, ev: LedgerEvent) -> Decimal:
-    """Value an outflow took out of the portfolio, for TWR.
-
-    A transfer out with no amount (a depository debit) still removed units worth their market value,
-    the same way `_inflow_value` values a transfer in. A fund merger's outgoing leg is left alone:
-    its incoming leg (SWITCH_IN_MERGER) is not an inflow either.
-    """
-    if ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger"):
-        pt = latest_price(ledger, ev.instrument_id, ev.trade_date, max_step_back_days=45)
-        if pt is not None:
-            return abs(ev.quantity) * pt.price
-    return max(ZERO, ev.amount - ev.fees)
-
-
 def _portfolio_value_on(
     ledger: Ledger,
     target_date: date,
@@ -296,8 +412,13 @@ def _portfolio_values_on_dates(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    exclude_instruments: Collection[int] = (),
 ) -> list[tuple[Decimal, Decimal]]:
-    """Return (market_value, net_invested) for each sorted unique date using ONE replay pass."""
+    """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
+
+    `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
+    does for their flows.
+    """
     if not dates:
         return []
     cps = replay_checkpoints(ledger, dates)
@@ -333,7 +454,7 @@ def _portfolio_values_on_dates(
         if acc is None or (pan and acc.owner_pan != pan):
             continue
         inst = ledger.instruments[inst_id]
-        if not inst.matches_bucket(bucket):
+        if inst_id in exclude_instruments or not inst.matches_bucket(bucket):
             continue
         scoped.append((inst_id, series))
 
@@ -434,15 +555,22 @@ def twr_and_series(
     pan: str | None = None,
     bucket: str | None = None,
     max_points: int | None = None,
+    replay: ReplayResult | None = None,
 ) -> TwrSeries:
     """Compute chain-linked TWR across cashflow boundaries and compare against Nifty 50.
 
     `max_points` only thins the returned chart series; the headline TWR always uses every
     cashflow boundary.
+
+    Instruments in `returns_left_out(...).twr_ids` (issue #84) are left out of the return: their
+    flows, their value on every date and their first event date. The chart's value and invested
+    columns still show the whole portfolio, since they are amounts and not a return.
     """
+    twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
+    first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
     for ev in ledger.events:
         if ev.trade_date > end:
             continue
@@ -454,20 +582,29 @@ def twr_and_series(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
+        if first_any_date is None or ev.trade_date < first_any_date:
+            first_any_date = ev.trade_date
+        if ev.instrument_id in twr_left_out:
+            continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev)
         elif ev.event_type in OUTFLOW_TYPES:
-            flows_by_date[ev.trade_date] -= _outflow_value(ledger, ev)
+            flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
         elif ev.event_type == "INTEREST":
             if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
                 flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
 
     if first_event_date is None:
-        return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        if first_any_date is None:
+            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        # Everything in scope is left out: no return, but the value and invested amounts still chart.
+        first_event_date = first_any_date
 
     eff_start = max(start, first_event_date)
+    # No day has passed with money in the counted instruments: there is no return to show, and a
+    # Nifty figure beside nothing would read as a made-up gap.
     if eff_start >= end:
         val, inv = _portfolio_value_on(ledger, end, pan=pan, bucket=bucket)
         try:
@@ -479,13 +616,13 @@ def twr_and_series(
                     as_of=end,
                     portfolio_value=val.quantize(Decimal("0.01")),
                     invested=inv.quantize(Decimal("0.01")),
-                    twr_pct=ZERO,
+                    twr_pct=None,
                     benchmark_pct=None,
                 )
         except (DecimalException, OverflowError, ValueError):
             return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
         return TwrSeries(
-            twr_pct=ZERO,
+            twr_pct=None,
             annualised=False,
             benchmark_twr_pct=None,
             points=[point],
@@ -512,18 +649,28 @@ def twr_and_series(
             ctx.Emin = -999_999_999
             cumulative_factor = Decimal("1")
             prev_val = ZERO
+            linked = False  # whether any step had money in the counted instruments at its start
             points: list[TwrPoint] = []
             values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
+            chain_values = (
+                _portfolio_values_on_dates(
+                    ledger, dates, pan=pan, bucket=bucket, exclude_instruments=twr_left_out
+                )
+                if twr_left_out
+                else values
+            )
 
             for i, d in enumerate(dates):
                 val, inv = values[i]
+                chain_val = chain_values[i][0]
                 if i > 0:
                     net_flow = flows_by_date.get(d, ZERO)
                     if prev_val > ZERO:
-                        sub_return = (val - net_flow) / prev_val
+                        linked = True
+                        sub_return = (chain_val - net_flow) / prev_val
                         if sub_return > ZERO:
                             cumulative_factor *= sub_return
-                prev_val = val
+                prev_val = chain_val
 
                 bench_pct: Decimal | None = None
                 if bench_id and bench_start and bench_start.price > ZERO and d >= bench_start.as_of:
@@ -542,6 +689,25 @@ def twr_and_series(
                         twr_pct=twr_so_far,
                         benchmark_pct=bench_pct,
                     )
+                )
+
+            if not linked:
+                # Nothing counted was held in this period (for example it was all sold before it, or
+                # what is left is left out): not 0 %, and no Nifty figure to compare with.
+                return TwrSeries(
+                    twr_pct=None,
+                    annualised=False,
+                    benchmark_twr_pct=None,
+                    points=[
+                        TwrPoint(
+                            as_of=pt.as_of,
+                            portfolio_value=pt.portfolio_value,
+                            invested=pt.invested,
+                            twr_pct=None,
+                            benchmark_pct=None,
+                        )
+                        for pt in (_downsample(points, max_points) if max_points else points)
+                    ],
                 )
 
             span_days = (end - eff_start).days
@@ -591,9 +757,12 @@ def twr_and_series(
 class PortfolioTotals:
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
-    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
-    known (`cost_unknown_count` are left out). XIRR also needs every purchase date, so it leaves out
-    any instrument with an unknown cost or date anywhere in its history (`xirr_excluded_count`).
+    `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also leaves out every instrument that `returns_left_out()` lists
+    (`xirr_excluded_count`), and TWR the ones with a disposal reason (`twr_excluded_count`);
+    `left_out_counts` says how many for each reason code.
     See core/ledger/quality.py. Web and MCP both use this.
     """
 
@@ -603,8 +772,11 @@ class PortfolioTotals:
     gain_pct: Decimal | None
     cost_unknown_count: int
     cost_unknown_value: Decimal
+    unpriced_count: int
     xirr: XirrResult
     xirr_excluded_count: int
+    twr_excluded_count: int = 0
+    left_out_counts: tuple[tuple[str, int], ...] = ()
 
 
 def _portfolio_totals_impl(
@@ -613,29 +785,38 @@ def _portfolio_totals_impl(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    replay: ReplayResult | None = None,
 ) -> PortfolioTotals:
-    from chavanni.core.ledger.engine import instruments_with_unknown_acquisition
-
     valued = [h for h in holdings_list if h.market_value is not None]
+    unpriced_h = [h for h in holdings_list if h.market_value is None]
     net_worth: Decimal | None = sum((h.market_value for h in valued), ZERO)
     if holdings_list and not valued:
         net_worth = None
 
-    cost_known_h = [h for h in holdings_list if h.cost_basis is not None]
-    cost_unknown_h = [h for h in holdings_list if h.cost_basis is None]
+    # A holding with no price counts only in unpriced_count, whatever its cost; unknown cost
+    # then counts only priced holdings, and its value is the value of those priced holdings.
+    cost_unknown_h = [
+        h for h in holdings_list if h.market_value is not None and h.cost_basis is None
+    ]
+    # Invested and gain cover exactly the priced holdings whose cost is known: an unpriced
+    # holding's cost is left out too, never subtracted from the gain as a made-up loss.
+    eligible = [h for h in valued if h.cost_basis is not None]
     invested: Decimal | None = (
-        sum((h.cost_basis for h in cost_known_h), ZERO) if cost_known_h or not holdings_list else None
+        sum((h.cost_basis for h in eligible if h.cost_basis is not None), ZERO)
+        if eligible or not holdings_list
+        else None
     )
-    known_valued = [h for h in cost_known_h if h.market_value is not None]
     gain: Decimal | None = None
-    if net_worth is not None and invested is not None and known_valued:
-        gain = sum((h.market_value for h in known_valued), ZERO) - invested
+    if net_worth is not None and invested is not None and eligible:
+        gain = sum((h.market_value for h in eligible if h.market_value is not None), ZERO) - invested
     gain_pct = (gain / invested * HUNDRED) if gain is not None and invested and invested > ZERO else None
 
-    unknown_insts = instruments_with_unknown_acquisition(ledger, pan=pan)
-    xirr_excluded = [h for h in holdings_list if h.cost_basis is None or h.instrument_id in unknown_insts]
+    # XIRR needs the value and the flows of the same instruments: both leave out `left_out`.
+    left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket)
+    left_out_ids = left_out.xirr_ids
+    counted = left_out.counted_ids({h.instrument_id for h in holdings_list})
     xirr_value = (
-        sum((h.market_value for h in valued if h.instrument_id not in unknown_insts and h.cost_basis is not None), ZERO)
+        sum((h.market_value for h in valued if h.instrument_id not in left_out_ids), ZERO)
         if net_worth is not None
         else None
     )
@@ -644,7 +825,7 @@ def _portfolio_totals_impl(
         pan=pan,
         bucket=bucket,
         current_value=xirr_value,
-        exclude_instruments=unknown_insts | {h.instrument_id for h in cost_unknown_h},
+        exclude_instruments=left_out_ids,
     )
     return PortfolioTotals(
         net_worth=net_worth,
@@ -653,8 +834,11 @@ def _portfolio_totals_impl(
         gain_pct=gain_pct,
         cost_unknown_count=len(cost_unknown_h),
         cost_unknown_value=sum((h.market_value or ZERO for h in cost_unknown_h), ZERO),
+        unpriced_count=len(unpriced_h),
         xirr=xirr(cfs),
-        xirr_excluded_count=len(xirr_excluded),
+        xirr_excluded_count=len(counted),
+        twr_excluded_count=len(left_out.twr_ids),
+        left_out_counts=left_out.reason_counts(counted),
     )
 
 
@@ -664,12 +848,15 @@ def portfolio_totals(
     *,
     pan: str | None = None,
     bucket: str | None = None,
+    replay: ReplayResult | None = None,
 ) -> PortfolioTotals:
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
-    `net_worth` values every priced holding. Invested and gain only cover holdings whose cost is
-    known (`cost_unknown_count` are left out). XIRR also needs every purchase date, so it leaves out
-    any instrument with an unknown cost or date anywhere in its history (`xirr_excluded_count`).
+    `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also leaves out the instruments of `returns_left_out()` (`xirr_excluded_count`).
+    Pass the `replay` the holdings came from, if any.
     See core/ledger/quality.py. Web and MCP both use this.
     """
     with localcontext() as ctx:
@@ -678,4 +865,44 @@ def portfolio_totals(
         ctx.prec = 120
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
-        return _portfolio_totals_impl(ledger, holdings_list, pan=pan, bucket=bucket)
+        return _portfolio_totals_impl(ledger, holdings_list, pan=pan, bucket=bucket, replay=replay)
+
+
+@dataclass(frozen=True, slots=True)
+class DayChangeSummary:
+    """Portfolio day change over exactly the holdings that have a day change.
+
+    `change_pct` divides by the previous value of those holdings only (`units * previous price`),
+    never by total net worth, so one-NAV funds, unpriced holdings and cash-ledger buckets do not
+    dilute it. `dates` are the distinct latest price dates of the contributing holdings.
+    """
+
+    change: Decimal | None
+    change_pct: Decimal | None
+    holdings_count: int
+    dates: tuple[date, ...]
+
+
+def day_change_summary(holdings_list: list[HoldingSummary]) -> DayChangeSummary:
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        contributors = [
+            h
+            for h in holdings_list
+            if h.day_change is not None and h.prev_close is not None and h.prev_close > ZERO
+        ]
+        if not contributors:
+            return DayChangeSummary(change=None, change_pct=None, holdings_count=0, dates=())
+        change = sum(
+            (h.day_change for h in contributors if h.day_change is not None), ZERO
+        )
+        previous_value = sum(
+            (h.units * h.prev_close for h in contributors if h.prev_close is not None), ZERO
+        )
+        pct = (change / previous_value * HUNDRED) if previous_value > ZERO else None
+        dates = tuple(sorted({h.price_date for h in contributors if h.price_date is not None}))
+        return DayChangeSummary(
+            change=change, change_pct=pct, holdings_count=len(contributors), dates=dates
+        )
