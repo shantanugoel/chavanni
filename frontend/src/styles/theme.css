@@ -197,6 +197,22 @@
   box-shadow: inset 3px 0 0 var(--cv-accent);
 }
 
+.cv-ledger-table tbody tr.cv-expanded-row td {
+  white-space: normal;
+  background-color: var(--cv-surface-sunken);
+  padding: 0;
+  vertical-align: top;
+}
+
+.cv-expanded-cell {
+  position: sticky;
+  left: 0;
+  width: min(100%, calc(100vw - 2.5rem));
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 12px 14px;
+}
+
 .cv-ledger-table tfoot td {
   font-weight: 600;
   border-top: 1px solid var(--cv-rule-strong);

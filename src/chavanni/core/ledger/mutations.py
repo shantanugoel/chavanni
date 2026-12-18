@@ -30,6 +30,7 @@ from chavanni.core.ledger.quality import (
     COST_KNOWN_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
+    USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
     is_opening_balance,
@@ -1197,7 +1198,12 @@ def edit_event(
                 new_detail[ACQUIRED_KNOWN_KEY] = False
         else:
             new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
-        new_detail[COST_KNOWN_KEY] = cost_known if cost_known is not None else old_facts.cost_known
+        new_cost_known = cost_known if cost_known is not None else old_facts.cost_known
+        new_detail[COST_KNOWN_KEY] = new_cost_known
+        if new_cost_known is False:
+            new_detail.pop(USER_ENTERED_COST_KEY, None)
+        elif not old_facts.cost_known or amt_changed:
+            new_detail[USER_ENTERED_COST_KEY] = True
         if should_bind_units and display_added is not None:
             new_entered = _plain_decimal(display_added)
             if str(old_detail.get(ENTERED_FOR_UNITS_KEY)) != new_entered:

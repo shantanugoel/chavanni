@@ -180,7 +180,6 @@ from chavanni.core.tax.class_override import (
 )
 from chavanni.core.tax.fund_class import BASES
 from chavanni.core.tax.gains import (
-    LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
     SPECULATIVE_NOTE,
@@ -189,11 +188,14 @@ from chavanni.core.tax.gains import (
     _csv_safe,
     export_schedule_112a_csv,
     harvest_decimal_text,
+    loss_set_off_note,
     realized_gains,
     tax_harvesting,
 )
 from chavanni.core.tax.rules import (
+    RULES_DISCLAIMER,
     fy_tax_labels,
+    rules_payload,
 )
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
@@ -318,6 +320,7 @@ from chavanni.web.schemas import (
     TaxClassPeriodDto,
     TaxHarvestResponse,
     TaxLabelsResponse,
+    TaxRuleDto,
     TwrPointDto,
     UnconfirmedAccountDto,
     UndoDecisionDto,
@@ -2881,6 +2884,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             rule_version=labels.rule_version,
             status=labels.status,
             rule_ref=labels.rule_ref,
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_111a_label=labels.stcg_111a_label,
             stcg_111a_rate_label=labels.stcg_111a_rate_label,
             stcg_111a_note=labels.stcg_111a_note,
@@ -2950,6 +2954,16 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     section=r.section,
                     tax_rate_pct=_s(r.tax_rate_pct, 1),
                     rule_version=r.rule_version,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label or r.section,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
+                    loss_not_set_off=r.loss_not_set_off,
                     rule_note=r.rule_note,
                     fmv_2018_source=r.fmv_2018_source,
                     bonus_stripping_loss_ignored=_s(r.bonus_stripping_loss_ignored) or "0.00",
@@ -2991,6 +3005,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     status=r.status,
                     quality_reasons=list(r.reasons),
                     quality_note=r.note,
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
+                    unsupported=r.unsupported,
+                    upper_limit=r.upper_limit,
+                    unsupported_note=r.unsupported_note,
                     lot_event=(
                         _event_dto(ledger, lot_events[r.lot_id])
                         if r.lot_id is not None and r.lot_id in lot_events
@@ -3025,6 +3048,12 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     sale_fees=_s(r.sale_fees) or "0.00",
                     sale_stt=_s(r.sale_stt) or "0.00",
                     gain=_s(r.gain) or "0.00",
+                    rule_ids=list(r.rule_ids),
+                    section_label=r.section_label,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(r.rule_ids, rep.fy)],
+                    cost_source=r.cost_source,
+                    assumptions=list(r.assumptions),
+                    rule_evidence=r.rule_evidence,
                 )
                 for r in rep.speculative_rows
             ],
@@ -3035,7 +3064,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             speculative_note=SPECULATIVE_NOTE,
             loss_set_off_rule_status=LOSS_SET_OFF_RULE_STATUS,
             loss_set_off_rule_ref=LOSS_SET_OFF_RULE_REF,
-            loss_set_off_note=LOSS_SET_OFF_NOTE,
+            loss_set_off_note=loss_set_off_note(rep.fy),
             excluded_sales_count=rep.excluded_sales_count,
             totals_complete=rep.totals_complete,
             guessed_class_count=rep.guessed_class_count,
@@ -3049,6 +3078,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
             estimate_note=rep.estimate_note,
+            estimate_leaves_out=list(rep.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -3129,6 +3160,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     HarvestWarningDto(code=w.code, message=w.message) for w in c.warnings
                 ],
                 rule_notes=list(c.rule_notes),
+                rule_ids=list(c.rule_ids),
+                rules=[TaxRuleDto(**item) for item in rules_payload(c.rule_ids, res.fy)],
+                rule_evidence=c.rule_evidence,
+                assumptions=list(c.assumptions),
+                section_labels=list(c.section_labels),
                 quality=_quality_dto(
                     harvest_suggestion_quality(
                         ledger, c, pan_id=h_pan_id, staleness_days=staleness
@@ -3164,6 +3200,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
             estimate_note=res.estimate_note,
+            estimate_leaves_out=list(res.estimate_leaves_out),
+            rules_disclaimer=RULES_DISCLAIMER,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,
@@ -3864,7 +3902,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             not_verified=rep.not_verified,
             dividend_115bbda_taxable=_s(rep.dividend_115bbda_taxable) or "0.00",
             rule_notes=[
-                IncomeRuleNoteDto(section=n.section, status=n.status, note=n.note)
+                IncomeRuleNoteDto(
+                    section=n.section,
+                    status=n.status,
+                    note=n.note,
+                    rule_ids=list(n.rule_ids),
+                    rules=[TaxRuleDto(**item) for item in rules_payload(n.rule_ids, rep.fy)],
+                )
                 for n in rep.rule_notes
             ],
             monthly_series=[
@@ -3912,12 +3956,17 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     tax_bucket=e.tax_bucket,
                     rule_section=e.rule_section,
                     rule_status=e.rule_status,
+                    rule_ids=list(e.rule_ids),
+                    rule_evidence=e.rule_evidence,
+                    rules=[TaxRuleDto(**item) for item in rules_payload(e.rule_ids, rep.fy)],
+                    assumptions=list(e.assumptions),
                     quality=_quality_dto(e.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
                 )
                 for e in rep.events
             ],
             quality=_quality_dto(rep.quality, pan_id=_pan_id_for(ledger, pan) if pan else None),
             unknown_interest=_s(rep.unknown_interest) or "0.00",
+            rules_disclaimer=RULES_DISCLAIMER,
         )
 
     @app.get("/api/income.csv", tags=["tax"])
