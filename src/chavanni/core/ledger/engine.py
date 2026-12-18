@@ -17,6 +17,7 @@ from decimal import (
     InvalidOperation,
     localcontext,
 )
+from fractions import Fraction
 from typing import cast
 
 from chavanni.core.clock import to_ist_date, today_ist
@@ -86,8 +87,12 @@ from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
     PendingBonusUpdate,
+    StatementBonusCredit,
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
+    is_statement_bonus_credit_event,
+    statement_bonus_credit_action,
+    updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
     SOURCE_GUESS,
@@ -1720,14 +1725,18 @@ def _move_oldest_lots(
             cost_amt = lot.remaining_cost * frac
             fee_amt = lot.remaining_fees * frac
             adj_amt = lot.bonus_stripping_adjustment * frac
+            old_note = lot.bonus_stripping_note
             lot.remaining_units -= take
             lot.remaining_cost -= cost_amt
             lot.remaining_fees -= fee_amt
             lot.bonus_stripping_adjustment -= adj_amt
-            if adj_amt > ZERO and lot.cost_known and lot.bonus_stripping_note:
-                lot.bonus_stripping_note = bonus_cost_adjustment_note(
-                    lot.bonus_stripping_adjustment
+            if adj_amt > ZERO and old_note:
+                lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                    old_note, lot.bonus_stripping_adjustment
                 )
+                moved_note = updated_bonus_cost_adjustment_note(old_note, adj_amt)
+            else:
+                moved_note = old_note
             new_id = next_lot_id[0]
             next_lot_id[0] -= 1
             moved = replace(
@@ -1739,11 +1748,7 @@ def _move_oldest_lots(
                 remaining_cost=cost_amt,
                 remaining_fees=fee_amt,
                 bonus_stripping_adjustment=adj_amt,
-                bonus_stripping_note=(
-                    bonus_cost_adjustment_note(adj_amt)
-                    if adj_amt > ZERO and lot.cost_known
-                    else lot.bonus_stripping_note
-                ),
+                bonus_stripping_note=moved_note,
             )
         moved_lots.append(moved)
         donor_limits[donor_aid] -= take
@@ -2346,6 +2351,10 @@ def _replay_core(
     speculative_matches: list[SpeculativeMatch] = []
     corporate_action_effects: list[BonusEffect] = []
     pending_bonus_credits: list[BonusEffect] = []
+    matched_statement_bonus_credits: dict[int, int] = {}
+    statement_bonus_credit_linked_units: dict[int, Decimal] = {}
+    statement_bonus_credit_remaining_units: dict[int, Decimal] = {}
+    statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = {}
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
@@ -2730,13 +2739,27 @@ def _replay_core(
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
         action_steps = _action_steps(actions, cutoff)
+        statement_credits = [
+            StatementBonusCredit(
+                event_id=ev.id,
+                account_id=ev.account_id,
+                instrument_id=ev.instrument_id,
+                credit_date=ev.trade_date,
+                units=abs(ev.quantity),
+            )
+            for ev in events_all
+            if is_statement_bonus_credit_event(ev)
+        ]
+        explained_by_action_account: dict[tuple[int, int], Fraction] = {}
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
         transfer_in_events = [
             (ev.trade_date, ev.account_id, abs(ev.quantity))
             for ev in events_all
-            if ev.event_type == "TRANSFER_IN" and abs(ev.quantity) > ZERO
+            if ev.event_type == "TRANSFER_IN"
+            and abs(ev.quantity) > ZERO
+            and not is_statement_bonus_credit_event(ev)
         ]
 
         ca_idx = 0
@@ -2754,6 +2777,11 @@ def _replay_core(
                 sorted(all_account_ids, key=lambda a: _account_order_key(ledger, a))
             )
         }
+        broker_account_ids = [
+            aid
+            for aid in sorted(all_account_ids, key=account_rank.__getitem__)
+            if _account_role(ledger.accounts[aid]) == "broker"
+        ]
         next_lot_id = [-1]
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -2855,6 +2883,42 @@ def _replay_core(
                         fees = ev.fees
                     if qty <= ZERO:
                         continue
+                    is_statement_bonus = is_statement_bonus_credit_event(ev)
+                    if is_statement_bonus:
+                        effect_units = {
+                            (eff.action_id, eff.account_id): eff.credited_units
+                            for eff in corporate_action_effects
+                            if eff.instrument_id == instrument_id
+                        }
+                        linked_action, linked_units, remaining_units, compared_units = (
+                            statement_bonus_credit_action(
+                                credit_date=ev.trade_date,
+                                credit_units=abs(ev.quantity),
+                                account_id=aid,
+                                instrument_id=instrument_id,
+                                actions=actions,
+                                effect_units=effect_units,
+                                explained=explained_by_action_account,
+                                broker_accounts=(
+                                    broker_account_ids
+                                    if _account_role(ledger.accounts[aid]) == "demat"
+                                    else ()
+                                ),
+                            )
+                        )
+                        if linked_action is not None:
+                            matched_statement_bonus_credits[ev.id] = linked_action.id
+                            statement_bonus_credit_linked_units[ev.id] = linked_units
+                            statement_bonus_credit_remaining_units[ev.id] = remaining_units
+                            for compared_aid, compared_qty in compared_units.items():
+                                key = (linked_action.id, compared_aid)
+                                statement_bonus_credit_totals_by_action[key] = (
+                                    statement_bonus_credit_totals_by_action.get(key, ZERO)
+                                    + compared_qty
+                                )
+                            if remaining_units <= ZERO:
+                                continue
+                            qty = remaining_units
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     facts_event = ev
@@ -2913,6 +2977,7 @@ def _replay_core(
                         quality_note=facts.note,
                         recorded_on=statement_original_date or ev.trade_date,
                         split_date=split_date,
+                        statement_bonus_credit_id=(ev.id if is_statement_bonus else None),
                     )
                     pooled_flag, _pool_aids, has_dep = pool_by_account[aid]
                     if lots and new_lot.acq_date < lots[-1].acq_date:
@@ -3021,10 +3086,12 @@ def _replay_core(
                                 lot.remaining_cost -= cost_amt
                                 lot.remaining_fees -= acq_fee
                                 lot.bonus_stripping_adjustment -= adj_amt
-                                if adj_amt > ZERO and lot.cost_known and lot.bonus_stripping_note:
-                                    # The note quotes what is left on this lot, not what was sold.
-                                    lot.bonus_stripping_note = bonus_cost_adjustment_note(
-                                        lot.bonus_stripping_adjustment
+                                if adj_amt > ZERO and lot.bonus_stripping_note:
+                                    # The note quotes what is left on this lot, not what was sold,
+                                    # even when the lot's cost is unknown (issue #125).
+                                    lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                                        lot.bonus_stripping_note,
+                                        lot.bonus_stripping_adjustment,
                                     )
 
                             if take == qty_to_close:
@@ -3066,6 +3133,7 @@ def _replay_core(
                                     bonus_action_id=lot.bonus_action_id,
                                     lot_account_id=lot.account_id,
                                     bonus_stripping_adjustment=adj_amt,
+                                    statement_bonus_credit_id=lot.statement_bonus_credit_id,
                                 )
                             )
                             qty_to_close -= take
@@ -3119,6 +3187,8 @@ def _replay_core(
                 tracker=transfer_tracker,
                 transfer_in_events=transfer_in_events,
                 scheme_class_fn=scheme_class_on,
+                statement_credits=statement_credits,
+                statement_credit_remaining=statement_bonus_credit_remaining_units,
             )
             if updates:
                 _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
@@ -3165,6 +3235,10 @@ def _replay_core(
             speculative_matches=speculative_matches,
             corporate_action_effects=corporate_action_effects,
             pending_bonus_credits=pending_bonus_credits,
+            matched_statement_bonus_credits=matched_statement_bonus_credits,
+            statement_bonus_credit_linked_units=statement_bonus_credit_linked_units,
+            statement_bonus_credit_remaining_units=statement_bonus_credit_remaining_units,
+            statement_bonus_credit_totals_by_action=statement_bonus_credit_totals_by_action,
         ),
         cp_out,
     )

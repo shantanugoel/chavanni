@@ -601,7 +601,7 @@ def test_record_date_flows_through_preview_save_edit_and_history(
         body = {
             "instrument_id": inst,
             "action_kind": "BONUS",
-            "ex_date": "2025-06-10",
+            "ex_date": "2025-06-01",
             "record_date": "2025-06-01",
             "ratio_num": "1",
             "ratio_den": "1",
@@ -623,7 +623,7 @@ def test_record_date_flows_through_preview_save_edit_and_history(
         edited = client.put(
             f"/api/corporate-actions/{new_id}",
             json={
-                "ex_date": "2025-06-10",
+                "ex_date": "2025-06-01",
                 "record_date": "2025-06-02",
                 "allotment_date": None,
                 "ratio_num": "1",
@@ -1184,14 +1184,14 @@ def test_record_date_far_from_ex_date_is_refused_or_warned(
     with world.client() as client:
         far = client.post(
             "/api/corporate-actions/preview",
-            json={**base, "record_date": "2024-05-31"},
+            json={**base, "record_date": "2026-06-02"},
             headers=origin,
         )
         assert far.status_code == 400
         assert "more than a year" in far.json()["detail"]
         exactly_year = client.post(
             "/api/corporate-actions/preview",
-            json={**base, "record_date": "2024-06-01"},
+            json={**base, "record_date": "2026-06-01"},
             headers=origin,
         )
         assert exactly_year.status_code == 200, exactly_year.text
@@ -1199,7 +1199,7 @@ def test_record_date_far_from_ex_date_is_refused_or_warned(
         assert any("more than 30 days apart" in w for w in warnings)
         close = client.post(
             "/api/corporate-actions/preview",
-            json={**base, "record_date": "2025-05-20"},
+            json={**base, "record_date": "2025-06-20"},
             headers=origin,
         )
         assert close.status_code == 200

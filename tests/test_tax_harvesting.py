@@ -2440,3 +2440,87 @@ def _check_big_gain(seed: int) -> bool:
 def test_gains_above_the_room_against_plain_brute_force(shard: int) -> None:
     with_gain = sum(_check_big_gain(seed) for seed in range(shard * 30, shard * 30 + 30))
     assert with_gain >= 8  # the portfolios do exercise the search
+
+
+def test_harvesting_uses_the_statement_credit_link_not_any_earlier_bonus_action():
+    """An unrelated earlier bonus of the same share must not hide a statement bonus credit (#125)."""
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)
+    inst = b.instrument("Earlier Bonus Then Statement Credit Ltd")
+    b.buy(acc, inst, "2026-01-10", "100", "100000")
+    b.bonus(
+        inst,
+        "2026-02-01",
+        record_date="2026-02-01",
+        allotment_date="2026-02-01",
+    )
+    b.event(
+        acc,
+        inst,
+        "TRANSFER_IN",
+        "2026-11-24",
+        "100",
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "description": "Bonus Issue",
+            "cost_known": True,
+            "acquired_known": True,
+        },
+    )
+    b.price(inst, TODAY.isoformat(), "520")
+    _, r = _result(b)
+    assert not any(
+        s.account_id == acc and s.instrument_id == inst for s in r.loss_suggestions
+    )
+    entry = next(
+        e for e in r.left_out if e.account_id == acc and e.instrument_id == inst
+    )
+    assert any(
+        x.code == "bonus_stripping" and "credited by a statement" in x.message
+        for x in entry.reasons
+    )
+
+
+def test_harvesting_uses_the_link_for_a_saved_bonus_action_matching_the_statement_credit():
+    """A saved bonus linked to the statement credit is handled by the real rule, not the fallback."""
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)
+    inst = b.instrument("Linked Statement Bonus Ltd")
+    b.buy(acc, inst, "2026-10-20", "100", "100000")
+    b.bonus(
+        inst,
+        "2026-11-20",
+        record_date="2026-11-20",
+        allotment_date="2026-11-24",
+    )
+    credit_id = b.event(
+        acc,
+        inst,
+        "TRANSFER_IN",
+        "2026-11-24",
+        "100",
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "description": "Bonus Issue",
+            "cost_known": True,
+            "acquired_known": True,
+        },
+    )
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    assert credit_id in rep.matched_statement_bonus_credits
+    b.price(inst, TODAY.isoformat(), "520")
+    _, r = _result(b)
+    assert not any(
+        s.account_id == acc and s.instrument_id == inst for s in r.loss_suggestions
+    )
+    entry = next(
+        e for e in r.left_out if e.account_id == acc and e.instrument_id == inst
+    )
+    msg = " ".join(x.message for x in entry.reasons)
+    assert "credited by a statement" not in msg
+    assert any(x.code == "bonus_stripping" for x in entry.reasons)

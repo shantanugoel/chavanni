@@ -766,6 +766,19 @@ class CorporateActionDto(BaseModel):
     )
 
 
+class BonusCreditPrefillDto(BaseModel):
+    """Suggested values for the existing bonus form from a statement bonus credit (issue #125)."""
+
+    credit_date: str
+    ex_date: str = Field(description="Credit date, to be checked or changed by the user.")
+    record_date: str | None = Field(default=None, description="Left empty for the user.")
+    allotment_date: str = Field(description="Statement credit date.")
+    ratio_num: str = Field(description="New units received, or empty when the ratio is not clean.")
+    ratio_den: str = Field(description="Units held, or empty when the ratio is not clean.")
+    units: str = Field(description="Units the statement credited on this date.")
+    account_labels: list[str] = Field(default_factory=list)
+
+
 class HoldingDetailResponse(BaseModel):
     holding: HoldingDto
     lots: list[LotDto]
@@ -773,6 +786,14 @@ class HoldingDetailResponse(BaseModel):
     price_history: list[PricePointDto]
     corporate_actions: list[CorporateActionDto]
     pending_bonus: list[PendingBonusDto]
+    bonus_credit_prefills: list[BonusCreditPrefillDto] = Field(
+        default_factory=list,
+        description="Statement bonus credits with no saved bonus action, with suggested form values.",
+    )
+    bonus_credit_notes: list[str] = Field(
+        default_factory=list,
+        description="Shared notes where a saved bonus and its statement credits differ by 1 unit or more.",
+    )
     fmv_2018_01_31: str | None
     fmv_2018_source: str | None = Field(
         default=None,

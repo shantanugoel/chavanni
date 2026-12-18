@@ -43,6 +43,8 @@ PRICE_MISSING = "price_missing"
 COST_KNOWN_KEY = "cost_known"
 ACQUIRED_KNOWN_KEY = "acquired_known"
 ACQUIRED_ON_KEY = "original_acq_date"
+# The CAS parser maps a BONUS transaction to a zero-amount BUY; this marks it as a bonus credit.
+BONUS_CREDIT_KEY = "bonus_credit"
 ENTERED_FOR_UNITS_KEY = "entered_for_units"
 # Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
 USER_ENTERED_COST_KEY = "cost_entered_by_user"
@@ -206,8 +208,6 @@ def left_out_note(reasons: Collection[str]) -> str | None:
 
 
 _BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
-# `-`, `_` and whitespace are equal separators in statement narrations (issue #14).
-_NARRATION_SEPARATOR_RE = re.compile(r"[\s_-]+")
 _OPENING_MARKERS = ("demat_opening_balance", "opening_balance_only", "summary_cas")
 
 
@@ -241,11 +241,30 @@ def is_opening_balance(detail: Mapping[str, object]) -> bool:
     return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
 
 
+# Words that say the units moved in another way, so "bonus" next to them is part of a name.
+_OTHER_MOVEMENT_RE = re.compile(
+    r"\b(?:off market|market (?:purchase|sale|buy|sell|trade)|inter depository|transfer|gift|pledge"
+    r"|transmission|clearing|pay ?in|pay ?out)\b"
+)
+_CORPORATE_ACTION_RE = re.compile(r"\b(?:corporate action|ca)\b")
+# "Bonus Ltd" is a company, "Bonus Issue" or "Bonus (1:1)" is not.
+_BONUS_WORD_RE = re.compile(r"\bbonus\b(?! (?:ltd|limited|pvt|private|inc|llp|plc)\b)")
+
+
 def is_bonus_credit(detail: Mapping[str, object]) -> bool:
-    """A depository credit whose narration says it is a bonus issue (cost is nil by law)."""
-    text = f"{detail.get('description') or ''} {detail.get('narration') or ''}"
-    normalized = _NARRATION_SEPARATOR_RE.sub(" ", text)
-    return bool(_BONUS_RE.search(normalized))
+    """A statement credit whose own narration says it is a bonus issue (cost is nil by law).
+
+    A CAS BONUS row is marked by the parser. Depositories word the others in many ways ("Bonus
+    Issue", "BONUS CR", "CA/Bonus/123", "Bonus (1:1)"), so any "bonus" counts, unless it is part of
+    a company's name or the narration says the units moved in another way.
+    """
+    if detail.get(BONUS_CREDIT_KEY) is True:
+        return True
+    raw = detail.get("narration") or detail.get("description") or ""
+    text = " ".join(re.findall(r"[a-z0-9]+", str(raw).lower()))
+    if not _BONUS_WORD_RE.search(text):
+        return False
+    return bool(_CORPORATE_ACTION_RE.search(text)) or not _OTHER_MOVEMENT_RE.search(text)
 
 
 def acquisition_facts(
@@ -557,8 +576,10 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         BONUS_STRIPPING,
         "Bonus stripping",
         "The bonus-stripping rule ignores a loss on the original units and adds it to the cost of the "
-        "bonus units. How it applies here rests on readings the docs mark not verified, so treat the "
-        "gain and tax as an estimate.",
+        "bonus units. For a bonus credit from a statement with no saved bonus action, the rule may "
+        "apply and the loss shown is not settled until the bonus is saved with its record date. How it "
+        "applies here rests on readings the docs mark not verified, so treat the gain and tax as an "
+        "estimate.",
         ESTIMATED,
         None,
         None,
@@ -1674,9 +1695,13 @@ def holding_quality(
             )
     else:
         if not h.cost_known:
+            unknown_due_units = sum(
+                (e.credited_units for e in due if e.bonus_stripping_cost_unknown), _ZERO
+            )
+            cost_unknown_units = getattr(h, "cost_unknown_units", _ZERO) + unknown_due_units
             cost_value = (
-                h.cost_unknown_units * price
-                if price is not None and getattr(h, "cost_unknown_units", _ZERO) > _ZERO
+                cost_unknown_units * price
+                if price is not None and cost_unknown_units > _ZERO
                 else (market_value if market_value is not None else None)
             )
             reasons.append(make_reason(COST_UNKNOWN, value=cost_value, detail=h.quality_note))
@@ -1783,6 +1808,13 @@ def _add_bonus_stripping(
     reasons.append(make_reason(BONUS_STRIPPING, count=count, value=value, detail=detail))
 
 
+def _statement_bonus_fix_link(instrument_id: int | None, credit_date) -> tuple[str, str]:
+    path = f"/holdings?instrument={int(instrument_id)}"
+    if credit_date is not None:
+        path += f"&bonus_credit={credit_date.isoformat()}"
+    return path, "Save bonus with record date"
+
+
 def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
@@ -1831,9 +1863,17 @@ def realized_row_quality(
                 link_path=fmv_2018_fix_link(row.instrument_id),
             )
         )
+    link_path = link_label = None
+    if getattr(row, "bonus_stripping_pending", False):
+        link_path, link_label = _statement_bonus_fix_link(
+            getattr(row, "instrument_id", None),
+            getattr(row, "bonus_stripping_credit_date", None),
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
+        link_path=link_path,
+        link_label=link_label,
     )
 
 
@@ -1856,10 +1896,18 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
                 detail=getattr(row, "unsupported_note", None),
             )
         )
+    link_path = link_label = None
+    if getattr(row, "bonus_stripping_pending", False):
+        link_path, link_label = _statement_bonus_fix_link(
+            getattr(row, "instrument_id", None),
+            getattr(row, "bonus_stripping_credit_date", None),
+        )
     return build_quality(
         reasons,
         figure_known=False,
         pan_id=pan_id,
+        link_path=link_path,
+        link_label=link_label,
     )
 
 
@@ -1991,6 +2039,14 @@ def gains_report_quality(
             lk_p, lk_l = _reason_link_for(r)
             if lk_p:
                 link_path, link_label = lk_p, lk_l
+                break
+    if state != EXACT and any(r.code == BONUS_STRIPPING for r in merged):
+        for row in getattr(report, "rows", ()):
+            if getattr(row, "bonus_stripping_pending", False):
+                link_path, link_label = _statement_bonus_fix_link(
+                    getattr(row, "instrument_id", None),
+                    getattr(row, "bonus_stripping_credit_date", None),
+                )
                 break
     note = _figure_note(
         figure,

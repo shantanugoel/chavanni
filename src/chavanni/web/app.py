@@ -182,6 +182,10 @@ from chavanni.core.sgb import (
     effective_sgb_details,
     tranche_for_isin,
 )
+from chavanni.core.tax.bonus_stripping import (
+    statement_bonus_credit_prefills,
+    statement_bonus_difference_notes,
+)
 from chavanni.core.tax.class_override import (
     ClassOverrideError,
     check_overridable,
@@ -234,6 +238,7 @@ from chavanni.web.schemas import (
     AllocationRowDto,
     AuthStatusResponse,
     BackupFileDto,
+    BonusCreditPrefillDto,
     BreakdownSliceDto,
     BulkDeleteEventsRequest,
     BulkDeleteEventsResponse,
@@ -2238,7 +2243,32 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 )
             )
         fmv18 = ledger.nav_2018.get(instrument_id)
+        prefill_dtos: list[BonusCreditPrefillDto] = []
+        for prefill in statement_bonus_credit_prefills(
+            ledger, rep, instrument_id=instrument_id, pan=pan or None
+        ):
+            prefill_dtos.append(
+                BonusCreditPrefillDto(
+                    credit_date=prefill.credit_date.isoformat(),
+                    ex_date=prefill.ex_date.isoformat() if prefill.ex_date else "",
+                    record_date=(
+                        prefill.record_date.isoformat() if prefill.record_date else None
+                    ),
+                    allotment_date=prefill.allotment_date.isoformat(),
+                    ratio_num=prefill.ratio_num,
+                    ratio_den=prefill.ratio_den,
+                    units=_units_text(prefill.units),
+                    account_labels=[
+                        f"{ledger.accounts[aid].institution} · {ledger.accounts[aid].external_id}"
+                        for aid in prefill.account_ids
+                        if aid in ledger.accounts
+                    ],
+                )
+            )
         fmv18_source = ledger.nav_2018_source.get(instrument_id) if fmv18 is not None else None
+        bonus_notes = statement_bonus_difference_notes(
+            ledger, rep, pan=pan or None
+        )
 
         return HoldingDetailResponse(
             holding=_holding_dto(
@@ -2254,6 +2284,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             price_history=px_hist,
             corporate_actions=cas,
             pending_bonus=pending,
+            bonus_credit_prefills=prefill_dtos,
+            bonus_credit_notes=bonus_notes,
             fmv_2018_01_31=format_fmv_value(fmv18) if fmv18 is not None else None,
             fmv_2018_source=fmv18_source,
             fmv_2018_source_label=fmv_2018_source_label(fmv18_source),

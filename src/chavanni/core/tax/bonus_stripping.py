@@ -35,13 +35,17 @@ instrument across all of that person's accounts:
 
 from __future__ import annotations
 
+import math
+import re
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_FLOOR, Decimal
+from fractions import Fraction
 
 from chavanni.core.ledger.models import (
+    ONE,
     ZERO,
     BonusEffect,
     ClosedLotMatch,
@@ -50,6 +54,7 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
 )
+from chavanni.core.ledger.quality import BONUS_CREDIT_KEY, is_bonus_credit
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -66,6 +71,19 @@ BONUS_STRIPPING_RULE_STATUS = "not_verified"
 # and other securities too. See docs/tax-rules.md#bonus-stripping.
 SECURITIES_FIRST_FY = "2022-23"
 UNIT_KINDS = frozenset({"mutual_fund", "etf"})
+
+# Link rules for a statement bonus credit (#125 fix round):
+# - the bonus action is the latest one (by earlier of ex-date and record date) on or before the
+#   credit date, and the credit is at most 60 days after the later of the action's ex-date and
+#   allotment date;
+# - the action explains credits account by account, in date order, up to the units it credits to
+#   that account; a remainder under one unit is dropped as whole-share rounding.
+STATEMENT_BONUS_CREDIT_LINK_DAYS = 60
+# The record date can be up to 31 days before the statement credit date, so the unsaved-credit
+# warning covers sales from 31 days before the credit through 9 months after it.
+STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS = 31
+# The prefill ratio only uses small whole numbers (both at most 10).
+BONUS_PREFILL_MAX_RATIO_PART = 10
 
 
 def _q2(value: Decimal) -> Decimal:
@@ -126,6 +144,165 @@ def _in_sale_window(sell_date: date, record_date: date) -> bool:
     # between the ex-date and a later record date) is not "after" it, so its loss stays allowed;
     # docs/tax-rules.md#bonus-stripping states this reading is not verified.
     return record_date < sell_date <= _sale_window_end(record_date)
+
+
+@dataclass(frozen=True, slots=True)
+class StatementBonusCredit:
+    """One bonus credit that came in through a statement (a bonus narration or a CAS BONUS row)."""
+
+    event_id: int
+    account_id: int
+    instrument_id: int
+    credit_date: date
+    units: Decimal
+
+
+BONUS_EVENT_TYPES = frozenset({"TRANSFER_IN", "BUY"})
+
+
+def is_statement_bonus_credit_event(ev) -> bool:
+    """A statement's own bonus row. Statements give no cost for one, so a row with a cost is one the
+    user edited: it counts as what they entered, also when they turned it into a purchase."""
+    return (
+        (ev.event_type == "TRANSFER_IN" or ev.detail.get(BONUS_CREDIT_KEY) is True)
+        and ev.event_type in BONUS_EVENT_TYPES
+        and abs(ev.quantity) > ZERO
+        and ev.amount == ZERO
+        and ev.fees == ZERO
+        and is_bonus_credit(ev.detail)
+    )
+
+
+def _split_factor(action: CorporateAction, actions: Sequence[CorporateAction], on: date) -> Fraction:
+    """How many units on `on` one unit at this bonus's ex-date has become through splits."""
+    factor = Fraction(1)
+    for ca in actions:
+        if (
+            ca.action_kind == "SPLIT"
+            and ca.instrument_id == action.instrument_id
+            and action.ex_date < ca.ex_date <= on
+            and ca.ratio_num > ZERO
+            and ca.ratio_den > ZERO
+        ):
+            factor *= Fraction(ca.ratio_num) / Fraction(ca.ratio_den)
+    return factor
+
+
+def _as_decimal(value: Fraction) -> Decimal:
+    return Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def statement_bonus_credit_action(
+    *,
+    credit_date: date,
+    credit_units: Decimal,
+    account_id: int,
+    instrument_id: int,
+    actions: Sequence[CorporateAction],
+    effect_units: Mapping[tuple[int, int], Decimal],
+    explained: dict[tuple[int, int], Fraction],
+    broker_accounts: Sequence[int] = (),
+) -> tuple[CorporateAction | None, Decimal, Decimal, dict[int, Decimal]]:
+    """The ONE link from a statement bonus credit to its saved bonus action (#125).
+
+    For each account and share, the latest saved bonus action whose earlier date of ex-date and
+    record date is on or before the credit date, with the credit at most 60 days after the later
+    of its ex-date and allotment date. That bonus explains credits account by account in date
+    order up to the units it credits to the account; a remainder under one unit is dropped as
+    rounding. Shares bought through a broker have their bonus in the broker's account, while the
+    depository reports the credit: a demat credit that its own account doesn't explain is explained
+    by `broker_accounts`, the same person's. `effect_units` are units as of the day the bonus is
+    credited (or the credit date, if earlier), `explained` units as of the ex-date.
+    Returns (action, linked units, remaining units, the credit per account it was compared with, in
+    units as of the day the bonus is credited).
+    """
+    candidates: list[tuple[tuple[date, date, date, int], CorporateAction]] = []
+    for action in actions:
+        if action.action_kind != "BONUS" or action.instrument_id != instrument_id:
+            continue
+        record = action.record_date or action.ex_date
+        effective = min(action.ex_date, record)
+        if effective > credit_date:
+            continue
+        later = max(action.ex_date, action.allotment_date or action.ex_date)
+        if credit_date > later + timedelta(days=STATEMENT_BONUS_CREDIT_LINK_DAYS):
+            continue
+        order = (effective, action.ex_date, record, action.id)
+        candidates.append((order, action))
+    if not candidates:
+        return None, ZERO, credit_units, {}
+    _, action = max(candidates, key=lambda item: item[0])
+    credited_on = action.allotment_date or action.ex_date
+    at_credit = _split_factor(action, actions, credit_date)
+    at_effect = _split_factor(action, actions, min(credit_date, credited_on))
+    left = Fraction(credit_units) / at_credit
+    compared: dict[int, Fraction] = {}
+    surplus_account = account_id
+    for aid in (account_id, *broker_accounts):
+        key = (action.id, aid)
+        units = Fraction(effect_units.get(key, ZERO)) / at_effect
+        if units <= 0:
+            continue
+        if not compared:
+            surplus_account = aid
+        used = explained.get(key, Fraction(0))
+        linked_here = min(left, max(Fraction(0), units - used))
+        explained[key] = used + linked_here
+        left -= linked_here
+        compared[aid] = linked_here
+    if left:
+        compared[surplus_account] = compared.get(surplus_account, Fraction(0)) + left
+    remaining = _as_decimal(left * at_credit)
+    linked = credit_units - remaining
+    if remaining < ONE:
+        remaining = ZERO
+    final = _split_factor(action, actions, credited_on)
+    return (
+        action,
+        linked,
+        remaining,
+        {aid: _as_decimal(units * final) for aid, units in compared.items() if units},
+    )
+
+
+def unlinked_statement_bonus_credits(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    instrument_id: int | None = None,
+    pan: str | None = None,
+) -> list[StatementBonusCredit]:
+    """Statement bonus credits not fully explained by a saved bonus action, in date order."""
+    if replay is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        replay = replay_lots(ledger)
+    remaining_map = getattr(replay, "statement_bonus_credit_remaining_units", {}) or {}
+    out: list[StatementBonusCredit] = []
+    for ev in ledger.events:
+        if instrument_id is not None and ev.instrument_id != instrument_id:
+            continue
+        if not is_statement_bonus_credit_event(ev):
+            continue
+        acc = ledger.accounts.get(ev.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan is not None and acc.owner_pan != pan:
+            continue
+        units = remaining_map.get(ev.id, abs(ev.quantity))
+        if units <= ZERO:
+            continue
+        out.append(
+            StatementBonusCredit(
+                event_id=ev.id,
+                account_id=ev.account_id,
+                instrument_id=ev.instrument_id,
+                credit_date=ev.trade_date,
+                units=units,
+            )
+        )
+    out.sort(key=lambda c: (c.credit_date, c.event_id))
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -333,6 +510,265 @@ def bonus_cost_adjustment_note(adjustment: Decimal) -> str:
         f"from an earlier ignored loss ({BONUS_STRIPPING_RULE_REF})."
     )
 
+_ADJUSTMENT_NOTE_RE = re.compile(
+    r"Not verified: cost includes ₹[\d,]+\.\d{2} added by the bonus-stripping rule "
+    r"from an earlier ignored loss \(docs/tax-rules\.md#bonus-stripping\)\."
+)
+
+
+def updated_bonus_cost_adjustment_note(note: str, adjustment: Decimal) -> str:
+    """Replace the old adjustment figure in a lot's note, keeping any other note (issue #125)."""
+    new_note = bonus_cost_adjustment_note(adjustment)
+    if _ADJUSTMENT_NOTE_RE.search(note):
+        return _ADJUSTMENT_NOTE_RE.sub(lambda _m: new_note, note, count=1)
+    return _join_notes(note, new_note) or new_note
+
+
+MIN_RATIO_PART = Decimal("0.01")
+MAX_RATIO_PART = Decimal("1000")
+MAX_RATIO_DECIMALS = 4
+
+
+def clean_bonus_ratio(credited: Decimal, held: Decimal) -> tuple[str, str]:
+    """The bonus ratio as (new units, units held), or empty strings when it is not clean.
+
+    A clean ratio is an exact reduced fraction whose parts fit the bonus form (0.01 to 1000), or
+    an exact terminating decimal with at most four places, sent as `ratio/1` (issue #125).
+    """
+    if credited <= ZERO or held <= ZERO:
+        return "", ""
+    ratio = Fraction(credited) / Fraction(held)
+    n, d = ratio.numerator, ratio.denominator
+    if n >= 1 and d >= 1 and Decimal(n) <= MAX_RATIO_PART and Decimal(d) <= MAX_RATIO_PART:
+        return _plain(Decimal(n)), _plain(Decimal(d))
+    rest = d
+    twos = fives = 0
+    while rest % 2 == 0:
+        rest //= 2
+        twos += 1
+    while rest % 5 == 0:
+        rest //= 5
+        fives += 1
+    if rest == 1:
+        places = max(twos, fives)
+        if places <= MAX_RATIO_DECIMALS:
+            scaled = n * (10 ** places) // d
+            value = Decimal(scaled).scaleb(-places)
+            if MIN_RATIO_PART <= value <= MAX_RATIO_PART:
+                return _plain(value), "1"
+    return "", ""
+
+
+@dataclass(frozen=True, slots=True)
+class StatementBonusCreditPrefill:
+    """Form values suggested by an unresolved statement bonus credit (issue #125)."""
+
+    instrument_id: int
+    credit_date: date
+    account_ids: tuple[int, ...]
+    units: Decimal
+    ratio_num: str
+    ratio_den: str
+    allotment_date: date
+    # The form asks the user for both dates; neither is guessed from the credit date.
+    ex_date: date | None = None
+    record_date: date | None = None
+
+
+PREFILL_MOVEMENT_EVENTS = frozenset(
+    {
+        "BUY",
+        "SELL",
+        "SWITCH_IN",
+        "SWITCH_OUT",
+        "SWITCH_IN_MERGER",
+        "SWITCH_OUT_MERGER",
+        "SEGREGATION",
+        "REDEMPTION",
+        "TRANSFER_IN",
+        "TRANSFER_OUT",
+        "SGB_ISSUE",
+        "RSU_VEST",
+        "DIVIDEND_REINVEST",
+    }
+)
+
+
+def _prefill_ratio(
+    ledger: Ledger,
+    instrument_id: int,
+    credits_by_account: Mapping[int, Decimal],
+    held_by_account: Mapping[int, Decimal],
+) -> tuple[str, str]:
+    """A single small whole-number ratio fitting every account's credit within one unit."""
+    from chavanni.core.ledger.engine import _bonus_amounts
+
+    inst = ledger.instruments.get(instrument_id)
+    if inst is None or not credits_by_account:
+        return "", ""
+    if any(held_by_account.get(aid, ZERO) <= ZERO for aid in credits_by_account):
+        return "", ""
+    best: tuple[tuple[Decimal, Decimal, int, int, int, int], str, str] | None = None
+    kind = inst.effective_kind
+    for num in range(1, BONUS_PREFILL_MAX_RATIO_PART + 1):
+        for den in range(1, BONUS_PREFILL_MAX_RATIO_PART + 1):
+            if math.gcd(num, den) != 1:
+                continue
+            errors: list[Decimal] = []
+            for aid, credited in credits_by_account.items():
+                expected, _dropped = _bonus_amounts(
+                    held_by_account[aid] * Decimal(num), Decimal(den), kind
+                )
+                errors.append(abs(expected - credited))
+            if any(error > ONE for error in errors):
+                continue
+            score = (
+                sum(errors, ZERO),
+                max(errors, default=ZERO),
+                num + den,
+                max(num, den),
+                num,
+                den,
+            )
+            if best is None or score < best[0]:
+                best = (score, str(num), str(den))
+    return (best[1], best[2]) if best is not None else ("", "")
+
+
+def statement_bonus_credit_prefills(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    instrument_id: int | None = None,
+    pan: str | None = None,
+) -> list[StatementBonusCreditPrefill]:
+    """Statement bonus credits not covered by a saved bonus action, with suggested form values.
+
+    Only the share, credit date as allotment date and a ratio are suggested. The ratio is filled
+    only when every account's credit fits one small whole-number ratio (both parts at most 10)
+    within one unit of rounding, and no account of that person bought, sold or moved units of the
+    share in the 31 days before the credit. Ex-date and record date are left for the user.
+    """
+    grouped: dict[tuple[int, date], list[StatementBonusCredit]] = defaultdict(list)
+    for credit in unlinked_statement_bonus_credits(
+        ledger, replay, instrument_id=instrument_id, pan=pan
+    ):
+        grouped[(credit.instrument_id, credit.credit_date)].append(credit)
+    if not grouped:
+        return []
+    from chavanni.core.ledger.engine import _account_role, replay_checkpoints
+
+    dates = sorted({credit_date - timedelta(days=1) for _iid, credit_date in grouped})
+    checkpoints = replay_checkpoints(ledger, dates)
+    date_index = {d: i for i, d in enumerate(dates)}
+    out: list[StatementBonusCreditPrefill] = []
+    for (iid, credit_date), credits in sorted(
+        grouped.items(), key=lambda item: (item[0][1], item[0][0])
+    ):
+        credited = sum((c.units for c in credits), ZERO)
+        account_ids = tuple(sorted({c.account_id for c in credits}))
+        credits_by_account: dict[int, Decimal] = defaultdict(lambda: ZERO)
+        for credit in credits:
+            credits_by_account[credit.account_id] += credit.units
+        owner_pans = {
+            ledger.accounts[aid].owner_pan
+            for aid in account_ids
+            if aid in ledger.accounts and ledger.accounts[aid].owner_pan
+        }
+        watched_accounts = {
+            aid
+            for aid, acc in ledger.accounts.items()
+            if aid in account_ids or (owner_pans and acc.owner_pan in owner_pans)
+        }
+        window_start = credit_date - timedelta(
+            days=STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS
+        )
+        moved = any(
+            ev.instrument_id == iid
+            and ev.account_id in watched_accounts
+            and window_start <= ev.trade_date < credit_date
+            and ev.event_type in PREFILL_MOVEMENT_EVENTS
+            and not is_statement_bonus_credit_event(ev)
+            for ev in ledger.events
+        )
+        held_by_account: dict[int, Decimal] = {aid: ZERO for aid in account_ids}
+        idx = date_index.get(credit_date - timedelta(days=1))
+        if idx is not None:
+            for aid in account_ids:
+                cps = checkpoints.get((aid, iid))
+                if cps is not None and idx < len(cps):
+                    held_by_account[aid] = cps[idx][0]
+        # Units in a broker's account may be in this demat or in one that wasn't imported, so the
+        # units the credit was given for aren't known: no ratio.
+        in_demat = any(_account_role(ledger.accounts[aid]) == "demat" for aid in account_ids)
+        broker_holds = in_demat and idx is not None and any(
+            _account_role(ledger.accounts[aid]) == "broker"
+            and (cps := checkpoints.get((aid, iid))) is not None
+            and idx < len(cps)
+            and cps[idx][0] > ZERO
+            for aid in watched_accounts
+            if aid not in account_ids
+        )
+        ratio_num, ratio_den = (
+            ("", "")
+            if moved or broker_holds
+            else _prefill_ratio(
+                ledger, iid, credits_by_account, held_by_account
+            )
+        )
+        out.append(
+            StatementBonusCreditPrefill(
+                instrument_id=iid,
+                credit_date=credit_date,
+                account_ids=account_ids,
+                units=credited,
+                ratio_num=ratio_num,
+                ratio_den=ratio_den,
+                allotment_date=credit_date,
+                ex_date=None,
+                record_date=None,
+            )
+        )
+    return out
+
+
+def pending_statement_bonus_note(
+    *,
+    loss: Decimal,
+    sale_date: date,
+    credit_date: date,
+    credit_units: Decimal,
+    tracked_units: Decimal,
+    moved_units: Decimal = ZERO,
+    credited_later: bool = False,
+) -> str:
+    """The warning for a statement bonus credit with no saved bonus action (issue #125)."""
+    total_units = tracked_units + moved_units
+    text = (
+        f"Not verified: the bonus-stripping rule may apply. A bonus credit of "
+        f"{_plain(credit_units)} units on {credit_date.isoformat()} came from a statement and is "
+        f"not covered by a saved bonus action, so the loss of ₹{_money(loss)} shown on the sale of "
+        f"{sale_date.isoformat()} is not settled. Save the bonus with its record date on the "
+        f"holding so the rule can be applied; the credit date is used only to decide whether this "
+        f"warning applies ({BONUS_STRIPPING_RULE_REF})."
+    )
+    if credited_later:
+        text += (
+            f" The {_plain(credit_units)} bonus units were credited later, within 31 days after "
+            "that sale day."
+        )
+    elif total_units > ZERO:
+        text += (
+            f" {_plain(total_units)} bonus units from that credit were still held at the end of "
+            "that day."
+        )
+    if moved_units > ZERO:
+        text += (
+            f" {_plain(moved_units)} of them left by transfer and the cost still needs checking "
+            "by hand."
+        )
+    return text
+
 
 @dataclass(slots=True)
 class BonusTransferTracker:
@@ -340,6 +776,10 @@ class BonusTransferTracker:
 
     left: dict[int, list[tuple[date, Decimal]]] = field(default_factory=lambda: defaultdict(list))
     left_adjustment: dict[int, Decimal] = field(default_factory=dict)
+    # Statement bonus credit event id -> bonus units that left by TRANSFER_OUT (#125).
+    statement_left: dict[int, list[tuple[date, Decimal]]] = field(
+        default_factory=lambda: defaultdict(list)
+    )
 
 
 def _units_as_on(
@@ -417,8 +857,11 @@ def apply_bonus_stripping_day(
     tracker: BonusTransferTracker,
     transfer_in_events: list[tuple[date, int, Decimal]],
     scheme_class_fn,
+    statement_credits: list[StatementBonusCredit] = (),
+    statement_credit_remaining: Mapping[int, Decimal] | None = None,
 ) -> list[PendingBonusUpdate]:
-    """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62)."""
+    """Apply s.94(8) / s.175(9)-(10) at the end of one replay day (issue #62), and warn on
+    statement bonus credits with no saved bonus action (#125)."""
     _ = owner_pan
     inst = ledger.instruments.get(instrument_id)
 
@@ -438,6 +881,13 @@ def apply_bonus_stripping_day(
                     tracker.left_adjustment.get(m.bonus_action_id, ZERO)
                     + m.bonus_stripping_adjustment
                 )
+        if (
+            m.sell_event_type == "TRANSFER_OUT"
+            and m.sale_price_known
+            and m.statement_bonus_credit_id is not None
+            and m.units > ZERO
+        ):
+            tracker.statement_left[m.statement_bonus_credit_id].append((day, m.units))
         if m.bonus_stripping_adjustment > ZERO:
             m = replace(
                 m,
@@ -448,7 +898,12 @@ def apply_bonus_stripping_day(
             )
             closed_matches[idx] = m
 
-    if not day_match_indices:
+    credit_remaining = statement_credit_remaining or {}
+    has_same_day_unlinked = any(
+        c.credit_date == day and credit_remaining.get(c.event_id, c.units) > ZERO
+        for c in statement_credits
+    )
+    if not day_match_indices and not has_same_day_unlinked:
         return []
     if inst is None or not bonus_stripping_applies(inst.effective_kind, day):
         return []
@@ -456,7 +911,13 @@ def apply_bonus_stripping_day(
         [ca for ca in actions if ca.action_kind == "BONUS" and ca.ex_date <= day],
         key=_effective_sort_key,
     )
-    if not bonus_actions:
+    remaining_by_event = statement_credit_remaining or {}
+    unlinked_credits: list[StatementBonusCredit] = []
+    for credit in statement_credits:
+        units = remaining_by_event.get(credit.event_id, credit.units)
+        if units > ZERO:
+            unlinked_credits.append(replace(credit, units=units))
+    if not bonus_actions and not unlinked_credits:
         return []
 
     # Account order (from the replay's deterministic account order key) so spreading a loss over
@@ -495,6 +956,16 @@ def apply_bonus_stripping_day(
             )
         )
 
+    # Statement bonus credits that are still in open lots at the end of this day, by credit event.
+    statement_lots_by_credit: dict[int, list[OpenLot]] = defaultdict(list)
+    for aid in account_ids:
+        for lot in lots_by_acc[aid]:
+            if (
+                getattr(lot, "statement_bonus_credit_id", None) is not None
+                and lot.remaining_units > ZERO
+            ):
+                statement_lots_by_credit[lot.statement_bonus_credit_id].append(lot)
+
     def tracked_units(action_id: int) -> Decimal:
         return sum(
             (lot.remaining_units for lot in bonus_lots_by_action.get(action_id, [])), ZERO
@@ -505,13 +976,10 @@ def apply_bonus_stripping_day(
     def left_units(action_id: int) -> Decimal:
         return _units_as_on(tracker.left.get(action_id, ()), day, actions)
 
-    def transfer_counts(ca: CorporateAction) -> tuple[Decimal, Decimal, Decimal]:
-        """(tracked, moved, incoming_units) for one bonus action at the end of this day."""
-        tracked = tracked_units(ca.id)
-        left = left_units(ca.id)
+    def moved_counts(rec: date, tracked: Decimal, left: Decimal) -> tuple[Decimal, Decimal, Decimal]:
+        """(tracked, moved, incoming_units) for one bonus at the end of this day."""
         if left <= ZERO:
             return tracked, ZERO, ZERO
-        rec, _used = effective_record_date(ca)
         incoming = [
             (d, aid, units)
             for d, aid, units in transfer_in_events
@@ -531,6 +999,13 @@ def apply_bonus_stripping_day(
         )
         moved = min(left, incoming_units, held_in_incoming_accounts)
         return tracked, moved, incoming_units
+
+    def transfer_counts(ca: CorporateAction) -> tuple[Decimal, Decimal, Decimal]:
+        """(tracked, moved, incoming_units) for one bonus action at the end of this day."""
+        tracked = tracked_units(ca.id)
+        left = left_units(ca.id)
+        rec, _used = effective_record_date(ca)
+        return moved_counts(rec, tracked, left)
 
     loss_by_action: dict[int, Decimal] = defaultdict(lambda: ZERO)
     unknown_by_action: dict[int, tuple[date, date, bool, str]] = {}
@@ -558,6 +1033,8 @@ def apply_bonus_stripping_day(
     seen_transfer_gone: set[tuple[int, int]] = set()
 
     for idx in day_match_indices:
+        if not bonus_actions:
+            break
         m = closed_matches[idx]
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
@@ -717,6 +1194,127 @@ def apply_bonus_stripping_day(
                 )
                 closed_matches[idx] = m
 
+    # Statement bonus credits with no saved bonus action (#125): the loss figure stays as it is,
+    # but the sale is marked "not settled" with the fix to save the bonus with its record date.
+    if unlinked_credits:
+        ordered_credits = sorted(
+            unlinked_credits, key=lambda c: (c.credit_date, c.event_id)
+        )
+        for idx in day_match_indices:
+            m = closed_matches[idx]
+            if m.bonus_stripping_loss_ignored > ZERO:
+                continue
+            if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+                continue
+            if not (m.cost_known and m.acquired_known and m.sale_price_known):
+                continue
+            if not _can_strip(m):
+                continue
+            outcome = match_tax_outcome(ledger, m, scheme_class_fn)
+            if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
+                continue
+            loss_q = -outcome.gain
+            chosen_credit = None
+            for credit in ordered_credits:
+                if credit.instrument_id != instrument_id:
+                    continue
+                window_start = credit.credit_date - timedelta(
+                    days=STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS
+                )
+                if not (
+                    window_start <= m.sell_date <= add_months(credit.credit_date, 9)
+                ):
+                    continue
+                if not (m.acq_date < credit.credit_date):
+                    continue
+                if m.sell_date < credit.credit_date:
+                    continue
+                tracked = sum(
+                    (lot.remaining_units for lot in statement_lots_by_credit.get(credit.event_id, [])),
+                    ZERO,
+                )
+                left = _units_as_on(
+                    tracker.statement_left.get(credit.event_id, ()), day, actions
+                )
+                tracked, moved, _incoming = moved_counts(credit.credit_date, tracked, left)
+                if tracked + moved > ZERO:
+                    chosen_credit = (credit, tracked, moved, False)
+                    break
+            if chosen_credit is None:
+                continue
+            credit, tracked, moved, credited_later = chosen_credit
+            note = pending_statement_bonus_note(
+                loss=loss_q,
+                sale_date=m.sell_date,
+                credit_date=credit.credit_date,
+                credit_units=credit.units,
+                tracked_units=tracked,
+                moved_units=moved,
+                credited_later=credited_later,
+            )
+            m = replace(
+                m,
+                bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
+                bonus_stripping_pending=True,
+                bonus_stripping_credit_date=credit.credit_date,
+            )
+            closed_matches[idx] = m
+
+    # A sale up to 31 days before the credit can be caught when the credit is finally unlinked:
+    # at the credit day, look back at earlier loss sales in that window (credited later).
+    same_day_unlinked = [
+        c for c in unlinked_credits if c.credit_date == day and c.units > ZERO
+    ]
+    if same_day_unlinked:
+        same_day_set = set(day_match_indices)
+        for idx, m in enumerate(closed_matches):
+            if idx in same_day_set or m.sell_date >= day:
+                continue
+            if m.bonus_stripping_loss_ignored > ZERO:
+                continue
+            if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+                continue
+            if not (m.cost_known and m.acquired_known and m.sale_price_known):
+                continue
+            if not _can_strip(m):
+                continue
+            outcome = match_tax_outcome(ledger, m, scheme_class_fn)
+            if outcome.gain >= ZERO or outcome.decision.term == "EXEMPT":
+                continue
+            loss_q = -outcome.gain
+            chosen_later: StatementBonusCredit | None = None
+            for credit in sorted(
+                same_day_unlinked, key=lambda c: (c.credit_date, c.event_id)
+            ):
+                if credit.instrument_id != instrument_id:
+                    continue
+                window_start = credit.credit_date - timedelta(
+                    days=STATEMENT_BONUS_CREDIT_WARNING_LOOKBACK_DAYS
+                )
+                if not (window_start <= m.sell_date < credit.credit_date):
+                    continue
+                if not (m.acq_date < credit.credit_date):
+                    continue
+                chosen_later = credit
+                break
+            if chosen_later is None:
+                continue
+            note = pending_statement_bonus_note(
+                loss=loss_q,
+                sale_date=m.sell_date,
+                credit_date=chosen_later.credit_date,
+                credit_units=chosen_later.units,
+                tracked_units=ZERO,
+                moved_units=ZERO,
+                credited_later=True,
+            )
+            closed_matches[idx] = replace(
+                m,
+                bonus_stripping_note=_join_notes(m.bonus_stripping_note, note),
+                bonus_stripping_pending=True,
+                bonus_stripping_credit_date=chosen_later.credit_date,
+            )
+
     # Mark bonus units whose cost becomes unknown, never zero (finding 5/6).
     for action_id, (sale_date, rec, used_ex, reason) in unknown_by_action.items():
         lot_note = unknown_bonus_cost_note(
@@ -796,6 +1394,133 @@ def apply_bonus_stripping_day(
             )
         )
     return updates
+
+
+def statement_bonus_difference_note(
+    account_label: str,
+    *,
+    bonus_units: Decimal,
+    statement_units: Decimal,
+    whole_units: bool,
+) -> str | None:
+    """Shared message when a saved bonus and its statement credit differ by 1 unit or more."""
+    difference = abs(bonus_units - statement_units)
+    if difference < ONE:
+        return None
+    noun = ("share" if bonus_units == ONE else "shares") if whole_units else "units"
+    larger = max(bonus_units, statement_units)
+    if statement_units > bonus_units:
+        return (
+            f"{account_label}: this bonus gives {_plain(bonus_units)} {noun}, while the statement "
+            f"credits {_plain(statement_units)} {noun}. The larger number is counted "
+            f"({_plain(larger)}), never their sum; {_plain(statement_units - bonus_units)} stay as "
+            "an unlinked statement bonus credit and the warning still applies to them."
+        )
+    return (
+        f"{account_label}: the statement credits {_plain(statement_units)} {noun}, while this "
+        f"bonus gives {_plain(bonus_units)} {noun}. The larger number is counted "
+        f"({_plain(larger)}), never their sum."
+    )
+
+
+def statement_bonus_difference_notes(
+    ledger: Ledger,
+    replay: ReplayResult,
+    *,
+    action_id: int | None = None,
+    pan: str | None = None,
+) -> list[str]:
+    """One note per account/action whose saved bonus and statement credits differ by >= 1 unit."""
+    totals = getattr(replay, "statement_bonus_credit_totals_by_action", {}) or {}
+    effects = {
+        (effect.action_id, effect.account_id): effect
+        for effect in replay.corporate_action_effects
+    }
+    out: list[str] = []
+    for (aid, account_id), statement_units in sorted(
+        totals.items(), key=lambda item: (item[0][0], item[0][1])
+    ):
+        if action_id is not None and aid != action_id:
+            continue
+        acc = ledger.accounts.get(account_id)
+        if acc is None or (pan is not None and acc.owner_pan != pan):
+            continue
+        inst_kind = ""
+        effect = effects.get((aid, account_id))
+        # Bonuses are market-wide; get the instrument kind from the effect or the ledger action.
+        if effect is not None:
+            inst = ledger.instruments.get(effect.instrument_id)
+            inst_kind = inst.effective_kind if inst is not None else ""
+        else:
+            for actions in ledger.corporate_actions.values():
+                for ca in actions:
+                    if ca.id == aid:
+                        inst = ledger.instruments.get(ca.instrument_id)
+                        inst_kind = inst.effective_kind if inst is not None else ""
+                        break
+        bonus_units = effect.credited_units if effect is not None else ZERO
+        note = statement_bonus_difference_note(
+            f"{acc.institution} · {acc.external_id}",
+            bonus_units=bonus_units,
+            statement_units=statement_units,
+            whole_units=inst_kind in ("equity", "etf"),
+        )
+        if note:
+            out.append(note)
+    return out
+
+
+def statement_bonus_credit_warning_lines(
+    ledger: Ledger, replay: ReplayResult | None = None
+) -> list[tuple[tuple[object, ...], str]]:
+    """Warnings for statement bonus credits with no saved action, keyed for preview comparison.
+
+    The same note is shown on the sale row, the realized totals and the tax estimate (#125).
+    """
+    if replay is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        replay = replay_lots(ledger)
+    out: list[tuple[tuple[object, ...], str]] = []
+    for m in replay.closed_matches:
+        if not m.bonus_stripping_pending or not m.bonus_stripping_note:
+            continue
+        inst = ledger.instruments.get(m.instrument_id)
+        acc = ledger.accounts.get(m.account_id)
+        name = inst.name if inst is not None else f"instrument {m.instrument_id}"
+        label = f"{acc.institution} · {acc.external_id}" if acc is not None else "account"
+        key = (
+            m.instrument_id,
+            m.account_id,
+            m.sell_event_id,
+            m.sell_date,
+            m.acq_date,
+            m.units,
+            m.bonus_stripping_credit_date,
+            m.bonus_stripping_note,
+        )
+        out.append(
+            (
+                key,
+                f"Bonus stripping may apply for {name} ({label}): {m.bonus_stripping_note}",
+            )
+        )
+    return out
+
+
+def statement_bonus_preview_messages(
+    ledger: Ledger, replay: ReplayResult | None = None
+) -> list[str]:
+    """All statement-bonus messages an import preview shows, from one replay."""
+    if replay is None:
+        from chavanni.core.ledger.engine import replay_lots
+
+        replay = replay_lots(ledger)
+    messages = [
+        text for _key, text in statement_bonus_credit_warning_lines(ledger, replay)
+    ]
+    messages.extend(statement_bonus_difference_notes(ledger, replay))
+    return list(dict.fromkeys(messages))
 
 
 def harvest_loss_ignored_note(
