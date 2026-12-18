@@ -131,6 +131,7 @@ from chavanni.core.ledger.quality import (
     gains_report_quality,
     harvest_suggestion_quality,
     holding_quality,
+    instrument_fmv_2018_applicable,
     incomplete_row_quality,
     lot_quality,
     mismatch_reasons,
@@ -2193,6 +2194,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             fmv_2018_source=fmv18_source,
             fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
             fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
+            fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
         )
 
     @app.patch(

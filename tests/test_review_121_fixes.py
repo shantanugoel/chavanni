@@ -840,7 +840,7 @@ def test_fix_links_only_where_the_app_can_fix_and_split_gets_no_2018_reason(tmp_
         assert p_reason["link_label"]
         assert "price" in p_reason["note"].lower()
         fmv = _reason(hs["OLD"]["quality"], "fmv_2018_missing")
-        assert fmv["link_path"] == "/holdings"
+        assert fmv["link_path"] == f"/holdings?instrument={old}&fmv=1"
         assert fmv["link_label"] == "Enter 31 Jan 2018 value"
         assert "enter the value" in fmv["note"].lower()
         assert "fmv_2018_missing" not in _reason_codes(hs["SPL"]["quality"])

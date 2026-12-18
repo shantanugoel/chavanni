@@ -270,6 +270,47 @@ def test_missing_value_shows_fmv_2018_missing_until_the_user_enters_it(tmp_path:
 # --------------------------------------------------------------------------------------
 
 
+def test_sold_out_pre_2018_lot_is_marked_and_link_opens_its_fmv_form(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    _event(conn, acc, inst, "BUY", "2017-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        gains = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        row = gains["rows"][0]
+        reason = next(
+            r for r in row["quality"]["reasons"] if r["code"] == "fmv_2018_missing"
+        )
+        expected_link = f"/holdings?instrument={inst}&fmv=1"
+        assert reason["link_path"] == expected_link
+        assert row["quality"]["link_path"] == expected_link
+        assert gains["tax_quality"]["link_path"] == expected_link
+
+        detail = client.get(f"/api/holdings/{inst}?pan_id={pid}").json()
+        assert detail["fmv_2018_applicable"] is True
+        assert detail["fmv_2018_01_31"] is None
+
+        # Enter a value, then remove it: the sold-out instrument still has its form and stays visible.
+        r = client.put(f"/api/instruments/{inst}/fmv-2018", json={"fmv": "150"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert client.get(f"/api/holdings/{inst}?pan_id={pid}").json()["fmv_2018_applicable"] is True
+        d = client.delete(f"/api/instruments/{inst}/fmv-2018", headers=ORIGIN)
+        assert d.status_code == 200
+        after = client.get(f"/api/holdings/{inst}?pan_id={pid}").json()
+        assert after["fmv_2018_applicable"] is True
+        assert after["fmv_2018_01_31"] is None
+
+        health = client.get(f"/api/data-health?pan_id={pid}").json()
+        item = next(i for i in health["items"] if i["code"] == "fmv_2018_missing")
+        assert "instrument=" in item["link_path"]
+        assert f"instrument={inst}" in item["link_path"]
+        assert "fmv=1" in item["link_path"]
+        assert item["link_path"].startswith("/holdings?")
+    conn.close()
+
+
 def test_user_entered_value_is_editable_removable_and_used_for_tax(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     acc = _account(conn)

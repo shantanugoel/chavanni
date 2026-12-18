@@ -375,6 +375,9 @@ export interface HoldingDetailPanelProps {
   /** Open this transaction's edit form (a quality fix link from another screen). */
   editEventId?: number | null;
   onEditEventHandled?: () => void;
+  /** Open the 31-Jan-2018 value form (from a fix link, for held or sold-out instruments). */
+  openFmv?: boolean;
+  onFmvOpenHandled?: () => void;
   /** Reload every figure after the 31-Jan-2018 value is saved or removed. */
   onFmvChanged: () => Promise<void>;
   pans?: PanDto[];
@@ -396,6 +399,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   onSgbDetailsChanged,
   editEventId = null,
   onEditEventHandled,
+  openFmv = false,
+  onFmvOpenHandled,
   onFmvChanged,
   pans,
 }) => {
@@ -457,6 +462,16 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     onEditEventHandled?.();
   }, [detail, editEventId, onEditEventHandled]);
 
+  useEffect(() => {
+    if (!detail || !openFmv) return;
+    setMutErr(null);
+    setCostEntryEvId(null);
+    setEditingEvId(null);
+    fmvRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    setFmvEditSignal((n) => n + 1);
+    onFmvOpenHandled?.();
+  }, [detail, openFmv, onFmvOpenHandled]);
+
   // Any change to the edit form while a shortfall notice is open clears the notice, so
   // confirming can never submit an older payload.
   useEffect(() => {
@@ -498,7 +513,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       return match ? detail.events.some((e) => e.id === Number(match[1])) : true;
     }
     if (codes.has("fmv_2018_missing")) {
-      return detail.fmv_2018_01_31 !== null || fmvMissing(detail);
+      return detail.fmv_2018_applicable || detail.fmv_2018_01_31 !== null || fmvMissing(detail);
     }
     return false;
   };
@@ -809,7 +824,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             <span>Record transaction for this holding</span>
           </button>
 
-          {(detail.fmv_2018_01_31 !== null || fmvMissing(detail)) && (
+          {(detail.fmv_2018_applicable ||
+            detail.fmv_2018_01_31 !== null ||
+            fmvMissing(detail)) && (
             <div ref={fmvRef} tabIndex={-1} className="outline-none">
               <Fmv2018Panel
                 instrumentId={detail.holding.instrument_id}
@@ -817,7 +834,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 sourceLabel={detail.fmv_2018_source_label ?? null}
                 enteredByUser={detail.fmv_2018_entered_by_user}
                 privacy={privacy}
-                canEnter={fmvMissing(detail)}
+                canEnter={detail.fmv_2018_applicable || fmvMissing(detail)}
                 editSignal={fmvEditSignal}
                 onChanged={onFmvChanged}
               />

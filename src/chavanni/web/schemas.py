@@ -752,6 +752,13 @@ class HoldingDetailResponse(BaseModel):
         description="Plain words for where the 31-Jan-2018 value came from; user entries say Entered by you.",
     )
     fmv_2018_entered_by_user: bool = False
+    fmv_2018_applicable: bool = Field(
+        default=False,
+        description=(
+            "True when this instrument has or had a pre-1-Feb-2018 lot under section 112A, "
+            "including a fully sold-out holding, so the 31-Jan-2018 value form is shown."
+        ),
+    )
 
 
 class Fmv2018Request(BaseModel):
