@@ -29,9 +29,11 @@ from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.corporate_actions import CorporateActionError, parse_draft
 from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.tax.bonus_stripping import (
     statement_bonus_credit_prefills,
+    statement_bonus_difference_notes,
     unlinked_statement_bonus_credits,
 )
 from chavanni.core.tax.gains import realized_gains, tax_harvesting
@@ -871,3 +873,79 @@ def test_future_credit_linked_to_saved_bonus_does_not_warn_on_earlier_sale(world
     assert row.gain == D("-10000.00")
     assert row.bonus_stripping_pending is False
     assert row.bonus_stripping_note is None
+
+
+def _split(w: World, inst: int, ex: str, num: str, den: str) -> None:
+    with write_tx(w.conn):
+        w.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES (?, 'SPLIT', ?, ?, ?, 'manual', '2026-01-01')",
+            (inst, ex, num, den),
+        )
+
+
+@pytest.mark.parametrize(
+    ("held", "split", "credits", "allotment", "units"),
+    [
+        ("100", ("2", "1"), [("2025-06-10", "200")], None, 400),
+        ("100", ("2", "1"), [("2025-06-10", "200")], "2025-06-03", 400),
+        ("100", ("2", "1"), [("2025-06-03", "60"), ("2025-06-10", "80")], None, 400),
+        ("100", ("2", "1"), [("2025-06-03", "60"), ("2025-06-10", "90")], None, 410),
+        ("90", ("1", "3"), [("2025-06-10", "30")], None, 60),
+        ("90", ("10", "3"), [("2025-06-03", "50"), ("2025-06-10", "133")], None, 600),
+    ],
+)
+def test_a_split_between_the_ex_date_and_the_credit_counts_units_once(
+    world: World, held: str, split: tuple, credits: list, allotment: str | None, units: int
+) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", held, "20000")
+    _action(world, inst, allotment=allotment)
+    _split(world, inst, "2025-06-05", *split)
+    for on, qty in credits:
+        _bonus_credit(world, world.acc_a, inst, on, qty)
+    rep = replay_lots(load_ledger(world.conn, as_of=date(2025, 7, 1)))
+    assert sum(lot.remaining_units for lot in rep.open_lots) == units
+    notes = statement_bonus_difference_notes(load_ledger(world.conn, as_of=date(2025, 7, 1)), rep)
+    assert bool(notes) == (units == 410)
+
+
+@pytest.mark.parametrize("event_type", ["BUY", "TRANSFER_IN"])
+def test_a_cost_the_user_enters_on_a_bonus_row_is_used(world: World, event_type: str) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    credit = _bonus_credit(world, world.acc_a, inst, "2025-06-03", "100")
+    # A 1:10 bonus saved shortly before must not take the purchase as its credit either.
+    _action(world, inst, ex="2025-05-20", record="2025-05-20", allotment="2025-05-22", den="10")
+    edit_event(
+        world.conn, credit, event_type=event_type, price="150", amount="15000"
+    )
+    rep = replay_lots(load_ledger(world.conn, as_of=date(2025, 7, 1)))
+    assert sum(lot.remaining_units for lot in rep.open_lots) == 210
+    assert sum(lot.remaining_cost for lot in rep.open_lots) == 35000
+    assert not unlinked_statement_bonus_credits(load_ledger(world.conn, as_of=date(2025, 7, 1)))
+
+
+@pytest.mark.parametrize(
+    ("narration", "bonus"),
+    [
+        ("Bonus (1:1)", True),
+        ("BONUS CR", True),
+        ("Bonus Equity Shares", True),
+        ("Bonus: 1:1", True),
+        ("CA/Bonus/123", True),
+        ("CA - Listed Bonus", True),
+        ("Bonus-INE040A01034", True),
+        ("BONUS HDFC BANK LTD", True),
+        ("BONUS Corporate Action", True),
+        ("Corporate-Action Bonus_Issue", True),
+        ("Off market transfer Bonus Shares Ltd", False),
+        ("Transfer - Bonus Stock Broking", False),
+        ("Shares of Bonus Ltd off market", False),
+        ("Bonus Limited", False),
+        ("Market Purchase Bonus Foods", False),
+        ("Off Market Credit", False),
+    ],
+)
+def test_bonus_narrations(narration: str, bonus: bool) -> None:
+    assert is_bonus_credit({"narration": narration}) is bonus

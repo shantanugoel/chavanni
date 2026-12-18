@@ -54,7 +54,7 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
 )
-from chavanni.core.ledger.quality import is_bonus_credit
+from chavanni.core.ledger.quality import BONUS_CREDIT_KEY, is_bonus_credit
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -161,11 +161,36 @@ BONUS_EVENT_TYPES = frozenset({"TRANSFER_IN", "BUY"})
 
 
 def is_statement_bonus_credit_event(ev) -> bool:
+    """A statement's own bonus row. Statements give no cost for one, so a row with a cost is one the
+    user edited: it counts as what they entered, also when they turned it into a purchase."""
     return (
-        ev.event_type in BONUS_EVENT_TYPES
+        (ev.event_type == "TRANSFER_IN" or ev.detail.get(BONUS_CREDIT_KEY) is True)
+        and ev.event_type in BONUS_EVENT_TYPES
         and abs(ev.quantity) > ZERO
+        and ev.amount == ZERO
+        and ev.fees == ZERO
         and is_bonus_credit(ev.detail)
     )
+
+
+def _units_factor(action: CorporateAction, actions: Sequence[CorporateAction], on: date) -> Fraction:
+    """Units on `on` for each unit this bonus credited: the splits that came in between."""
+    credited_on = action.allotment_date or action.ex_date
+    factor = Fraction(1)
+    for ca in actions:
+        if (
+            ca.action_kind == "SPLIT"
+            and ca.instrument_id == action.instrument_id
+            and credited_on < ca.ex_date <= on
+            and ca.ratio_num > ZERO
+            and ca.ratio_den > ZERO
+        ):
+            factor *= Fraction(ca.ratio_num) / Fraction(ca.ratio_den)
+    return factor
+
+
+def _as_decimal(value: Fraction) -> Decimal:
+    return Decimal(value.numerator) / Decimal(value.denominator)
 
 
 def statement_bonus_credit_action(
@@ -176,15 +201,17 @@ def statement_bonus_credit_action(
     instrument_id: int,
     actions: Sequence[CorporateAction],
     effect_units: Mapping[tuple[int, int], Decimal],
-    explained: dict[tuple[int, int], Decimal],
-) -> tuple[CorporateAction | None, Decimal, Decimal]:
+    explained: dict[tuple[int, int], Fraction],
+) -> tuple[CorporateAction | None, Decimal, Decimal, Decimal]:
     """The ONE link from a statement bonus credit to its saved bonus action (#125).
 
     For each account and share, the latest saved bonus action whose earlier date of ex-date and
     record date is on or before the credit date, with the credit at most 60 days after the later
     of its ex-date and allotment date. That bonus explains credits account by account in date
     order up to the units it credits to the account; a remainder under one unit is dropped as
-    rounding. Returns (action, linked_units, remaining_units).
+    rounding. `effect_units` and `explained` count units as the bonus credited them, while a credit
+    after a split counts units after it.
+    Returns (action, linked units, remaining units, the whole credit in units of the bonus).
     """
     candidates: list[tuple[tuple[date, date, date, int], CorporateAction]] = []
     for action in actions:
@@ -200,18 +227,22 @@ def statement_bonus_credit_action(
         order = (effective, action.ex_date, record, action.id)
         candidates.append((order, action))
     if not candidates:
-        return None, ZERO, credit_units
+        return None, ZERO, credit_units, credit_units
     _, action = max(candidates, key=lambda item: item[0])
     key = (action.id, account_id)
-    capacity = effect_units.get(key, ZERO)
-    used = explained.get(key, ZERO)
-    remaining_capacity = max(ZERO, capacity - used)
-    linked = min(credit_units, remaining_capacity)
-    explained[key] = used + linked
-    remaining = credit_units - linked
+    factor = _units_factor(action, actions, credit_date)
+    used = explained.get(key, Fraction(0))
+    capacity = max(Fraction(0), (Fraction(effect_units.get(key, ZERO)) - used) * factor)
+    if Fraction(credit_units) <= capacity:
+        linked, remaining = credit_units, ZERO
+        explained[key] = used + Fraction(credit_units) / factor
+    else:
+        linked = _as_decimal(capacity)
+        remaining = credit_units - linked
+        explained[key] = used + capacity / factor
     if remaining < ONE:
         remaining = ZERO
-    return action, linked, remaining
+    return action, linked, remaining, _as_decimal(Fraction(credit_units) / factor)
 
 
 def unlinked_statement_bonus_credits(

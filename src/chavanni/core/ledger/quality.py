@@ -208,8 +208,6 @@ def left_out_note(reasons: Collection[str]) -> str | None:
 
 
 _BONUS_RE = re.compile(r"\bbonus\b", re.IGNORECASE)
-# `-`, `_` and whitespace are equal separators in statement narrations (issue #14).
-_NARRATION_SEPARATOR_RE = re.compile(r"[\s_-]+")
 _OPENING_MARKERS = ("demat_opening_balance", "opening_balance_only", "summary_cas")
 
 
@@ -243,47 +241,30 @@ def is_opening_balance(detail: Mapping[str, object]) -> bool:
     return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
 
 
-_BONUS_FOLLOW_WORDS = frozenset(
-    {
-        "issue",
-        "issues",
-        "allotment",
-        "allotted",
-        "share",
-        "shares",
-        "unit",
-        "units",
-        "credit",
-        "credited",
-        "entitlement",
-        "stock",
-        "stocks",
-        "securities",
-        "bonus",
-    }
+# Words that say the units moved in another way, so "bonus" next to them is part of a name.
+_OTHER_MOVEMENT_RE = re.compile(
+    r"\b(?:off market|market (?:purchase|sale|buy|sell|trade)|inter depository|transfer|gift|pledge"
+    r"|transmission|clearing|pay ?in|pay ?out)\b"
 )
+_CORPORATE_ACTION_RE = re.compile(r"\b(?:corporate action|ca)\b")
+# "Bonus Ltd" is a company, "Bonus Issue" or "Bonus (1:1)" is not.
+_BONUS_WORD_RE = re.compile(r"\bbonus\b(?! (?:ltd|limited|pvt|private|inc|llp|plc)\b)")
 
 
 def is_bonus_credit(detail: Mapping[str, object]) -> bool:
     """A statement credit whose own narration says it is a bonus issue (cost is nil by law).
 
-    A CAS BONUS row is marked explicitly by the parser. For narrations, match the words for the
-    kind of movement (Bonus Issue, Bonus Allotment, BONUS, ...), not a company named Bonus Ltd.
+    A CAS BONUS row is marked by the parser. Depositories word the others in many ways ("Bonus
+    Issue", "BONUS CR", "CA/Bonus/123", "Bonus (1:1)"), so any "bonus" counts, unless it is part of
+    a company's name or the narration says the units moved in another way.
     """
     if detail.get(BONUS_CREDIT_KEY) is True:
         return True
     raw = detail.get("narration") or detail.get("description") or ""
-    normalized = _NARRATION_SEPARATOR_RE.sub(" ", str(raw)).strip().lower()
-    tokens = normalized.split()
-    for i, token in enumerate(tokens):
-        if token != "bonus":
-            continue
-        if i == len(tokens) - 1:
-            return True
-        following = tokens[i + 1]
-        if following in _BONUS_FOLLOW_WORDS or following[:1].isdigit():
-            return True
-    return False
+    text = " ".join(re.findall(r"[a-z0-9]+", str(raw).lower()))
+    if not _BONUS_WORD_RE.search(text):
+        return False
+    return bool(_CORPORATE_ACTION_RE.search(text)) or not _OTHER_MOVEMENT_RE.search(text)
 
 
 def acquisition_facts(

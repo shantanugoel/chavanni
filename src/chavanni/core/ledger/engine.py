@@ -17,6 +17,7 @@ from decimal import (
     InvalidOperation,
     localcontext,
 )
+from fractions import Fraction
 from typing import cast
 
 from chavanni.core.clock import to_ist_date, today_ist
@@ -2749,7 +2750,7 @@ def _replay_core(
             for ev in events_all
             if is_statement_bonus_credit_event(ev)
         ]
-        explained_by_action_account: dict[tuple[int, int], Decimal] = {}
+        explained_by_action_account: dict[tuple[int, int], Fraction] = {}
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
@@ -2884,7 +2885,7 @@ def _replay_core(
                             for eff in corporate_action_effects
                             if eff.instrument_id == instrument_id
                         }
-                        linked_action, linked_units, remaining_units = (
+                        linked_action, linked_units, remaining_units, bonus_units = (
                             statement_bonus_credit_action(
                                 credit_date=ev.trade_date,
                                 credit_units=abs(ev.quantity),
@@ -2902,13 +2903,11 @@ def _replay_core(
                             key = (linked_action.id, aid)
                             statement_bonus_credit_totals_by_action[key] = (
                                 statement_bonus_credit_totals_by_action.get(key, ZERO)
-                                + abs(ev.quantity)
+                                + bonus_units
                             )
                             if remaining_units <= ZERO:
                                 continue
                             qty = remaining_units
-                        amount = ZERO
-                        fees = ZERO
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     facts_event = ev
