@@ -958,14 +958,18 @@ def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatemen
                     detail: dict[str, Any] = {"description": str(txn.get("description") or "")}
                     if raw_type_str == "SWITCH_OUT_MERGER":
                         detail["merger"] = True
+                    if raw_type_str == "SWITCH_IN_MERGER":
+                        detail.update(cost_known=False, acquired_known=False)
                     if raw_type_str in ("GIFT_IN", "GIFT_OUT"):
                         detail["transfer_reason"] = "gift"
                     elif raw_type_str in ("TRANSMISSION_IN", "TRANSMISSION_OUT"):
                         detail["transfer_reason"] = "transmission"
-                    if raw_type_str in ("GIFT_IN", "TRANSMISSION_IN") and amt == Decimal("0"):
+                    if raw_type_str in ("GIFT_IN", "TRANSMISSION_IN"):
+                        # A gift/transmission is acquired from the previous owner: the statement
+                        # amount and date are not their cost and holding period (#24).
                         detail.update(cost_known=False, acquired_known=False)
                         warnings.append(
-                            f"{raw_type_str} on {t_date.isoformat()} in folio {folio_no} has zero cost; verify donor/original acquisition cost."
+                            f"{raw_type_str} on {t_date.isoformat()} in folio {folio_no}: the cost and purchase date belong to the previous owner; enter them until then they are unknown."
                         )
                     if raw_type_str == "REVERSAL":
                         detail["cas_reversal"] = True

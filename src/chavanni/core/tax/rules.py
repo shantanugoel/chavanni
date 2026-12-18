@@ -210,6 +210,27 @@ _RULES: tuple[TaxRule, ...] = (
         ("A guessed class is settled from the fund's AMFI category or a manual choice once known.",),
     ),
     TaxRule(
+        "gift_or_inheritance", "47(iii), 49(1)", "70(1)(b), 73 Table Sl. 1", date(2017, 4, 1), None,
+        "previous owner's cost and holding period",
+        "verified", "corporate-actions-and-transfers",
+        "A gift or inheritance keeps the previous owner's cost and holding period.",
+        ("The statement amount and date are not the previous owner's cost or purchase date; until entered they stay unknown.",),
+    ),
+    TaxRule(
+        "own_account_transfer", None, None, date(2017, 4, 1), None,
+        "cost and holding period kept",
+        "unverified", "corporate-actions-and-transfers",
+        "A move between your own accounts keeps the original cost and holding period.",
+        ("No official tax rule settles moves between your own accounts; keeping the original cost and date does not invent a new acquisition.",),
+    ),
+    TaxRule(
+        "fund_scheme_merger", "47(xviii), (xix)", "70(1)(zj), (zk)", date(2017, 4, 1), None,
+        "cost of the old units and the time held",
+        "verified", "corporate-actions-and-transfers",
+        "Units received in a mutual fund scheme merger keep the old units' cost and holding period.",
+        ("The merger ratio is the units received divided by the old units given up.",),
+    ),
+    TaxRule(
         "grandfathering_112a", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None, "higher of actual cost and the lower of 31-Jan-2018 value and sale value",
         "verified", "grandfathering-31-jan-2018",
         "For equity acquired before 1 February 2018, cost is the higher of actual cost and the lower of the 31-Jan-2018 fair market value and the sale value.",

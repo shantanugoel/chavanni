@@ -439,6 +439,15 @@ class OpenLot:
     # what the person paid (nil for a bonus lot).
     bonus_stripping_adjustment: Decimal = ZERO
     bonus_stripping_note: str | None = None
+    # 31-Jan-2018 value facts carried by this lot across a fund merger: when `fmv_2018_carried` is
+    # True, `fmv_2018_per_unit` is this lot's own 31-Jan-2018 value per unit (None = missing), and
+    # the instrument's nav_2018 row is not used. Transfers keep these fields unchanged.
+    fmv_2018_per_unit: Decimal | None = None
+    fmv_2018_carried: bool = False
+    # Event that opened the original lot (for cost_source across transfers/mergers), and the
+    # tax rules that carried its cost/date (own-account transfer, scheme merger, gift/inheritance).
+    origin_event_id: int | None = None
+    transfer_rule_ids: tuple[str, ...] = ()
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -515,6 +524,11 @@ class ClosedLotMatch:
     bonus_stripping_loss_ignored: Decimal = ZERO
     bonus_stripping_unallocated_loss: Decimal = ZERO
     bonus_stripping_note: str | None = None
+    # 31-Jan-2018 value facts of the closed lot (see OpenLot), original opening event and transfer rules.
+    fmv_2018_per_unit: Decimal | None = None
+    fmv_2018_carried: bool = False
+    origin_event_id: int | None = None
+    transfer_rule_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
