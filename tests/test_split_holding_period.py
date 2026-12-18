@@ -730,7 +730,7 @@ def test_estimate_note_also_covers_gold_bonds_and_says_nothing_about_splits(tmp_
     b.buy("2024-06-03", "10", "70000", inst=bond)
     b.sell("2025-09-01", "10", "100000", inst=bond)
     rep = b.gains(FY25, "2025-09-01")
-    assert rep.rows[0].rule_note is not None and rep.rows[0].split_date is None
+    assert rep.rows[0].rule_note is not None and "gold bond" in rep.rows[0].rule_note
     assert rep.estimate_note is not None and "counts 1 sale whose" in rep.estimate_note
     assert "split" not in rep.estimate_note
     b.conn.close()

@@ -355,6 +355,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
               kind="XIRR"
               ratePct={row.original.xirr_pct}
               annualised={row.original.xirr_annualised}
+              leftOutNote={row.original.xirr_note}
               compact
             />
             <ChevronRight className="w-3.5 h-3.5 text-[var(--cv-ink-muted)]" />

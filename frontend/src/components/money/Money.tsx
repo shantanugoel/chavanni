@@ -119,6 +119,8 @@ export interface ReturnBadgeProps {
   ratePct: string | null | undefined;
   annualised?: boolean;
   compact?: boolean;
+  /** Why the return is missing, when it is left out on purpose (see `xirr_note`). */
+  leftOutNote?: string | null;
 }
 
 export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
@@ -126,8 +128,20 @@ export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
   ratePct,
   annualised = true,
   compact = false,
+  leftOutNote = null,
 }) => {
   if (ratePct === null || ratePct === undefined || ratePct === "") {
+    if (leftOutNote) {
+      return (
+        <span
+          className="text-[12px] text-[var(--cv-warning)] whitespace-nowrap"
+          title={leftOutNote}
+          aria-label={`${kind} left out. ${leftOutNote}`}
+        >
+          Left out
+        </span>
+      );
+    }
     return <span className="text-[var(--cv-ink-muted)] whitespace-nowrap">—</span>;
   }
   const num = Number(ratePct);
