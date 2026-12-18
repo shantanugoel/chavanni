@@ -18,7 +18,7 @@ Reason codes follow the names planned for the app-wide data-quality model (#17).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 
