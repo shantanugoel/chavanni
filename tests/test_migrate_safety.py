@@ -14,6 +14,7 @@ import pytest
 from chavanni.core.db import migrate as migrate_mod
 from chavanni.core.db.connect import SCHEMA_VERSION, connect_rw, write_tx
 from chavanni.core.db.migrate import MIGRATIONS_DIR, migrate
+from conftest import real_migration_files
 
 BROKEN_MIGRATION = """
 -- A migration that does real work and then fails part-way through.
@@ -59,11 +60,13 @@ def _seed_some_rows(db_path: Path) -> None:
         conn.close()
 
 
-def _make_v1_db(db_path: Path) -> None:
+def _make_current_db(db_path: Path) -> None:
+    """A database made by the shipped migrations, at the shipped schema version."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = connect_rw(db_path, check_version=False)
     conn.execute("PRAGMA journal_mode = WAL")
-    conn.executescript((MIGRATIONS_DIR / "001_initial.sql").read_text(encoding="utf-8"))
+    for _, sql_file in real_migration_files():
+        conn.executescript(sql_file.read_text(encoding="utf-8"))
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     conn.execute(
         "INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('ABCDE1234F', 'Old', 1, '2026-01-01')"
@@ -147,7 +150,7 @@ def test_successful_multi_step_upgrade_applies_each_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
-    _make_v1_db(db_path)
+    _make_current_db(db_path)
     v2 = SCHEMA_VERSION + 1
     v3 = SCHEMA_VERSION + 2
     step_two = (
@@ -180,22 +183,24 @@ def test_successful_multi_step_upgrade_applies_each_migration(
     finally:
         conn.close()
     backups = list((db_path.parent / "backups" / "pre-migration").glob("*.db"))
-    assert [b.name.split("-")[1:3] for b in backups] == [["v1", "to"]]
-    assert backups[0].name.startswith(f"chavanni-v1-to-v{v3}-")
+    assert [b.name.split("-")[1:3] for b in backups] == [[f"v{SCHEMA_VERSION}", "to"]]
+    assert backups[0].name.startswith(f"chavanni-v{SCHEMA_VERSION}-to-v{v3}-")
 
 
 def test_pre_migration_backup_is_checked_and_holds_old_state(
     tmp_path: Path, next_migration
 ) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
-    _make_v1_db(db_path)
+    _make_current_db(db_path)
     before = _snapshot(db_path)
 
     assert migrate(db_path) == next_migration.target_version
 
     backups = list((db_path.parent / "backups" / "pre-migration").glob("*.db"))
     assert len(backups) == 1
-    assert backups[0].name.startswith(f"chavanni-v1-to-v{next_migration.target_version}-")
+    assert backups[0].name.startswith(
+        f"chavanni-v{SCHEMA_VERSION}-to-v{next_migration.target_version}-"
+    )
     bconn = sqlite3.connect(str(backups[0]))
     try:
         assert bconn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -206,9 +211,18 @@ def test_pre_migration_backup_is_checked_and_holds_old_state(
 
 def test_custom_backups_dir_is_used(tmp_path: Path, next_migration) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
-    _make_v1_db(db_path)
+    _make_current_db(db_path)
     migrate(db_path, backups_dir=tmp_path / "elsewhere")
-    assert len(list((tmp_path / "elsewhere" / "pre-migration").glob("chavanni-v1-to-v*.db"))) == 1
+    assert (
+        len(
+            list(
+                (tmp_path / "elsewhere" / "pre-migration").glob(
+                    f"chavanni-v{SCHEMA_VERSION}-to-v*.db"
+                )
+            )
+        )
+        == 1
+    )
 
 
 def test_no_pre_migration_backup_for_new_or_current_database(tmp_path: Path) -> None:
@@ -393,7 +407,7 @@ def test_pragma_foreign_keys_in_migration_is_rejected(tmp_path: Path, monkeypatc
 
 def test_unwritable_pre_migration_backup_is_reported(tmp_path: Path, next_migration) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
-    _make_v1_db(db_path)
+    _make_current_db(db_path)
     before = _snapshot(db_path)
     (db_path.parent / "backups").mkdir()
     (db_path.parent / "backups" / "pre-migration").write_text("not a directory")
@@ -715,7 +729,7 @@ def test_no_fingerprints_left_after_successful_multi_step_upgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_path = tmp_path / "data" / "chavanni.db"
-    _make_v1_db(db_path)
+    _make_current_db(db_path)
     v3, v4 = SCHEMA_VERSION + 1, SCHEMA_VERSION + 2
     mig_dir = _migrations_with(
         tmp_path, {f"{v3:03d}_a.sql": "CREATE TABLE a (x TEXT);\n", f"{v4:03d}_b.sql": "CREATE TABLE b (x TEXT);\n"}

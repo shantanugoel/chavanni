@@ -338,13 +338,45 @@ class PricePointDto(BaseModel):
     source: str
 
 
+class CorporateActionEffectDto(BaseModel):
+    """What a bonus did to one account, with the fraction of a share that was left out."""
+
+    account_label: str
+    units_held: str
+    exact_units: str
+    credited_units: str
+    dropped_units: str
+    credited_on: str
+    credited_on_is_allotment_date: bool
+    note: str | None = Field(
+        default=None,
+        description="Says that a fraction of a share was left out and that its cash is not counted.",
+    )
+
+
 class CorporateActionDto(BaseModel):
     id: int
+    instrument_id: int
     action_kind: str
+    description: str = Field(description="The action in words, as the form words it.")
     ex_date: str
+    allotment_date: str | None
     ratio_num: str
     ratio_den: str
+    retained_cost_pct: str | None
     source: str
+    source_label: str = Field(description="Where the action came from, in words.")
+    created_at: str
+    status: str = Field(description="live, edited (replaced by a newer version) or deleted.")
+    retired_at: str | None
+    replaces_id: int | None = Field(description="The earlier version this one replaced, if any.")
+    date_used: str | None = Field(
+        description="For a bonus: allotment_date or ex_date, the date its shares are counted from."
+    )
+    date_used_note: str | None
+    effects: list[CorporateActionEffectDto] = Field(
+        description="Per account, in the scope asked for. Empty for a retired version."
+    )
 
 
 class HoldingDetailResponse(BaseModel):
@@ -865,11 +897,66 @@ class ManualEventRequest(BaseModel):
 
 class CorporateActionRequest(BaseModel):
     instrument_id: int
-    action_kind: str  # SPLIT | BONUS | DEMERGER
+    action_kind: str = Field(description="SPLIT, BONUS or DEMERGER.")
+    ex_date: str = Field(description="YYYY-MM-DD, after 1989 and not in the future.")
+    allotment_date: str | None = Field(
+        default=None,
+        description="Bonus only: the date the shares were credited. The bonus lot starts on it, else on the ex-date.",
+    )
+    ratio_num: str | int | float = Field(
+        description="Bonus: new shares received. Split: new shares each old share became."
+    )
+    ratio_den: str | int | float = Field(
+        description="Bonus: shares held for each ratio_num received. Split: old shares."
+    )
+    retained_cost_pct: str | int | float | None = Field(
+        default=None, description="Demerger only: the share of cost that stays with the old shares."
+    )
+
+
+class CorporateActionPreviewRequest(CorporateActionRequest):
+    replaces_id: int | None = Field(
+        default=None, description="Preview an edit of this saved action instead of a new one."
+    )
+
+
+class CorporateActionUpdateRequest(BaseModel):
+    """The editable values of a saved action. The kind and the instrument cannot change."""
+
     ex_date: str
-    ratio_num: str = "1"
-    ratio_den: str = "1"
-    retained_cost_pct: str = "100"
+    allotment_date: str | None = None
+    ratio_num: str | int | float
+    ratio_den: str | int | float
+    retained_cost_pct: str | int | float | None = None
+
+
+class CorporateActionSavedResponse(BaseModel):
+    id: int
+    status: str
+
+
+class CorporateActionPreviewAccountDto(BaseModel):
+    account_label: str
+    units_before: str
+    units_after: str
+    avg_cost_before: str | None = Field(description="Null when any lot's cost is unknown.")
+    avg_cost_after: str | None
+    bonus_credited: str | None = Field(description="Whole bonus shares credited to the account.")
+    fraction_dropped: str | None
+    fraction_note: str | None
+
+
+class CorporateActionPreviewResponse(BaseModel):
+    description: str
+    units_before: str
+    units_after: str
+    multiple: str | None = Field(
+        description="Units after divided by units before for the accounts shown, 2 places."
+    )
+    accounts: list[CorporateActionPreviewAccountDto]
+    warnings: list[str]
+    date_used: str | None
+    date_used_note: str | None
 
 
 class JobRunDto(BaseModel):

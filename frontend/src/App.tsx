@@ -704,14 +704,7 @@ export const App: React.FC = () => {
           });
           setManualPanelOpen(true);
         }}
-        onAddCorporateAction={async (payload) => {
-          await apiJson("/api/corporate-actions", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload),
-          });
-          await refreshData();
-        }}
+        onCorporateActionsChanged={refreshData}
         onEditEvent={handleEditEvent}
         onDeleteEvent={handleDeleteEvent}
         onRemoveInstrument={handleRemoveInstrument}

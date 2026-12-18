@@ -12,6 +12,7 @@ import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
 import { costQualityReasons, unmatchedSectionTitle } from "../../lib/unmatched";
 import { ShortfallNotice } from "../common/ShortfallNotice";
+import { CorporateActions } from "./CorporateActions";
 import {
   changedEventFields,
   derivedPriceHint,
@@ -185,7 +186,7 @@ export interface HoldingDetailPanelProps {
   themeKey: string;
   onClose: () => void;
   onQuickAddTransaction: (holding: HoldingDto) => void;
-  onAddCorporateAction: (payload: Record<string, unknown>) => Promise<void>;
+  onCorporateActionsChanged: () => Promise<void>;
   onEditEvent: (eventId: number, payload: EventEditPayload) => Promise<void>;
   onDeleteEvent: (eventId: number, confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
@@ -198,20 +199,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   themeKey,
   onClose,
   onQuickAddTransaction,
-  onAddCorporateAction,
+  onCorporateActionsChanged,
   onEditEvent,
   onDeleteEvent,
   onRemoveInstrument,
 }) => {
-  const [caFormOpen, setCaFormOpen] = useState(false);
-  const [caError, setCaError] = useState<string | null>(null);
-  const [caForm, setCaForm] = useState({
-    action_kind: "SPLIT",
-    ex_date: todayIst(),
-    ratio_num: "2",
-    ratio_den: "1",
-  });
-
   const [editingEvId, setEditingEvId] = useState<number | null>(null);
   const [evDraft, setEvDraft] = useState<EventFormValues>({
     event_type: "BUY",
@@ -475,82 +467,19 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             />
           )}
 
+          <CorporateActions
+            instrumentId={detail.holding.instrument_id}
+            actions={detail.corporate_actions}
+            canAdd={detail.holding.kind === "equity" || detail.holding.kind === "etf"}
+            selectedPan={selectedPan}
+            privacy={privacy}
+            onChanged={onCorporateActionsChanged}
+          />
+
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <h4 className="font-semibold text-[13px]">Open FIFO lots ({detail.lots.length})</h4>
-              {(detail.holding.kind === "equity" || detail.holding.kind === "etf") && (
-                <button
-                  type="button"
-                  onClick={() => setCaFormOpen((v) => !v)}
-                  className="text-[11px] font-semibold text-[var(--cv-accent)] hover:underline"
-                >
-                  + Add split / bonus
-                </button>
-              )}
             </div>
-
-            {caFormOpen && (
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setCaError(null);
-                  try {
-                    await onAddCorporateAction({
-                      instrument_id: detail.holding.instrument_id,
-                      ...caForm,
-                    });
-                    setCaFormOpen(false);
-                  } catch (err) {
-                    setCaError(
-                      err instanceof Error ? err.message : "Failed to save corporate action"
-                    );
-                  }
-                }}
-                className="p-2.5 rounded-[6px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] space-y-2"
-              >
-                {caError && (
-                  <div className="p-2 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
-                    {caError}
-                  </div>
-                )}
-                <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={caForm.action_kind}
-                    onChange={(e) => setCaForm({ ...caForm, action_kind: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  >
-                    <option value="SPLIT">Split</option>
-                    <option value="BONUS">Bonus</option>
-                  </select>
-                  <input
-                    type="date"
-                    value={caForm.ex_date}
-                    onChange={(e) => setCaForm({ ...caForm, ex_date: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    type="text"
-                    placeholder="New (e.g. 2)"
-                    value={caForm.ratio_num}
-                    onChange={(e) => setCaForm({ ...caForm, ratio_num: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Old (e.g. 1)"
-                    value={caForm.ratio_den}
-                    onChange={(e) => setCaForm({ ...caForm, ratio_den: e.target.value })}
-                    className="px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface-raised)]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="px-2.5 py-1 rounded-[5px] bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
-                >
-                  Save corporate action
-                </button>
-              </form>
-            )}
 
             <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
               <table className="cv-ledger-table cv-ledger-table-compact">

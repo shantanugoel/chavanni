@@ -14,8 +14,10 @@ import math
 import re
 import secrets
 import sqlite3
+from collections import defaultdict
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
@@ -58,6 +60,7 @@ from chavanni.core.ingest.pipeline import (
     reverse_import,
 )
 from chavanni.core.jobs import JOBS, latest_feed_check, latest_feed_data_date, run_job
+from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import (
     ACQUISITION_EVENTS,
@@ -75,6 +78,7 @@ from chavanni.core.ledger.engine import (
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
+    BonusEffect,
     HoldingSummary,
     Ledger,
     LedgerEvent,
@@ -160,7 +164,13 @@ from chavanni.web.schemas import (
     BulkDeleteEventsResponse,
     CommitImportRequest,
     CorporateActionDto,
+    CorporateActionEffectDto,
+    CorporateActionPreviewAccountDto,
+    CorporateActionPreviewRequest,
+    CorporateActionPreviewResponse,
     CorporateActionRequest,
+    CorporateActionSavedResponse,
+    CorporateActionUpdateRequest,
     DeleteEventRequest,
     DepositoryGroupDto,
     DiffEventDto,
@@ -270,8 +280,119 @@ _ALLOWED_MANUAL_EVENTS = frozenset(
         "RSU_VEST",
     }
 )
-_ALLOWED_CA_KINDS = frozenset({"SPLIT", "BONUS", "DEMERGER", "MERGER", "ISIN_CHANGE"})
 _MAX_CHART_POINTS = 400
+
+
+def _units_text(value: Decimal) -> str:
+    """Units with up to 4 decimal places and no trailing zeros."""
+    return corp_actions.plain(value.quantize(Decimal("0.0001")))
+
+
+def _corporate_action_dtos(
+    conn: sqlite3.Connection,
+    ledger: Ledger,
+    instrument_id: int,
+    pan: str | None,
+    *,
+    include_history: bool,
+    effects: Sequence[BonusEffect],
+) -> list[CorporateActionDto]:
+    """The instrument's saved actions with what each bonus did per account (only `pan`'s, if given)."""
+    whole = corp_actions.is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+    by_action: dict[int, list[CorporateActionEffectDto]] = defaultdict(list)
+    for effect in effects:
+        if effect.instrument_id != instrument_id:
+            continue
+        acc = ledger.accounts.get(effect.account_id)
+        if acc is None or (pan is not None and acc.owner_pan != pan):
+            continue
+        by_action[effect.action_id].append(
+            CorporateActionEffectDto(
+                account_label=f"{acc.institution} · {acc.external_id}",
+                units_held=_units_text(effect.units_held),
+                exact_units=_units_text(effect.exact_units),
+                credited_units=_units_text(effect.credited_units),
+                dropped_units=_units_text(effect.dropped_units),
+                credited_on=effect.credited_on.isoformat(),
+                credited_on_is_allotment_date=effect.credited_on_is_allotment_date,
+                note=corp_actions.bonus_effect_note(effect, whole_units=whole),
+            )
+        )
+    out: list[CorporateActionDto] = []
+    for row in corp_actions.stored_actions(conn, instrument_id, include_history=include_history):
+        draft = corp_actions.draft_of_row(row)
+        is_bonus = draft.action_kind == "BONUS"
+        retired = row["retired_at"] is not None
+        out.append(
+            CorporateActionDto(
+                id=row["id"],
+                instrument_id=instrument_id,
+                action_kind=draft.action_kind,
+                description=corp_actions.describe(
+                    draft.action_kind, draft.ratio_num, draft.ratio_den, draft.retained_cost_pct
+                ),
+                ex_date=draft.ex_date.isoformat(),
+                allotment_date=draft.allotment_date.isoformat() if draft.allotment_date else None,
+                ratio_num=corp_actions.plain(draft.ratio_num),
+                ratio_den=corp_actions.plain(draft.ratio_den),
+                retained_cost_pct=(
+                    corp_actions.plain(draft.retained_cost_pct)
+                    if draft.retained_cost_pct is not None
+                    else None
+                ),
+                source=row["source"],
+                source_label=corp_actions.SOURCE_LABELS.get(
+                    row["source"], f"Imported from {row['source']}"
+                ),
+                created_at=row["created_at"],
+                status=row["retired_reason"] if retired else "live",
+                retired_at=row["retired_at"],
+                replaces_id=row["replaces_id"],
+                date_used=(
+                    ("allotment_date" if draft.allotment_date else "ex_date") if is_bonus else None
+                ),
+                date_used_note=(
+                    corp_actions.bonus_date_note(draft.ex_date, draft.allotment_date) if is_bonus else None
+                ),
+                effects=[] if retired else by_action.get(row["id"], []),
+            )
+        )
+    return out
+
+
+def _preview_dto(preview: corp_actions.ActionPreview) -> CorporateActionPreviewResponse:
+    accounts: list[CorporateActionPreviewAccountDto] = []
+    for acc in preview.accounts:
+        bonus = acc.bonus
+        accounts.append(
+            CorporateActionPreviewAccountDto(
+                account_label=acc.account_label,
+                units_before=_units_text(acc.before.units),
+                units_after=_units_text(acc.after.units),
+                avg_cost_before=_s(acc.before.avg_cost),
+                avg_cost_after=_s(acc.after.avg_cost),
+                bonus_credited=_units_text(bonus.credited_units) if bonus else None,
+                fraction_dropped=(
+                    _units_text(bonus.dropped_units) if bonus and bonus.dropped_units > ZERO else None
+                ),
+                fraction_note=(
+                    corp_actions.bonus_effect_note(bonus, whole_units=True) if bonus and bonus.dropped_units > ZERO else None
+                ),
+            )
+        )
+    multiple = (
+        f"{preview.units_after / preview.units_before:.2f}" if preview.units_before > ZERO else None
+    )
+    return CorporateActionPreviewResponse(
+        description=preview.description,
+        units_before=_units_text(preview.units_before),
+        units_after=_units_text(preview.units_after),
+        multiple=multiple,
+        accounts=accounts,
+        warnings=preview.warnings,
+        date_used=preview.date_used,
+        date_used_note=preview.date_used_note,
+    )
 
 
 def _validate_fy_param(fy: str) -> str:
@@ -1384,17 +1505,14 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             PricePointDto(as_of=p.as_of.isoformat(), price=_s(p.price) or "0.00", source=p.source)
             for p in ledger.prices_by_inst.get(instrument_id, [])[-120:]
         ]
-        cas = [
-            CorporateActionDto(
-                id=ca.id,
-                action_kind=ca.action_kind,
-                ex_date=ca.ex_date.isoformat(),
-                ratio_num=str(ca.ratio_num),
-                ratio_den=str(ca.ratio_den),
-                source=ca.source,
-            )
-            for ca in ledger.corporate_actions.get(instrument_id, [])
-        ]
+        cas = _corporate_action_dtos(
+            conn,
+            ledger,
+            instrument_id,
+            pan or None,
+            include_history=False,
+            effects=rep.corporate_action_effects,
+        )
         fmv18 = ledger.nav_2018.get(instrument_id)
 
         return HoldingDetailResponse(
@@ -2317,57 +2435,176 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
         return {"event_id": ev_id, "instrument_id": inst_id, "account_id": acc_id}
 
-    @app.post("/api/corporate-actions", tags=["portfolio"])
-    def add_corporate_action(body: CorporateActionRequest, request: Request, conn: DbDep) -> dict:
-        require_full_session(request, conn, cfg)
-        action_kind = body.action_kind.strip().upper()
-        if action_kind not in _ALLOWED_CA_KINDS:
-            raise HTTPException(status_code=400, detail=f"Unsupported corporate action kind '{body.action_kind}'.")
+    def _draft_from(body: CorporateActionRequest) -> corp_actions.ActionDraft:
         try:
-            ex_d = date.fromisoformat(body.ex_date.strip())
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail="ex_date must be YYYY-MM-DD.") from exc
-        try:
-            num_d = Decimal(str(body.ratio_num).strip())
-            den_d = Decimal(str(body.ratio_den).strip())
-            ret_pct_d = (
-                Decimal(str(body.retained_cost_pct).strip())
-                if body.retained_cost_pct not in (None, "")
-                else None
+            return corp_actions.parse_draft(
+                instrument_id=body.instrument_id,
+                action_kind=body.action_kind,
+                ex_date=body.ex_date,
+                allotment_date=body.allotment_date,
+                ratio_num=body.ratio_num,
+                ratio_den=body.ratio_den,
+                retained_cost_pct=body.retained_cost_pct,
             )
-        except InvalidOperation as exc:
-            raise HTTPException(status_code=400, detail="ratio_num, ratio_den, and retained_cost_pct must be valid numbers.") from exc
-        if not num_d.is_finite() or num_d <= ZERO or not den_d.is_finite() or den_d <= ZERO:
-            raise HTTPException(status_code=400, detail="ratio_num and ratio_den must be finite positive numbers.")
-        if ret_pct_d is not None and (not ret_pct_d.is_finite() or ret_pct_d < ZERO or ret_pct_d > HUNDRED):
-            raise HTTPException(status_code=400, detail="retained_cost_pct must be between 0 and 100.")
-        if conn.execute("SELECT 1 FROM instruments WHERE id = ?", (body.instrument_id,)).fetchone() is None:
-            raise HTTPException(status_code=404, detail="Instrument not found.")
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        now = datetime.now(UTC).isoformat()
-        detail_obj = {"retained_cost_pct": str(ret_pct_d)} if ret_pct_d is not None else {}
-        with write_tx(conn):
-            cur = conn.execute(
-                """
-                INSERT INTO corporate_actions (
-                    instrument_id, action_kind, ex_date, ratio_num, ratio_den, detail, source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
-                ON CONFLICT(instrument_id, action_kind, ex_date) DO UPDATE SET
-                    ratio_num = excluded.ratio_num,
-                    ratio_den = excluded.ratio_den,
-                    detail = excluded.detail
-                """,
-                (
-                    body.instrument_id,
-                    action_kind,
-                    ex_d.isoformat(),
-                    str(num_d),
-                    str(den_d),
-                    json.dumps(detail_obj),
-                    now,
-                ),
+    @app.get("/api/corporate-actions", response_model=list[CorporateActionDto], tags=["portfolio"])
+    def list_corporate_actions(
+        request: Request,
+        conn: DbDep,
+        instrument_id: int = Query(),
+        include_history: bool = Query(default=False),
+        pan_id: str | None = Query(default=None),
+    ) -> list[CorporateActionDto]:
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
+        if instrument_id not in ledger.instruments:
+            raise HTTPException(status_code=404, detail="Instrument not found.")
+        return _corporate_action_dtos(
+            conn,
+            ledger,
+            instrument_id,
+            pan or None,
+            include_history=include_history,
+            effects=corp_actions.effects_for_instrument(ledger, instrument_id),
+        )
+
+    @app.post("/api/corporate-actions", response_model=CorporateActionSavedResponse, tags=["portfolio"])
+    def add_corporate_action(
+        body: CorporateActionRequest, request: Request, conn: DbDep
+    ) -> CorporateActionSavedResponse:
+        require_full_session(request, conn, cfg)
+        draft = _draft_from(body)
+        try:
+            new_id = corp_actions.create_action(conn, draft)
+        except corp_actions.CorporateActionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except corp_actions.CorporateActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return CorporateActionSavedResponse(id=new_id, status="saved")
+
+    @app.put(
+        "/api/corporate-actions/{action_id}",
+        response_model=CorporateActionSavedResponse,
+        tags=["portfolio"],
+    )
+    def update_corporate_action(
+        action_id: int, body: CorporateActionUpdateRequest, request: Request, conn: DbDep
+    ) -> CorporateActionSavedResponse:
+        require_full_session(request, conn, cfg)
+        row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
+        if row is None or row["retired_at"] is not None:
+            raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+        draft = _draft_from(
+            CorporateActionRequest(
+                instrument_id=row["instrument_id"],
+                action_kind=row["action_kind"],
+                **body.model_dump(),
             )
-        return {"id": int(cur.lastrowid), "status": "saved"}
+        )
+        try:
+            new_id = corp_actions.edit_action(conn, action_id, draft)
+        except corp_actions.CorporateActionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except corp_actions.CorporateActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return CorporateActionSavedResponse(id=new_id, status="saved")
+
+    @app.delete(
+        "/api/corporate-actions/{action_id}",
+        response_model=CorporateActionSavedResponse,
+        tags=["portfolio"],
+    )
+    def remove_corporate_action(
+        action_id: int, request: Request, conn: DbDep
+    ) -> CorporateActionSavedResponse:
+        require_full_session(request, conn, cfg)
+        try:
+            corp_actions.delete_action(conn, action_id)
+        except corp_actions.CorporateActionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return CorporateActionSavedResponse(id=action_id, status="deleted")
+
+    @app.post(
+        "/api/corporate-actions/preview",
+        response_model=CorporateActionPreviewResponse,
+        tags=["portfolio"],
+    )
+    def preview_corporate_action(
+        body: CorporateActionPreviewRequest,
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+    ) -> CorporateActionPreviewResponse:
+        """Units and average cost per account before and after, by the same replay that saving uses."""
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        draft = _draft_from(body)
+        try:
+            corp_actions.require_events(conn, draft.instrument_id)
+            if body.replaces_id is not None:
+                old = conn.execute(
+                    "SELECT instrument_id, action_kind FROM corporate_actions "
+                    "WHERE id = ? AND retired_at IS NULL",
+                    (body.replaces_id,),
+                ).fetchone()
+                if old is None:
+                    raise corp_actions.CorporateActionNotFound(f"Corporate action #{body.replaces_id} not found.")
+                if (old["instrument_id"], old["action_kind"]) != (draft.instrument_id, draft.action_kind):
+                    raise corp_actions.CorporateActionError("An action's kind and instrument cannot be changed.")
+            corp_actions.check_no_clash(conn, draft, ignoring_id=body.replaces_id)
+            result = corp_actions.preview_action(
+                ledger_cache.get(),
+                instrument_id=draft.instrument_id,
+                draft=draft,
+                replacing_id=body.replaces_id,
+                pan=pan or None,
+            )
+        except corp_actions.CorporateActionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except corp_actions.CorporateActionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except corp_actions.CorporateActionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _preview_dto(result)
+
+    @app.get(
+        "/api/corporate-actions/{action_id}/delete-preview",
+        response_model=CorporateActionPreviewResponse,
+        tags=["portfolio"],
+    )
+    def preview_corporate_action_delete(
+        action_id: int,
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+    ) -> CorporateActionPreviewResponse:
+        """What the holdings look like before and after deleting the action. Writes nothing."""
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        row = conn.execute(
+            "SELECT instrument_id FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
+            (action_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+        try:
+            result = corp_actions.preview_action(
+                ledger_cache.get(),
+                instrument_id=int(row["instrument_id"]),
+                draft=None,
+                replacing_id=action_id,
+                pan=pan or None,
+            )
+        except corp_actions.CorporateActionNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return _preview_dto(result)
 
     @app.get("/api/jobs", response_model=list[JobRunDto], tags=["jobs"])
     def list_jobs(request: Request, conn: DbDep) -> list[JobRunDto]:
