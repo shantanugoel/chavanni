@@ -41,7 +41,7 @@ from starlette.routing import Match, get_route_path
 from starlette.types import Scope
 
 from chavanni.core.analytics.income import compute_income, export_income_csv
-from chavanni.core.analytics.lookthrough import compute_look_through
+from chavanni.core.analytics.lookthrough import compute_look_through, lookthrough_payload
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
@@ -256,7 +256,6 @@ from chavanni.web.schemas import (
     MonthlyCashflowDto,
     MonthlyIncomePointDto,
     NoteActionRequest,
-    OverlapCellDto,
     OverviewHoldingDto,
     OverviewResponse,
     PanDto,
@@ -264,7 +263,6 @@ from chavanni.web.schemas import (
     PanUpsertRequest,
     PasskeyDto,
     PendingBonusDto,
-    PlanAuditRowDto,
     PossibleDoubleCountDto,
     PreferencesUpdateRequest,
     PricePointDto,
@@ -301,7 +299,6 @@ from chavanni.web.schemas import (
     TaxLabelsResponse,
     TwrPointDto,
     UnconfirmedAccountDto,
-    UnderlyingStockDto,
     UndoDecisionDto,
     UnmatchedSaleDto,
 )
@@ -559,6 +556,7 @@ def _staleness_limits(conn, cfg: Config) -> dict[str, int]:
         "nse_bhavcopy": int(
             prefs.get("staleness_bhavcopy_days", cfg.staleness_days.get("nse_bhavcopy", 4))
         ),
+        "mf_portfolios": int(cfg.staleness_days.get("mf_portfolios", 40)),
     }
 
 
@@ -1517,8 +1515,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
         )
 
-        # Allocation table
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
+        # Allocation table and look-through coverage
+        lt = compute_look_through(
+            ledger,
+            pan=pan or None,
+            bucket=bucket,
+            holdings_list=holdings_list,
+            staleness_days=staleness,
+            replay=rep,
+        )
         scope_mismatches_by_label: dict[str, list] = {}
         for r in reconcile_rows_ov:
             if r.status != "mismatch":
@@ -2962,77 +2967,33 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         conn: DbDep,
         pan_id: str | None = Query(default=None),
         bucket: str = Query(default="all"),
+        as_of: str | None = Query(default=None),
     ) -> LookThroughResponse:
         require_full_session(request, conn, cfg)
         pan = _scope_pan(conn, pan_id)
-        ledger = ledger_cache.get()
+        if as_of is not None:
+            try:
+                eff_date = date.fromisoformat(as_of.strip()[:10])
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=422, detail="Invalid as_of date; expected YYYY-MM-DD."
+                ) from exc
+            ledger = ledger_cache.get(eff_date)
+        else:
+            ledger = ledger_cache.get()
         rep = replay_lots(ledger)
         holdings_list = compute_holdings(ledger, rep, pan=pan or None, bucket=bucket)
-        lt = compute_look_through(ledger, pan=pan or None, bucket=bucket, holdings_list=holdings_list)
-        provenance = provenance_dates(ledger, holdings_list, pan=pan or None)
+        staleness = _staleness_limits(conn, cfg)
+        lt = compute_look_through(
+            ledger,
+            pan=pan or None,
+            bucket=bucket,
+            holdings_list=holdings_list,
+            staleness_days=staleness,
+            replay=rep,
+        )
         return LookThroughResponse(
-            total_equity_value=_s(lt.total_equity_value) or "0.00",
-            total_portfolio_value=_s(lt.total_portfolio_value) or "0.00",
-            effective_stocks=_s(lt.effective_stocks, 1),
-            top_10_concentration_pct=_s(lt.top_10_concentration_pct, 1),
-            underlying_stocks=[
-                UnderlyingStockDto(
-                    isin=u.isin,
-                    name=u.name,
-                    sector=u.sector,
-                    market_cap=u.market_cap,
-                    direct_value=_s(u.direct_value) or "0.00",
-                    mf_value=_s(u.mf_value) or "0.00",
-                    total_value=_s(u.total_value) or "0.00",
-                    direct_pct=_s(u.direct_pct) or "0.00",
-                    mf_pct=_s(u.mf_pct) or "0.00",
-                    total_pct=_s(u.total_pct) or "0.00",
-                    fund_names=list(u.fund_names),
-                )
-                for u in lt.underlying_stocks
-            ],
-            mf_schemes=[
-                {"instrument_id": sid, "name": sname, "market_value": _s(sval)}
-                for sid, sname, sval in lt.mf_schemes
-            ],
-            overlap_matrix=[
-                OverlapCellDto(
-                    scheme_a_id=c.scheme_a_id,
-                    scheme_a_name=c.scheme_a_name,
-                    scheme_b_id=c.scheme_b_id,
-                    scheme_b_name=c.scheme_b_name,
-                    overlap_pct=_s(c.overlap_pct, 1) or "0.0",
-                    common_stocks=c.common_stocks,
-                )
-                for c in lt.overlap_matrix
-            ],
-            asset_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.asset_allocation
-            ],
-            sector_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.sector_allocation
-            ],
-            market_cap_allocation=[
-                BreakdownSliceDto(label=s.label, value=_s(s.value) or "0.00", pct=_s(s.pct, 1) or "0.0")
-                for s in lt.market_cap_allocation
-            ],
-            plan_audit=[
-                PlanAuditRowDto(
-                    instrument_id=p.instrument_id,
-                    scheme_name=p.scheme_name,
-                    isin=p.isin,
-                    plan_type=p.plan_type,
-                    market_value=_s(p.market_value) or "0.00",
-                    ter=_s(p.ter),
-                    estimated_annual_drag=_s(p.estimated_annual_drag),
-                )
-                for p in lt.plan_audit
-            ],
-            regular_plan_value=_s(lt.regular_plan_value) or "0.00",
-            estimated_annual_commission_drag=_s(lt.estimated_annual_commission_drag) or "0.00",
-            look_through_dates=list(provenance["look_through_dates"]),
+            **lookthrough_payload(lt, pan_id=_pan_id_for(ledger, pan or None))
         )
 
     # --- Inbox / Ingestion ---

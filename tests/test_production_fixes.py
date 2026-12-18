@@ -140,14 +140,14 @@ def test_mf_portfolios_captn3m0_schema_overlap_and_error_on_unknown(tmp_path: Pa
         )
         mf1 = int(
             conn.execute(
-                "INSERT INTO instruments (kind, isin, amfi_code, exchange, name, amc, currency) "
-                "VALUES ('mutual_fund', 'INF879O01027', '122639', 'AMFI', 'Parag Parikh Flexi Cap Fund - Direct Plan - Growth', 'PPFAS Mutual Fund', 'INR')"
+                "INSERT INTO instruments (kind, isin, amfi_code, exchange, name, amc, category, sub_category, currency) "
+                "VALUES ('mutual_fund', 'INF879O01027', '122639', 'AMFI', 'Parag Parikh Flexi Cap Fund - Direct Plan - Growth', 'PPFAS Mutual Fund', 'Equity Scheme', 'Flexi Cap Fund', 'INR')"
             ).lastrowid
         )
         mf2 = int(
             conn.execute(
-                "INSERT INTO instruments (kind, isin, amfi_code, exchange, name, amc, currency) "
-                "VALUES ('mutual_fund', 'INF109K01Z48', '120586', 'AMFI', 'ICICI Prudential Bluechip Fund - Direct Plan - Growth', 'ICICI Prudential Mutual Fund', 'INR')"
+                "INSERT INTO instruments (kind, isin, amfi_code, exchange, name, amc, category, sub_category, currency) "
+                "VALUES ('mutual_fund', 'INF109K01Z48', '120586', 'AMFI', 'ICICI Prudential Bluechip Fund - Direct Plan - Growth', 'ICICI Prudential Mutual Fund', 'Equity Scheme', 'Large Cap Fund', 'INR')"
             ).lastrowid
         )
         mf_fof = int(
@@ -224,7 +224,7 @@ def test_mf_portfolios_captn3m0_schema_overlap_and_error_on_unknown(tmp_path: Pa
 
     ledger = load_ledger(conn, as_of=date(2026, 12, 16))
     lt = compute_look_through(ledger)
-    assert len(lt.mf_schemes) == 2
+    assert len([f for f in lt.funds if f.status in ("covered", "partial")]) == 2
     assert lt.effective_stocks is not None and lt.effective_stocks > Decimal("1")
     assert lt.top_10_concentration_pct is not None and lt.top_10_concentration_pct > Decimal("0")
     pair = next(
@@ -337,8 +337,8 @@ def test_equity_metadata_sync_and_lookthrough_fallbacks(tmp_path: Path) -> None:
         # Mutual Fund holding TCS (with no market_cap on mf_portfolio_holdings row) + NICHECO (with sector)
         mf_id = int(
             conn.execute(
-                "INSERT INTO instruments (kind, isin, exchange, name, currency) "
-                "VALUES ('mutual_fund', 'INF879O01027', 'AMFI', 'Parag Parikh Flexi Cap Fund - Direct Growth', 'INR')"
+                "INSERT INTO instruments (kind, isin, exchange, name, category, sub_category, currency) "
+                "VALUES ('mutual_fund', 'INF879O01027', 'AMFI', 'Parag Parikh Flexi Cap Fund - Direct Growth', 'Equity Scheme', 'Flexi Cap Fund', 'INR')"
             ).lastrowid
         )
         for iid, aid, qty, px in [
@@ -401,8 +401,13 @@ def test_equity_metadata_sync_and_lookthrough_fallbacks(tmp_path: Path) -> None:
     assert by_isin["INE999Z01099"].market_cap == "Unclassified"
     assert by_isin["INE000Z01001"].sector == "Unclassified"
     assert by_isin["INE000Z01001"].market_cap == "Unclassified"
-    assert by_isin["INF740KA1EU7"].sector == "Financial Services"
-    assert by_isin["INF740KA1EU7"].market_cap == "Large Cap"
+    # An ETF without a disclosure is uncovered, never a company row in the look-through table.
+    assert "INF740KA1EU7" not in by_isin
+    etf_row = next(f for f in lt.funds if f.instrument_id == etf_id)
+    assert etf_row.status == "uncovered" and etf_row.reason_code == "no_disclosure"
+    assert conn.execute(
+        "SELECT sector, market_cap FROM instruments WHERE id = ?", (etf_id,)
+    ).fetchone()["sector"] == "Financial Services"
     conn.close()
 
 

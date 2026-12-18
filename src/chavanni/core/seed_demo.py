@@ -480,7 +480,16 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
             ],
         }
         for skey, rows in mf_portfolios.items():
-            for hisin, hname, wt, sec, mcap in rows:
+            # Make the demo funds fully listed: 95% in the listed shares and 5% in a listed cash
+            # row (never call an unlisted remainder cash or debt).
+            total_w = sum((Decimal(wt) for _hisin, _hname, wt, _sec, _mcap in rows), Decimal("0"))
+            remaining = Decimal("95")
+            for idx, (hisin, hname, wt, sec, mcap) in enumerate(rows):
+                if idx < len(rows) - 1 and total_w > 0:
+                    weight = (Decimal(wt) / total_w * remaining).quantize(Decimal("0.01"))
+                else:
+                    weight = remaining
+                remaining -= weight
                 conn.execute(
                     """
                     INSERT INTO mf_portfolio_holdings (
@@ -488,8 +497,17 @@ def seed_demo_data(conn: sqlite3.Connection) -> dict[str, int]:
                         asset_type, sector, market_cap, is_hedged, source
                     ) VALUES (?, ?, ?, ?, ?, 'equity', ?, ?, 0, 'india_mf_info')
                     """,
-                    (inst_ids[skey], month, hisin, hname, wt, sec, mcap),
+                    (inst_ids[skey], month, hisin, hname, str(weight), sec, mcap),
                 )
+            conn.execute(
+                """
+                INSERT INTO mf_portfolio_holdings (
+                    scheme_id, month, holding_isin, holding_name, weight,
+                    asset_type, sector, market_cap, is_hedged, source
+                ) VALUES (?, ?, '', 'Cash & equivalents', '5.00', 'debt', NULL, NULL, 0, 'india_mf_info')
+                """,
+                (inst_ids[skey], month),
+            )
 
         # Record sample recent job runs
         nav_summary = json.dumps(
