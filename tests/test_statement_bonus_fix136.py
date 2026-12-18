@@ -949,3 +949,110 @@ def test_a_cost_the_user_enters_on_a_bonus_row_is_used(world: World, event_type:
 )
 def test_bonus_narrations(narration: str, bonus: bool) -> None:
     assert is_bonus_credit({"narration": narration}) is bonus
+
+
+def test_a_consolidation_between_two_credits_before_the_allotment_date(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    _action(world, inst, allotment="2025-06-13")
+    _split(world, inst, "2025-06-12", "1", "2")
+    _bonus_credit(world, world.acc_a, inst, "2025-06-10", "60")
+    _bonus_credit(world, world.acc_a, inst, "2025-06-13", "20")
+    ledger = load_ledger(world.conn, as_of=date(2025, 7, 1))
+    rep = replay_lots(ledger)
+    assert sum(lot.remaining_units for lot in rep.open_lots) == 100
+    assert statement_bonus_difference_notes(ledger, rep) == []
+
+
+def _demat(w: World, ext: str, pan: str = PAN_A) -> int:
+    acc = w.account(pan, ext)
+    with write_tx(w.conn):
+        w.conn.execute("UPDATE accounts SET institution = 'CDSL' WHERE id = ?", (acc,))
+    return acc
+
+
+def _pan_units(w: World, pan: str = PAN_A) -> Decimal:
+    rep = replay_lots(load_ledger(w.conn, as_of=date(2025, 12, 1)))
+    return sum((lot.remaining_units for lot in rep.open_lots if lot.owner_pan == pan), D("0"))
+
+
+@pytest.mark.parametrize(
+    ("own", "credits", "units", "note"),
+    [
+        ("0", ["100"], 200, None),
+        ("0", ["60", "40"], 200, None),
+        ("0", ["60"], 200, "statement credits 60"),
+        ("0", ["110"], 210, "bonus gives 100"),
+        ("30", ["130"], 260, None),
+        ("30", ["30", "100"], 260, None),
+    ],
+)
+def test_a_demat_credit_is_the_bonus_on_shares_bought_through_a_broker(
+    world: World, own: str, credits: list[str], units: int, note: str | None
+) -> None:
+    inst = world.instrument()
+    demat = _demat(world, "1208160011111111")
+    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
+    if own != "0":
+        world.event(demat, inst, "TRANSFER_IN", "2025-05-12", own, "0")
+    _action(world, inst)
+    for i, qty in enumerate(credits):
+        _bonus_credit(world, demat, inst, f"2025-06-{3 + i:02d}", qty)
+    assert _pan_units(world) == units
+    ledger = load_ledger(world.conn, as_of=date(2025, 12, 1))
+    notes = statement_bonus_difference_notes(ledger, replay_lots(ledger))
+    assert (note is None and notes == []) or (len(notes) == 1 and note in notes[0])
+
+
+def test_another_persons_broker_shares_do_not_explain_a_credit(world: World) -> None:
+    inst = world.instrument()
+    demat = _demat(world, "1208160011111111")
+    world.buy(world.acc_b, inst, "2025-05-10", "100", "20000")
+    _action(world, inst)
+    _bonus_credit(world, demat, inst, "2025-06-03", "100")
+    assert _pan_units(world) == 100
+    assert _pan_units(world, "ABCDE1234F") == 200
+
+
+def test_no_ratio_is_suggested_when_a_broker_also_holds_the_share(world: World) -> None:
+    inst = world.instrument()
+    demat = _demat(world, "1208160011111111")
+    world.buy(world.acc_a, inst, "2025-01-10", "100", "20000")
+    world.event(demat, inst, "TRANSFER_IN", "2025-01-12", "100", "0")
+    _bonus_credit(world, demat, inst, "2025-06-03", "200")
+    (prefill,) = statement_bonus_credit_prefills(load_ledger(world.conn, as_of=date(2025, 7, 1)))
+    assert (prefill.ratio_num, prefill.ratio_den) == ("", "")
+
+
+def test_random_broker_and_demat_histories_equal_the_bonus_entered_by_hand(tmp_path: Path) -> None:
+    for seed in range(25):
+        rng = random.Random(seed)
+        hand, both = World(tmp_path / f"h{seed}"), World(tmp_path / f"s{seed}")
+        brokers = rng.choice([1, 1, 2])
+        rows: list[tuple[int, str, str, str, str]] = []
+        for b in range(brokers):
+            rows.append((b, "BUY", "2025-05-10", str(rng.randint(1, 60) * 10), "20000"))
+            if rng.random() < 0.5:
+                rows.append((b, "SELL", "2025-07-10", "10", "900"))
+        num, den = rng.choice([("1", "1"), ("1", "2"), ("2", "1"), ("1", "5")])
+        split = rng.choice([None, ("2", "1"), ("10", "1")])
+        results = []
+        for w in (hand, both):
+            inst = w.instrument()
+            accs = [w.acc_a, w.account(PAN_A, "A2")][:brokers]
+            for b, kind, on, qty, amount in rows:
+                w.event(accs[b], inst, kind, on, qty, amount)
+            _action(w, inst, num=num, den=den)
+            if split:
+                _split(w, inst, "2025-06-05", *split)
+            if w is both:
+                bonus = sum(D(q) for _b, k, _on, q, _a in rows if k == "BUY") * D(num) / D(den)
+                factor = D(split[0]) if split else D("1")
+                part = (bonus / 2).to_integral_value(ROUND_FLOOR)
+                demats = [_demat(w, "1208160011111111"), _demat(w, "1208160022222222")]
+                _bonus_credit(w, demats[0], inst, "2025-06-03", str(part))
+                _bonus_credit(w, rng.choice(demats), inst, "2025-06-10", str((bonus - part) * factor))
+            gains = _gains(w, date(2025, 12, 1))
+            results.append((_pan_units(w), [(r.gain, r.units) for r in gains.rows]))
+            w.conn.close()
+        assert results[0] == results[1], seed

@@ -173,15 +173,14 @@ def is_statement_bonus_credit_event(ev) -> bool:
     )
 
 
-def _units_factor(action: CorporateAction, actions: Sequence[CorporateAction], on: date) -> Fraction:
-    """Units on `on` for each unit this bonus credited: the splits that came in between."""
-    credited_on = action.allotment_date or action.ex_date
+def _split_factor(action: CorporateAction, actions: Sequence[CorporateAction], on: date) -> Fraction:
+    """How many units on `on` one unit at this bonus's ex-date has become through splits."""
     factor = Fraction(1)
     for ca in actions:
         if (
             ca.action_kind == "SPLIT"
             and ca.instrument_id == action.instrument_id
-            and credited_on < ca.ex_date <= on
+            and action.ex_date < ca.ex_date <= on
             and ca.ratio_num > ZERO
             and ca.ratio_den > ZERO
         ):
@@ -202,16 +201,20 @@ def statement_bonus_credit_action(
     actions: Sequence[CorporateAction],
     effect_units: Mapping[tuple[int, int], Decimal],
     explained: dict[tuple[int, int], Fraction],
-) -> tuple[CorporateAction | None, Decimal, Decimal, Decimal]:
+    broker_accounts: Sequence[int] = (),
+) -> tuple[CorporateAction | None, Decimal, Decimal, dict[int, Decimal]]:
     """The ONE link from a statement bonus credit to its saved bonus action (#125).
 
     For each account and share, the latest saved bonus action whose earlier date of ex-date and
     record date is on or before the credit date, with the credit at most 60 days after the later
     of its ex-date and allotment date. That bonus explains credits account by account in date
     order up to the units it credits to the account; a remainder under one unit is dropped as
-    rounding. `effect_units` and `explained` count units as the bonus credited them, while a credit
-    after a split counts units after it.
-    Returns (action, linked units, remaining units, the whole credit in units of the bonus).
+    rounding. Shares bought through a broker have their bonus in the broker's account, while the
+    depository reports the credit: a demat credit that its own account doesn't explain is explained
+    by `broker_accounts`, the same person's. `effect_units` are units as of the day the bonus is
+    credited (or the credit date, if earlier), `explained` units as of the ex-date.
+    Returns (action, linked units, remaining units, the credit per account it was compared with, in
+    units as of the day the bonus is credited).
     """
     candidates: list[tuple[tuple[date, date, date, int], CorporateAction]] = []
     for action in actions:
@@ -227,22 +230,39 @@ def statement_bonus_credit_action(
         order = (effective, action.ex_date, record, action.id)
         candidates.append((order, action))
     if not candidates:
-        return None, ZERO, credit_units, credit_units
+        return None, ZERO, credit_units, {}
     _, action = max(candidates, key=lambda item: item[0])
-    key = (action.id, account_id)
-    factor = _units_factor(action, actions, credit_date)
-    used = explained.get(key, Fraction(0))
-    capacity = max(Fraction(0), (Fraction(effect_units.get(key, ZERO)) - used) * factor)
-    if Fraction(credit_units) <= capacity:
-        linked, remaining = credit_units, ZERO
-        explained[key] = used + Fraction(credit_units) / factor
-    else:
-        linked = _as_decimal(capacity)
-        remaining = credit_units - linked
-        explained[key] = used + capacity / factor
+    credited_on = action.allotment_date or action.ex_date
+    at_credit = _split_factor(action, actions, credit_date)
+    at_effect = _split_factor(action, actions, min(credit_date, credited_on))
+    left = Fraction(credit_units) / at_credit
+    compared: dict[int, Fraction] = {}
+    surplus_account = account_id
+    for aid in (account_id, *broker_accounts):
+        key = (action.id, aid)
+        units = Fraction(effect_units.get(key, ZERO)) / at_effect
+        if units <= 0:
+            continue
+        if not compared:
+            surplus_account = aid
+        used = explained.get(key, Fraction(0))
+        linked_here = min(left, max(Fraction(0), units - used))
+        explained[key] = used + linked_here
+        left -= linked_here
+        compared[aid] = linked_here
+    if left:
+        compared[surplus_account] = compared.get(surplus_account, Fraction(0)) + left
+    remaining = _as_decimal(left * at_credit)
+    linked = credit_units - remaining
     if remaining < ONE:
         remaining = ZERO
-    return action, linked, remaining, _as_decimal(Fraction(credit_units) / factor)
+    final = _split_factor(action, actions, credited_on)
+    return (
+        action,
+        linked,
+        remaining,
+        {aid: _as_decimal(units * final) for aid, units in compared.items() if units},
+    )
 
 
 def unlinked_statement_bonus_credits(
@@ -636,7 +656,7 @@ def statement_bonus_credit_prefills(
         grouped[(credit.instrument_id, credit.credit_date)].append(credit)
     if not grouped:
         return []
-    from chavanni.core.ledger.engine import replay_checkpoints
+    from chavanni.core.ledger.engine import _account_role, replay_checkpoints
 
     dates = sorted({credit_date - timedelta(days=1) for _iid, credit_date in grouped})
     checkpoints = replay_checkpoints(ledger, dates)
@@ -678,9 +698,20 @@ def statement_bonus_credit_prefills(
                 cps = checkpoints.get((aid, iid))
                 if cps is not None and idx < len(cps):
                     held_by_account[aid] = cps[idx][0]
+        # Units in a broker's account may be in this demat or in one that wasn't imported, so the
+        # units the credit was given for aren't known: no ratio.
+        in_demat = any(_account_role(ledger.accounts[aid]) == "demat" for aid in account_ids)
+        broker_holds = in_demat and idx is not None and any(
+            _account_role(ledger.accounts[aid]) == "broker"
+            and (cps := checkpoints.get((aid, iid))) is not None
+            and idx < len(cps)
+            and cps[idx][0] > ZERO
+            for aid in watched_accounts
+            if aid not in account_ids
+        )
         ratio_num, ratio_den = (
             ("", "")
-            if moved
+            if moved or broker_holds
             else _prefill_ratio(
                 ledger, iid, credits_by_account, held_by_account
             )

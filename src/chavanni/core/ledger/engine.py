@@ -2777,6 +2777,11 @@ def _replay_core(
                 sorted(all_account_ids, key=lambda a: _account_order_key(ledger, a))
             )
         }
+        broker_account_ids = [
+            aid
+            for aid in sorted(all_account_ids, key=account_rank.__getitem__)
+            if _account_role(ledger.accounts[aid]) == "broker"
+        ]
         next_lot_id = [-1]
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -2885,7 +2890,7 @@ def _replay_core(
                             for eff in corporate_action_effects
                             if eff.instrument_id == instrument_id
                         }
-                        linked_action, linked_units, remaining_units, bonus_units = (
+                        linked_action, linked_units, remaining_units, compared_units = (
                             statement_bonus_credit_action(
                                 credit_date=ev.trade_date,
                                 credit_units=abs(ev.quantity),
@@ -2894,17 +2899,23 @@ def _replay_core(
                                 actions=actions,
                                 effect_units=effect_units,
                                 explained=explained_by_action_account,
+                                broker_accounts=(
+                                    broker_account_ids
+                                    if _account_role(ledger.accounts[aid]) == "demat"
+                                    else ()
+                                ),
                             )
                         )
                         if linked_action is not None:
                             matched_statement_bonus_credits[ev.id] = linked_action.id
                             statement_bonus_credit_linked_units[ev.id] = linked_units
                             statement_bonus_credit_remaining_units[ev.id] = remaining_units
-                            key = (linked_action.id, aid)
-                            statement_bonus_credit_totals_by_action[key] = (
-                                statement_bonus_credit_totals_by_action.get(key, ZERO)
-                                + bonus_units
-                            )
+                            for compared_aid, compared_qty in compared_units.items():
+                                key = (linked_action.id, compared_aid)
+                                statement_bonus_credit_totals_by_action[key] = (
+                                    statement_bonus_credit_totals_by_action.get(key, ZERO)
+                                    + compared_qty
+                                )
                             if remaining_units <= ZERO:
                                 continue
                             qty = remaining_units
