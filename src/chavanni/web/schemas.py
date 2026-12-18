@@ -447,6 +447,29 @@ class IncompleteGainRowDto(BaseModel):
     )
 
 
+class SpeculativeGainRowDto(BaseModel):
+    """One same-day speculative/intraday match (issue #16, not verified)."""
+
+    buy_event_id: int
+    sell_event_id: int
+    account_label: str
+    instrument_id: int
+    instrument_name: str
+    isin: str | None
+    kind: str
+    scheme_basis: str
+    buy_date: str
+    sell_date: str
+    units: str
+    buy_amount: str
+    buy_fees: str
+    buy_stt: str
+    sale_amount: str
+    sale_fees: str
+    sale_stt: str
+    gain: str
+
+
 class GainsResponse(BaseModel):
     fy: str
     pan: str
@@ -495,6 +518,30 @@ class GainsResponse(BaseModel):
         description=(
             "Asset-type filter applied to the listed rows only. Totals, tax estimates and the 112A "
             "headroom always cover all of the PAN's assets."
+        ),
+    )
+    speculative_rows: list[SpeculativeGainRowDto] = Field(
+        description=(
+            "Speculative/intraday same-day matches, kept out of 111A/112A/STCG/LTCG totals, the "
+            "tax estimate, 112A headroom, harvesting and the Schedule 112A CSV. Follows rows_filter."
+        ),
+    )
+    speculative_gain: str = Field(
+        description=(
+            "Net speculative/intraday profit or loss for this PAN and FY (all assets). Taxed at slab "
+            "rates; not included in the capital-gains tax estimate."
+        ),
+    )
+    speculative_rule_status: str = Field(
+        description="Evidence status of same-day-before-FIFO matching: not_verified.",
+    )
+    speculative_rule_ref: str = Field(
+        description="Reference to the documented rule for speculative/intraday matching.",
+    )
+    speculative_note: str = Field(
+        description=(
+            "Note that speculative matching is not verified, is taxed at slab rates outside the "
+            "capital-gains estimate, and that a speculation loss only sets off speculation profit."
         ),
     )
 

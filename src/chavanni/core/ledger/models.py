@@ -384,6 +384,30 @@ class ClosedLotMatch:
     sale_price_known: bool = True
 
 
+@dataclass(frozen=True, slots=True)
+class SpeculativeMatch:
+    """Matched same-day buy and sell slices in one account (issue #16).
+
+    See docs/tax-rules.md#intraday-speculative. The slices are speculative/intraday and never
+    touch older lots; their amounts, fees and STT are split from the source fills without losing
+    a paise.
+    """
+
+    buy_event_id: int
+    sell_event_id: int
+    account_id: int
+    instrument_id: int
+    owner_pan: str | None
+    trade_date: date
+    units: Decimal
+    buy_amount: Decimal
+    buy_fees: Decimal
+    buy_stt: Decimal
+    sale_amount: Decimal
+    sale_fees: Decimal
+    sale_stt: Decimal
+
+
 class FyInterestSplit(NamedTuple):
     """One FY's EPF/PPF interest, split into its taxable and exempt parts.
 
@@ -490,6 +514,8 @@ class ReplayResult:
     cash_balances: dict[tuple[int, int], CashBalanceState]
     units_by_acc_inst: dict[tuple[int, int], Decimal]
     unmatched_disposals: list[UnmatchedDisposal] = field(default_factory=list)
+    # Same-day buy/sell slices matched as speculative/intraday (issue #16), outside FIFO lots.
+    speculative_matches: list[SpeculativeMatch] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

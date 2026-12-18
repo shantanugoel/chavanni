@@ -13,6 +13,7 @@ from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
     acquisition_date,
     event_facts,
+    intraday_event_remainders,
     latest_price,
     replay_checkpoints,
 )
@@ -201,6 +202,7 @@ def portfolio_cashflows(
     """
     cutoff = end_date or ledger.as_of
     cfs: list[tuple[date, Decimal]] = []
+    intraday = intraday_event_remainders(ledger)
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
     for ev in source:
@@ -221,6 +223,16 @@ def portfolio_cashflows(
         if not inst.matches_bucket(bucket):
             continue
 
+        # Same-day speculative slices are not delivered investment cash flows (issue #16).
+        remainder = intraday.get(ev.id)
+        if remainder is not None:
+            if remainder.units <= ZERO:
+                continue
+            if ev.event_type in INFLOW_TYPES:
+                cfs.append((acquisition_date(ev), -(remainder.amount + remainder.fees)))
+            elif ev.event_type in OUTFLOW_TYPES:
+                cfs.append((ev.trade_date, max(ZERO, remainder.amount - remainder.fees)))
+            continue
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
             # Money went in on the purchase date, which a user may have entered for an opening balance.
@@ -442,6 +454,7 @@ def twr_and_series(
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
+    intraday = intraday_event_remainders(ledger)
     for ev in ledger.events:
         if ev.trade_date > end:
             continue
@@ -453,15 +466,35 @@ def twr_and_series(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
+        remainder = intraday.get(ev.id)
+        if remainder is not None:
+            if remainder.units <= ZERO:
+                continue
+            if ev.event_type in INFLOW_TYPES:
+                flow = remainder.amount + remainder.fees
+            elif ev.event_type in OUTFLOW_TYPES:
+                flow = max(ZERO, remainder.amount - remainder.fees)
+            else:
+                flow = ZERO
+        elif ev.event_type in INFLOW_TYPES:
+            flow = _inflow_value(ledger, ev)
+        elif ev.event_type in OUTFLOW_TYPES:
+            flow = _outflow_value(ledger, ev)
+        elif ev.event_type == "INTEREST":
+            flow = (
+                max(ZERO, ev.amount - ev.fees)
+                if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO
+                else ZERO
+            )
+        else:
+            flow = ZERO
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
-        if ev.event_type in INFLOW_TYPES:
-            flows_by_date[ev.trade_date] += _inflow_value(ledger, ev)
-        elif ev.event_type in OUTFLOW_TYPES:
-            flows_by_date[ev.trade_date] -= _outflow_value(ledger, ev)
-        elif ev.event_type == "INTEREST":
-            if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
-                flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+        if flow:
+            if ev.event_type in INFLOW_TYPES:
+                flows_by_date[ev.trade_date] += flow
+            else:
+                flows_by_date[ev.trade_date] -= flow
 
     if first_event_date is None:
         return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
