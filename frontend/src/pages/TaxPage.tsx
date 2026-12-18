@@ -702,7 +702,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             ) : (
               <>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
-                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />
+                  Tax-free room left: <Money value={gains.ltcg_112a_headroom} privacy={privacy} />{" "}
+                  {gains.estimate_note && (
+                    <NotVerifiedChip note={gains.estimate_note} label="Tax-free room" />
+                  )}
                 </div>
                 <div className="text-[11px] text-[var(--cv-ink-muted)]">
                   {gainsHeadroomNum > limitNum
@@ -744,7 +747,10 @@ export const TaxPage: React.FC<TaxPageProps> = ({
 
           <div className="cv-card p-4 space-y-1">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
-              Est. CG Tax (112A+111A+112)
+              Est. CG Tax (112A+111A+112){" "}
+              {gains.estimate_note && (
+                <NotVerifiedChip note={gains.estimate_note} label="Estimated tax" />
+              )}
             </div>
             <div className="text-[19px] font-semibold">
               <Money
@@ -1110,6 +1116,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
                   Selling &amp; re-buying eligible long-term equity lots up to this amount resets
                   your cost basis higher.
                 </>
+              )}
+              {harvest.ltcg_112a_headroom != null && harvest.estimate_note && (
+                <p className="mt-1.5 text-[var(--cv-warning)]">{harvest.estimate_note}</p>
               )}
             </div>
           </div>

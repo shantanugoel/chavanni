@@ -555,6 +555,13 @@ class GainsResponse(BaseModel):
             "excluded_sales_count > 0: a left-out sale may hold a gain or a loss."
         ),
     )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose term is not verified "
+            "(split shares). Covers the whole PAN, whatever rows_filter lists."
+        ),
+    )
     estimated_stcg_111a_tax: str
     estimated_ltcg_112a_tax: str
     estimated_ltcg_112_tax: str
@@ -641,6 +648,13 @@ class TaxHarvestResponse(BaseModel):
         description=(
             "Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while "
             "excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss."
+        ),
+    )
+    estimate_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the tax estimate and the 112A headroom count a sale whose term is not verified "
+            "(split shares). Covers the whole PAN, whatever rows_filter lists."
         ),
     )
     stcg_realized: str

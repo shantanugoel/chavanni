@@ -8,6 +8,7 @@ import dataclasses
 import json
 import logging
 import sys
+from collections.abc import Iterable
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -57,6 +58,7 @@ from chavanni.core.tax.gains import (
     HarvestCandidate,
     IncompleteGainRow,
     SpeculativeGainRow,
+    TaxHarvestReport,
     realized_gains,
     tax_harvesting,
 )
@@ -198,6 +200,17 @@ _HEADROOM_UNKNOWN_NOTE = (
 )
 
 
+def _family_estimate_note(reps: Iterable[GainsReport | TaxHarvestReport]) -> str | None:
+    """One line for the household totals; each person's own note is in `by_pan`."""
+    n = sum(1 for r in reps if r.estimate_note)
+    return (
+        f"Not verified: the household totals include {n} {'person' if n == 1 else 'people'} with sales of "
+        "split shares, whose holding period no official source settles. See estimate_note in by_pan."
+        if n
+        else None
+    )
+
+
 def _headroom(value: Decimal, complete: bool) -> str | None:
     """The 112A room left as text, or None while any sale is left out (#13, #15)."""
     return f"{value:.2f}" if complete else None
@@ -217,6 +230,7 @@ def _format_gains_report(
         "ltcg_112a_gain": f"{rep.ltcg_112a_gain:.2f}",
         "ltcg_112a_exemption_limit": f"{rep.ltcg_112a_exemption_limit:.2f}",
         "ltcg_112a_headroom": _headroom(rep.ltcg_112a_headroom, rep.totals_complete),
+        "estimate_note": rep.estimate_note,
         "ltcg_112a_taxable": f"{rep.ltcg_112a_taxable:.2f}",
         "stcg_111a_gain": f"{rep.stcg_111a_gain:.2f}",
         "stcg_slab_gain": f"{rep.stcg_slab_gain:.2f}",
@@ -793,6 +807,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "ltcg_112a_headroom": _headroom(
                 sum((r.ltcg_112a_headroom for r in reps), ZERO), all(r.totals_complete for r in reps)
             ),
+            "estimate_note": _family_estimate_note(reps),
             "ltcg_112a_taxable": f"{sum((r.ltcg_112a_taxable for r in reps), ZERO):.2f}",
             "stcg_111a_gain": f"{sum((r.stcg_111a_gain for r in reps), ZERO):.2f}",
             "stcg_slab_gain": f"{sum((r.stcg_slab_gain for r in reps), ZERO):.2f}",
@@ -881,6 +896,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "scope": mask_pan(eff_pan),
                 "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                 "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                "estimate_note": res.estimate_note,
                 "stcg_realized": f"{res.stcg_realized:.2f}",
                 "excluded_sales_count": res.excluded_sales_count,
                 "totals_complete": res.totals_complete,
@@ -913,6 +929,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "ltcg_112a_headroom": _headroom(
                 sum((res.ltcg_112a_headroom for _, res in results), ZERO), all_complete
             ),
+            "estimate_note": _family_estimate_note(res for _, res in results),
             "stcg_realized": f"{sum((res.stcg_realized for _, res in results), ZERO):.2f}",
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
@@ -921,6 +938,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     "pan": mask_pan(p),
                     "ltcg_112a_realized": f"{res.ltcg_112a_realized:.2f}",
                     "ltcg_112a_headroom": _headroom(res.ltcg_112a_headroom, res.totals_complete),
+                    "estimate_note": res.estimate_note,
                     "stcg_realized": f"{res.stcg_realized:.2f}",
                     "excluded_sales_count": res.excluded_sales_count,
                 }

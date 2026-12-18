@@ -200,6 +200,9 @@ class GainsReport:
     speculative_rows: list[SpeculativeGainRow] = field(default_factory=list)
     speculative_gain: Decimal = ZERO
     speculative_rows_count: int = 0
+    # Set when a sale counted in the totals has a `rule_note`: the tax estimate and the 112A headroom
+    # then rest on that reading too. Covers the whole PAN, whatever `rows_filter` lists.
+    estimate_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
@@ -248,10 +251,25 @@ class TaxHarvestReport:
     # Sales this FY left out of the realized figures because a cost or purchase date is unknown.
     # While any are, the 112A headroom is not known, so no gain-harvesting candidates are listed.
     excluded_sales_count: int = 0
+    # See GainsReport.estimate_note
+    estimate_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
         return self.excluded_sales_count == 0
+
+
+def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
+    """Say so when the totals count a sale whose term is not verified (split shares)."""
+    n = len({r.sell_event_id for r in rows if r.rule_note})
+    if not n:
+        return None
+    return (
+        f"Not verified: the estimated tax and the tax-free room count {n} sale{'' if n == 1 else 's'} of "
+        "split shares, and no official source says which holding period applies. With the other reading "
+        "the tax could be higher and the room smaller. "
+        "(docs/tax-rules.md#corporate-actions-and-transfers)"
+    )
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -789,6 +807,7 @@ def realized_gains(
         speculative_rows=listed_speculative,
         speculative_gain=_q2(speculative_gain),
         speculative_rows_count=len(speculative_all),
+        estimate_note=_estimate_note(rows),
     )
 
 
@@ -1015,6 +1034,7 @@ def tax_harvesting(
         loss_harvest_candidates=loss_candidates,
         rows_filter=bucket or "all",
         excluded_sales_count=gains.excluded_sales_count,
+        estimate_note=gains.estimate_note,
     )
 
 

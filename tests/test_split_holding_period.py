@@ -685,6 +685,44 @@ def test_harvesting_a_split_lot_inside_12_months_of_the_split(tmp_path: Path, pr
     b.conn.close()
 
 
+@pytest.mark.parametrize("sale", ["300000", "75000", None], ids=["split-gain", "split-loss", "no-split"])
+def test_room_and_estimate_say_when_they_rest_on_a_split_sale(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sale: str | None
+) -> None:
+    """A sale of split shares changes the 112A room left for every other lot, so the room, the tax
+    estimate, the harvesting figures and the Overview alert all carry the "not verified" line."""
+    b = Book(tmp_path)
+    b.buy("2023-06-01", "100", "100000")
+    if sale is not None:
+        b.split("2025-03-01", "5")
+        b.sell("2025-09-01", "500", sale)
+    else:
+        b.sell("2025-09-01", "100", "110000")
+    ledger = load_ledger(b.conn, as_of=_d("2025-09-01"))
+    alerts = compute_risk_notes(ledger, b.cfg, dismissed={}, pan_ids=pan_ids(b.conn), pan=PAN)
+    (alert,) = [n for n in alerts if n.note_key.startswith("tax:headroom:")]
+    client, pid = _api(tmp_path, monkeypatch, b, _d("2025-09-01"))
+    params = {"pan_id": pid, "fy": FY25}
+    notes = [
+        client.get("/api/gains", params=params).json()["estimate_note"],
+        # The listed rows follow the filter, the note does not.
+        client.get("/api/gains", params={**params, "bucket": "gold"}).json()["estimate_note"],
+        client.get("/api/gains/harvest", params=params).json()["estimate_note"],
+    ]
+    for tool in ("get_realized_gains", "get_tax_harvesting"):
+        for args in ({"fy": FY25, "pan": PAN}, {"fy": FY25}):
+            res = asyncio.run(create_mcp_server(b.cfg).call_tool(tool, args))
+            sc = getattr(res, "structured_content", None)
+            assert isinstance(sc, dict)
+            notes.append(sc["estimate_note"])
+            if "pan" not in args:
+                notes += [one["estimate_note"] for one in sc["by_pan"]]
+    if sale is None:
+        assert notes == [None] * len(notes) and "Not verified" not in alert.body
+    else:
+        assert all(n.startswith("Not verified") for n in notes) and "Not verified" in alert.body
+
+
 def test_harvesting_a_split_gain_after_the_split_turns_long_term(tmp_path: Path) -> None:
     b = Book(tmp_path)
     b.buy("2023-06-01", "100", "100000")

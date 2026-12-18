@@ -145,6 +145,7 @@ def compute_risk_notes(
                     body=(
                         f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
+                        + (f" {g.estimate_note}" if g.estimate_note else "")
                     ),
                     link_path=f"/tax?pan_id={pid}",
                     link_label="View Tax Harvesting",
