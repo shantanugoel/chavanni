@@ -1441,6 +1441,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a left-out sale may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Estimated Stcg 111A Tax */
             estimated_stcg_111a_tax: string;
             /** Estimated Ltcg 112A Tax */
@@ -2911,6 +2916,11 @@ export interface components {
              * @description Section 112A room left (more 112A gain that leaves the estimated tax unchanged). Null while excluded_sales_count > 0: a sale with an unknown cost or date may hold a gain or a loss.
              */
             ltcg_112a_headroom?: string | null;
+            /**
+             * Estimate Note
+             * @description Set when the tax estimate and the 112A headroom count a sale whose term is not verified (split shares). Covers the whole PAN, whatever rows_filter lists.
+             */
+            estimate_note?: string | null;
             /** Stcg Realized */
             stcg_realized: string;
             /**
