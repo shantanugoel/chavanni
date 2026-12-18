@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import zipfile
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,6 +16,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
@@ -239,6 +240,8 @@ def test_benchmark_prices_are_always_kept(tmp_path: Path) -> None:
 
 
 def test_import_fetches_price_and_history_without_blocking_or_failing_on_network_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pin a weekday so the bhavcopy lookback always requests the date the mock answers.
+    monkeypatch.setattr(clock, "now_utc", lambda: datetime(2026, 12, 18, 6, 0, tzinfo=UTC))
     cfg = _cfg(tmp_path)
     conn = connect_rw(cfg.db_path)
     now = "2026-01-01T00:00:00+00:00"
@@ -263,7 +266,7 @@ def test_import_fetches_price_and_history_without_blocking_or_failing_on_network
             (acc, inst, imp),
         )
 
-    today = date.today()
+    today = today_ist()
     ymd = today.strftime("%Y%m%d")
     csv_text = (
         "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
