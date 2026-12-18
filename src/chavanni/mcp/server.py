@@ -76,6 +76,7 @@ from chavanni.core.settings import (
     get_app_settings,
     touch_mcp_token,
 )
+from chavanni.core.sgb import effective_sgb_details
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
     HARVEST_OPTION_NOTE,
@@ -180,6 +181,24 @@ def _resolve_fy(fy: str | None) -> str:
     target = fy.strip() if fy else indian_fy(today_ist())
     fy_bounds(target)
     return target
+
+
+def _sgb_payload(isin: str | None, metadata: dict) -> dict[str, Any] | None:
+    details = effective_sgb_details(isin, metadata)
+    return {
+        "isin": details.isin,
+        "nse_symbol": details.nse_symbol,
+        "series_name": details.series_name,
+        "issue_date": details.issue_date.isoformat() if details.issue_date else None,
+        "maturity_date": details.maturity_date.isoformat() if details.maturity_date else None,
+        "face_value": f"{details.face_value:.2f}" if details.face_value is not None else None,
+        "coupon_pct": f"{details.coupon_pct:.2f}" if details.coupon_pct is not None else None,
+        "source_issue": details.source_issue,
+        "source_isin": details.source_isin,
+        "from_builtin_table": details.from_builtin_table,
+        "can_edit": not details.from_builtin_table,
+        "has_user_details": details.has_user_details,
+    }
 
 
 def _clamp_limit(limit: int, *, maximum: int = 500) -> int:
@@ -891,6 +910,16 @@ def create_mcp_server(
                     h.pending_bonus_due_on.isoformat() if h.pending_bonus_due_on else None
                 ),
                 "pending_bonus_note": h.pending_bonus_note,
+                "sgb_details": (
+                    _sgb_payload(
+                        ledger.instruments[h.instrument_id].isin,
+                        ledger.instruments[h.instrument_id].metadata
+                        if isinstance(ledger.instruments[h.instrument_id].metadata, dict)
+                        else {},
+                    )
+                    if h.kind == "sgb" and h.instrument_id in ledger.instruments
+                    else None
+                ),
                 "bonus_stripping_adjustment": f"{h.bonus_stripping_adjustment:.2f}",
                 "tax_cost_basis": f"{h.tax_cost_basis:.2f}" if h.tax_cost_basis is not None else None,
                 "paid_avg_cost": f"{h.paid_avg_cost:.4f}" if h.paid_avg_cost is not None else None,
@@ -1592,29 +1621,62 @@ def create_mcp_server(
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = compute_income(ledger, target_fy, pan=eff_pan)
+        rep_pan_id = _pan_id_for(ledger, eff_pan)
         return {
             "fy": rep.fy,
             "scope": mask_pan(eff_pan) if eff_pan else _family_scope(ledger),
             "total_income": f"{rep.total_income:.2f}",
             "taxable_dividend": f"{rep.taxable_dividend:.2f}",
             "exempt_dividend": f"{rep.exempt_dividend:.2f}",
-            "taxable_interest": f"{rep.taxable_interest:.2f}",
-            "exempt_interest": f"{rep.exempt_interest:.2f}",
+            "taxable_interest": (
+                None if rep.taxable_interest is None else f"{rep.taxable_interest:.2f}"
+            ),
+            "exempt_interest": (
+                None if rep.exempt_interest is None else f"{rep.exempt_interest:.2f}"
+            ),
+            "unknown_interest": f"{rep.unknown_interest:.2f}",
             "not_verified": rep.not_verified,
             "dividend_115bbda_taxable": f"{rep.dividend_115bbda_taxable:.2f}",
             "rule_notes": [
                 {"section": n.section, "status": n.status, "note": n.note}
                 for n in rep.rule_notes
             ],
+            "quality": quality_payload(rep.quality, pan_id=rep_pan_id),
             "by_instrument": [
                 {
                     "instrument_name": r.instrument_name,
                     "kind": r.kind,
                     "total_amount": f"{r.total_amount:.2f}",
-                    "taxable_amount": f"{r.taxable_amount:.2f}",
-                    "exempt_amount": f"{r.exempt_amount:.2f}",
+                    "taxable_amount": (
+                        None if r.taxable_amount is None else f"{r.taxable_amount:.2f}"
+                    ),
+                    "exempt_amount": (
+                        None if r.exempt_amount is None else f"{r.exempt_amount:.2f}"
+                    ),
+                    "unknown_interest": f"{r.unknown_interest:.2f}",
+                    "quality": quality_payload(r.quality, pan_id=rep_pan_id),
                 }
                 for r in rep.by_instrument[:20]
+            ],
+            "events": [
+                {
+                    "event_id": e.event_id,
+                    "trade_date": e.trade_date.isoformat(),
+                    "event_type": e.event_type,
+                    "instrument_name": e.instrument_name,
+                    "amount": f"{e.amount:.2f}",
+                    "taxable_amount": (
+                        None if e.taxable_amount is None else f"{e.taxable_amount:.2f}"
+                    ),
+                    "exempt_amount": (
+                        None if e.exempt_amount is None else f"{e.exempt_amount:.2f}"
+                    ),
+                    "tax_bucket": e.tax_bucket,
+                    "rule_section": e.rule_section,
+                    "rule_status": e.rule_status,
+                    "quality": quality_payload(e.quality, pan_id=rep_pan_id),
+                }
+                for e in rep.events[:50]
             ],
         }
 
