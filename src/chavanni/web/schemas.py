@@ -881,7 +881,9 @@ class HarvestSuggestionDto(BaseModel):
     scheme_basis_source: str = Field(
         description="Who decided the tax class: user | amfi | guess | kind."
     )
-    sale_date: str = Field(description="Date the hypothetical sale is placed at (the price date).")
+    sale_date: str = Field(
+        description="Date the trial sale would be made (today, for the current financial year)."
+    )
     price: str
     price_date: str
     sale_amount: str
@@ -898,6 +900,11 @@ class HarvestSuggestionDto(BaseModel):
     )
 
 
+class HarvestReasonDto(BaseModel):
+    code: str
+    message: str
+
+
 class HarvestLeftOutDto(BaseModel):
     account_id: int
     account_label: str
@@ -905,19 +912,18 @@ class HarvestLeftOutDto(BaseModel):
     instrument_name: str
     isin: str | None
     kind: str
-    reason_code: str = Field(
-        description=(
-            "Why nothing (or only part) is suggested: cost_unknown, purchase_date_unknown, "
-            "price_unknown, price_stale, elss_unknown, elss_locked, tax_class_guessed, "
-            "intraday_match, sale_not_matched, exempt_disposal, below_minimum_quantity, "
-            "not_112a_long_term_gain, no_offsettable_gains, "
-            "long_term_loss_needs_long_term_gains or offset_capacity_used."
-        )
+    units: str = Field(description="Units of the holding left out of the suggestions.")
+    reasons: list[HarvestReasonDto] = Field(
+        description="Every reason this holding is left out, together in one row."
     )
-    reason: str
-    units: str
+    locked_units: str = Field(
+        default="0.0000", description="ELSS units locked by the three-year lock-in."
+    )
     unlocks_on: str | None = Field(
-        default=None, description="For elss_locked: the date the lot unlocks (3 years from purchase)."
+        default=None, description="First ELSS unlock date (three years from that unit's purchase)."
+    )
+    unlocks_last_on: str | None = Field(
+        default=None, description="Last ELSS unlock date for this holding."
     )
 
 
@@ -969,22 +975,39 @@ class TaxHarvestResponse(BaseModel):
     )
     left_out: list[HarvestLeftOutDto] = Field(
         description=(
-            "Holdings or lots left out with the reason shown: unknown cost, purchase date, price, "
-            "stale price, guessed tax class where it matters, unknown or locked ELSS, or a loss "
-            "with no gains to offset."
+            "Every holding with units that has no suggestion, or whose units are blocked, with "
+            "all its reasons together: unknown cost, purchase date, price, stale price, guessed "
+            "tax class, ELSS lock-in, intraday match, tax-free limit already used, only "
+            "short-term gains, or a loss that saves no tax."
         )
     )
     loss_offset_note: str | None = Field(
         default=None,
         description=(
-            "Set when a loss sale was left out because there was nothing (or nothing of the right "
-            "term) to offset it against, or the gains were already used up."
+            "Set when a loss sale was left out because it would save no tax this year or there "
+            "was nothing of the right term to offset it against."
         ),
     )
     option_note: str = Field(
         description=(
             "These are options to discuss, not advice; no CA or tax professional has reviewed them."
         )
+    )
+    separate_lists_note: str = Field(
+        default=(
+            "Gain suggestions and loss suggestions are worked out separately, not together."
+        ),
+        description=(
+            "Each gain option is worked out on top of the gain options before it, and each loss "
+            "option on top of the loss options before it; the two lists are not worked out together."
+        ),
+    )
+    year_note: str | None = Field(
+        default=None,
+        description=(
+            "Set when the selected financial year has ended (closed), or has not started; no "
+            "options are suggested in those years."
+        ),
     )
     rows_filter: str = Field(
         default="all",

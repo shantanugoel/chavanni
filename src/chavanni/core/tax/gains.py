@@ -10,8 +10,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
+from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
     fy_bounds,
+    indian_fy,
     latest_price,
     replay_lots,
     scheme_class_on,
@@ -30,6 +32,7 @@ from chavanni.core.ledger.quality import (
     SALE_PRICE_UNKNOWN,
     UNMATCHED_DISPOSAL,
     UNMATCHED_SALE_NOTE,
+    is_bonus_credit,
 )
 from chavanni.core.tax.fund_class import (
     GUESSED_NOTE,
@@ -276,8 +279,14 @@ class HarvestSuggestion:
 
 
 @dataclass(frozen=True, slots=True)
+class HarvestReason:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class HarvestLeftOut:
-    """A holding or lot left out of suggestions, with why; `unlocks_on` is set for locked ELSS."""
+    """One holding left out of suggestions, with all its reasons together."""
 
     account_id: int
     account_label: str
@@ -285,10 +294,11 @@ class HarvestLeftOut:
     instrument_name: str
     isin: str | None
     kind: str
-    reason_code: str
-    reason: str
     units: Decimal
+    reasons: tuple[HarvestReason, ...]
+    locked_units: Decimal = ZERO
     unlocks_on: date | None = None
+    unlocks_last_on: date | None = None
 
 
 HARVEST_OPTION_NOTE = (
@@ -296,15 +306,18 @@ HARVEST_OPTION_NOTE = (
     "recorded prices and the app's own tax calculation, and leaves out costs it does not know "
     "(such as exit load). No chartered accountant or other tax professional has reviewed them."
 )
+SEPARATE_LISTS_NOTE = (
+    "Gain suggestions and loss suggestions are worked out separately, not together."
+)
 HARVEST_PRICE_MAX_AGE_DAYS = 30
 HEADROOM_UNKNOWN_NOTE = (
     "ltcg_112a_headroom is null: some sales need a cost, purchase date or sale price, or an "
     "earlier purchase on record (excluded_sales_count), and each may hold a gain or a loss, so "
     "the Section 112A room left is unknown until they are resolved."
 )
-_EVALUATION_UNUSABLE_REASON = (
-    "The result depends on the fund's tax class, which is a guess (not verified). Set the class "
-    "on the holding or wait for the AMFI category before treating this as an option."
+_GUESSED_DEPENDENT_REASON = (
+    "Not verified: the tax result depends on this fund's tax class, which is a guess. Set the "
+    "class on the holding or wait for the AMFI category before treating it as an option."
 )
 
 
@@ -326,16 +339,13 @@ class TaxHarvestReport:
     loss_suggestions: list[HarvestSuggestion]
     left_out: list[HarvestLeftOut]
     rows_filter: str = "all"
-    # Sales this FY left out of the realized figures because a cost, purchase date or price is
-    # unknown, or there is an unmatched sale. While any are, gain suggestions are withheld.
     excluded_sales_count: int = 0
-    # See GainsReport.estimate_note
     estimate_note: str | None = None
-    # Set when a loss could not be suggested because there is nothing (of the right term) to
-    # offset it against, or the realised gains were already used up.
     loss_offset_note: str | None = None
     option_note: str = HARVEST_OPTION_NOTE
+    separate_lists_note: str = SEPARATE_LISTS_NOTE
     headroom_note: str | None = None
+    year_note: str | None = None
 
     @property
     def totals_complete(self) -> bool:
@@ -343,19 +353,17 @@ class TaxHarvestReport:
 
 
 @dataclass(frozen=True, slots=True)
-class _SaleEval:
-    """One in-memory hypothetical sale's result, from the same realized_gains code."""
-
+class _TrialMetrics:
     valid: bool = True
-    invalid_reason_code: str | None = None
+    invalid_code: str | None = None
     invalid_reason: str | None = None
-    rows: tuple[RealizedGainRow, ...] = ()
-    short_term_gain: Decimal = ZERO
-    long_term_gain: Decimal = ZERO
-    long_term_112a_gain: Decimal = ZERO
-    total_gain: Decimal = ZERO
-    has_short_term: bool = False
-    bonus_held: bool = False
+    total_tax: Decimal = ZERO
+    slab_short: Decimal = ZERO
+    slab_long: Decimal = ZERO
+    sale_short_gain: Decimal = ZERO
+    sale_long_gain: Decimal = ZERO
+    sale_lt112a_gain: Decimal = ZERO
+    independent: bool = True
 
 def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
     """Say what the estimated tax and the tax-free room rest on when a counted sale is not verified.
@@ -612,6 +620,7 @@ def realized_gains(
     replay: ReplayResult | None = None,
     *,
     bucket: str | None = None,
+    _rows_only: bool = False,
 ) -> GainsReport:
     """Compute per-PAN realized FIFO capital gains for an Indian financial year.
 
@@ -911,6 +920,31 @@ def realized_gains(
         )
 
     rows.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id))
+    if _rows_only:
+        # Internal path for a trial sale in tax_harvesting: same row build, no headroom search
+        # or whole-PAN totals (the caller combines the sale's rows with the current state rows).
+        incomplete.sort(
+            key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id is None, r.lot_id or 0)
+        )
+        return GainsReport(
+            fy=fy,
+            pan=pan,
+            rows=rows,
+            stcg_111a_gain=ZERO,
+            stcg_slab_gain=ZERO,
+            ltcg_112a_gain=ZERO,
+            ltcg_112_gain=ZERO,
+            exempt_gain=ZERO,
+            ltcg_112a_exemption_limit=equity_ltcg_exemption(fy),
+            ltcg_112a_exemption_used=ZERO,
+            ltcg_112a_taxable=ZERO,
+            ltcg_112a_headroom=ZERO,
+            estimated_stcg_111a_tax=ZERO,
+            estimated_ltcg_112a_tax=ZERO,
+            estimated_ltcg_112_tax=ZERO,
+            incomplete_rows=incomplete,
+            excluded_sales_count=len({r.sell_event_id for r in incomplete}),
+        )
 
     stcg_111a, stcg_slab, ltcg_112a, ltcg_112 = _section_totals(rows)
     exempt = sum((r.gain for r in rows if r.term == "EXEMPT"), ZERO)
@@ -1173,46 +1207,77 @@ def _harvest_breakpoints(prefix_lots, step: Decimal, max_units: Decimal) -> list
     return sorted(points)
 
 
-def _last_true_step(
-    lo: int, hi: int, evaluate_at_step, predicate
-) -> int:
-    """Largest step index in [lo, hi] whose result satisfies `predicate` (true then false)."""
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if predicate(evaluate_at_step(mid)):
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
+def _metrics_from_raw(
+    raw: Mapping[_Group, Decimal], limit: Decimal
+) -> tuple[Decimal, Decimal, Decimal]:
+    """The app's own estimated tax and slab-rate gains left after set-off for grouped rows."""
+    so = _set_off(_net_same_rate_ltcg(raw), limit)
+    total = _q2(so.tax_111a) + _q2(so.tax_112a) + _q2(so.tax_112)
+    # All slab-rate results the current rule table can produce are short-term (s.50AA / SLAB).
+    return total, so.slab_left, ZERO
 
 
-def _loss_offset_capacities(rows: list[RealizedGainRow]) -> tuple[Decimal, Decimal]:
-    """Gains still available in the FY for new losses: (long-term only, any term).
+def _metrics_from_rows(
+    rows: list[RealizedGainRow], limit: Decimal
+) -> tuple[Decimal, Decimal, Decimal]:
+    """The app's own estimated tax and slab-rate gains left after set-off for `rows`."""
+    return _metrics_from_raw(_raw_groups(rows), limit)
 
-    Same-rate netting and the documented set-off rule are applied first to the already realised
-    gains and losses (issue #61): a long-term loss can use only long-term gains, and an existing
-    short-term loss uses the lowest-taxed (long-term) gains first. What remains is the room a new
-    loss can offset this year; a loss beyond it would be carried forward, not set off.
+
+def _bonus_units_for_pan(
+    ledger: Ledger, rep: ReplayResult, pan: str, instrument_id: int
+) -> tuple[bool, tuple[date, ...], bool]:
+    """(held or due, known record dates, has an unknown record date) for a PAN and instrument.
+
+    Looks at every account of the PAN: corporate-action bonus lots, pending bonus credits not
+    yet allotted, and bonus credits from statements (recognised by `is_bonus_credit`).
     """
-    groups = _gain_groups(rows)
-    lt_gain = sum(
-        (g for (bucket, _rate), g in groups.items() if bucket in _LONG_TERM and g > ZERO), ZERO
-    )
-    st_gain = sum(
-        (g for (bucket, _rate), g in groups.items() if bucket in _SHORT_TERM and g > ZERO), ZERO
-    )
-    lt_loss = sum(
-        (-g for (bucket, _rate), g in groups.items() if bucket in _LONG_TERM and g < ZERO), ZERO
-    )
-    st_loss = sum(
-        (-g for (bucket, _rate), g in groups.items() if bucket in _SHORT_TERM and g < ZERO), ZERO
-    )
-    lt_after_existing_lt = max(ZERO, lt_gain - lt_loss)
-    # Existing short-term loss is set against the remaining lowest-taxed (long-term) gains first.
-    lt_remaining = max(ZERO, lt_after_existing_lt - st_loss)
-    st_loss_left = max(ZERO, st_loss - lt_after_existing_lt)
-    st_remaining = max(ZERO, st_gain - st_loss_left)
-    return lt_remaining, lt_remaining + st_remaining
+    held = False
+    known_dates: set[date] = set()
+    unknown_date = False
+    actions = {
+        ca.id: ca
+        for ca in ledger.corporate_actions.get(instrument_id, ())
+        if ca.action_kind == "BONUS"
+    }
+    events_by_id = {ev.id: ev for ev in ledger.events}
+    account_ids = {
+        aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan
+    }
+    for lot in rep.open_lots:
+        if lot.instrument_id != instrument_id or lot.owner_pan != pan:
+            continue
+        if lot.remaining_units <= ZERO:
+            continue
+        if lot.event_type == "BONUS":
+            held = True
+            action_id = None
+            if lot.lot_id < 0:
+                action_id = (-lot.lot_id) // 1_000_000
+            action = actions.get(action_id) if action_id is not None else None
+            if action is not None and action.record_date is not None:
+                known_dates.add(action.record_date)
+            else:
+                unknown_date = True
+        elif lot.event_type == "TRANSFER_IN":
+            source = events_by_id.get(lot.lot_id)
+            if source is not None and is_bonus_credit(source.detail):
+                held = True
+                unknown_date = True
+    for effect in rep.pending_bonus_credits:
+        if (
+            effect.instrument_id != instrument_id
+            or effect.account_id not in account_ids
+            or effect.credited_units <= ZERO
+        ):
+            continue
+        held = True
+        action = actions.get(effect.action_id)
+        if action is not None and action.record_date is not None:
+            known_dates.add(action.record_date)
+        else:
+            unknown_date = True
+    return held, tuple(sorted(known_dates)), unknown_date
 
 
 def _bonus_stripping_warning(
@@ -1220,319 +1285,644 @@ def _bonus_stripping_warning(
     instrument_id: int,
     rows: tuple[RealizedGainRow, ...],
     sale_date: date,
-    bonus_held: bool,
+    bonus_info: tuple[bool, tuple[date, ...], bool],
 ) -> HarvestWarning | None:
-    """Warn about a loss on a purchase near a bonus record date (docs: bonus stripping)."""
-    if not bonus_held:
+    """Warn about a loss on a purchase near a bonus record date (bonus stripping)."""
+    held, known_dates, unknown_date = bonus_info
+    if not held:
         return None
-    actions = [
-        ca
-        for ca in ledger.corporate_actions.get(instrument_id, ())
-        if ca.action_kind == "BONUS"
-    ]
-    for row in rows:
-        if row.gain >= ZERO:
+    loss_rows = [row for row in rows if row.gain < ZERO]
+    if not loss_rows:
+        return None
+    for record in known_dates:
+        if record > sale_date:
             continue
-        for ca in actions:
-            if ca.ex_date > sale_date:
-                continue
-            record = ca.record_date or ca.ex_date
-            if (
-                add_months(record, -3) <= row.acq_date <= record
-                and record <= sale_date <= add_months(record, 9)
-            ):
-                return HarvestWarning(
-                    code="bonus_stripping",
-                    message=(
-                        "Possible bonus-stripping rule (s.94(8) / s.175(9)): this sale includes a "
-                        "loss on units bought within 3 months before a bonus record date (or the "
-                        "ex-date where no record date is recorded), and bonus units are still held. "
-                        "A loss on such a purchase sold within 9 months after that date can be "
-                        "ignored and added to the bonus units' cost; check the dates "
-                        "(docs/tax-rules.md#bonus-stripping)."
-                    ),
-                )
+        if any(
+            add_months(record, -3) <= row.acq_date <= record
+            and record <= sale_date <= add_months(record, 9)
+            for row in loss_rows
+        ):
+            return HarvestWarning(
+                code="bonus_stripping",
+                message=(
+                    "Possible bonus-stripping rule: this sale includes a loss on units bought near "
+                    f"the bonus record date {record.isoformat()} while bonus units are still held or "
+                    "due. A loss on units bought within 3 months before that date and sold within 9 "
+                    "months after it can be ignored and added to the bonus units' cost; check the "
+                    "dates and whether you still hold the bonus units."
+                ),
+            )
+    if unknown_date:
+        return HarvestWarning(
+            code="bonus_stripping",
+            message=(
+                "Possible bonus-stripping rule: this sale includes a loss while bonus units of this "
+                "share are still held or due, but the bonus record date is not known. Check whether "
+                "the purchase was within 3 months before that date and the sale within 9 months "
+                "after it; such a loss can be ignored and added to the bonus units' cost."
+            ),
+        )
     return None
 
 
-def _sale_warnings(
+def _make_warnings(
     ledger: Ledger,
     instrument,
     rows: tuple[RealizedGainRow, ...],
     sale_date: date,
     *,
     has_short_term: bool,
-    bonus_held: bool,
+    bonus_info: tuple[bool, tuple[date, ...], bool],
 ) -> tuple[HarvestWarning, ...]:
     warnings: list[HarvestWarning] = []
     if instrument.effective_kind == "mutual_fund":
-        exit_msg = (
-            "Exit load is not known: Chavanni has no exit-load data for this fund, so the result "
-            "does not include any exit load."
+        warnings.append(
+            HarvestWarning(
+                "exit_load_unknown",
+                "Exit load is not known: Chavanni has no exit-load data for this fund, so the "
+                "result does not include any exit load.",
+            )
         )
-    else:
-        exit_msg = (
-            "Exit load is not known for this holding: Chavanni has no exit-load data, so the "
-            "result does not include any exit load."
-        )
-    warnings.append(HarvestWarning("exit_load_unknown", exit_msg))
     if has_short_term:
         warnings.append(
             HarvestWarning(
                 code="short_term_part",
                 message=(
-                    "Part of this sale is short term, so short-term holding rules and set-off "
-                    "apply to that part (docs/tax-rules.md#holding-periods, "
-                    "docs/tax-rules.md#loss-set-off)."
+                    "Part of this sale is short term. Short-term gains are taxed at 20% on listed "
+                    "equity (15% before 23 July 2024) or at your slab rate for other assets, and "
+                    "short-term losses can be set off against any capital gain."
                 ),
             )
         )
-    bonus = _bonus_stripping_warning(ledger, instrument.id, rows, sale_date, bonus_held)
+    bonus = _bonus_stripping_warning(
+        ledger, instrument.id, rows, sale_date, bonus_info
+    )
     if bonus is not None:
         warnings.append(bonus)
     return tuple(warnings)
 
 
-def _evaluate_hypothetical_sale(
-    ledger: Ledger,
-    fy: str,
-    pan: str,
+@dataclass(slots=True)
+class _Position:
+    account_id: int
+    instrument_id: int
+    account_label: str
+    instrument_name: str
+    isin: str | None
+    kind: str
+    instrument: object
+    cls: object
+    price: PricePoint
+    prefix_lots: list
+    max_units: Decimal
+    step: Decimal
+    breakpoints: list[Decimal]
+    total_units: Decimal
+    matches_bucket: bool
+    may_loss: bool = True
+    may_gain: bool = True
+    all_nonnegative: bool = False
+    fast_gain: bool = False
+    fast_loss: bool = False
+    saw_loss_sale: bool = False
+    saw_gain_sale: bool = False
+    saw_lt112a_gain: bool = False
+    saw_short_gain: bool = False
+    saw_long_non112a_gain: bool = False
+    saw_long_term_loss: bool = False
+    saw_short_term_loss: bool = False
+    saw_dependent: bool = False
+    saw_intraday: bool = False
+    gain_room_unknown: bool = False
+    loss_chosen: bool = False
+    gain_chosen: bool = False
+
+
+class _TrialEvaluator:
+    """Evaluate a trial sale for one account and instrument, replaying only those events."""
+
+    def __init__(
+        self,
+        *,
+        ledger: Ledger,
+        fy: str,
+        pan: str,
+        position: _Position,
+        eval_date: date,
+        state_raw: Mapping[_Group, Decimal],
+        state_metrics: _TrialMetrics,
+        limit: Decimal,
+        trial_event_id: int,
+    ) -> None:
+        self.ledger = ledger
+        self.fy = fy
+        self.pan = pan
+        self.pos = position
+        self.eval_date = eval_date
+        self.state_raw = state_raw
+        self.state_metrics = state_metrics
+        self.limit = limit
+        self.trial_event_id = trial_event_id
+        self.cache: dict[Decimal, _TrialMetrics] = {ZERO: state_metrics}
+        self.mini_events = [
+            ev
+            for ev in ledger.events
+            if ev.account_id == position.account_id
+            and ev.instrument_id == position.instrument_id
+        ]
+        self.actions = {
+            position.instrument_id: list(
+                ledger.corporate_actions.get(position.instrument_id, ())
+            )
+        }
+
+    def _note(self, m: _TrialMetrics) -> None:
+        pos = self.pos
+        if not m.valid:
+            if m.invalid_code == "intraday_match":
+                pos.saw_intraday = True
+            return
+        if not m.independent:
+            pos.saw_dependent = True
+        total = m.sale_short_gain + m.sale_long_gain
+        if total < ZERO:
+            pos.saw_loss_sale = True
+        if total > ZERO:
+            pos.saw_gain_sale = True
+        if m.sale_short_gain < ZERO:
+            pos.saw_short_term_loss = True
+        if m.sale_long_gain < ZERO:
+            pos.saw_long_term_loss = True
+        if m.sale_short_gain > ZERO:
+            pos.saw_short_gain = True
+        if m.sale_lt112a_gain > ZERO:
+            pos.saw_lt112a_gain = True
+        elif m.sale_long_gain > ZERO:
+            pos.saw_long_non112a_gain = True
+
+    def run(self, qty: Decimal) -> tuple[_TrialMetrics, tuple[RealizedGainRow, ...]]:
+        if qty <= ZERO:
+            return self.state_metrics, ()
+        pos = self.pos
+        price = pos.price.price
+        event = LedgerEvent(
+            id=self.trial_event_id,
+            event_type="SELL",
+            account_id=pos.account_id,
+            instrument_id=pos.instrument_id,
+            trade_date=self.eval_date,
+            settle_date=None,
+            quantity=qty,
+            price=price,
+            amount=_q2(qty * price),
+            fees=ZERO,
+            currency="INR",
+            related_event_id=None,
+            source_kind="manual",
+            import_file_id=None,
+            dedup_key="harvest-option",
+            occurrence_index=0,
+            detail={},
+        )
+        draft = replace(
+            self.ledger,
+            events=[*self.mini_events, event],
+            corporate_actions=self.actions,
+            memo=dict(self.ledger.memo),
+        )
+        rep = replay_lots(draft, as_of=self.eval_date)
+        if any(
+            m.sell_event_id == event.id and m.units > ZERO
+            for m in rep.speculative_matches
+        ):
+            return (
+                _TrialMetrics(
+                    valid=False,
+                    invalid_code="intraday_match",
+                    invalid_reason=(
+                        "A sale on this date in this account would match a same-day buy as "
+                        "speculative/intraday, so it is not a capital-gains sale."
+                    ),
+                ),
+                (),
+            )
+        gains = realized_gains(
+            draft, self.fy, self.pan, replay=rep, _rows_only=True
+        )
+        if any(ir.sell_event_id == event.id for ir in gains.incomplete_rows):
+            return (
+                _TrialMetrics(
+                    valid=False,
+                    invalid_code="sale_not_matched",
+                    invalid_reason=(
+                        "The trial sale could not be matched to known lots for the whole "
+                        "quantity, so no gain is guessed."
+                    ),
+                ),
+                (),
+            )
+        rows = tuple(r for r in gains.rows if r.sell_event_id == event.id)
+        if not rows or sum((r.units for r in rows), ZERO) != qty:
+            return (
+                _TrialMetrics(
+                    valid=False,
+                    invalid_code="sale_not_matched",
+                    invalid_reason=(
+                        "The trial sale could not be matched to known lots for the whole "
+                        "quantity, so no gain is guessed."
+                    ),
+                ),
+                (),
+            )
+        if any(r.term == "EXEMPT" for r in rows):
+            return (
+                _TrialMetrics(
+                    valid=False,
+                    invalid_code="exempt_disposal",
+                    invalid_reason=(
+                        "This sale would be exempt from capital gains, so there is no taxable "
+                        "gain or loss to harvest."
+                    ),
+                ),
+                (),
+            )
+        short_gain = _q2(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
+        long_gain = _q2(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
+        lt112a_gain = _q2(
+            sum(
+                (r.gain for r in rows if r.term == "LTCG" and r.section == "112A"),
+                ZERO,
+            )
+        )
+        independent = True
+        if getattr(pos.cls, "guessed", False):
+            independent = all(
+                r.term == "STCG" and r.gain <= ZERO for r in rows
+            )
+        combined_raw = defaultdict(Decimal, self.state_raw)
+        for group_key, value in _raw_groups(list(rows)).items():
+            combined_raw[group_key] += value
+        total, slab_short, slab_long = _metrics_from_raw(combined_raw, self.limit)
+        metrics = _TrialMetrics(
+            total_tax=total,
+            slab_short=slab_short,
+            slab_long=slab_long,
+            sale_short_gain=short_gain,
+            sale_long_gain=long_gain,
+            sale_lt112a_gain=lt112a_gain,
+            independent=independent,
+        )
+        return metrics, rows
+
+    def metrics(self, qty: Decimal) -> _TrialMetrics:
+        if qty not in self.cache:
+            result, _ = self.run(qty)
+            self.cache[qty] = result
+            self._note(result)
+        return self.cache[qty]
+
+
+def _search_best(
+    evaluator: _TrialEvaluator,
+    position: _Position,
+    before: _TrialMetrics,
+    mode: str,
     *,
-    account_id: int,
-    instrument_id: int,
-    qty: Decimal,
-    price: Decimal,
-    eval_date: date,
-    inst_events: list[LedgerEvent],
-    next_event_id: int,
-) -> _SaleEval:
-    """Replay the ledger with one in-memory SELL event and read the same realized-gains rows.
+    gain_room: Decimal | None = None,
+) -> tuple[Decimal, _TrialMetrics] | None:
+    step = position.step
+    max_steps = int(
+        (position.max_units / step).to_integral_value(rounding=ROUND_FLOOR)
+    )
+    points = {
+        int((q / step).to_integral_value(rounding=ROUND_FLOOR))
+        for q in position.breakpoints
+    }
+    points.update({0, max_steps})
+    bps = sorted(p for p in points if 0 <= p <= max_steps)
 
-    Nothing is written to SQLite. The mini ledger holds every event, account and corporate action
-    of this instrument so FIFO and same-day matching are the app's own, and `realized_gains()` is
-    the same code the Tax page uses.
-    """
-    if qty <= ZERO:
-        return _SaleEval()
-    sale_event = LedgerEvent(
-        id=next_event_id,
-        event_type="SELL",
-        account_id=account_id,
-        instrument_id=instrument_id,
-        trade_date=eval_date,
-        settle_date=None,
-        quantity=qty,
-        price=price,
-        amount=_q2(qty * price),
-        fees=ZERO,
-        currency="INR",
-        related_event_id=None,
-        source_kind="manual",
-        import_file_id=None,
-        dedup_key="harvest-option",
-        occurrence_index=0,
-        detail={},
+    def res(idx: int) -> _TrialMetrics:
+        return evaluator.metrics(step * idx)
+
+    def common(m: _TrialMetrics) -> bool:
+        return (
+            m.valid
+            and m.independent
+            and m.total_tax <= before.total_tax
+            and m.slab_short <= before.slab_short
+            and m.slab_long <= before.slab_long
+        )
+
+    def gain_ok(m: _TrialMetrics) -> bool:
+        return common(m) and (
+            gain_room is None or m.sale_lt112a_gain <= gain_room
+        )
+
+    def metric_key(m: _TrialMetrics) -> tuple[Decimal, Decimal, Decimal]:
+        return (m.total_tax, m.slab_short, m.slab_long)
+
+    best_key: tuple | None = None
+    best_idx: int | None = None
+    best_metrics: _TrialMetrics | None = None
+
+    def consider(idx: int) -> None:
+        nonlocal best_key, best_idx, best_metrics
+        if idx <= 0:
+            return
+        m = res(idx)
+        if not common(m):
+            return
+        if mode == "loss":
+            if not (
+                m.total_tax < before.total_tax
+                or m.slab_short < before.slab_short
+                or m.slab_long < before.slab_long
+            ):
+                return
+            if (m.sale_short_gain + m.sale_long_gain) >= ZERO:
+                return
+            key = (*metric_key(m), idx)
+        else:
+            if not gain_ok(m) or m.sale_lt112a_gain <= ZERO:
+                return
+            key = (-m.sale_lt112a_gain, idx)
+        if best_key is None or key < best_key:
+            best_key, best_idx, best_metrics = key, idx, m
+
+    def boundary(a: int, b: int, pred) -> set[int]:
+        if a >= b:
+            return set()
+        pa = pred(res(a))
+        pb = pred(res(b))
+        if pa == pb:
+            return set()
+        lo, hi = a, b
+        while lo + 1 < hi:
+            mid = (lo + hi) // 2
+            if pred(res(mid)) == pa:
+                lo = mid
+            else:
+                hi = mid
+        found = {lo, hi}
+        if lo > a:
+            found.add(lo - 1)
+        if hi < b:
+            found.add(hi + 1)
+        return found
+
+    def loss_constraint(m: _TrialMetrics) -> bool:
+        return (
+            common(m)
+            and (
+                m.total_tax < before.total_tax
+                or m.slab_short < before.slab_short
+                or m.slab_long < before.slab_long
+            )
+            and (m.sale_short_gain + m.sale_long_gain) < ZERO
+        )
+
+    for a, b in zip(bps, bps[1:], strict=False):
+        if a == b:
+            consider(a)
+            continue
+        ma, mb = res(a), res(b)
+        seg: set[int] = {a, b}
+
+        def state_ok(m: _TrialMetrics) -> bool:
+            return m.valid and m.independent
+
+        va, vb = state_ok(ma), state_ok(mb)
+        if va != vb:
+            seg |= boundary(a, b, state_ok)
+        if not (va and vb):
+            for idx in sorted(seg):
+                if 0 <= idx <= max_steps:
+                    consider(idx)
+            continue
+        ca, cb = common(ma), common(mb)
+        if mode == "loss":
+            if ca != cb:
+                seg |= boundary(a, b, lambda m: common(m))
+            total_a = ma.sale_short_gain + ma.sale_long_gain
+            total_b = mb.sale_short_gain + mb.sale_long_gain
+            if (total_a < ZERO) != (total_b < ZERO):
+                seg |= boundary(
+                    a, b, lambda m: (m.sale_short_gain + m.sale_long_gain) < ZERO
+                )
+            ka, kb = metric_key(ma), metric_key(mb)
+            if kb <= ka:
+                if cb and (kb != ka or not ca):
+                    # Check the neighbour before b first: usually b is the first point
+                    # reaching the best result and no binary search is needed.
+                    need = False
+                    if b - 1 > a:
+                        prev = res(b - 1)
+                        need = (
+                            common(prev)
+                            and (
+                                prev.total_tax < before.total_tax
+                                or prev.slab_short < before.slab_short
+                                or prev.slab_long < before.slab_long
+                            )
+                            and (prev.sale_short_gain + prev.sale_long_gain) < ZERO
+                            and metric_key(prev) <= kb
+                        )
+                    elif b - 1 == a:
+                        need = (
+                            ca
+                            and (
+                                ma.total_tax < before.total_tax
+                                or ma.slab_short < before.slab_short
+                                or ma.slab_long < before.slab_long
+                            )
+                            and total_a < ZERO
+                            and metric_key(ma) <= kb
+                        )
+                    if need:
+                        seg |= boundary(
+                            a,
+                            b,
+                            lambda m, t=kb: m.valid
+                            and m.independent
+                            and m.total_tax <= before.total_tax
+                            and m.slab_short <= before.slab_short
+                            and m.slab_long <= before.slab_long
+                            and (
+                                m.total_tax < before.total_tax
+                                or m.slab_short < before.slab_short
+                                or m.slab_long < before.slab_long
+                            )
+                            and (m.sale_short_gain + m.sale_long_gain) < ZERO
+                            and metric_key(m) <= t,
+                        )
+                # if cb is false and ca true, the common boundary added above is the last
+                # valid point (metrics were increasing) or not needed if both false.
+            elif ka <= kb:
+                # Metrics rise toward b: a is best, or the first common-valid point (handled
+                # by the common boundary above).
+                pass
+            else:
+                for getter in (
+                    lambda m: m.total_tax,
+                    lambda m: m.slab_short,
+                    lambda m: m.slab_long,
+                ):
+                    val_a, val_b = getter(ma), getter(mb)
+                    if val_a != val_b:
+                        target = min(val_a, val_b)
+                        seg |= boundary(
+                            a,
+                            b,
+                            lambda m, g=getter, t=target: m.valid
+                            and m.independent
+                            and g(m) <= t,
+                        )
+                seg |= boundary(
+                    a,
+                    b,
+                    lambda m, _ka=ka, _kb=kb: common(m)
+                    and metric_key(m) <= _ka
+                    and metric_key(m) <= _kb,
+                )
+        else:
+            ca, cb = gain_ok(ma), gain_ok(mb)
+            if ca != cb:
+                seg |= boundary(a, b, lambda m: gain_ok(m))
+            ga, gb = ma.sale_lt112a_gain, mb.sale_lt112a_gain
+            if ga <= gb:
+                if cb and (gb > ga or not ca):
+                    target = gb
+                    need = False
+                    if b - 1 > a:
+                        prev = res(b - 1)
+                        need = gain_ok(prev) and prev.sale_lt112a_gain >= target
+                    elif b - 1 == a and ca:
+                        need = ma.sale_lt112a_gain >= target
+                    if need:
+                        seg |= boundary(
+                            a,
+                            b,
+                            lambda m, t=target: gain_ok(m)
+                            and m.sale_lt112a_gain >= t,
+                        )
+                # if cb is false and ca true, the common boundary gives the last valid point
+        for idx in sorted(seg):
+            if 0 <= idx <= max_steps:
+                consider(idx)
+    if best_idx is None or best_metrics is None:
+        return None
+    return step * best_idx, best_metrics
+
+def _last_true_index(lo: int, hi: int, pred) -> int:
+    """Largest index in [lo, hi] where pred is true (true then false); 0 if none."""
+    best = 0
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if pred(mid):
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _first_true_index(lo: int, hi: int, pred) -> int | None:
+    """Smallest index in [lo, hi] where pred is true (false then true)."""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if pred(mid):
+            if mid == lo or not pred(mid - 1):
+                return mid
+            hi = mid - 1
+        else:
+            lo = mid + 1
+    return None
+
+
+def _search_fast_gain(
+    evaluator: _TrialEvaluator,
+    position: _Position,
+    before: _TrialMetrics,
+    gain_room: Decimal | None,
+) -> tuple[Decimal, _TrialMetrics] | None:
+    """All prefix lots are positive long-term 112A gains: the constraints are monotonic."""
+    step = position.step
+    max_steps = int(
+        (position.max_units / step).to_integral_value(rounding=ROUND_FLOOR)
     )
-    draft = replace(
-        ledger,
-        events=[*inst_events, sale_event],
-        corporate_actions={
-            instrument_id: list(ledger.corporate_actions.get(instrument_id, ()))
-        },
-        memo=dict(ledger.memo),
+
+    def ok(idx: int) -> bool:
+        m = evaluator.metrics(step * idx)
+        return (
+            m.valid
+            and m.independent
+            and m.total_tax <= before.total_tax
+            and m.slab_short <= before.slab_short
+            and m.slab_long <= before.slab_long
+            and m.sale_lt112a_gain > ZERO
+            and (gain_room is None or m.sale_lt112a_gain <= gain_room)
+        )
+
+    idx = _last_true_index(1, max_steps, ok)
+    if idx <= 0:
+        return None
+    m = evaluator.metrics(step * idx)
+    target = m.sale_lt112a_gain
+    # Equal result: take the smallest N reaching it (rounding can make a plateau).
+    if idx > 1:
+        prev = evaluator.metrics(step * (idx - 1))
+        if prev.sale_lt112a_gain == target:
+            first = _first_true_index(
+                1,
+                idx,
+                lambda k: (
+                    evaluator.metrics(step * k).valid
+                    and evaluator.metrics(step * k).sale_lt112a_gain >= target
+                ),
+            )
+            if first is not None:
+                idx = first
+                m = evaluator.metrics(step * idx)
+    return step * idx, m
+
+
+def _search_fast_loss(
+    evaluator: _TrialEvaluator,
+    position: _Position,
+    before: _TrialMetrics,
+) -> tuple[Decimal, _TrialMetrics] | None:
+    """All prefix lots are negative long-term 112A losses: tax can only fall toward the end."""
+    step = position.step
+    max_steps = int(
+        (position.max_units / step).to_integral_value(rounding=ROUND_FLOOR)
     )
-    rep = replay_lots(draft, as_of=eval_date)
-    if any(
-        m.sell_event_id == sale_event.id and m.units > ZERO for m in rep.speculative_matches
+    end = evaluator.metrics(step * max_steps)
+    if not (
+        end.valid
+        and end.independent
+        and end.total_tax < before.total_tax
+        and end.slab_short <= before.slab_short
+        and end.slab_long <= before.slab_long
+        and (end.sale_short_gain + end.sale_long_gain) < ZERO
     ):
-        return _SaleEval(
-            valid=False,
-            invalid_reason_code="intraday_match",
-            invalid_reason=(
-                f"A sale on {eval_date.isoformat()} in this account would match a same-day buy as "
-                "speculative/intraday, so it is not a capital-gains sale."
-            ),
-        )
-    gains = realized_gains(draft, fy, pan, replay=rep)
-    incomplete = any(ir.sell_event_id == sale_event.id for ir in gains.incomplete_rows)
-    rows = tuple(r for r in gains.rows if r.sell_event_id == sale_event.id)
-    matched_units = sum((r.units for r in rows), ZERO)
-    if incomplete or matched_units != qty:
-        return _SaleEval(
-            valid=False,
-            invalid_reason_code="sale_not_matched",
-            invalid_reason=(
-                "The hypothetical sale could not be matched to known lots for the whole "
-                "quantity, so no gain is guessed."
-            ),
-        )
-    if any(r.term == "EXEMPT" for r in rows):
-        return _SaleEval(
-            valid=False,
-            invalid_reason_code="exempt_disposal",
-            invalid_reason=(
-                "This sale would be exempt from capital gains, so there is no taxable gain or "
-                "loss to harvest."
-            ),
-        )
-    short_term = _q2(sum((r.gain for r in rows if r.term == "STCG"), ZERO))
-    long_term = _q2(sum((r.gain for r in rows if r.term == "LTCG"), ZERO))
-    long_term_112a = _q2(
-        sum((r.gain for r in rows if r.term == "LTCG" and r.section == "112A"), ZERO)
+        return None
+    best_tax = end.total_tax
+    first = _first_true_index(
+        1,
+        max_steps,
+        lambda k: (
+            (m := evaluator.metrics(step * k)).valid
+            and m.independent
+            and m.total_tax <= best_tax
+            and m.slab_short <= before.slab_short
+            and m.slab_long <= before.slab_long
+            and (m.sale_short_gain + m.sale_long_gain) < ZERO
+        ),
     )
-    has_short_term = any(r.term == "STCG" for r in rows)
-    bonus_held = any(
-        lot.account_id == account_id
-        and lot.instrument_id == instrument_id
-        and lot.event_type == "BONUS"
-        and lot.remaining_units > ZERO
-        for lot in rep.open_lots
-    )
-    return _SaleEval(
-        rows=rows,
-        short_term_gain=short_term,
-        long_term_gain=long_term,
-        long_term_112a_gain=long_term_112a,
-        total_gain=short_term + long_term,
-        has_short_term=has_short_term,
-        bonus_held=bonus_held,
-    )
-
-
-def _find_gain_quantity(
-    evaluate,
-    breakpoints: list[Decimal],
-    max_units: Decimal,
-    step: Decimal,
-    budget_total: Decimal,
-    budget_112a: Decimal,
-) -> Decimal | None:
-    """Largest sellable quantity whose result is a positive 112A gain within both budgets."""
-
-    def fits(result: _SaleEval) -> bool:
-        return (
-            result.valid
-            and result.total_gain <= budget_total
-            and result.long_term_112a_gain <= budget_112a
-        )
-
-    def valid(result: _SaleEval) -> bool:
-        return (
-            result.valid
-            and result.total_gain > ZERO
-            and result.long_term_112a_gain > ZERO
-            and fits(result)
-        )
-
-    full = evaluate(max_units)
-    if valid(full):
-        return max_units
-    if not full.valid:
+    if first is None:
         return None
-    if full.total_gain <= ZERO or full.long_term_112a_gain <= ZERO:
-        return None
-
-    def step_index(q: Decimal) -> int:
-        return int((q / step).to_integral_value(rounding=ROUND_FLOOR))
-
-    def qty_at(idx: int) -> Decimal:
-        return step * idx
-
-    # Breakpoints include the lot boundaries, so within an interval the result is monotonic.
-    for i in range(len(breakpoints) - 1, 0, -1):
-        q_hi = breakpoints[i]
-        q_lo = breakpoints[i - 1]
-        r_hi = evaluate(q_hi)
-        r_lo = evaluate(q_lo)
-        if valid(r_hi):
-            return q_hi
-        if fits(r_lo) and not fits(r_hi):
-            lo_idx, hi_idx = step_index(q_lo), step_index(q_hi)
-            idx = _last_true_step(
-                lo_idx,
-                hi_idx,
-                lambda k: evaluate(qty_at(k)),
-                lambda r: fits(r),
-            )
-            q = qty_at(idx)
-            if valid(evaluate(q)):
-                return q
-    # Fallback for a single monotonic gain region split differently by rounding.
-    if fits(evaluate(ZERO)) and not fits(full):
-        idx = _last_true_step(
-            0,
-            step_index(max_units),
-            lambda k: evaluate(qty_at(k)),
-            lambda r: fits(r),
-        )
-        q = qty_at(idx)
-        if valid(evaluate(q)):
-            return q
-    return None
-
-
-def _find_loss_quantity(
-    evaluate,
-    breakpoints: list[Decimal],
-    max_units: Decimal,
-    step: Decimal,
-    lt_capacity: Decimal,
-    total_capacity: Decimal,
-) -> Decimal | None:
-    """Largest sellable quantity whose result is a loss within the gains it can offset."""
-
-    def fits(result: _SaleEval) -> bool:
-        if not result.valid:
-            return False
-        lt_loss = max(ZERO, -result.long_term_gain)
-        total_loss = max(ZERO, -result.total_gain)
-        return lt_loss <= lt_capacity and total_loss <= total_capacity
-
-    def valid(result: _SaleEval) -> bool:
-        return result.valid and result.total_gain < ZERO and fits(result)
-
-    full = evaluate(max_units)
-    if valid(full):
-        return max_units
-    if not full.valid:
-        return None
-    if full.total_gain >= ZERO:
-        return None
-
-    def step_index(q: Decimal) -> int:
-        return int((q / step).to_integral_value(rounding=ROUND_FLOOR))
-
-    def qty_at(idx: int) -> Decimal:
-        return step * idx
-
-    for i in range(len(breakpoints) - 1, 0, -1):
-        q_hi = breakpoints[i]
-        q_lo = breakpoints[i - 1]
-        r_hi = evaluate(q_hi)
-        r_lo = evaluate(q_lo)
-        if valid(r_hi):
-            return q_hi
-        if fits(r_lo) and not fits(r_hi):
-            idx = _last_true_step(
-                step_index(q_lo),
-                step_index(q_hi),
-                lambda k: evaluate(qty_at(k)),
-                lambda r: fits(r),
-            )
-            q = qty_at(idx)
-            if valid(evaluate(q)):
-                return q
-    if fits(evaluate(ZERO)):
-        idx = _last_true_step(
-            0,
-            step_index(max_units),
-            lambda k: evaluate(qty_at(k)),
-            lambda r: fits(r),
-        )
-        q = qty_at(idx)
-        if valid(evaluate(q)):
-            return q
-    return None
+    m = evaluator.metrics(step * first)
+    return step * first, m
 
 
 def tax_harvesting(
@@ -1543,43 +1933,71 @@ def tax_harvesting(
     *,
     bucket: str | None = None,
 ) -> TaxHarvestReport:
-    """Work out harvesting options by replaying a hypothetical sale through the app's own code.
+    """Work out harvesting options using the app's own trial-sale tax calculation.
 
-    One suggestion is made per account and instrument: the oldest units FIFO would sell, with the
-    resulting short-term and long-term gain or loss split out. Gain suggestions are sized to the
-    remaining Section 112A headroom (also after set-off of already realised gains and losses), and
-    loss suggestions to the realised gains they can offset under [tax-rules.md](loss-set-off).
-    A lock-in (ELSS) lot stops FIFO, so it and anything behind it is never suggested.
+    One suggestion is made per account and instrument: the oldest units first, for the quantity
+    whose trial sale gives the best result under the tax estimate and slab-rate gain rules. Gain
+    and loss lists are worked out separately; a locked ELSS lot stops the oldest units first order.
     """
     fy_start, fy_end = fy_bounds(fy)
-    eval_date = min(ledger.as_of, fy_end)
+    today = today_ist()
+    current_fy = indian_fy(today)
+    is_current = fy == current_fy
+    year_note: str | None = None
+    if not is_current:
+        if fy_end < today:
+            year_note = (
+                f"FY {fy} has ended (closed). Nothing can be sold in a closed financial year, "
+                "so no harvesting options are suggested."
+            )
+        else:
+            year_note = (
+                f"FY {fy} has not started yet (today is in FY {current_fy}). Harvesting options "
+                "are shown only for the current financial year using today's prices."
+            )
+    eval_date = today if is_current else min(ledger.as_of, fy_end)
     rep = (
         replay
         if (replay is not None and eval_date == ledger.as_of)
         else replay_lots(ledger, as_of=eval_date)
     )
     gains = realized_gains(ledger, fy, pan, replay=rep)
-
-    # Realised gains already in the FY set the two loss capacities once; suggestions share them.
-    lt_capacity, total_capacity = _loss_offset_capacities(gains.rows)
-    gain_budget_total = (
-        gains.ltcg_112a_headroom
-        if gains.totals_complete and eval_date >= fy_start
-        else ZERO
+    headroom_note = None if gains.totals_complete else HEADROOM_UNKNOWN_NOTE
+    base_report = TaxHarvestReport(
+        fy=fy,
+        pan=pan,
+        ltcg_112a_realized=gains.ltcg_112a_gain,
+        ltcg_112a_limit=gains.ltcg_112a_exemption_limit,
+        ltcg_112a_headroom=gains.ltcg_112a_headroom,
+        stcg_realized=gains.stcg_111a_gain,
+        gain_suggestions=[],
+        loss_suggestions=[],
+        left_out=[],
+        rows_filter=bucket or "all",
+        excluded_sales_count=gains.excluded_sales_count,
+        estimate_note=gains.estimate_note,
+        headroom_note=headroom_note,
+        year_note=year_note,
     )
-    gain_budget_112a = gain_budget_total
-    loss_offset_skipped: list[str] = []
-    left_out: list[HarvestLeftOut] = []
-    gain_suggestions: list[HarvestSuggestion] = []
-    loss_suggestions: list[HarvestSuggestion] = []
+    if not is_current:
+        return base_report
 
-    # One group per account and instrument, in FIFO order (open_lots keeps each account's order).
+    limit = gains.ltcg_112a_exemption_limit
+    base_rows = list(gains.rows)
+    base_raw = _raw_groups(base_rows)
+    base_total, base_slab_short, base_slab_long = _metrics_from_raw(base_raw, limit)
+    before_zero = _TrialMetrics(
+        total_tax=base_total,
+        slab_short=base_slab_short,
+        slab_long=base_slab_long,
+    )
+
+    # One group per account and instrument, oldest units first.
     groups: dict[tuple[int, int], list] = defaultdict(list)
     for lot in rep.open_lots:
         if lot.owner_pan != pan or lot.remaining_units <= ZERO:
             continue
         groups[(lot.account_id, lot.instrument_id)].append(lot)
-
     ordered_keys = sorted(
         groups,
         key=lambda k: (
@@ -1591,56 +2009,44 @@ def tax_harvesting(
         ),
     )
 
+    positions: list[_Position] = []
+
+    # Per-holding accumulator so one row shows every reason together.
+    acc_reasons: dict[tuple[int, int], list[HarvestReason]] = defaultdict(list)
+    acc_units: dict[tuple[int, int], Decimal] = {}
+    acc_total: dict[tuple[int, int], Decimal] = {}
+    acc_locked: dict[tuple[int, int], Decimal] = {}
+    acc_unlock_first: dict[tuple[int, int], date] = {}
+    acc_unlock_last: dict[tuple[int, int], date] = {}
+
+    def add_reason(key: tuple[int, int], code: str, message: str) -> None:
+        existing = acc_reasons[key]
+        if not any(r.code == code and r.message == message for r in existing):
+            existing.append(HarvestReason(code, message))
+
     for account_id, instrument_id in ordered_keys:
-        lots = groups[(account_id, instrument_id)]
+        key = (account_id, instrument_id)
+        lots = groups[key]
         inst = ledger.instruments[instrument_id]
         acc = ledger.accounts[account_id]
         account_label = f"{acc.institution} · {acc.external_id}"
         total_units = sum((lot.remaining_units for lot in lots), ZERO)
+        acc_total[key] = total_units
         matches_bucket = inst.matches_bucket(bucket)
 
-        def add_left_out(
-            reason_code: str,
-            reason: str,
-            units: Decimal,
-            unlocks_on: date | None = None,
-            *,
-            _matches_bucket: bool = matches_bucket,
-            _account_id: int = account_id,
-            _account_label: str = account_label,
-            _instrument_id: int = instrument_id,
-            _instrument: object = inst,
-            _left_out: list[HarvestLeftOut] = left_out,
-        ) -> None:
-            if not _matches_bucket:
-                return
-            _left_out.append(
-                HarvestLeftOut(
-                    account_id=_account_id,
-                    account_label=_account_label,
-                    instrument_id=_instrument_id,
-                    instrument_name=_instrument.name,
-                    isin=_instrument.isin,
-                    kind=_instrument.kind,
-                    reason_code=reason_code,
-                    reason=reason,
-                    units=units,
-                    unlocks_on=unlocks_on,
-                )
-            )
-
-        # ELSS lock-in: decide only from the fund classifier / AMFI category, never a guess.
         elss = elss_status(
             kind=inst.effective_kind,
             name=inst.name,
             category=inst.category,
             sub_category=inst.sub_category,
             ticker=inst.ticker,
+            isin=inst.isin,
         )
         first_blocked_index: int | None = None
-        # Quality blockers stop FIFO at the first lot whose cost or purchase date is unknown.
         missing_cost_units = ZERO
         missing_date_units = ZERO
+        locked_units = ZERO
+        unlock_dates: list[date] = []
         for idx, lot in enumerate(lots):
             if not lot.cost_known:
                 missing_cost_units += lot.remaining_units
@@ -1649,25 +2055,25 @@ def tax_harvesting(
             if first_blocked_index is None and (not lot.cost_known or not lot.acquired_known):
                 first_blocked_index = idx
         if missing_cost_units > ZERO:
-            add_left_out(
+            add_reason(
+                key,
                 "cost_unknown",
-                "Cost is unknown for some units; FIFO stops at the first such lot, so no gain "
-                "or loss is guessed for them or anything behind them.",
-                missing_cost_units,
+                "The cost is unknown for some units here, so no gain or loss is guessed for them "
+                "or for newer units behind them when selling oldest units first.",
             )
         if missing_date_units > ZERO:
-            add_left_out(
+            add_reason(
+                key,
                 "purchase_date_unknown",
-                "Purchase date is unknown for some units; FIFO stops at the first such lot, so "
-                "no holding period, gain or loss is guessed for them or anything behind them.",
-                missing_date_units,
+                "The purchase date is unknown for some units here, so no holding period, gain or "
+                "loss is guessed for them or for newer units behind them when selling oldest units first.",
             )
         if elss is None:
-            add_left_out(
+            add_reason(
+                key,
                 "elss_unknown",
-                "Cannot tell whether this fund is an ELSS with a 3-year lock-in: its AMFI "
-                "category is not known, so no sale is suggested until the category is known.",
-                total_units,
+                "It is not known whether this fund is a tax-saving ELSS fund with a three-year "
+                "lock-in: its AMFI category is not known, so no sale is suggested until it is.",
             )
             first_blocked_index = 0
         elif elss:
@@ -1676,273 +2082,423 @@ def tax_harvesting(
                     continue
                 unlock = add_months(lot.acq_date, 36)
                 if eval_date < unlock:
+                    locked_units += lot.remaining_units
+                    unlock_dates.append(unlock)
                     if first_blocked_index is None or idx < first_blocked_index:
                         first_blocked_index = idx
-                    add_left_out(
-                        "elss_locked",
-                        f"Locked ELSS units: this lot unlocks on {unlock.isoformat()}. FIFO "
-                        "cannot sell it, or any newer units behind it, before then.",
-                        lot.remaining_units,
-                        unlocks_on=unlock,
-                    )
+            if locked_units > ZERO:
+                first = min(unlock_dates)
+                last = max(unlock_dates)
+                message = (
+                    f"These ELSS units are locked for three years from purchase: {locked_units} "
+                    f"unit{'s' if locked_units != 1 else ''} unlock from {first.isoformat()}"
+                    + (f" to {last.isoformat()}" if last != first else "")
+                    + ". The locked lot stops any newer units behind it."
+                )
+                add_reason(key, "elss_locked", message)
+                acc_locked[key] = locked_units
+                acc_unlock_first[key] = first
+                acc_unlock_last[key] = last
 
-        # Units FIFO can actually sell: the prefix before the first blocker, rounded to sellable step.
-        prefix_lots = (
-            lots if first_blocked_index is None else lots[:first_blocked_index]
-        )
+        prefix_lots = lots if first_blocked_index is None else lots[:first_blocked_index]
         step = _step_for(inst.effective_kind)
         max_units = _floor_to_step(
             sum((lot.remaining_units for lot in prefix_lots), ZERO), step
         )
+        blocked_units = max(ZERO, total_units - max_units) if prefix_lots != lots else ZERO
         if max_units <= ZERO:
-            if (
-                prefix_lots
-                and first_blocked_index is None
-                and elss is not None
-            ):
-                add_left_out(
+            if prefix_lots and first_blocked_index is None and elss is not None:
+                add_reason(
+                    key,
                     "below_minimum_quantity",
-                    f"Less than one sellable unit step ({step}) is held, so no sale is suggested.",
-                    sum((lot.remaining_units for lot in prefix_lots), ZERO),
+                    f"Less than one sellable unit ({step}) is held, so no sale is suggested.",
                 )
+            if blocked_units > ZERO:
+                acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
             continue
 
         pt, price_code, price_reason = _harvest_price(ledger, instrument_id, eval_date)
         if pt is None:
-            add_left_out(
-                price_code or "price_unknown",
-                price_reason or "Price is unknown.",
-                sum((lot.remaining_units for lot in prefix_lots), ZERO),
-            )
+            add_reason(key, price_code or "price_unknown", price_reason or "The price is unknown.")
+            acc_units[key] = total_units
             continue
 
         cls = scheme_class_on(ledger, instrument_id, eval_date)
-        inst_events = [ev for ev in ledger.events if ev.instrument_id == instrument_id]
-        next_event_id = max((ev.id for ev in inst_events), default=0) + 1
-        cache: dict[Decimal, _SaleEval] = {}
-
-        def evaluate(
-            qty: Decimal,
-            *,
-            _cache: dict[Decimal, _SaleEval] = cache,
-            _account_id: int = account_id,
-            _instrument_id: int = instrument_id,
-            _price: Decimal = pt.price,
-            _inst_events: list[LedgerEvent] = inst_events,
-            _next_event_id: int = next_event_id,
-        ) -> _SaleEval:
-            if qty not in _cache:
-                _cache[qty] = _evaluate_hypothetical_sale(
-                    ledger,
-                    fy,
-                    pan,
-                    account_id=_account_id,
-                    instrument_id=_instrument_id,
-                    qty=qty,
-                    price=_price,
-                    eval_date=eval_date,
-                    inst_events=_inst_events,
-                    next_event_id=_next_event_id,
-                )
-            return _cache[qty]
-
-        full = evaluate(max_units)
-        if not full.valid:
-            add_left_out(
-                full.invalid_reason_code or "sale_not_possible",
-                full.invalid_reason or "This sale could not be matched to known lots.",
-                max_units,
-            )
-            continue
-
-        # A guessed tax class is left out when the result depends on it (e.g. a gain, or a
-        # long-term result). A loss on units held 12 months or less is short-term under every
-        # class and is identical in every class, so it can still be offered as a loss.
-        if cls.guessed:
-            independent = (
-                full.total_gain <= ZERO
-                and all(row.term == "STCG" and row.gain <= ZERO for row in full.rows)
-            )
-            if not independent:
-                add_left_out(
-                    "tax_class_guessed",
-                    _EVALUATION_UNUSABLE_REASON,
-                    total_units,
-                )
-                continue
-
         breakpoints = _harvest_breakpoints(prefix_lots, step, max_units)
-        if full.total_gain > ZERO:
-            # Gain harvesting is for Section 112A long-term equity gains.
+        unit_costs = [
+            (lot.cost_with_fees / lot.remaining_units)
+            for lot in prefix_lots
+            if lot.remaining_units > ZERO
+        ]
+        may_loss = any(uc > pt.price for uc in unit_costs)
+        may_gain = any(uc < pt.price for uc in unit_costs)
+        all_nonnegative = bool(unit_costs) and all(uc <= pt.price for uc in unit_costs)
+        fast_gain = False
+        fast_loss = False
+        simple_lots = (
+            bool(prefix_lots)
+            and not cls.guessed
+            and all(
+                lot.cost_known
+                and lot.acquired_known
+                and lot.split_date is None
+                and lot.remaining_units > ZERO
+                for lot in prefix_lots
+            )
+            and not any(
+                lot.instrument_id in ledger.nav_2018
+                and grandfathering_applies(lot.acq_date, lot.split_date)
+                for lot in prefix_lots
+            )
+        )
+        if simple_lots and all(uc < pt.price for uc in unit_costs):
+            fast_gain = all(
+                (
+                    d := classify_disposal(
+                        kind=inst.effective_kind,
+                        scheme_basis=cls.basis,
+                        acq_date=lot.acq_date,
+                        sell_date=eval_date,
+                        sell_event_type="SELL",
+                        lot_event_type=lot.event_type,
+                        split_date=lot.split_date,
+                        gain=True,
+                        guessed=cls.guessed,
+                    )
+                ).term == "LTCG"
+                and d.section == "112A"
+                for lot in prefix_lots
+            )
+        if simple_lots and all(uc > pt.price for uc in unit_costs):
+            fast_loss = all(
+                (
+                    d := classify_disposal(
+                        kind=inst.effective_kind,
+                        scheme_basis=cls.basis,
+                        acq_date=lot.acq_date,
+                        sell_date=eval_date,
+                        sell_event_type="SELL",
+                        lot_event_type=lot.event_type,
+                        split_date=lot.split_date,
+                        gain=False,
+                        guessed=cls.guessed,
+                    )
+                ).term == "LTCG"
+                and d.section == "112A"
+                for lot in prefix_lots
+            )
+        pos = _Position(
+            account_id=account_id,
+            instrument_id=instrument_id,
+            account_label=account_label,
+            instrument_name=inst.name,
+            isin=inst.isin,
+            kind=inst.kind,
+            instrument=inst,
+            cls=cls,
+            price=pt,
+            prefix_lots=prefix_lots,
+            max_units=max_units,
+            step=step,
+            breakpoints=breakpoints,
+            total_units=total_units,
+            matches_bucket=matches_bucket,
+            may_loss=may_loss,
+            may_gain=may_gain,
+            all_nonnegative=all_nonnegative,
+            fast_gain=fast_gain,
+            fast_loss=fast_loss,
+        )
+        positions.append(pos)
+        if blocked_units > ZERO or first_blocked_index is not None:
+            acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
+
+    trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
+    limit = gains.ltcg_112a_exemption_limit
+    bonus_cache: dict[int, tuple[bool, tuple[date, ...], bool]] = {}
+
+    def bonus_info_for(instrument_id: int) -> tuple[bool, tuple[date, ...], bool]:
+        if instrument_id not in bonus_cache:
+            bonus_cache[instrument_id] = _bonus_units_for_pan(
+                ledger, rep, pan, instrument_id
+            )
+        return bonus_cache[instrument_id]
+
+    def process_pass(mode: str) -> list[tuple[_Position, Decimal, _TrialMetrics, tuple[RealizedGainRow, ...], _TrialEvaluator, list[RealizedGainRow]]]:
+        state_rows = list(base_rows)
+        state_raw = defaultdict(Decimal, base_raw)
+        state_metrics = before_zero
+        state_headroom = gains.ltcg_112a_headroom if gains.totals_complete else None
+        accepted: list[tuple[_Position, Decimal, _TrialMetrics, tuple[RealizedGainRow, ...], _TrialEvaluator, list[RealizedGainRow]]] = []
+        for pos in positions:
+            if mode == "gain" and pos.loss_chosen:
+                continue
+            if mode == "loss" and not pos.may_loss:
+                continue
+            if mode == "gain" and not pos.may_gain:
+                continue
+            if mode == "gain" and not gains.totals_complete:
+                pos.gain_room_unknown = True
+                continue
             if (
-                cls.basis != "equity_oriented"
-                or full.long_term_112a_gain <= ZERO
-                or gain_budget_total <= ZERO
-                or gain_budget_112a <= ZERO
-                or not gains.totals_complete
+                mode == "gain"
+                and pos.all_nonnegative
+                and state_headroom is not None
+                and state_headroom <= ZERO
             ):
-                if matches_bucket and cls.basis == "equity_oriented" and full.long_term_112a_gain <= ZERO:
-                    add_left_out(
-                        "not_112a_long_term_gain",
-                        "This sale's gain is not a long-term Section 112A equity gain, so it is not "
-                        "a tax-gain harvesting option.",
-                        max_units,
-                    )
+                pos.saw_gain_sale = True
+                pos.saw_lt112a_gain = True
                 continue
-            qty = _find_gain_quantity(
-                evaluate,
-                breakpoints,
-                max_units,
-                step,
-                gain_budget_total,
-                gain_budget_112a,
+            evaluator = _TrialEvaluator(
+                ledger=ledger,
+                fy=fy,
+                pan=pan,
+                position=pos,
+                eval_date=eval_date,
+                state_raw=state_raw,
+                state_metrics=state_metrics,
+                limit=limit,
+                trial_event_id=trial_event_id,
             )
-            if qty is None:
-                continue
-            chosen = evaluate(qty)
-            if not (
-                chosen.valid
-                and chosen.total_gain > ZERO
-                and chosen.long_term_112a_gain > ZERO
-            ):
-                continue
-            gain_budget_total -= chosen.total_gain
-            gain_budget_112a -= chosen.long_term_112a_gain
-            warnings = _sale_warnings(
-                ledger,
-                inst,
-                chosen.rows,
-                eval_date,
-                has_short_term=chosen.has_short_term,
-                bonus_held=chosen.bonus_held,
-            )
-            gain_suggestions.append(
-                HarvestSuggestion(
-                    account_id=account_id,
-                    account_label=account_label,
-                    instrument_id=instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=cls.basis,
-                    scheme_basis_source=cls.source,
-                    sale_date=eval_date,
-                    price=pt.price,
-                    price_date=pt.as_of,
-                    sale_amount=_q2(qty * pt.price),
-                    units=qty,
-                    short_term_gain=chosen.short_term_gain,
-                    long_term_gain=chosen.long_term_gain,
-                    total_gain=chosen.total_gain,
-                    warnings=warnings,
-                    rule_notes=tuple(
-                        dict.fromkeys(row.rule_note for row in chosen.rows if row.rule_note)
-                    ),
+            if mode == "loss" and pos.fast_loss:
+                best = _search_fast_loss(evaluator, pos, state_metrics)
+            elif mode == "gain" and pos.fast_gain:
+                best = _search_fast_gain(
+                    evaluator, pos, state_metrics, state_headroom
                 )
-            )
-        elif full.total_gain < ZERO:
-            if lt_capacity <= ZERO and total_capacity <= ZERO:
-                if matches_bucket:
-                    add_left_out(
-                        "no_offsettable_gains",
-                        "There are no realised capital gains left in this year for this loss to "
-                        "offset, so no loss sale is suggested.",
-                        total_units,
-                    )
-                loss_offset_skipped.append("no realised gains left to offset")
+            else:
+                best = _search_best(
+                    evaluator,
+                    pos,
+                    state_metrics,
+                    mode,
+                    gain_room=state_headroom if mode == "gain" else None,
+                )
+            if best is None:
                 continue
-            if max(ZERO, -full.long_term_gain) > lt_capacity and total_capacity > ZERO and lt_capacity <= ZERO:
-                if matches_bucket:
-                    add_left_out(
+            qty, metrics = best
+            full_metrics, sale_rows = evaluator.run(qty)
+            if not full_metrics.valid:
+                continue
+            if mode == "gain" and not (full_metrics.sale_lt112a_gain > ZERO):
+                continue
+            if mode == "loss":
+                if not (
+                    full_metrics.total_tax < state_metrics.total_tax
+                    or full_metrics.slab_short < state_metrics.slab_short
+                    or full_metrics.slab_long < state_metrics.slab_long
+                ):
+                    continue
+                if (full_metrics.sale_short_gain + full_metrics.sale_long_gain) >= ZERO:
+                    continue
+                pos.loss_chosen = True
+            else:
+                pos.gain_chosen = True
+            accepted.append((pos, qty, full_metrics, sale_rows, evaluator, state_rows))
+            state_rows = [*state_rows, *sale_rows]
+            for group_key, value in _raw_groups(list(sale_rows)).items():
+                state_raw[group_key] += value
+            total, slab_short, slab_long = _metrics_from_raw(state_raw, limit)
+            state_metrics = _TrialMetrics(
+                total_tax=total,
+                slab_short=slab_short,
+                slab_long=slab_long,
+            )
+            if mode == "gain":
+                state_headroom = ltcg_112a_headroom(
+                    state_rows, limit, ltcg_112a_rate(fy)
+                )
+        return accepted
+
+    loss_accepted = process_pass("loss")
+    gain_accepted = process_pass("gain")
+
+    def make_suggestion(
+        pos: _Position,
+        qty: Decimal,
+        metrics: _TrialMetrics,
+        sale_rows: tuple[RealizedGainRow, ...],
+    ) -> HarvestSuggestion:
+        inst = pos.instrument
+        has_short = any(r.term == "STCG" for r in sale_rows)
+        bonus_info = bonus_info_for(pos.instrument_id)
+        warnings = _make_warnings(
+            ledger,
+            inst,
+            sale_rows,
+            eval_date,
+            has_short_term=has_short,
+            bonus_info=bonus_info,
+        )
+        return HarvestSuggestion(
+            account_id=pos.account_id,
+            account_label=pos.account_label,
+            instrument_id=pos.instrument_id,
+            instrument_name=pos.instrument_name,
+            isin=pos.isin,
+            kind=pos.kind,
+            scheme_basis=pos.cls.basis,
+            scheme_basis_source=pos.cls.source,
+            sale_date=eval_date,
+            price=pos.price.price,
+            price_date=pos.price.as_of,
+            sale_amount=_q2(qty * pos.price.price),
+            units=qty,
+            short_term_gain=metrics.sale_short_gain,
+            long_term_gain=metrics.sale_long_gain,
+            total_gain=metrics.sale_short_gain + metrics.sale_long_gain,
+            warnings=warnings,
+            rule_notes=tuple(
+                dict.fromkeys(r.rule_note for r in sale_rows if r.rule_note)
+            ),
+        )
+
+    loss_suggestions = [
+        make_suggestion(pos, qty, metrics, sale_rows)
+        for pos, qty, metrics, sale_rows, _ev, _sr in loss_accepted
+    ]
+    gain_suggestions = [
+        make_suggestion(pos, qty, metrics, sale_rows)
+        for pos, qty, metrics, sale_rows, _ev, _sr in gain_accepted
+    ]
+
+    chosen_keys = {
+        (pos.account_id, pos.instrument_id)
+        for pos, *_ in [*loss_accepted, *gain_accepted]
+    }
+
+    # Left-out reasons for every holding that has no option, or has blocked units.
+    for pos in positions:
+        key = (pos.account_id, pos.instrument_id)
+        if key in chosen_keys:
+            # Add blocked units (if any) but not the option itself.
+            if key not in acc_units:
+                continue
+        else:
+            if pos.gain_room_unknown:
+                add_reason(
+                    key,
+                    "tax_estimate_incomplete",
+                    "Some sales this year need a cost, purchase date or sale price, so the tax "
+                    "estimate is incomplete and no gain option is suggested here.",
+                )
+            if pos.saw_dependent:
+                add_reason(key, "tax_class_guessed", _GUESSED_DEPENDENT_REASON)
+            if pos.saw_intraday:
+                add_reason(
+                    key,
+                    "intraday_match",
+                    "A sale today in this account would match a same-day buy as speculative/"
+                    "intraday, so no capital-gains option is suggested.",
+                )
+            if pos.saw_loss_sale:
+                # Work out the clearest reason the loss saves nothing / cannot offset.
+                has_long_gain_now = any(
+                    r.gain > ZERO and r.term == "LTCG" for r in base_rows
+                )
+                if not any(r.gain > ZERO for r in base_rows):
+                    add_reason(
+                        key,
+                        "no_offsettable_gains",
+                        "There are no realised capital gains this year for a loss to offset, so "
+                        "no loss sale is suggested.",
+                    )
+                elif pos.saw_long_term_loss and not has_long_gain_now:
+                    add_reason(
+                        key,
                         "long_term_loss_needs_long_term_gains",
                         "A long-term loss can be set off only against long-term gains, and there "
                         "are no long-term realised gains left to offset this one.",
-                        total_units,
                     )
-                loss_offset_skipped.append(
-                    "a long-term loss needs long-term gains to offset, and none are left"
-                )
-                continue
-            qty = _find_loss_quantity(
-                evaluate,
-                breakpoints,
-                max_units,
-                step,
-                lt_capacity,
-                total_capacity,
-            )
-            if qty is None:
-                if matches_bucket:
-                    add_left_out(
-                        "offset_capacity_used",
-                        "The realised gains this loss could offset are already used up, or are of "
-                        "the wrong term (a long-term loss can offset only long-term gains).",
-                        total_units,
+                else:
+                    add_reason(
+                        key,
+                        "loss_saves_no_tax",
+                        "A loss here saves no tax this year: any gain it could offset is already "
+                        "covered by the tax-free limit or by other losses.",
                     )
-                loss_offset_skipped.append("the gains available to offset it are used up")
-                continue
-            chosen = evaluate(qty)
-            if not (chosen.valid and chosen.total_gain < ZERO):
-                continue
-            lt_loss = max(ZERO, -chosen.long_term_gain)
-            total_loss = max(ZERO, -chosen.total_gain)
-            if lt_loss > lt_capacity or total_loss > total_capacity:
-                continue
-            # Spend the shared offset budgets: a long-term loss uses long-term gains; a
-            # short-term loss can use any gain, and the documented order spends lowest-taxed
-            # (long-term) gains first. A loss suggestion with a positive long-term part and a
-            # larger short-term loss (total loss) spends that short-term loss the same way.
-            if chosen.long_term_gain > ZERO:
-                lt_capacity -= min(lt_capacity, total_loss)
-            else:
-                lt_capacity -= lt_loss
-                if chosen.short_term_gain < ZERO:
-                    lt_capacity -= min(lt_capacity, -chosen.short_term_gain)
-            total_capacity -= total_loss
-            warnings = _sale_warnings(
-                ledger,
-                inst,
-                chosen.rows,
-                eval_date,
-                has_short_term=chosen.has_short_term,
-                bonus_held=chosen.bonus_held,
-            )
-            loss_suggestions.append(
-                HarvestSuggestion(
-                    account_id=account_id,
-                    account_label=account_label,
-                    instrument_id=instrument_id,
-                    instrument_name=inst.name,
-                    isin=inst.isin,
-                    kind=inst.kind,
-                    scheme_basis=cls.basis,
-                    scheme_basis_source=cls.source,
-                    sale_date=eval_date,
-                    price=pt.price,
-                    price_date=pt.as_of,
-                    sale_amount=_q2(qty * pt.price),
-                    units=qty,
-                    short_term_gain=chosen.short_term_gain,
-                    long_term_gain=chosen.long_term_gain,
-                    total_gain=chosen.total_gain,
-                    warnings=warnings,
-                    rule_notes=tuple(
-                        dict.fromkeys(row.rule_note for row in chosen.rows if row.rule_note)
-                    ),
+            if pos.saw_gain_sale:
+                if pos.saw_lt112a_gain:
+                    add_reason(
+                        key,
+                        "tax_free_limit_used",
+                        "The tax-free limit for long-term equity gains this year is already used "
+                        "by earlier gains or the options above, so no gain sale is suggested here.",
+                    )
+                elif pos.saw_short_gain or not pos.saw_long_non112a_gain:
+                    add_reason(
+                        key,
+                        "only_short_term_gains",
+                        "Only short-term gains would be realised here, and short-term gains are "
+                        "taxed rather than covered by the long-term equity tax-free limit.",
+                    )
+                else:
+                    add_reason(
+                        key,
+                        "gain_not_tax_free_equity",
+                        "Long-term gains on this holding are not covered by the equity tax-free "
+                        "limit, so no gain-harvesting option is suggested.",
+                    )
+            if (
+                not pos.saw_loss_sale
+                and not pos.saw_gain_sale
+                and not pos.saw_dependent
+                and not pos.saw_intraday
+                and not pos.gain_room_unknown
+            ):
+                add_reason(
+                    key,
+                    "no_tax_change",
+                    "Selling here at the recorded price would not change the estimated tax or "
+                    "slab-rate gain.",
                 )
-            )
 
-    gain_suggestions.sort(key=lambda s: (-s.total_gain, s.instrument_name, s.account_label))
-    loss_suggestions.sort(key=lambda s: (s.total_gain, s.instrument_name, s.account_label))
-    left_out.sort(
-        key=lambda e: (
-            e.instrument_name,
-            e.account_label,
-            e.reason_code,
-            e.unlocks_on or date.min,
-            e.units,
-        )
+    # Build one left-out row per holding, with all reasons together.
+    left_out: list[HarvestLeftOut] = []
+    all_keys = sorted(
+        set(acc_reasons) | set(acc_units),
+        key=lambda k: (
+            ledger.instruments[k[1]].name,
+            ledger.accounts[k[0]].institution,
+            ledger.accounts[k[0]].external_id,
+            k[1],
+            k[0],
+        ),
     )
+    for key in all_keys:
+        reasons = acc_reasons.get(key, [])
+        if not reasons:
+            if key not in acc_units:
+                continue
+        account_id, instrument_id = key
+        inst = ledger.instruments[instrument_id]
+        acc = ledger.accounts[account_id]
+        if not inst.matches_bucket(bucket):
+            continue
+        if key in chosen_keys:
+            if key not in acc_units:
+                continue
+            units = acc_units[key]
+        else:
+            units = acc_total.get(key, ZERO)
+        if units <= ZERO:
+            continue
+        left_out.append(
+            HarvestLeftOut(
+                account_id=account_id,
+                account_label=f"{acc.institution} · {acc.external_id}",
+                instrument_id=instrument_id,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                kind=inst.kind,
+                units=units,
+                reasons=tuple(reasons),
+                locked_units=acc_locked.get(key, ZERO),
+                unlocks_on=acc_unlock_first.get(key),
+                unlocks_last_on=acc_unlock_last.get(key),
+            )
+        )
+
     if bucket and bucket != "all":
         gain_suggestions = [
             s
@@ -1954,19 +2510,17 @@ def tax_harvesting(
             for s in loss_suggestions
             if ledger.instruments[s.instrument_id].matches_bucket(bucket)
         ]
-        left_out = [
-            e
-            for e in left_out
-            if ledger.instruments[e.instrument_id].matches_bucket(bucket)
-        ]
 
     loss_offset_note = None
-    if loss_offset_skipped:
-        reasons = "; ".join(dict.fromkeys(loss_offset_skipped))
+    if any(
+        any(r.code in ("no_offsettable_gains", "long_term_loss_needs_long_term_gains", "loss_saves_no_tax") for r in row.reasons)
+        for row in left_out
+    ):
         loss_offset_note = (
-            "A loss sale is suggested only up to the realised gains it can offset under the "
-            f"set-off rules; some losses are left out because {reasons}. A long-term loss can "
-            "offset only long-term gains (docs/tax-rules.md#loss-set-off)."
+            "A loss sale is suggested only where it lowers the estimated tax or the gain taxed "
+            "at slab rates without raising the other; a loss that only offsets gains already "
+            "covered by the tax-free limit saves nothing. A long-term loss can offset only "
+            "long-term gains."
         )
 
     return TaxHarvestReport(
@@ -1983,7 +2537,8 @@ def tax_harvesting(
         excluded_sales_count=gains.excluded_sales_count,
         estimate_note=gains.estimate_note,
         loss_offset_note=loss_offset_note,
-        headroom_note=(None if gains.totals_complete else HEADROOM_UNKNOWN_NOTE),
+        headroom_note=headroom_note,
+        year_note=year_note,
     )
 
 def has_approaching_ltcg_lot(

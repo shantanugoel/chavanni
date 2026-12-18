@@ -244,6 +244,5 @@ def test_epf_above_250k_taxable_interest_and_harvesting(tmp_path: Path) -> None:
         Decimal("45000.00"),
         Decimal("45000.00"),
     )
-    assert sug.warnings[0].code == "exit_load_unknown"
-    assert [w.code for w in sug.warnings] == ["exit_load_unknown"]
+    assert [w.code for w in sug.warnings] == []
     conn.close()

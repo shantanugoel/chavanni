@@ -52,9 +52,11 @@ from chavanni.core.settings import (
 )
 from chavanni.core.tax.fund_class import GUESSED_NOTE, SOURCE_GUESS
 from chavanni.core.tax.gains import (
+    HARVEST_OPTION_NOTE,
     LOSS_SET_OFF_NOTE,
     LOSS_SET_OFF_RULE_REF,
     LOSS_SET_OFF_RULE_STATUS,
+    SEPARATE_LISTS_NOTE,
     SPECULATIVE_NOTE,
     SPECULATIVE_RULE_REF,
     SPECULATIVE_RULE_STATUS,
@@ -387,10 +389,13 @@ def _format_harvest_left_out(e: HarvestLeftOut, owner_pan: str | None) -> dict[s
         "owner_pan": mask_pan(owner_pan) if owner_pan else None,
         "isin": e.isin,
         "kind": e.kind,
-        "reason_code": e.reason_code,
-        "reason": e.reason,
         "units": harvest_decimal_text(e.units, 4),
+        "reasons": [{"code": r.code, "message": r.message} for r in e.reasons],
+        "locked_units": harvest_decimal_text(e.locked_units, 4),
         "unlocks_on": e.unlocks_on.isoformat() if e.unlocks_on else None,
+        "unlocks_last_on": (
+            e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
+        ),
     }
 
 
@@ -411,8 +416,41 @@ def _harvest_summary(
         "headroom_note": res.headroom_note,
         "loss_offset_note": res.loss_offset_note,
         "option_note": res.option_note,
+        "separate_lists_note": res.separate_lists_note,
         "rows_filter": res.rows_filter,
+        "year_note": res.year_note,
     }
+
+
+def _harvest_limited_lists(
+    out: dict[str, Any],
+    *,
+    gain_suggestions: list[dict[str, Any]],
+    loss_suggestions: list[dict[str, Any]],
+    left_out: list[dict[str, Any]],
+    limit: int,
+) -> None:
+    """Put the limited lists and the full counts in `out`, saying when a list was cut."""
+    totals = {
+        "gain_suggestions": len(gain_suggestions),
+        "loss_suggestions": len(loss_suggestions),
+        "left_out": len(left_out),
+    }
+    out["gain_suggestions"] = gain_suggestions[:limit]
+    out["loss_suggestions"] = loss_suggestions[:limit]
+    out["left_out"] = left_out[:limit]
+    cut: list[str] = []
+    for key, total in totals.items():
+        shown = min(total, limit)
+        out[f"{key}_total"] = total
+        out[f"{key}_truncated"] = total > limit
+        if total > limit:
+            cut.append(f"{key} ({shown} of {total} shown)")
+    out["limit_note"] = (
+        f"The list was cut at the limit of {limit}: " + "; ".join(cut) + "."
+        if cut
+        else None
+    )
 
 
 def create_mcp_server(
@@ -1008,36 +1046,36 @@ def create_mcp_server(
         if eff_pan is not None:
             res = tax_harvesting(ledger, target_fy, eff_pan, rep_replay, bucket=bucket)
             one = _harvest_summary(res, mask_pan(eff_pan), pan=eff_pan)
-            one["gain_suggestions"] = [
-                _format_harvest_suggestion(c, eff_pan)
-                for c in res.gain_suggestions[:safe_limit]
-            ]
-            one["loss_suggestions"] = [
-                _format_harvest_suggestion(c, eff_pan)
-                for c in res.loss_suggestions[:safe_limit]
-            ]
-            one["left_out"] = [
-                _format_harvest_left_out(e, eff_pan) for e in res.left_out[:safe_limit]
-            ]
+            _harvest_limited_lists(
+                one,
+                gain_suggestions=[
+                    _format_harvest_suggestion(c, eff_pan)
+                    for c in res.gain_suggestions
+                ],
+                loss_suggestions=[
+                    _format_harvest_suggestion(c, eff_pan)
+                    for c in res.loss_suggestions
+                ],
+                left_out=[
+                    _format_harvest_left_out(e, eff_pan) for e in res.left_out
+                ],
+                limit=safe_limit,
+            )
             return one
 
         results = [
             (p, tax_harvesting(ledger, target_fy, p, rep_replay, bucket=bucket))
             for p in _ordered_pans(ledger)
         ]
-        gain_pairs = sorted(
-            ((p, c) for p, res in results for c in res.gain_suggestions),
-            key=lambda pc: (-pc[1].total_gain, pc[1].instrument_name, pc[1].account_label),
-        )
-        loss_pairs = sorted(
-            ((p, c) for p, res in results for c in res.loss_suggestions),
-            key=lambda pc: (pc[1].total_gain, pc[1].instrument_name, pc[1].account_label),
-        )
-        left_pairs = [
-            (p, e)
-            for p, res in results
-            for e in res.left_out
+        # Keep each PAN's processing order so every option is still worked out on top of
+        # the options before it in the household list.
+        gain_pairs = [
+            (p, c) for p, res in results for c in res.gain_suggestions
         ]
+        loss_pairs = [
+            (p, c) for p, res in results for c in res.loss_suggestions
+        ]
+        left_pairs = [(p, e) for p, res in results for e in res.left_out]
         all_complete = all(res.totals_complete for _, res in results)
         fam: dict[str, Any] = {
             "fy": target_fy,
@@ -1052,25 +1090,29 @@ def create_mcp_server(
             "excluded_sales_count": sum(res.excluded_sales_count for _, res in results),
             "totals_complete": all_complete,
             "headroom_note": None if all_complete else _HEADROOM_UNKNOWN_NOTE,
-            "loss_offset_note": next(
-                (res.loss_offset_note for _, res in results if res.loss_offset_note), None
+            "option_note": results[0][1].option_note if results else HARVEST_OPTION_NOTE,
+            "separate_lists_note": (
+                results[0][1].separate_lists_note if results else SEPARATE_LISTS_NOTE
             ),
-            "option_note": results[0][1].option_note if results else "",
+            "year_note": results[0][1].year_note if results else None,
             "rows_filter": bucket or "all",
             "by_pan": [
-                _harvest_summary(res, mask_pan(p), pan=p)
-                for p, res in results
-            ],
-            "gain_suggestions": [
-                _format_harvest_suggestion(c, p) for p, c in gain_pairs[:safe_limit]
-            ],
-            "loss_suggestions": [
-                _format_harvest_suggestion(c, p) for p, c in loss_pairs[:safe_limit]
-            ],
-            "left_out": [
-                _format_harvest_left_out(e, p) for p, e in left_pairs[:safe_limit]
+                _harvest_summary(res, mask_pan(p), pan=p) for p, res in results
             ],
         }
+        if len(results) == 1:
+            fam["loss_offset_note"] = results[0][1].loss_offset_note
+        _harvest_limited_lists(
+            fam,
+            gain_suggestions=[
+                _format_harvest_suggestion(c, p) for p, c in gain_pairs
+            ],
+            loss_suggestions=[
+                _format_harvest_suggestion(c, p) for p, c in loss_pairs
+            ],
+            left_out=[_format_harvest_left_out(e, p) for p, e in left_pairs],
+            limit=safe_limit,
+        )
         return fam
 
     @mcp.tool()

@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import (
@@ -101,6 +102,7 @@ def is_fund_isin(isin: str | None) -> bool:
     return bool(isin) and str(isin).strip().upper().startswith("INF")
 
 
+@lru_cache(maxsize=8192)
 def is_etf_instrument(
     *,
     kind: str | None,

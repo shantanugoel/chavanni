@@ -32,6 +32,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import lru_cache
 
 from chavanni.core.tax.rules import SPECIFIED_FUND_NEW_DEFINITION_FROM
 
@@ -673,6 +674,7 @@ _HEADING_GROUPS: tuple[tuple[object, tuple[str, ...]], ...] = (
 )
 
 
+@lru_cache(maxsize=8192)
 def heading_key(category: str | None, sub_category: str | None) -> str:
     """Normalised key for an AMFI heading, as `parse_nav_all` splits it into category and sub-category."""
     return f"{_norm(category)}|{_norm(sub_category)}"
@@ -709,6 +711,7 @@ _ELSS_HEADINGS = {
 }
 
 
+@lru_cache(maxsize=8192)
 def is_fof_heading(category: str | None, sub_category: str | None) -> bool:
     """Is this AMFI category/sub-category a fund-of-funds heading?"""
     return heading_key(category, sub_category) in _FOF_HEADINGS
@@ -721,17 +724,17 @@ def elss_status(
     category: str | None = None,
     sub_category: str | None = None,
     ticker: str | None = None,
+    isin: str | None = None,
 ) -> bool | None:
     """Whether an instrument is an ELSS fund: True, False, or None when it is not known.
 
-    Only the AMFI category/sub-category the classifier knows decides this. A known heading
-    settles it (an ELSS heading is True, every other heading False). With no known heading it is
-    unknown (None), never guessed from the name to be safe to sell or to be locked. Non-fund
+    The AMFI category/sub-category settles it, whatever `kind` an importer stored (a fund unit
+    stored as `equity` or `etf` is still ELSS under an AMFI ELSS heading). A known heading is
+    True for ELSS and False for every other heading. A fund unit (an INF ISIN, or a stored fund
+    kind) with no known heading is unknown (None), never guessed from its name. Non-fund
     instruments are never ELSS.
     """
     _ = (name, ticker)
-    if kind != "mutual_fund":
-        return False
     key = heading_key(category, sub_category)
     if key in _HEADINGS:
         return key in _ELSS_HEADINGS
@@ -739,7 +742,13 @@ def elss_status(
         key = heading_key(*_split_heading(category))
         if key in _HEADINGS:
             return key in _ELSS_HEADINGS
-    return None
+    is_fund_unit = bool(isin and str(isin).strip().upper().startswith("INF")) or kind in (
+        "mutual_fund",
+        "etf",
+    )
+    if is_fund_unit:
+        return None
+    return False
 
 
 _NO_CATEGORY_NOTE = (

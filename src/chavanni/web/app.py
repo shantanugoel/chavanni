@@ -209,6 +209,7 @@ from chavanni.web.schemas import (
     FreshnessChipDto,
     GainsResponse,
     HarvestLeftOutDto,
+    HarvestReasonDto,
     HarvestSuggestionDto,
     HarvestWarningDto,
     HealthResponse,
@@ -2376,10 +2377,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 instrument_name=e.instrument_name,
                 isin=e.isin,
                 kind=e.kind,
-                reason_code=e.reason_code,
-                reason=e.reason,
                 units=harvest_decimal_text(e.units, 4),
+                reasons=[
+                    HarvestReasonDto(code=r.code, message=r.message) for r in e.reasons
+                ],
+                locked_units=harvest_decimal_text(e.locked_units, 4),
                 unlocks_on=e.unlocks_on.isoformat() if e.unlocks_on else None,
+                unlocks_last_on=(
+                    e.unlocks_last_on.isoformat() if e.unlocks_last_on else None
+                ),
             )
 
         return TaxHarvestResponse(
@@ -2398,6 +2404,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             left_out=[_map_left_out(e) for e in res.left_out],
             loss_offset_note=res.loss_offset_note,
             option_note=res.option_note,
+            separate_lists_note=res.separate_lists_note,
+            year_note=res.year_note,
             rows_filter=res.rows_filter,
         )
 

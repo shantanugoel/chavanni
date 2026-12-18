@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from itertools import count
 from pathlib import Path
@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from chavanni.core import clock
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
@@ -31,6 +32,12 @@ AS_OF = date(2026, 3, 31)
 FILTERS = ["all", "stocks", "etfs", "mutual_funds", "equity", "fixed_gold"]
 
 _dedup = count(1)
+
+
+@pytest.fixture(autouse=True)
+def _pin_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = datetime(2026, 3, 31, 6, 0, tzinfo=UTC)
+    monkeypatch.setattr(clock, "now_utc", lambda: fixed)
 
 
 def _db(path: Path) -> tuple[sqlite3.Connection, int]:
@@ -205,7 +212,10 @@ def test_harvest_candidates_are_listed_only_for_the_selected_filter(tmp_path: Pa
     assert names("stocks") == (["Test Cement Ltd"], [])
     assert names("mutual_funds") == (["Test Midcap Fund"], [])
     all_res = tax_harvesting(ledger, FY, PAN)
-    assert any(e.reason_code == "no_offsettable_gains" for e in all_res.left_out)
+    assert any(
+        any(r.code == "no_offsettable_gains" for r in e.reasons)
+        for e in all_res.left_out
+    )
     assert all_res.loss_offset_note is not None
 
 

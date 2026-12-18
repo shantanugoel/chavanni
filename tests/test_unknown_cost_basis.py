@@ -235,8 +235,10 @@ def test_demat_cas_alone_shows_value_and_cost_unknown_but_no_gain_or_xirr(tmp_pa
 
         harvest = client.get(f"/api/gains/harvest?fy={FY}&pan_id={_pid(conn)}").json()
         assert harvest["gain_suggestions"] == [] and harvest["loss_suggestions"] == []
-        assert any(e["reason_code"] == "cost_unknown" for e in harvest["left_out"])
-        assert any(e["reason_code"] == "purchase_date_unknown" for e in harvest["left_out"])
+        codes = {
+            r["code"] for e in harvest["left_out"] for r in e["reasons"]
+        }
+        assert {"cost_unknown", "purchase_date_unknown"} <= codes
 
     mcp_h = {h["isin"]: h for h in _mcp(cfg, "get_holdings", {})}
     assert mcp_h[HDFC]["market_value"] == "18000.00"
@@ -709,7 +711,8 @@ def test_harvest_and_ltcg_alerts_skip_unknown_lots(tmp_path: Path) -> None:
     assert has_approaching_ltcg_lot(ledger, pan=PAN) == []
     harvest = tax_harvesting(ledger, FY, PAN)
     assert harvest.gain_suggestions == [] and harvest.loss_suggestions == []
-    assert {e.reason_code for e in harvest.left_out} >= {"cost_unknown", "purchase_date_unknown"}
+    codes = {r.code for e in harvest.left_out for r in e.reasons}
+    assert codes >= {"cost_unknown", "purchase_date_unknown"}
     hs = compute_holdings(ledger, pan=PAN)
     assert hs[0].cost_basis is None and hs[0].unrealized_gain is None and hs[0].xirr_pct is None
     conn.close()
