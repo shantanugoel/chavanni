@@ -496,3 +496,205 @@ def test_a_fund_merger_transfer_out_is_not_an_unvalued_disposal(tmp_path: Path) 
         assert is_unvalued_transfer_out(dataclasses.replace(out, detail={"merger": True})) is False
         assert is_unvalued_transfer_out(dataclasses.replace(out, amount=Decimal("480"))) is False
         assert is_unvalued_transfer_out(dataclasses.replace(out, event_type="SELL")) is False
+
+
+# --------------------------------------------------------------------------------------
+# Review A of #110, finding 1: no TWR when nothing counted was held during the period
+# --------------------------------------------------------------------------------------
+
+
+def _twr_view(ov: dict[str, Any]) -> tuple[Any, Any, list[Any], list[Any]]:
+    return (
+        ov["twr_pct"],
+        ov["benchmark_twr_pct"],
+        [p["twr_pct"] for p in ov["twr_series"]],
+        [p["benchmark_pct"] for p in ov["twr_series"]],
+    )
+
+
+def _bench(env: Env) -> None:
+    """A Nifty 50 history rising 10 % over the year, so a made-up alpha would show."""
+    with write_tx(env.conn):
+        cur = env.conn.execute(
+            "INSERT INTO instruments (kind, name, ticker) VALUES ('benchmark', 'Nifty 50 TRI', 'NIFTY50')"
+        )
+        for d, px in (("2025-12-10", "24000"), ("2026-12-09", "26400")):
+            env.conn.execute(
+                "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, ?, 'mfapi_nifty50_tri', ?)",
+                (cur.lastrowid, d, px),
+            )
+
+
+def _exited_before_the_year_plus_problem(env: Env) -> None:
+    env.manual(isin=TCS, ticker="TCS", name="Tata Consultancy", trade_date="2024-01-01")
+    env.manual(
+        isin=TCS, ticker="TCS", name="Tata Consultancy", event_type="SELL", trade_date="2025-01-01",
+        quantity="10", price="120", amount="1200",
+    )
+    env.manual(trade_date="2025-12-10")
+    env.manual(event_type="TRANSFER_OUT", trade_date="2026-06-10", quantity="4", price="0", amount="0")
+    env.price(INFY, "150")
+    _bench(env)
+
+
+def test_twr_is_empty_when_no_counted_instrument_was_held_in_the_period(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        _exited_before_the_year_plus_problem(env)
+        for period in ("1Y", "6M", "FY"):
+            ov = env.overview(PAN1, period=period)
+            assert ov["twr_excluded_count"] == 1  # XIRR is not per period: it still counts the old sale
+            assert _twr_view(ov)[:2] == (None, None), period
+            # Only the percentage is missing: the value and invested columns still chart.
+            assert ov["twr_series"], period
+            assert {p["twr_pct"] for p in ov["twr_series"]} == {None}
+            assert {p["benchmark_pct"] for p in ov["twr_series"]} == {None}
+            assert any(Decimal(p["portfolio_value"]) > 0 for p in ov["twr_series"])
+            assert "TWR · portfolio is —;" in ov["lead_sentence"]
+        mcp = env.mcp("get_overview", {"pan": PAN1})
+        assert mcp["twr_pct"] is None
+
+
+def test_twr_is_empty_when_everything_counted_was_bought_today(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        env.manual(trade_date="2025-12-10")
+        env.manual(event_type="TRANSFER_OUT", trade_date="2026-06-10", quantity="4", price="0", amount="0")
+        env.manual(isin=TCS, ticker="TCS", name="Tata Consultancy", trade_date=TODAY_ISO)
+        env.price(INFY, "150")
+        for period in ("ALL", "1Y"):
+            ov = env.overview(PAN1, period=period)
+            assert (ov["twr_pct"], ov["benchmark_twr_pct"]) == (None, None), period
+            assert {p["twr_pct"] for p in ov["twr_series"]} <= {None}
+        assert env.mcp("get_overview", {"pan": PAN1})["twr_pct"] is None
+
+
+def test_twr_is_empty_for_a_portfolio_sold_before_the_period_even_with_nothing_left_out(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        env.manual(isin=TCS, ticker="TCS", name="Tata Consultancy", trade_date="2024-01-01")
+        env.manual(
+            isin=TCS, ticker="TCS", name="Tata Consultancy", event_type="SELL", trade_date="2025-01-01",
+            quantity="10", price="120", amount="1200",
+        )
+        ov = env.overview(PAN1, period="1Y")
+        assert ov["twr_excluded_count"] == 0
+        assert ov["twr_pct"] is None
+        assert env.overview(PAN1, period="ALL")["twr_pct"] is not None
+
+
+def test_a_flat_holding_that_was_held_still_gives_zero_twr(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        env.manual(trade_date="2025-12-10")
+        env.price(INFY, "100", "2026-12-09")
+        ov = env.overview(PAN1, period="1Y")
+        assert ov["twr_pct"] == "0.0"
+        assert {p["twr_pct"] for p in ov["twr_series"]} == {"0.0"}
+
+
+# --------------------------------------------------------------------------------------
+# Review A of #110, finding 2: pricing a depository Market Sale makes it a SELL
+# --------------------------------------------------------------------------------------
+
+
+def _event_types(env: Env) -> list[str]:
+    return [
+        r["event_type"]
+        for r in env.conn.execute(
+            """
+            SELECT le.event_type FROM ledger_events le
+            WHERE le.event_type != 'REVERSAL'
+              AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)
+            ORDER BY le.id
+            """
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"price": "1100", "amount": "4400"},
+        {"amount": "4400"},
+        {"price": "1100"},
+    ],
+    ids=["price-and-amount", "amount-only", "price-only"],
+)
+def test_pricing_a_market_sale_stores_a_sell_like_picking_sell(tmp_path: Path, patch: dict[str, str]) -> None:
+    with open_env(tmp_path / "picked") as picked, open_env(tmp_path / "plain") as plain:
+        for e in (picked, plain):
+            _clean_portfolio(e)
+        picked_id, plain_id = _market_sale_without_price(picked), _market_sale_without_price(plain)
+        r = picked.client.patch(
+            f"/api/events/{picked_id}",
+            json={"event_type": "SELL", "quantity": "4", "price": "1100", "amount": "4400"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        r = plain.client.patch(f"/api/events/{plain_id}", json=patch, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+
+        assert _event_types(plain) == _event_types(picked)
+        assert "SELL" in _event_types(plain) and "TRANSFER_OUT" not in _event_types(plain)
+        ev = next(
+            e for e in plain.client.get(f"/api/holdings/{plain.inst_id(REL)}?pan_id={plain.pid(PAN1)}").json()["events"]
+            if e["event_type"] == "SELL"
+        )
+        assert (ev["quantity"], ev["price"], ev["amount"]) == ("4.0000", "1100.00", "4400.00")
+        def view(e: Env, pan: str | None, period: str) -> dict[str, Any]:
+            ov = e.overview(pan, period=period)
+            # Note keys and links carry the random opaque PAN id of each database.
+            ov["risk_notes"] = [(n["title"], n["body"]) for n in ov["risk_notes"]]
+            return ov
+
+        for pan in (None, PAN1):
+            for period in PERIODS:
+                assert view(plain, pan, period) == view(picked, pan, period)
+        assert plain.holdings(PAN1) == picked.holdings(PAN1)
+        for fy in ("2025-26", "2026-27"):
+            got = [e.client.get(f"/api/gains?fy={fy}&pan_id={e.pid(PAN1)}").json() for e in (plain, picked)]
+            assert got[0] == got[1], fy
+            assert got[0]["totals_complete"] is True or fy == "2025-26"
+        assert plain.overview(PAN1)["xirr_excluded_count"] == 0
+
+
+def test_editing_a_market_sale_without_a_price_stays_a_market_sale(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        _clean_portfolio(env)
+        sale_id = _market_sale_without_price(env)
+        r = env.client.patch(f"/api/events/{sale_id}", json={"trade_date": "2026-03-25"}, headers=ORIGIN)
+        assert r.status_code == 200, r.text
+        assert "TRANSFER_OUT" in _event_types(env)
+        assert env.overview(PAN1)["returns_left_out"][0]["code"] == "sale_price_unknown"
+
+
+def test_lead_sentence_names_an_unknown_cost_in_sold_units_not_a_purchase_date(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        env.manual(trade_date="2025-02-10")  # BUY 10 @ 100, known
+        env.price(INFY, "120")
+        acc = env.conn.execute("SELECT id FROM accounts").fetchone()["id"]
+        with write_tx(env.conn):
+            env.conn.execute(
+                "INSERT INTO ledger_events (event_type, account_id, instrument_id, trade_date, quantity, price,"
+                " amount, fees, source_kind, dedup_key, created_at, detail)"
+                " VALUES ('TRANSFER_IN', ?, ?, '2025-01-10', '10', '0', '0', '0', 'manual', 'tin-1', '2026-01-01',"
+                " '{\"cost_known\": false, \"acquired_known\": true}')",
+                (acc, env.inst_id(INFY)),
+            )
+        env.manual(event_type="SELL", trade_date="2025-06-10", quantity="10", price="150", amount="1500")
+        ov = env.overview(PAN1)
+        assert ov["cost_unknown_count"] == 0 and ov["xirr_excluded_count"] == 1
+        assert "unknown cost for units already sold" in ov["lead_sentence"]
+        assert "unknown purchase date" not in ov["lead_sentence"]
+
+
+def test_when_everything_is_left_out_the_chart_still_has_value_and_invested(tmp_path: Path) -> None:
+    with open_env(tmp_path) as env:
+        _sale_without_purchase(env, sold_out=False)
+        _bench(env)
+        ov = env.overview(PAN1)
+        assert ov["holdings_count"] == 1 and ov["xirr_excluded_count"] == 1
+        assert (ov["twr_pct"], ov["benchmark_twr_pct"], ov["xirr_pct"]) == (None, None, None)
+        assert ov["twr_series"]
+        assert {p["twr_pct"] for p in ov["twr_series"]} == {None}
+        assert {p["benchmark_pct"] for p in ov["twr_series"]} == {None}
+        last = ov["twr_series"][-1]
+        assert Decimal(last["portfolio_value"]) == Decimal(ov["net_worth"]) == Decimal("340.00")
+        assert Decimal(last["invested"]) == Decimal("320.00")

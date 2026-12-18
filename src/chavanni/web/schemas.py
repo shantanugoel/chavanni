@@ -143,7 +143,9 @@ class TwrPointDto(BaseModel):
     as_of: str
     portfolio_value: str
     invested: str
-    twr_pct: str
+    twr_pct: str | None = Field(
+        description="None when no return can be linked in the period (nothing counted was held)."
+    )
     benchmark_pct: str | None
 
 

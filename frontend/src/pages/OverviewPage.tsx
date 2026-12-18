@@ -258,7 +258,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             lineStyle: { color: tokens.accent, width: 2.4 },
             itemStyle: { color: tokens.accent },
             areaStyle: { color: areaGrad },
-            data: series.map((p) => Number(p.twr_pct)),
+            data: series.map((p) => (p.twr_pct !== null ? Number(p.twr_pct) : null)),
           },
           {
             name: "Nifty 50 TRI",
@@ -607,7 +607,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   )}
                 </span>
               ) : (
-                <span>Sync feeds for Nifty 50 TRI</span>
+                <span>
+                  {data.twr_pct === null
+                    ? "No return in this period to compare with Nifty 50"
+                    : "Sync feeds for Nifty 50 TRI"}
+                </span>
               )}
             </div>
             {data.twr_excluded_count > 0 && (
@@ -790,7 +794,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               p.as_of,
               privacy ? "₹ •••••" : Number(p.portfolio_value).toLocaleString("en-IN"),
               privacy ? "₹ •••••" : Number(p.invested).toLocaleString("en-IN"),
-              `${p.twr_pct}%`,
+              p.twr_pct !== null ? `${p.twr_pct}%` : "—",
               p.benchmark_pct !== null ? `${p.benchmark_pct}%` : "—",
             ])}
           />

@@ -3006,8 +3006,11 @@ export interface components {
             portfolio_value: string;
             /** Invested */
             invested: string;
-            /** Twr Pct */
-            twr_pct: string;
+            /**
+             * Twr Pct
+             * @description None when no return can be linked in the period (nothing counted was held).
+             */
+            twr_pct: string | null;
             /** Benchmark Pct */
             benchmark_pct: string | null;
         };

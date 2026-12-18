@@ -961,18 +961,28 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
                     f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
                 )
-            n_date_only = (
-                sum(
-                    1
-                    for h in holdings_list
-                    if {COST_UNKNOWN, PURCHASE_DATE_UNKNOWN}.intersection(h.xirr_left_out_reasons)
-                )
-                - totals.cost_unknown_count
+            # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+            n_date_only = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+            )
+            n_sold_cost = sum(
+                1
+                for h in holdings_list
+                if h.cost_basis is not None
+                and COST_UNKNOWN in h.xirr_left_out_reasons
+                and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
             )
             if n_date_only > 0:
                 lead += (
                     f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
                     "with an unknown purchase date."
+                )
+            if n_sold_cost > 0:
+                lead += (
+                    f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
+                    "with an unknown cost for units already sold."
                 )
             n_sales = totals.twr_excluded_count
             if n_sales > 0:
@@ -1268,7 +1278,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     as_of=p.as_of.isoformat(),
                     portfolio_value=_s(p.portfolio_value) or "0.00",
                     invested=_s(p.invested) or "0.00",
-                    twr_pct=_s(p.twr_pct, 1) or "0.0",
+                    twr_pct=_s(p.twr_pct, 1),
                     benchmark_pct=_s(p.benchmark_pct, 1),
                 )
                 for p in twr_res.points

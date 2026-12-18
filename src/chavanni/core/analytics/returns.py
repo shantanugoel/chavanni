@@ -55,7 +55,7 @@ class TwrPoint:
     as_of: date
     portfolio_value: Decimal
     invested: Decimal
-    twr_pct: Decimal
+    twr_pct: Decimal | None  # None when no return can be linked (see `twr_and_series`)
     benchmark_pct: Decimal | None
 
 
@@ -562,6 +562,7 @@ def twr_and_series(
     # Group external cashflows by date
     flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
+    first_any_date: date | None = None  # including instruments left out, for the amounts on the chart
     for ev in ledger.events:
         if ev.trade_date > end:
             continue
@@ -571,7 +572,11 @@ def twr_and_series(
         if pan and acc.owner_pan != pan:
             continue
         inst = ledger.instruments[ev.instrument_id]
-        if ev.instrument_id in twr_left_out or not inst.matches_bucket(bucket):
+        if not inst.matches_bucket(bucket):
+            continue
+        if first_any_date is None or ev.trade_date < first_any_date:
+            first_any_date = ev.trade_date
+        if ev.instrument_id in twr_left_out:
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
@@ -584,9 +589,14 @@ def twr_and_series(
                 flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
 
     if first_event_date is None:
-        return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        if first_any_date is None:
+            return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
+        # Everything in scope is left out: no return, but the value and invested amounts still chart.
+        first_event_date = first_any_date
 
     eff_start = max(start, first_event_date)
+    # No day has passed with money in the counted instruments: there is no return to show, and a
+    # Nifty figure beside nothing would read as a made-up gap.
     if eff_start >= end:
         val, inv = _portfolio_value_on(ledger, end, pan=pan, bucket=bucket)
         try:
@@ -598,13 +608,13 @@ def twr_and_series(
                     as_of=end,
                     portfolio_value=val.quantize(Decimal("0.01")),
                     invested=inv.quantize(Decimal("0.01")),
-                    twr_pct=ZERO,
+                    twr_pct=None,
                     benchmark_pct=None,
                 )
         except (DecimalException, OverflowError, ValueError):
             return TwrSeries(twr_pct=None, annualised=False, benchmark_twr_pct=None, points=[])
         return TwrSeries(
-            twr_pct=ZERO,
+            twr_pct=None,
             annualised=False,
             benchmark_twr_pct=None,
             points=[point],
@@ -631,6 +641,7 @@ def twr_and_series(
             ctx.Emin = -999_999_999
             cumulative_factor = Decimal("1")
             prev_val = ZERO
+            linked = False  # whether any step had money in the counted instruments at its start
             points: list[TwrPoint] = []
             values = _portfolio_values_on_dates(ledger, dates, pan=pan, bucket=bucket)
             chain_values = (
@@ -647,6 +658,7 @@ def twr_and_series(
                 if i > 0:
                     net_flow = flows_by_date.get(d, ZERO)
                     if prev_val > ZERO:
+                        linked = True
                         sub_return = (chain_val - net_flow) / prev_val
                         if sub_return > ZERO:
                             cumulative_factor *= sub_return
@@ -669,6 +681,25 @@ def twr_and_series(
                         twr_pct=twr_so_far,
                         benchmark_pct=bench_pct,
                     )
+                )
+
+            if not linked:
+                # Nothing counted was held in this period (for example it was all sold before it, or
+                # what is left is left out): not 0 %, and no Nifty figure to compare with.
+                return TwrSeries(
+                    twr_pct=None,
+                    annualised=False,
+                    benchmark_twr_pct=None,
+                    points=[
+                        TwrPoint(
+                            as_of=pt.as_of,
+                            portfolio_value=pt.portfolio_value,
+                            invested=pt.invested,
+                            twr_pct=None,
+                            benchmark_pct=None,
+                        )
+                        for pt in (_downsample(points, max_points) if max_points else points)
+                    ],
                 )
 
             span_days = (end - eff_start).days

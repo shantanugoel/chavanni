@@ -806,14 +806,15 @@ def test_twr_series_keeps_zero_flow_date_on_cdsl_fixture(
     )
     ledger = load_ledger(conn)
     series = twr_and_series(ledger, date(2026, 4, 1), date(2026, 12, 18))
-    assert (series.twr_pct, series.annualised) == (Decimal("0.0"), False)
+    # No price, so the credited units have no value and nothing was held: no return (not 0 %).
+    assert (series.twr_pct, series.annualised) == (None, False)
     assert [
         (p.as_of.isoformat(), p.portfolio_value, p.invested, p.twr_pct, p.benchmark_pct)
         for p in series.points
     ] == [
-        ("2026-11-23", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
-        ("2026-11-30", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
-        ("2026-12-18", Decimal("0.00"), Decimal("0.00"), Decimal("0.0"), None),
+        ("2026-11-23", Decimal("0.00"), Decimal("0.00"), None, None),
+        ("2026-11-30", Decimal("0.00"), Decimal("0.00"), None, None),
+        ("2026-12-18", Decimal("0.00"), Decimal("0.00"), None, None),
     ]
     conn.close()
 
