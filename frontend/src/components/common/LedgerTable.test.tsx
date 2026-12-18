@@ -10,7 +10,7 @@ interface Row {
 }
 
 const rows: Row[] = [
-  { name: "Alpha Fund", amount: 100 },
+  { name: "Apex Fund", amount: 100 },
   { name: "Beta Stock", amount: 200 },
   { name: "Gamma ETF", amount: 300 },
 ];
@@ -45,7 +45,7 @@ describe("LedgerTable filtering and totals", () => {
     expect(screen.getByText("3 rows")).toBeTruthy();
     expect(screen.getByText("Toolbar total 600")).toBeTruthy();
     expect(screen.getByText("All rows total")).toBeTruthy();
-    expect(screen.getByText("Alpha Fund")).toBeTruthy();
+    expect(screen.getByText("Apex Fund")).toBeTruthy();
     expect(screen.getByText("Beta Stock")).toBeTruthy();
     expect(screen.getByText("Gamma ETF")).toBeTruthy();
 
@@ -54,7 +54,7 @@ describe("LedgerTable filtering and totals", () => {
     expect(screen.getByText("Showing 1 of 3")).toBeTruthy();
     expect(screen.getByText("Toolbar total 200")).toBeTruthy();
     expect(screen.getByText("Beta Stock")).toBeTruthy();
-    expect(screen.queryByText("Alpha Fund")).toBeNull();
+    expect(screen.queryByText("Apex Fund")).toBeNull();
     expect(screen.queryByText("Gamma ETF")).toBeNull();
     expect(screen.getByText("All rows total")).toBeTruthy();
 
@@ -79,6 +79,6 @@ describe("LedgerTable filtering and totals", () => {
     await user.click(screen.getByRole("columnheader", { name: "Amount" }));
     expect(screen.getAllByRole("row").slice(1)[0].textContent).toContain("Gamma ETF");
     await user.click(screen.getByRole("columnheader", { name: "Amount" }));
-    expect(screen.getAllByRole("row").slice(1)[0].textContent).toContain("Alpha Fund");
+    expect(screen.getAllByRole("row").slice(1)[0].textContent).toContain("Apex Fund");
   });
 });
