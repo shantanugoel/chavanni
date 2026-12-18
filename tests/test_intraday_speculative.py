@@ -35,7 +35,6 @@ from chavanni.core.ledger.engine import (
     replay_lots,
 )
 from chavanni.core.ledger.models import (
-    ONE,
     ZERO,
     Account,
     Instrument,
@@ -1562,7 +1561,6 @@ def _model_replay(ledger: Ledger, as_of: date | None = None):
                         unit_cost=amount / qty,
                         remaining_cost=amount,
                         remaining_fees=fees,
-                        post_2018_split_factor=ONE,
                     )
                 )
             for ev in sells:

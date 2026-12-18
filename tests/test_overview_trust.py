@@ -723,6 +723,7 @@ def test_headroom_keys_track_count_and_amount(
             ltcg_112a_headroom=Decimal(headroom),
             excluded_sales_count=count,
             incomplete_rows=rows or [],
+            estimate_note=None,
         )
 
     monkeypatch.setattr(
@@ -808,7 +809,7 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
     target_pan = sorted(ledger.pans)[0]
 
     # Approaching LTCG: same lot (even as days count down) stays dismissed; a new lot appears.
-    lot1 = ("Example Fund A", 6, date(2026, 12, 22))
+    lot1 = ("Example Fund A", 6, date(2026, 12, 22), None)
     monkeypatch.setattr(
         risk_notes_mod, "has_approaching_ltcg_lot", lambda *_a, **_k: [lot1]
     )
@@ -821,7 +822,7 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
     monkeypatch.setattr(
         risk_notes_mod,
         "has_approaching_ltcg_lot",
-        lambda *_a, **_k: [("Example Fund A", 5, date(2026, 12, 22))],
+        lambda *_a, **_k: [("Example Fund A", 5, date(2026, 12, 22), None)],
     )
     same = compute_risk_notes(
         ledger, cfg, dismissed={key1: ("dismiss", None)}, pan_ids=ids, pan=target_pan
@@ -830,7 +831,7 @@ def test_approaching_overlap_concentration_and_stale_keys_track_their_problem(
     monkeypatch.setattr(
         risk_notes_mod,
         "has_approaching_ltcg_lot",
-        lambda *_a, **_k: [lot1, ("Example Fund B", 9, date(2026, 12, 25))],
+        lambda *_a, **_k: [lot1, ("Example Fund B", 9, date(2026, 12, 25), None)],
     )
     shown = compute_risk_notes(
         ledger, cfg, dismissed={key1: ("dismiss", None)}, pan_ids=ids, pan=target_pan
@@ -1204,6 +1205,7 @@ def test_every_alert_key_hashes_typed_pan_and_account_number_and_dismisses(
                 ltcg_112a_headroom=Decimal(headroom),
                 excluded_sales_count=count,
                 incomplete_rows=rows or [],
+                estimate_note=None,
             )
 
         incomplete = SimpleNamespace(
@@ -1246,7 +1248,7 @@ def test_every_alert_key_hashes_typed_pan_and_account_number_and_dismisses(
         monkeypatch.setattr(
             risk_notes_mod,
             "has_approaching_ltcg_lot",
-            lambda *_a, **_k: [(typed, 6, date(2026, 12, 22))],
+            lambda *_a, **_k: [(typed, 6, date(2026, 12, 22), None)],
         )
         notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids)
         dismiss(_key(notes, "tax:approaching_ltcg:"), "tax:approaching_ltcg")

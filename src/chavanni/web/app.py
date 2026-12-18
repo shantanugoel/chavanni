@@ -138,7 +138,12 @@ from chavanni.core.tax.gains import (
     realized_gains,
     tax_harvesting,
 )
-from chavanni.core.tax.rules import fy_tax_labels, open_lot_term
+from chavanni.core.tax.rules import (
+    TaxRuleDecision,
+    fy_tax_labels,
+    open_lot_term,
+    split_term_unknown_note,
+)
 from chavanni.mcp.server import create_http_mcp_asgi, create_mcp_server
 from chavanni.web.auth import (
     begin_authentication,
@@ -381,6 +386,16 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     )
 
 
+def _lot_rule_note(lot: OpenLot, decision: TaxRuleDecision | None) -> str | None:
+    """The "not verified" line of a lot: the decision's, or, for a split lot whose term is unknown,
+    the reason it is unknown."""
+    if decision is not None:
+        return decision.not_verified_note
+    if lot.split_date is not None and lot.acquired_known:
+        return split_term_unknown_note(lot.split_date)
+    return None
+
+
 def _lot_figures(
     ledger: Ledger, lot: OpenLot, scheme_basis: str, price: Decimal | None
 ) -> dict[str, object]:
@@ -389,24 +404,31 @@ def _lot_figures(
     An unknown cost shows no cost or gain, an unknown date no purchase date or term: never a guess.
     """
     mv = (lot.remaining_units * price) if price is not None else None
-    term: str | None = None
-    days: int | None = None
-    if lot.acquired_known:
-        days = (ledger.as_of - lot.acq_date).days
-        term = open_lot_term(
+    # The term of a lot that went through a split depends on whether it is at a gain: with no price
+    # or an unknown cost it is unknown, never one of the two readings (#68).
+    decision = (
+        open_lot_term(
             kind=ledger.instruments[lot.instrument_id].effective_kind,
             scheme_basis=scheme_basis,
             acq_date=lot.acq_date,
             on_date=ledger.as_of,
-        ).term
+            split_date=lot.split_date,
+            market_value=mv,
+            cost=lot.cost_with_fees if lot.cost_known else None,
+        )
+        if lot.acquired_known
+        else None
+    )
     known = lot.cost_known
     return {
         "acq_date": lot.acq_date.isoformat() if lot.acquired_known else None,
         "unit_cost": (_s(lot.unit_cost) or "0.00") if known else None,
         "remaining_cost": (_s(lot.remaining_cost) or "0.00") if known else None,
         "remaining_fees": (_s(lot.remaining_fees) or "0.00") if known else None,
-        "holding_days": days,
-        "term_status": term,
+        "holding_days": decision.holding_days if decision else None,
+        "holding_from": decision.holding_from.isoformat() if decision else None,
+        "term_status": decision.term if decision else None,
+        "rule_note": _lot_rule_note(lot, decision),
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
@@ -1820,6 +1842,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     acq_date=r.acq_date.isoformat(),
                     sell_date=r.sell_date.isoformat(),
                     holding_days=r.holding_days,
+                    holding_from=r.holding_from.isoformat(),
                     units=f"{r.units:.4f}",
                     actual_cost=_s(r.actual_cost) or "0.00",
                     fmv_2018_total=_s(r.fmv_2018_total),
@@ -1911,6 +1934,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_exemption_used=_s(rep.ltcg_112a_exemption_used) or "0.00",
             ltcg_112a_taxable=_s(rep.ltcg_112a_taxable) or "0.00",
             ltcg_112a_headroom=(_s(rep.ltcg_112a_headroom) or "0.00") if rep.totals_complete else None,
+            estimate_note=rep.estimate_note,
             estimated_stcg_111a_tax=_s(rep.estimated_stcg_111a_tax) or "0.00",
             estimated_ltcg_112a_tax=_s(rep.estimated_ltcg_112a_tax) or "0.00",
             estimated_ltcg_112_tax=_s(rep.estimated_ltcg_112_tax) or "0.00",
@@ -1966,6 +1990,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 account_label=c.account_label,
                 acq_date=c.acq_date.isoformat(),
                 holding_days=c.holding_days,
+                holding_from=c.holding_from.isoformat(),
+                rule_note=c.rule_note,
                 units=f"{c.units:.4f}",
                 cost_basis=_s(c.cost_basis) or "0.00",
                 market_value=_s(c.market_value) or "0.00",
@@ -1980,6 +2006,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             ltcg_112a_realized=_s(res.ltcg_112a_realized) or "0.00",
             ltcg_112a_limit=_s(res.ltcg_112a_limit) or "125000.00",
             ltcg_112a_headroom=(_s(res.ltcg_112a_headroom) or "0.00") if res.totals_complete else None,
+            estimate_note=res.estimate_note,
             stcg_realized=_s(res.stcg_realized) or "0.00",
             excluded_sales_count=res.excluded_sales_count,
             totals_complete=res.totals_complete,

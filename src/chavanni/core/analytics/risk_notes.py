@@ -218,6 +218,7 @@ def compute_risk_notes(
                     body=(
                         f"About {_fmt_inr_compact(g.ltcg_112a_headroom)} more equity LTCG (Section 112A) "
                         f"can be realized in FY {fy} for PAN ••••{p[-4:]} without adding to the estimated tax."
+                        + (f" {g.estimate_note}" if g.estimate_note else "")
                     ),
                     link_path=f"/tax?pan_id={pid}",
                     link_label="View Tax Harvesting",
@@ -227,19 +228,22 @@ def compute_risk_notes(
     # 4. Approaching LTCG boundary
     approaching = has_approaching_ltcg_lot(ledger, pan=pan, within_days=30)
     if approaching:
-        name, days, ltcg_d = approaching[0]
+        name, days, ltcg_d, rule_note = approaching[0]
         # Key: digest of every approaching lot's instrument name and LTCG date. The days countdown
         # and the raw name do not enter the key (so a dismissed lot stays dismissed as days pass,
         # and no user-entered name can put a PAN or account number in it); a new/different lot does.
         approaching_parts = [
-            f"{lot_name}:{lot_date.isoformat()}" for lot_name, _days, lot_date in approaching
+            f"{lot_name}:{lot_date.isoformat()}" for lot_name, _days, lot_date, _note in approaching
         ]
         notes.append(
             RiskNote(
                 note_key=f"tax:approaching_ltcg:{_fingerprint(approaching_parts)}",
                 severity="info",
                 title="Lot crossing 1-year LTCG mark",
-                body=f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')}).",
+                body=(
+                    f"{name} turns long-term in {days} days ({ltcg_d.strftime('%d %b %Y')})."
+                    + (f" {rule_note}" if rule_note else "")
+                ),
                 link_path="/holdings",
                 link_label="Check lots",
             )
