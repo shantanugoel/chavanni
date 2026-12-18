@@ -131,7 +131,7 @@ const lt102 = eventFormValues({
   fees: "216.00",
 });
 const mismatch =
-  "The amount doesn't match quantity × price. Change one of them, or leave the amount empty so it can be calculated from quantity × price.";
+  "The amount doesn't match quantity × price. Change the quantity, price or amount so they agree.";
 assert.equal(
   eventEditHint(lt102, { ...lt102, price: "6200.00", amount: "431000.00" }),
   mismatch

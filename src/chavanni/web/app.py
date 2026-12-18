@@ -63,17 +63,21 @@ from chavanni.core.ledger.engine import (
     CASH_LEDGER_KINDS,
     compute_holdings,
     compute_reconcile,
+    compute_unmatched_sales,
     event_facts,
     fy_bounds,
     indian_fy,
     replay_lots,
+    scheme_basis_on,
 )
 from chavanni.core.ledger.models import (
     HUNDRED,
     ZERO,
+    HoldingSummary,
     Ledger,
     LedgerEvent,
     OpenLot,
+    UnmatchedSale,
     classify_asset_label,
     is_etf_instrument,
 )
@@ -92,7 +96,7 @@ from chavanni.core.ledger.mutations import (
     unmatched_units_by_key,
     validate_event_values,
 )
-from chavanni.core.ledger.quality import ACQUIRED_ON_KEY
+from chavanni.core.ledger.quality import ACQUIRED_ON_KEY, UNMATCHED_SALE_NOTE
 from chavanni.core.ledger.settlement import find_possible_double_counts
 from chavanni.core.log_redaction import redact_pans
 from chavanni.core.pans import pan_for_id, pan_ids
@@ -397,21 +401,115 @@ def _holding_quality(h) -> dict[str, object]:
         "cost_unknown_units": f"{h.cost_unknown_units:.4f}",
         "quality_reasons": list(h.quality_reasons),
         "quality_note": h.quality_note,
-        "unmatched_sales": [
-            UnmatchedSaleDto(
-                event_id=s.event_id,
-                instrument_id=h.instrument_id,
-                instrument_name=h.name,
-                account_id=s.account_id,
-                account_label=s.account_label,
-                sell_date=s.sell_date.isoformat(),
-                units=f"{s.units:.4f}",
-                event_type=s.event_type,
-                cause=s.cause,
-            )
-            for s in h.unmatched_sales
-        ],
+        "unmatched_sales": [_unmatched_sale_dto(s) for s in h.unmatched_sales],
     }
+
+
+def _unmatched_sale_dto(s: UnmatchedSale) -> UnmatchedSaleDto:
+    return UnmatchedSaleDto(
+        event_id=s.event_id,
+        instrument_id=s.instrument_id,
+        instrument_name=s.instrument_name,
+        isin=s.instrument_isin,
+        kind=s.instrument_kind,
+        account_id=s.account_id,
+        account_label=s.account_label,
+        sell_date=s.sell_date.isoformat(),
+        units=f"{s.units:.4f}",
+        event_type=s.event_type,
+        cause=s.cause,
+        still_held=s.still_held,
+    )
+
+
+def _holding_dto(h: HoldingSummary) -> HoldingDto:
+    return HoldingDto(
+        instrument_id=h.instrument_id,
+        isin=h.isin,
+        amfi_code=h.amfi_code,
+        ticker=h.ticker,
+        name=h.name,
+        kind=h.kind,
+        bucket=h.bucket,
+        amc=h.amc,
+        category=h.category,
+        sub_category=h.sub_category,
+        plan_type=h.plan_type,
+        sector=h.sector,
+        market_cap=h.market_cap,
+        ter=_s(h.ter),
+        units=f"{h.units:.4f}",
+        avg_cost=_s(h.avg_cost),
+        cost_basis=_s(h.cost_basis),
+        latest_price=_s(h.latest_price),
+        price_date=h.price_date.isoformat() if h.price_date else None,
+        price_source=h.price_source,
+        market_value=_s(h.market_value),
+        day_change=_s(h.day_change),
+        day_change_pct=_s(h.day_change_pct, 1),
+        unrealized_gain=_s(h.unrealized_gain),
+        unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
+        xirr_pct=_s(h.xirr_pct, 1),
+        xirr_annualised=h.xirr_annualised,
+        owner_pans=list(h.owner_pans),
+        scheme_basis=h.scheme_basis,
+        **_holding_quality(h),
+    )
+
+
+def _sold_out_holding(
+    ledger: Ledger, instrument_id: int, sales: list[UnmatchedSale]
+) -> HoldingSummary:
+    """Summary for the detail panel of an instrument whose only record is unmatched sales."""
+    inst = ledger.instruments[instrument_id]
+    account_ids = sorted({sale.account_id for sale in sales})
+    owner_pans = tuple(
+        sorted(
+            {
+                ledger.accounts[a].owner_pan
+                for a in account_ids
+                if a in ledger.accounts and ledger.accounts[a].owner_pan
+            }
+        )
+    )
+    return HoldingSummary(
+        instrument_id=inst.id,
+        isin=inst.isin,
+        amfi_code=inst.amfi_code,
+        ticker=inst.ticker,
+        name=inst.name,
+        kind=inst.effective_kind,
+        bucket=inst.bucket,
+        amc=inst.amc,
+        category=inst.category,
+        sub_category=inst.sub_category,
+        plan_type=inst.plan_type,
+        sector=inst.sector,
+        market_cap=inst.market_cap,
+        ter=inst.ter,
+        units=ZERO,
+        avg_cost=None,
+        cost_basis=None,
+        latest_price=None,
+        price_date=None,
+        price_source=None,
+        prev_close=None,
+        market_value=None,
+        day_change=None,
+        day_change_pct=None,
+        unrealized_gain=None,
+        unrealized_gain_pct=None,
+        xirr_pct=None,
+        xirr_annualised=True,
+        account_ids=tuple(account_ids),
+        owner_pans=owner_pans,
+        scheme_basis=scheme_basis_on(ledger, instrument_id, ledger.as_of),
+        cost_known=True,
+        acquired_known=True,
+        cost_unknown_units=ZERO,
+        quality_note=UNMATCHED_SALE_NOTE,
+        unmatched_sales=tuple(sales),
+    )
 
 
 def _bucket_label(bucket: str) -> str:
@@ -1145,40 +1243,21 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         pan = _scope_pan(conn, pan_id)
         ledger = ledger_cache.get()
         rows = compute_holdings(ledger, pan=pan or None, bucket=bucket)
+        return [_holding_dto(h) for h in rows]
+
+    @app.get("/api/unmatched-sales", response_model=list[UnmatchedSaleDto], tags=["portfolio"])
+    def get_unmatched_sales(
+        request: Request,
+        conn: DbDep,
+        pan_id: str | None = Query(default=None),
+        bucket: str = Query(default="all"),
+    ) -> list[UnmatchedSaleDto]:
+        require_full_session(request, conn, cfg)
+        pan = _scope_pan(conn, pan_id)
+        ledger = ledger_cache.get()
         return [
-            HoldingDto(
-                instrument_id=h.instrument_id,
-                isin=h.isin,
-                amfi_code=h.amfi_code,
-                ticker=h.ticker,
-                name=h.name,
-                kind=h.kind,
-                bucket=h.bucket,
-                amc=h.amc,
-                category=h.category,
-                sub_category=h.sub_category,
-                plan_type=h.plan_type,
-                sector=h.sector,
-                market_cap=h.market_cap,
-                ter=_s(h.ter),
-                units=f"{h.units:.4f}",
-                avg_cost=_s(h.avg_cost),
-                cost_basis=_s(h.cost_basis),
-                latest_price=_s(h.latest_price),
-                price_date=h.price_date.isoformat() if h.price_date else None,
-                price_source=h.price_source,
-                market_value=_s(h.market_value),
-                day_change=_s(h.day_change),
-                day_change_pct=_s(h.day_change_pct, 1),
-                unrealized_gain=_s(h.unrealized_gain),
-                unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
-                xirr_pct=_s(h.xirr_pct, 1),
-                xirr_annualised=h.xirr_annualised,
-                owner_pans=list(h.owner_pans),
-                scheme_basis=h.scheme_basis,
-                **_holding_quality(h),
-            )
-            for h in rows
+            _unmatched_sale_dto(s)
+            for s in compute_unmatched_sales(ledger, pan=pan or None, bucket=bucket)
         ]
 
     @app.get("/api/holdings/{instrument_id}", response_model=HoldingDetailResponse, tags=["portfolio"])
@@ -1195,9 +1274,20 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             raise HTTPException(status_code=404, detail="Instrument not found.")
         rep = replay_lots(ledger)
         hs = [h for h in compute_holdings(ledger, rep, pan=pan or None) if h.instrument_id == instrument_id]
-        if not hs:
-            raise HTTPException(status_code=404, detail="No active holding for this instrument in current scope.")
-        h = hs[0]
+        if hs:
+            h = hs[0]
+        else:
+            sales = [
+                s
+                for s in compute_unmatched_sales(ledger, rep, pan=pan or None)
+                if s.instrument_id == instrument_id
+            ]
+            if not sales:
+                raise HTTPException(
+                    status_code=404,
+                    detail="No active holding for this instrument in current scope.",
+                )
+            h = _sold_out_holding(ledger, instrument_id, sales)
         cur_px = h.latest_price
         lots_out: list[LotDto] = []
         for lot in rep.open_lots:
@@ -1267,38 +1357,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         fmv18 = ledger.nav_2018.get(instrument_id)
 
         return HoldingDetailResponse(
-            holding=HoldingDto(
-                instrument_id=h.instrument_id,
-                isin=h.isin,
-                amfi_code=h.amfi_code,
-                ticker=h.ticker,
-                name=h.name,
-                kind=h.kind,
-                bucket=h.bucket,
-                amc=h.amc,
-                category=h.category,
-                sub_category=h.sub_category,
-                plan_type=h.plan_type,
-                sector=h.sector,
-                market_cap=h.market_cap,
-                ter=_s(h.ter),
-                units=f"{h.units:.4f}",
-                avg_cost=_s(h.avg_cost),
-                cost_basis=_s(h.cost_basis),
-                latest_price=_s(h.latest_price),
-                price_date=h.price_date.isoformat() if h.price_date else None,
-                price_source=h.price_source,
-                market_value=_s(h.market_value),
-                day_change=_s(h.day_change),
-                day_change_pct=_s(h.day_change_pct, 1),
-                unrealized_gain=_s(h.unrealized_gain),
-                unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
-                xirr_pct=_s(h.xirr_pct, 1),
-                xirr_annualised=h.xirr_annualised,
-                owner_pans=list(h.owner_pans),
-                scheme_basis=h.scheme_basis,
-                **_holding_quality(h),
-            ),
+            holding=_holding_dto(h),
             lots=lots_out,
             events=evs_out,
             price_history=px_hist,

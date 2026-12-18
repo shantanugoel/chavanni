@@ -191,6 +191,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/unmatched-sales": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Unmatched Sales */
+        get: operations["get_unmatched_sales_api_unmatched_sales_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/holdings/{instrument_id}": {
         parameters: {
             query?: never;
@@ -1263,7 +1280,11 @@ export interface components {
          *     - other unit-based events with a positive price and amount (such as REDEMPTION, SWITCH_IN,
          *       SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE, RSU_VEST or priced OPENING_LOT/TRANSFER_IN) must
          *       keep |quantity x price - amount| <= 2% of max(quantity x price, amount) plus the tolerance
-         *       above, and a PATCH checks that only when quantity, price or amount actually changes.
+         *       above, and a PATCH checks that when quantity, price or amount changes or event_type changes;
+         *     - REDEMPTION, SWITCH_IN, SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE and RSU_VEST carry the cash
+         *       value in the amount: a positive price with a zero amount is refused on add, CSV and a PATCH
+         *       that sends quantity, price, amount or event_type (OPENING_LOT, TRANSFER_IN and TRANSFER_OUT
+         *       still allow a zero amount for an unknown cost or no cash flow).
          *
          *     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
          *     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
@@ -1537,7 +1558,7 @@ export interface components {
             quality_note?: string | null;
             /**
              * Unmatched Sales
-             * @description Taxable sales of this instrument not covered by an earlier purchase on record.
+             * @description Sales/disposals of this instrument not covered by an earlier purchase on record.
              */
             unmatched_sales?: components["schemas"]["UnmatchedSaleDto"][];
         };
@@ -2787,7 +2808,7 @@ export interface components {
         };
         /**
          * UnmatchedSaleDto
-         * @description A taxable sale larger than the units held on or before its date (issue #15).
+         * @description A sale or disposal with no matching purchase on or before its date (issue #15).
          */
         UnmatchedSaleDto: {
             /** Event Id */
@@ -2796,6 +2817,10 @@ export interface components {
             instrument_id: number;
             /** Instrument Name */
             instrument_name: string;
+            /** Isin */
+            isin?: string | null;
+            /** Kind */
+            kind?: string | null;
             /** Account Id */
             account_id: number;
             /** Account Label */
@@ -2811,6 +2836,12 @@ export interface components {
              * @default No earlier purchase on record — an earlier statement may be missing.
              */
             cause: string;
+            /**
+             * Still Held
+             * @description Whether the instrument still has an open position in scope.
+             * @default true
+             */
+            still_held: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -3130,6 +3161,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HoldingDto"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_unmatched_sales_api_unmatched_sales_get: {
+        parameters: {
+            query?: {
+                pan_id?: string | null;
+                bucket?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnmatchedSaleDto"][];
                 };
             };
             /** @description Validation Error */

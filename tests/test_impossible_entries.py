@@ -16,12 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core import clock
+from chavanni.core.analytics.returns import portfolio_totals
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.chavanni_csv import parse_chavanni_csv
 from chavanni.core.ingest.pipeline import commit_import, preview_import
+from chavanni.core.ledger.engine import compute_holdings, load_ledger
 from chavanni.core.pans import pan_ids
 from chavanni.mcp.server import create_mcp_server
 from chavanni.web.app import create_app
@@ -493,7 +495,7 @@ def _instrument_id(conn: sqlite3.Connection, isin: str = "INE009A01021") -> int:
     return int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()["id"])
 
 
-def test_sold_out_holding_with_unmatched_sale_appears_on_holdings_and_mcp(env) -> None:
+def test_sold_out_holding_with_unmatched_sale_is_separate_and_detail_stays_open(env) -> None:
     cfg, conn, client = env
     _add_manual(
         client,
@@ -514,32 +516,42 @@ def test_sold_out_holding_with_unmatched_sale_appears_on_holdings_and_mcp(env) -
     )
     inst_id = _instrument_id(conn)
 
+    # Sold-out instruments are not open positions.
     hs = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()
-    h = next(x for x in hs if x["instrument_id"] == inst_id)
-    assert Decimal(h["units"]) == Decimal("0")
-    assert h["cost_basis"] is None and h["avg_cost"] is None
-    assert h["unrealized_gain"] is None and h["unrealized_gain_pct"] is None
-    assert h["market_value"] is None
-    assert "unmatched_disposal" in h["quality_reasons"]
-    (unmatched,) = h["unmatched_sales"]
+    assert all(x["instrument_id"] != inst_id for x in hs)
+
+    sales = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}").json()
+    (unmatched,) = sales
+    assert unmatched["instrument_id"] == inst_id
+    assert unmatched["instrument_name"] == "Infosys Ltd"
+    assert unmatched["account_label"] == "Manual · MANUAL-1"
     assert unmatched["sell_date"] == "2026-03-10"
     assert Decimal(unmatched["units"]) == Decimal("50")
+    assert unmatched["event_type"] == "SELL"
+    assert unmatched["still_held"] is False
+    assert "no earlier purchase on record" in unmatched["cause"].lower()
 
     det = client.get(f"/api/holdings/{inst_id}?pan_id={_pid(conn)}")
     assert det.status_code == 200, det.text
     dh = det.json()["holding"]
     assert Decimal(dh["units"]) == Decimal("0")
-    assert dh["cost_basis"] is None and dh["unrealized_gain"] is None
-    assert dh["unmatched_sales"] == h["unmatched_sales"]
+    assert dh["cost_basis"] is None and dh["avg_cost"] is None
+    assert dh["unrealized_gain"] is None and dh["unrealized_gain_pct"] is None
+    assert dh["market_value"] is None and dh["xirr_pct"] is None
+    assert "unmatched_disposal" in dh["quality_reasons"]
+    assert dh["unmatched_sales"][0]["event_id"] == unmatched["event_id"]
+    assert Decimal(dh["unmatched_sales"][0]["units"]) == Decimal("50")
+    assert det.json()["lots"] == []
     assert any(ev["event_type"] == "SELL" for ev in det.json()["events"])
+    assert any(ev["event_type"] == "BUY" for ev in det.json()["events"])
 
     mcp_h = _mcp(cfg, "get_holdings", {"pan": PAN})
-    m = next(x for x in mcp_h if x["isin"] == "INE009A01021")
-    assert Decimal(m["units"]) == Decimal("0")
-    assert m["cost_basis"] is None and m["unrealized_gain"] is None
-    assert "unmatched_disposal" in m["quality_reasons"]
-    (msale,) = m["unmatched_sales"]
+    assert all(x["isin"] != "INE009A01021" for x in mcp_h)
+    mcp_sales = _mcp(cfg, "get_unmatched_sales", {"pan": PAN})
+    (msale,) = mcp_sales
+    assert msale["instrument_name"] == "Infosys Ltd"
     assert Decimal(msale["units"]) == Decimal("50")
+    assert msale["still_held"] is False
 
 
 def test_sell_only_csv_import_holding_shows_unmatched_sale(env) -> None:
@@ -550,14 +562,17 @@ def test_sell_only_csv_import_holding_shows_unmatched_sale(env) -> None:
     _import_csv(cfg, conn, raw)
     inst_id = _instrument_id(conn)
     hs = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()
-    h = next(x for x in hs if x["instrument_id"] == inst_id)
-    assert Decimal(h["units"]) == Decimal("0")
-    assert h["cost_basis"] is None and h["unrealized_gain"] is None
-    assert len(h["unmatched_sales"]) == 1
-    assert Decimal(h["unmatched_sales"][0]["units"]) == Decimal("5")
+    assert all(x["instrument_id"] != inst_id for x in hs)
+    sales = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}").json()
+    (unmatched,) = sales
+    assert unmatched["instrument_id"] == inst_id
+    assert Decimal(unmatched["units"]) == Decimal("5")
+    assert unmatched["still_held"] is False
     assert client.get(f"/api/holdings/{inst_id}?pan_id={_pid(conn)}").status_code == 200
     mcp_h = _mcp(cfg, "get_holdings", {"pan": PAN})
-    assert any(x["isin"] == "INE009A01021" and x["unmatched_sales"] for x in mcp_h)
+    assert all(x["isin"] != "INE009A01021" for x in mcp_h)
+    mcp_sales = _mcp(cfg, "get_unmatched_sales", {"pan": PAN})
+    assert any(x["instrument_id"] == inst_id for x in mcp_sales)
 
 
 @pytest.mark.parametrize(
@@ -821,3 +836,366 @@ def test_holding_quality_reasons_include_unmatched_disposal(env) -> None:
         x for x in _mcp(cfg, "get_holdings", {"pan": PAN}) if x["isin"] == "INE009A01021"
     )
     assert "unmatched_disposal" in m["quality_reasons"]
+
+
+
+# --------------------------------------------------------------------------------------
+# Round 3 review fixes
+# --------------------------------------------------------------------------------------
+
+
+def test_unmatched_sales_read_model_lists_open_and_sold_out_sales_with_scope(env) -> None:
+    cfg, conn, client = env
+    # An open position with an unmatched sale: sell first, then buy fewer than sold.
+    _add_manual(
+        client,
+        isin="INE467B01029",
+        ticker="TCS",
+        name="TCS Ltd",
+        event_type="SELL",
+        quantity="5",
+        price="120",
+        amount="600",
+        trade_date="2026-06-10",
+        confirm_shortfall=True,
+    )
+    _add_manual(
+        client,
+        isin="INE467B01029",
+        ticker="TCS",
+        name="TCS Ltd",
+        event_type="BUY",
+        quantity="2",
+        price="130",
+        amount="260",
+        trade_date="2026-07-01",
+    )
+    # A sold-out instrument with an unmatched sale.
+    _add_manual(
+        client,
+        event_type="BUY",
+        quantity="100",
+        price="100",
+        amount="10000",
+        trade_date="2025-01-10",
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="150",
+        price="120",
+        amount="18000",
+        trade_date="2025-03-10",
+        confirm_shortfall=True,
+    )
+    # A different bucket.
+    _add_manual(
+        client,
+        kind="mutual_fund",
+        isin="INF999Z01AB1",
+        ticker="FUND",
+        name="Example Fund",
+        account_external_id="MANUAL-MF",
+        event_type="SELL",
+        quantity="3",
+        price="10",
+        amount="30",
+        trade_date="2026-06-10",
+        confirm_shortfall=True,
+    )
+    tcs_id = _instrument_id(conn, "INE467B01029")
+    infy_id = _instrument_id(conn, "INE009A01021")
+    mf_id = _instrument_id(conn, "INF999Z01AB1")
+
+    all_sales = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}").json()
+    by_inst = {s["instrument_id"]: s for s in all_sales}
+    assert set(by_inst) == {tcs_id, infy_id, mf_id}
+    assert by_inst[tcs_id]["still_held"] is True
+    assert by_inst[infy_id]["still_held"] is False
+    assert by_inst[mf_id]["still_held"] is False
+    assert Decimal(by_inst[tcs_id]["units"]) == Decimal("5")
+
+    equities = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}&bucket=stocks").json()
+    assert {s["instrument_id"] for s in equities} == {tcs_id, infy_id}
+    mfs = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}&bucket=mutual_funds").json()
+    assert {s["instrument_id"] for s in mfs} == {mf_id}
+
+    mcp_now = _mcp(cfg, "get_unmatched_sales", {"pan": PAN})
+    assert {s["instrument_id"] for s in mcp_now} == {tcs_id, infy_id, mf_id}
+    mcp_before = _mcp(cfg, "get_unmatched_sales", {"pan": PAN, "as_of": "2025-03-09"})
+    assert mcp_before == []
+
+
+def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -> None:
+    cfg, conn, client = env
+    r = _manual(
+        client,
+        kind="mutual_fund",
+        isin="INF999Z01AB1",
+        ticker="FUND",
+        name="Example Fund",
+        account_external_id="MANUAL-MF",
+        event_type="BUY",
+        quantity="100",
+        price="50",
+        amount="5000",
+        trade_date="2026-01-10",
+    )
+    assert r.status_code == 200, r.text
+    fund_id = int(r.json()["instrument_id"])
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-09', 'amfi_nav', '60')",
+            (fund_id,),
+        )
+
+    holdings_before = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()
+    ov_before = client.get(f"/api/overview?pan_id={_pid(conn)}&period=1Y").json()
+    mcp_before = _mcp(cfg, "get_overview", {"pan": PAN})
+    ledger_before = load_ledger(conn)
+    hs_before = compute_holdings(ledger_before)
+    totals_before = portfolio_totals(ledger_before, hs_before, pan=PAN)
+
+    # Add a sold-out instrument with an unmatched sale. Both legs land on the same day for the
+    # same cash amount so this test isolates the holdings/totals bug from event cashflows.
+    _add_manual(
+        client,
+        event_type="BUY",
+        quantity="100",
+        price="100",
+        amount="10000",
+        trade_date="2026-02-10",
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="150",
+        price="66.66666667",
+        amount="10000.00",
+        trade_date="2026-02-10",
+        confirm_shortfall=True,
+    )
+
+    holdings_after = client.get(f"/api/holdings?pan_id={_pid(conn)}").json()
+    ov_after = client.get(f"/api/overview?pan_id={_pid(conn)}&period=1Y").json()
+    mcp_after = _mcp(cfg, "get_overview", {"pan": PAN})
+    ledger_after = load_ledger(conn)
+    hs_after = compute_holdings(ledger_after)
+    totals_after = portfolio_totals(ledger_after, hs_after, pan=PAN)
+
+    assert holdings_after == holdings_before
+    assert [h["instrument_id"] for h in holdings_after] == [fund_id]
+    for key in (
+        "holdings_count",
+        "total_invested",
+        "net_worth",
+        "total_gain",
+        "total_gain_pct",
+        "cost_unknown_count",
+        "cost_unknown_value",
+        "xirr_excluded_count",
+        "allocation_rows",
+        "asset_mix",
+        "lead_sentence",
+    ):
+        assert ov_after[key] == ov_before[key], key
+    assert ov_after["holdings_count"] == 1
+    assert ov_after["cost_unknown_count"] == 0
+    assert ov_after["xirr_excluded_count"] == 0
+
+    assert hs_after == hs_before
+    assert totals_after == totals_before
+    assert totals_after.cost_unknown_count == 0
+    assert totals_after.xirr_excluded_count == 0
+
+    assert mcp_after == mcp_before
+    assert mcp_after["holdings_count"] == 1
+    assert mcp_after["cost_unknown_count"] == 0
+
+
+def test_only_sold_out_unmatched_instrument_leaves_empty_overview_empty(env) -> None:
+    cfg, conn, client = env
+    raw = _csv(
+        "CDSL-1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys Ltd,SELL,2026-06-10,5,120.00,600.00,0\n"
+    )
+    _import_csv(cfg, conn, raw)
+
+    ov = client.get(f"/api/overview?pan_id={_pid(conn)}").json()
+    assert ov["holdings_count"] == 0
+    assert ov["cost_unknown_count"] == 0
+    assert ov["cost_unknown_value"] is None
+    assert ov["xirr_excluded_count"] == 0
+    assert ov["allocation_rows"] == []
+    assert ov["asset_mix"] == []
+    assert "unknown cost" not in ov["lead_sentence"]
+    assert "unknown purchase date" not in ov["lead_sentence"]
+
+    mcp_ov = _mcp(cfg, "get_overview", {"pan": PAN})
+    assert mcp_ov["holdings_count"] == 0
+    assert mcp_ov["priced_holdings_count"] == 0
+    assert mcp_ov["cost_unknown_count"] == 0
+    assert mcp_ov["cost_unknown_value"] is None
+    assert mcp_ov["xirr_excluded_count"] == 0
+    assert client.get(f"/api/holdings?pan_id={_pid(conn)}").json() == []
+
+
+def test_mcp_household_realized_gains_sorts_unmatched_and_lot_rows(env) -> None:
+    cfg, conn, client = env
+    # An unknown-cost transfer-in lot of 6, then a sale of 10: 6 matches the lot and 4 are unmatched.
+    _add_manual(
+        client,
+        event_type="TRANSFER_IN",
+        quantity="6",
+        price="0",
+        amount="0",
+        trade_date="2025-01-05",
+    )
+    _add_manual(
+        client,
+        event_type="SELL",
+        quantity="10",
+        price="120",
+        amount="1200",
+        trade_date="2026-06-15",
+        confirm_shortfall=True,
+    )
+    mg = _mcp(cfg, "get_realized_gains", {"pan": None, "fy": "2026-27", "include_rows": True})
+    assert mg["totals_complete"] is False
+    rows = mg["incomplete_rows"]
+    assert len(rows) == 2
+    assert rows[0]["lot_id"] is not None and rows[0]["status"] == "needs_cost_and_purchase_date"
+    assert Decimal(rows[0]["units"]) == Decimal("6")
+    assert rows[1]["lot_id"] is None and rows[1]["status"] == "needs_earlier_purchase"
+    assert Decimal(rows[1]["units"]) == Decimal("4")
+
+
+PRICED_CASH_VALUE_TYPES = (
+    "REDEMPTION",
+    "SWITCH_IN",
+    "SWITCH_OUT",
+    "DIVIDEND_REINVEST",
+    "SGB_ISSUE",
+    "RSU_VEST",
+)
+
+
+@pytest.mark.parametrize("ev_type", PRICED_CASH_VALUE_TYPES)
+def test_manual_add_refuses_priced_cash_value_event_with_zero_amount(env, ev_type: str) -> None:
+    _cfg, conn, client = env
+    before = _event_rows(conn)
+    r = _manual(client, event_type=ev_type, quantity="10", price="100", amount="0")
+    assert r.status_code == 400, (ev_type, r.status_code, r.text)
+    assert "Enter the amount, or leave the price empty" in r.json()["detail"]
+    assert _event_rows(conn) == before
+
+
+@pytest.mark.parametrize("ev_type", PRICED_CASH_VALUE_TYPES)
+def test_chavanni_csv_refuses_priced_cash_value_event_with_zero_amount(env, ev_type: str) -> None:
+    _cfg, _conn, _client = env
+    raw = _csv(
+        f"A1,QQQQQ1111Q,equity,INE009A01021,INFY,Infosys,{ev_type},2026-06-01,10,100,0,0\n"
+    )
+    with pytest.raises(IngestionError) as exc:
+        parse_chavanni_csv(raw)
+    msg = str(exc.value)
+    assert "row 2" in msg.lower(), msg
+    assert "Enter the amount, or leave the price empty" in msg
+
+
+def test_manual_add_allows_zero_amount_for_opening_and_transfers(env) -> None:
+    _cfg, conn, client = env
+    r = _manual(client, event_type="OPENING_LOT", quantity="10", price="100", amount="0")
+    assert r.status_code == 200, r.text
+    r = _manual(
+        client,
+        event_type="TRANSFER_IN",
+        quantity="5",
+        price="100",
+        amount="0",
+        trade_date="2026-01-11",
+    )
+    assert r.status_code == 200, r.text
+    r = _manual(
+        client,
+        event_type="TRANSFER_OUT",
+        quantity="2",
+        price="100",
+        amount="0",
+        trade_date="2026-01-12",
+    )
+    assert r.status_code == 200, r.text
+    assert _event_rows(conn) == 3
+
+
+def test_patch_refuses_zero_amount_on_priced_cash_value_event_fields(env) -> None:
+    _cfg, conn, client = env
+    _add_manual(client, event_type="OPENING_LOT", quantity="20", price="100", amount="2000")
+    inst_id = _instrument_id(conn)
+    acc_id = int(
+        conn.execute(
+            "SELECT account_id FROM ledger_events WHERE instrument_id = ? LIMIT 1", (inst_id,)
+        ).fetchone()["account_id"]
+    )
+    with write_tx(conn):
+        ev_id = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                    currency, source_kind, dedup_key, occurrence_index, detail, created_at
+                ) VALUES ('REDEMPTION', ?, ?, '2026-02-01', '10', '100', '0', '0', 'INR',
+                          'chavanni_csv', 'zero-amount-redemption', 0, '{}', '2026-02-01T00:00:00+00:00')
+                """,
+                (acc_id, inst_id),
+            ).lastrowid
+        )
+    before = _event_rows(conn)
+    for body in (
+        {"quantity": "10"},
+        {"price": "100"},
+        {"amount": "0"},
+        {"event_type": "REDEMPTION"},
+    ):
+        r = client.patch(f"/api/events/{ev_id}", json=body, headers=ORIGIN)
+        assert r.status_code == 400, (body, r.status_code, r.text)
+        assert "Enter the amount, or leave the price empty" in r.json()["detail"]
+        assert _event_rows(conn) == before
+    # Date/fees-only edits do not send quantity, price, amount or event_type.
+    r = client.patch(f"/api/events/{ev_id}", json={"trade_date": "2026-02-02"}, headers=ORIGIN)
+    assert r.status_code == 200, r.text
+
+
+def test_patch_changing_event_type_to_priced_non_buy_sell_runs_2pct_check(env) -> None:
+    _cfg, conn, client = env
+    _add_manual(client, event_type="OPENING_LOT", quantity="20", price="100", amount="2000")
+    inst_id = _instrument_id(conn)
+    acc_id = int(
+        conn.execute(
+            "SELECT account_id FROM ledger_events WHERE instrument_id = ? LIMIT 1", (inst_id,)
+        ).fetchone()["account_id"]
+    )
+    with write_tx(conn):
+        ev_id = int(
+            conn.execute(
+                """
+                INSERT INTO ledger_events (
+                    event_type, account_id, instrument_id, trade_date, quantity, price, amount, fees,
+                    currency, source_kind, dedup_key, occurrence_index, detail, created_at
+                ) VALUES ('TRANSFER_IN', ?, ?, '2025-01-10', '10', '100', '50000', '0', 'INR',
+                          'manual', 'mismatched-transfer-in', 0, '{}', '2025-01-10T00:00:00+00:00')
+                """,
+                (acc_id, inst_id),
+            ).lastrowid
+        )
+    before = _event_rows(conn)
+    r = client.patch(f"/api/events/{ev_id}", json={"event_type": "REDEMPTION"}, headers=ORIGIN)
+    assert r.status_code == 400, r.text
+    assert "2%" in r.json()["detail"]
+    assert _event_rows(conn) == before
+    r = client.patch(
+        f"/api/events/{ev_id}",
+        json={"event_type": "REDEMPTION", "amount": "1000", "confirm_shortfall": True},
+        headers=ORIGIN,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["event_type"] == "REDEMPTION" and Decimal(r.json()["amount"]) == Decimal("1000")

@@ -26,6 +26,7 @@ type OverviewResponse = components["schemas"]["OverviewResponse"];
 type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
 type RecentEventDto = components["schemas"]["RecentEventDto"];
+type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 type GainsResponse = components["schemas"]["GainsResponse"];
 type TaxHarvestResponse = components["schemas"]["TaxHarvestResponse"];
@@ -135,6 +136,7 @@ export const App: React.FC = () => {
   const [holdings, setHoldings] = useState<HoldingDto[]>([]);
   const [lots, setLots] = useState<LotDto[]>([]);
   const [events, setEvents] = useState<RecentEventDto[]>([]);
+  const [unmatchedSales, setUnmatchedSales] = useState<UnmatchedSaleDto[]>([]);
   const [holdingDetail, setHoldingDetail] = useState<HoldingDetailResponse | null>(null);
   const [gains, setGains] = useState<GainsResponse | null>(null);
   const [harvest, setHarvest] = useState<TaxHarvestResponse | null>(null);
@@ -385,15 +387,17 @@ export const App: React.FC = () => {
               if (signal?.aborted) return;
               setOverview(ov);
             } else if (targetTab === "holdings") {
-              const [hs, ltList, evList] = await Promise.all([
+              const [hs, ltList, evList, unmatchedList] = await Promise.all([
                 apiJson<HoldingDto[]>(`/api/holdings?${qs}`, reqInit),
                 apiJson<LotDto[]>(`/api/lots?${qs}`, reqInit),
                 apiJson<RecentEventDto[]>(`/api/events?${qs}`, reqInit),
+                apiJson<UnmatchedSaleDto[]>(`/api/unmatched-sales?${qs}`, reqInit),
               ]);
               if (signal?.aborted) return;
               setHoldings(hs);
               setLots(ltList);
               setEvents(evList);
+              setUnmatchedSales(unmatchedList);
             } else if (targetTab === "tax") {
               const bucketQs =
                 selectedBucket && selectedBucket !== "all"
@@ -746,6 +750,7 @@ export const App: React.FC = () => {
           setHoldings([]);
           setLots([]);
           setEvents([]);
+          setUnmatchedSales([]);
           setHoldingDetail(null);
           setGains(null);
           setHarvest(null);
@@ -854,6 +859,7 @@ export const App: React.FC = () => {
               holdings={holdings}
               lots={lots}
               events={events}
+              unmatchedSales={unmatchedSales}
               selectedPan={selectedPan}
               selectedInstrumentId={selectedInstrumentId}
               privacy={privacy}

@@ -139,6 +139,11 @@ _BUY_SELL_EVENT_TYPES = frozenset({"BUY", "SELL"})
 # Unit-based events need a positive quantity; amount-only events (dividends, contributions,
 # interest, valuations, withdrawals) do not.
 QUANTITY_REQUIRED_EVENT_TYPES = ACQUISITION_EVENT_TYPES | DISPOSAL_EVENT_TYPES
+# Unit-based events whose amount is the cash value: a positive price with a zero amount is a
+# missing/refused number, not an unknown cost or a zero cash flow (issue #15).
+PRICED_CASH_VALUE_EVENT_TYPES = frozenset(
+    {"REDEMPTION", "SWITCH_IN", "SWITCH_OUT", "DIVIDEND_REINVEST", "SGB_ISSUE", "RSU_VEST"}
+)
 MAX_INTEGER_DIGITS = 15
 MAX_DECIMAL_PLACES = 8
 _PRICE_QUANTUM = Decimal("0.00000001")
@@ -294,6 +299,7 @@ def validate_event_values(
     amount_derived: bool = False,
     type_changed: bool = False,
     check_other_pricing: bool = True,
+    check_priced_cash_value: bool = True,
 ) -> None:
     """Shared semantic checks for manual entry, Chavanni CSV rows and event edits (issue #15).
 
@@ -302,12 +308,22 @@ def validate_event_values(
     unit-based events whose price and amount are both positive keep quantity x price = amount
     within 2% of the larger side plus the #74 tolerance (statement stamp duty, exit load and
     rounding are looser than broker trades). ``check_other_pricing=False`` skips only that check,
-    for a PATCH that changes neither quantity, price nor amount of an imported row.
+    for a PATCH that changes neither quantity, price, amount nor event type of an imported row.
+    REDEMPTION, SWITCH_IN, SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE and RSU_VEST carry the cash
+    value in the amount, so a positive price with a zero amount is refused (never a zero-cost
+    event); ``check_priced_cash_value`` applies that when the relevant PATCH fields are sent.
     """
     ev_type = event_type.strip().upper()
     _require_positive_quantity(ev_type, quantity)
     if amount_derived and amount == ZERO and quantity > ZERO and price > ZERO:
         raise ValueError("The amount would round to zero. Increase the quantity or price.")
+    if (
+        check_priced_cash_value
+        and ev_type in PRICED_CASH_VALUE_EVENT_TYPES
+        and price > ZERO
+        and amount == ZERO
+    ):
+        raise ValueError("Enter the amount, or leave the price empty.")
     if ev_type not in _BUY_SELL_EVENT_TYPES:
         if (
             check_other_pricing
@@ -356,8 +372,8 @@ def validate_event_values(
         if type_changed:
             raise ValueError(f"Give the amount (or price) too when changing to {ev_type}.")
         raise ValueError(
-            "The amount doesn't match quantity × price. Change one of them, or leave "
-            "the amount empty so it can be calculated from quantity × price."
+            "The amount doesn't match quantity × price. Change the quantity, price or "
+            "amount so they agree."
         )
 
 
@@ -382,13 +398,13 @@ class ShortfallRequiredError(ValueError):
             s = self.shortfalls[0]
             message = (
                 f"Recording this would leave {format_event_decimal(s.units, 4)} units of "
-                f"{s.instrument_name} sold on {s.trade_date.isoformat()} in {s.account_label} "
-                "with no matching purchase on or before that date. Add the earlier purchase or "
-                "import the missing statement. To record it anyway, confirm the shortfall."
+                f"{s.instrument_name} in {s.account_label} with no matching purchase on or before "
+                f"{s.trade_date.isoformat()}. Add the earlier purchase or import the missing "
+                "statement. To record it anyway, confirm the shortfall."
             )
         else:
             message = (
-                f"Recording this would leave {len(self.shortfalls)} sales with no matching "
+                f"Recording this would leave {len(self.shortfalls)} disposals with no matching "
                 "purchase on or before their dates. Add the earlier purchases or import the "
                 "missing statements. To record them anyway, confirm the shortfall."
             )
@@ -717,7 +733,13 @@ def edit_event(
         price_derived=price_derived,
         amount_derived=amount_derived,
         type_changed=type_changed and not (qty_changed or px_changed or amt_changed),
-        check_other_pricing=(qty_changed or px_changed or amt_changed),
+        check_other_pricing=(qty_changed or px_changed or amt_changed or type_changed),
+        check_priced_cash_value=(
+            event_type is not None
+            or quantity is not None
+            or price is not None
+            or amount is not None
+        ),
     )
 
     try:

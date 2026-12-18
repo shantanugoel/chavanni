@@ -251,6 +251,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   }, [evDraft]);
 
   const unmatchedSales = detail?.holding.unmatched_sales ?? [];
+  const isSoldOut = detail !== null && Number(detail.holding.units) === 0 && unmatchedSales.length > 0;
 
   const detailPriceOption = useMemo(() => {
     const hist = detail?.price_history || [];
@@ -313,7 +314,13 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Market value
               </div>
               <div className="text-[16px] font-semibold">
-                <Money value={detail.holding.market_value} privacy={privacy} decimals={2} />
+                {isSoldOut ? (
+                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                    —
+                  </span>
+                ) : (
+                  <Money value={detail.holding.market_value} privacy={privacy} decimals={2} />
+                )}
               </div>
             </div>
             <div className="space-y-0.5">
@@ -321,7 +328,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Unrealized P&amp;L
               </div>
               <div className="text-[14px] font-semibold">
-                {detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
+                {isSoldOut ? (
+                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                    —
+                  </span>
+                ) : detail.holding.unrealized_gain === null && detail.holding.cost_basis === null ? (
                   <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="right" />
                 ) : (
                   <Money
@@ -340,7 +351,11 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
                 Cost basis
               </div>
               <div className="text-[13px] font-medium">
-                {detail.holding.cost_basis === null ? (
+                {isSoldOut ? (
+                  <span className="text-[var(--cv-ink-muted)]" title="No units held">
+                    —
+                  </span>
+                ) : detail.holding.cost_basis === null ? (
                   <QualityBadge reasons={detail.holding.quality_reasons} note={detail.holding.quality_note} align="left" />
                 ) : (
                   <Money value={detail.holding.cost_basis} privacy={privacy} decimals={2} />

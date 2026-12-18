@@ -466,15 +466,21 @@ class UnmatchedDisposal(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class UnmatchedSale:
-    """A user-facing unmatched sale shown on a holding (issue #15)."""
+    """A user-facing unmatched disposal/sale in the ledger scope (issue #15)."""
 
     event_id: int
+    instrument_id: int
+    instrument_name: str
+    instrument_isin: str | None
+    instrument_kind: str
+    instrument_bucket: str
     account_id: int
     account_label: str
     sell_date: date
     units: Decimal
     event_type: str
     cause: str
+    still_held: bool
 
 
 @dataclass(slots=True)

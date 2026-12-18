@@ -217,7 +217,7 @@ function derivedAmountHintStrict(quantityText: string, priceText: string): strin
 
 // Keep these messages and the tolerance in sync with src/chavanni/core/ledger/mutations.py.
 const BUY_SELL_MISMATCH =
-  "The amount doesn't match quantity × price. Change one of them, or leave the amount empty so it can be calculated from quantity × price.";
+  "The amount doesn't match quantity × price. Change the quantity, price or amount so they agree.";
 const PRICE_ZERO_FOR_AMOUNT = "The price must be greater than zero when the amount is not zero.";
 const DERIVED_PRICE_ZERO =
   "The price would round to zero. Increase the amount or decrease the quantity.";

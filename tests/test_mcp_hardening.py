@@ -27,11 +27,12 @@ PAN_B = "FGHIJ5678K"  # Meera (Spouse)
 HDRS = {"Origin": "https://localhost"}
 ACCEPT = {"Accept": "application/json, text/event-stream"}
 
-# The 11 tools and the arguments that exercise them (without a PAN).
+# The 12 tools and the arguments that exercise them (without a PAN).
 TOOL_ARGS: dict[str, dict] = {
     "list_pans": {},
     "get_overview": {},
     "get_holdings": {},
+    "get_unmatched_sales": {},
     "get_lots": {},
     "list_events": {"limit": 500},
     "get_reconcile_status": {},
@@ -186,10 +187,10 @@ def test_settings_api_creates_limited_expiring_tokens(env) -> None:
     assert client.post("/api/settings/mcp-tokens", json={"label": "x", "expires_in_days": 0}, headers=HDRS).status_code == 422
 
 
-# --- A limited token cannot read another PAN through any of the 11 tools ------------------------
+# --- A limited token cannot read another PAN through any of the 12 tools ------------------------
 
 
-def test_there_are_exactly_the_eleven_tools(env) -> None:
+def test_there_are_exactly_the_twelve_tools(env) -> None:
     r = _rpc(env["client"], env["a"], "tools/list")
     names = {t["name"] for t in r.json()["result"]["tools"]}
     assert names == set(TOOL_ARGS)
@@ -224,7 +225,10 @@ def test_limited_token_family_totals_equal_the_allowed_pans_own_totals(env, tool
     err3, _t3, everyone = _call(client, env["full"], tool, args)
     assert _strip(limited) == _strip(own)
     # ...and it is not just the whole family's numbers.
-    assert _strip(limited) != _strip(everyone) or tool == "get_look_through"
+    assert _strip(limited) != _strip(everyone) or tool in (
+        "get_look_through",
+        "get_unmatched_sales",
+    )
 
 
 def test_each_token_sees_its_own_pan_not_the_others(env) -> None:

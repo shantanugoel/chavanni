@@ -591,7 +591,9 @@ def realized_gains(
     est_stcg_111a, est_ltcg_112a, est_ltcg_112 = estimate_capital_gains_tax(rows, limit)
 
     listed = [r for r in rows if ledger.instruments[r.instrument_id].matches_bucket(bucket)]
-    incomplete.sort(key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id or 0))
+    incomplete.sort(
+        key=lambda r: (r.sell_date, r.sell_event_id, r.lot_id is None, r.lot_id or 0)
+    )
     listed_incomplete = [
         r for r in incomplete if ledger.instruments[r.instrument_id].matches_bucket(bucket)
     ]

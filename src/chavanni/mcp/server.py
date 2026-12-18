@@ -27,6 +27,7 @@ from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
+    compute_unmatched_sales,
     event_facts,
     fy_bounds,
     indian_fy,
@@ -456,19 +457,54 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                 "unmatched_sales": [
                     {
                         "event_id": s.event_id,
-                        "instrument_id": h.instrument_id,
-                        "instrument_name": h.name,
+                        "instrument_id": s.instrument_id,
+                        "instrument_name": s.instrument_name,
+                        "isin": s.instrument_isin,
+                        "kind": s.instrument_kind,
                         "account_id": s.account_id,
                         "account_label": s.account_label,
                         "sell_date": s.sell_date.isoformat(),
                         "units": f"{s.units:.4f}",
                         "event_type": s.event_type,
                         "cause": s.cause,
+                        "still_held": s.still_held,
                     }
                     for s in h.unmatched_sales
                 ],
             }
             for h in hs
+        ]
+
+    @mcp.tool()
+    def get_unmatched_sales(
+        pan: str | None = None,
+        bucket: BucketFilter = "all",
+        as_of: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List every sale/disposal with no matching purchase in scope, held or sold out."""
+        eff_date = _parse_as_of(as_of)
+        conn = _open_ro()
+        try:
+            ledger = _ledger(conn, eff_date)
+        finally:
+            conn.close()
+        eff_pan = _resolve_pan(ledger, pan)
+        return [
+            {
+                "event_id": s.event_id,
+                "instrument_id": s.instrument_id,
+                "instrument_name": s.instrument_name,
+                "isin": s.instrument_isin,
+                "kind": s.instrument_kind,
+                "account_id": s.account_id,
+                "account_label": s.account_label,
+                "sell_date": s.sell_date.isoformat(),
+                "units": f"{s.units:.4f}",
+                "event_type": s.event_type,
+                "cause": s.cause,
+                "still_held": s.still_held,
+            }
+            for s in compute_unmatched_sales(ledger, pan=eff_pan, bucket=bucket)
         ]
 
     @mcp.tool()
@@ -706,7 +742,12 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "totals_complete": all(r.totals_complete for r in reps),
             "incomplete_rows": sorted(
                 (_format_incomplete_row(ir, mask_pan(r.pan)) for r in reps for ir in r.incomplete_rows),
-                key=lambda x: (x["sell_date"], x["sell_event_id"], x["lot_id"]),
+                key=lambda x: (
+                    x["sell_date"],
+                    x["sell_event_id"],
+                    x["lot_id"] is None,
+                    x["lot_id"] or 0,
+                ),
             )[:safe_limit],
             "by_pan": [_format_gains_report(r, include_rows=False, limit=safe_limit) for r in reps],
         }
@@ -721,7 +762,12 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
                     for r in reps
                     for row_dict in _format_gains_report(r, include_rows=True, limit=len(r.rows))["rows"]
                 ),
-                key=lambda x: (x["sell_date"], x["sell_event_id"], x["lot_id"]),
+                key=lambda x: (
+                    x["sell_date"],
+                    x["sell_event_id"],
+                    x["lot_id"] is None,
+                    x["lot_id"] or 0,
+                ),
             )
             out["rows"] = merged_rows[:safe_limit]
         return out

@@ -21,11 +21,13 @@ import { eventTypePillClass } from "./OverviewPage";
 type HoldingDto = components["schemas"]["HoldingDto"];
 type LotDto = components["schemas"]["LotDto"];
 type RecentEventDto = components["schemas"]["RecentEventDto"];
+type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
 
 export interface HoldingsPageProps {
   holdings: HoldingDto[];
   lots: LotDto[];
   events: RecentEventDto[];
+  unmatchedSales: UnmatchedSaleDto[];
   selectedPan?: string;
   selectedInstrumentId?: number | null;
   privacy: boolean;
@@ -80,6 +82,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   holdings,
   lots,
   events,
+  unmatchedSales,
   selectedPan,
   selectedInstrumentId = null,
   privacy,
@@ -129,6 +132,10 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   const totalCost = costTotals.cost;
   const totalGain = costTotals.gain;
   const totalGainPct = costTotals.gainPct;
+  const soldOutSales = useMemo(
+    () => unmatchedSales.filter((s) => !s.still_held),
+    [unmatchedSales]
+  );
 
   const hasRegularPlans = useMemo(
     () => holdings.some((h) => h.plan_type === "regular"),
@@ -782,6 +789,64 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             ) : undefined
           }
         />
+      )}
+
+      {subTab === "positions" && soldOutSales.length > 0 && (
+        <div className="cv-card p-3.5 space-y-2">
+          <div>
+            <h3 className="text-[13px] font-semibold text-[var(--cv-ink)]">
+              Sales with no matching purchase
+            </h3>
+            <p className="text-[11.5px] text-[var(--cv-ink-muted)] leading-snug">
+              Sold-out instruments whose sale units have no earlier purchase on record. They are
+              left out of positions, totals and allocation until the earlier purchase is added.
+            </p>
+          </div>
+          <div className="border border-[var(--cv-rule)] rounded-[6px] overflow-x-auto">
+            <table className="cv-ledger-table cv-ledger-table-compact">
+              <thead>
+                <tr>
+                  <th>Sold-out instrument</th>
+                  <th>Date</th>
+                  <th className="num">Units</th>
+                  <th>Account</th>
+                  <th>Why</th>
+                </tr>
+              </thead>
+              <tbody>
+                {soldOutSales.map((sale) => (
+                  <tr
+                    key={`${sale.event_id}-${sale.instrument_id}`}
+                    className="cursor-pointer"
+                    onClick={() => onSelectInstrument(sale.instrument_id)}
+                  >
+                    <td>
+                      <div className="font-semibold">{sale.instrument_name}</div>
+                      <div className="text-[10.5px] text-[var(--cv-ink-muted)] font-mono-code">
+                        {sale.isin || sale.kind?.toUpperCase() || ""}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="font-mono-code text-[11.5px] whitespace-nowrap">
+                        {sale.sell_date}
+                      </div>
+                      <div className="text-[10px] text-[var(--cv-ink-muted)]">
+                        {sale.event_type}
+                      </div>
+                    </td>
+                    <td className="num">
+                      {Number(sale.units).toLocaleString("en-IN", {
+                        maximumFractionDigits: 4,
+                      })}
+                    </td>
+                    <td className="text-[11.5px]">{sale.account_label}</td>
+                    <td className="text-[11px] text-[var(--cv-ink-muted)]">{sale.cause}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {subTab === "lots" && (

@@ -1169,6 +1169,64 @@ def has_unknown_acquisition(ledger: Ledger, instrument_id: int, *, pan: str | No
     return instrument_id in instruments_with_unknown_acquisition(ledger, pan=pan)
 
 
+def compute_unmatched_sales(
+    ledger: Ledger,
+    replay: ReplayResult | None = None,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> list[UnmatchedSale]:
+    """Every unmatched disposal/sale in scope, including sold-out instruments (issue #15).
+
+    Built from the same replay result as holdings; no second FIFO pass runs. `still_held`
+    reports whether an open position for the instrument remains in this PAN/bucket scope.
+    """
+    rep = replay or replay_lots(ledger)
+    open_inst_ids: set[int] = set()
+    for lot in rep.open_lots:
+        if lot.remaining_units <= ZERO:
+            continue
+        if pan and lot.owner_pan != pan:
+            continue
+        open_inst_ids.add(lot.instrument_id)
+    for (_account_id, inst_id), state in rep.cash_balances.items():
+        if state.balance <= ZERO:
+            continue
+        if pan and state.owner_pan != pan:
+            continue
+        open_inst_ids.add(inst_id)
+
+    rows: list[UnmatchedSale] = []
+    for ud in rep.unmatched_disposals:
+        acc = ledger.accounts.get(ud.account_id)
+        if acc is None or (pan and acc.owner_pan != pan):
+            continue
+        if acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        inst = ledger.instruments.get(ud.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        rows.append(
+            UnmatchedSale(
+                event_id=ud.event_id,
+                instrument_id=ud.instrument_id,
+                instrument_name=inst.name,
+                instrument_isin=inst.isin,
+                instrument_kind=inst.effective_kind,
+                instrument_bucket=inst.bucket,
+                account_id=acc.id,
+                account_label=f"{acc.institution} · {acc.external_id}",
+                sell_date=ud.date,
+                units=ud.units,
+                event_type=ud.event_type,
+                cause=UNMATCHED_SALE_NOTE,
+                still_held=ud.instrument_id in open_inst_ids,
+            )
+        )
+    rows.sort(key=lambda s: (s.sell_date, s.event_id, s.instrument_id, s.account_id))
+    return rows
+
+
 def compute_holdings(
     ledger: Ledger,
     replay: ReplayResult | None = None,
@@ -1189,27 +1247,8 @@ def compute_holdings(
         lots_by_inst[lot.instrument_id].append(lot)
 
     unmatched_by_inst: dict[int, list[UnmatchedSale]] = defaultdict(list)
-    for ud in rep.unmatched_disposals:
-        if not ud.taxable:
-            continue
-        acc = ledger.accounts.get(ud.account_id)
-        if acc is None or (pan and acc.owner_pan != pan):
-            continue
-        if acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        unmatched_by_inst[ud.instrument_id].append(
-            UnmatchedSale(
-                event_id=ud.event_id,
-                account_id=acc.id,
-                account_label=f"{acc.institution} · {acc.external_id}",
-                sell_date=ud.date,
-                units=ud.units,
-                event_type=ud.event_type,
-                cause=UNMATCHED_SALE_NOTE,
-            )
-        )
-    for sales in unmatched_by_inst.values():
-        sales.sort(key=lambda s: (s.sell_date, s.event_id))
+    for sale in compute_unmatched_sales(ledger, rep, pan=pan, bucket=bucket):
+        unmatched_by_inst[sale.instrument_id].append(sale)
 
     cash_by_inst: dict[int, list[CashBalanceState]] = defaultdict(list)
     for (_, inst_id), state in rep.cash_balances.items():
@@ -1219,9 +1258,7 @@ def compute_holdings(
             continue
         cash_by_inst[inst_id].append(state)
 
-    inst_ids = sorted(
-        set(lots_by_inst.keys()) | set(cash_by_inst.keys()) | set(unmatched_by_inst.keys())
-    )
+    inst_ids = sorted(set(lots_by_inst.keys()) | set(cash_by_inst.keys()))
     results: list[HoldingSummary] = []
 
     for inst_id in inst_ids:
@@ -1281,59 +1318,6 @@ def compute_holdings(
         units = sum((lot.remaining_units for lot in inst_lots), ZERO)
         unmatched = tuple(unmatched_by_inst.get(inst_id, ()))
         if units <= Decimal("0.0001"):
-            if not unmatched:
-                continue
-            # Sold out, but taxable sales remain unmatched: keep the row visible on Holdings and
-            # in MCP without inventing a cost, market value or gain for units that are not held.
-            unmatched_accounts = {sale.account_id for sale in unmatched}
-            results.append(
-                HoldingSummary(
-                    instrument_id=inst_id,
-                    isin=inst.isin,
-                    amfi_code=inst.amfi_code,
-                    ticker=inst.ticker,
-                    name=inst.name,
-                    kind=inst.effective_kind,
-                    bucket=inst.bucket,
-                    amc=inst.amc,
-                    category=inst.category,
-                    sub_category=inst.sub_category,
-                    plan_type=inst.plan_type,
-                    sector=inst.sector,
-                    market_cap=inst.market_cap,
-                    ter=inst.ter,
-                    units=ZERO,
-                    avg_cost=None,
-                    cost_basis=None,
-                    latest_price=None,
-                    price_date=None,
-                    price_source=None,
-                    prev_close=None,
-                    market_value=None,
-                    day_change=None,
-                    day_change_pct=None,
-                    unrealized_gain=None,
-                    unrealized_gain_pct=None,
-                    xirr_pct=None,
-                    xirr_annualised=True,
-                    account_ids=tuple(sorted(unmatched_accounts)),
-                    owner_pans=tuple(
-                        sorted(
-                            {
-                                ledger.accounts[a].owner_pan
-                                for a in unmatched_accounts
-                                if a in ledger.accounts and ledger.accounts[a].owner_pan
-                            }
-                        )
-                    ),
-                    scheme_basis=scheme_basis_on(ledger, inst_id, ledger.as_of),
-                    cost_known=True,
-                    acquired_known=True,
-                    cost_unknown_units=ZERO,
-                    quality_note=UNMATCHED_SALE_NOTE,
-                    unmatched_sales=unmatched,
-                )
-            )
             continue
         # A holding's cost is only known when every open lot's cost is; never total a guess.
         unknown_cost_lots = [lot for lot in inst_lots if not lot.cost_known]

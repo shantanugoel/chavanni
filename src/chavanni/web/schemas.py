@@ -218,11 +218,13 @@ class OverviewResponse(BaseModel):
 
 
 class UnmatchedSaleDto(BaseModel):
-    """A taxable sale larger than the units held on or before its date (issue #15)."""
+    """A sale or disposal with no matching purchase on or before its date (issue #15)."""
 
     event_id: int
     instrument_id: int
     instrument_name: str
+    isin: str | None = None
+    kind: str | None = None
     account_id: int
     account_label: str
     sell_date: str
@@ -230,6 +232,9 @@ class UnmatchedSaleDto(BaseModel):
     event_type: str
     cause: str = Field(
         default="No earlier purchase on record — an earlier statement may be missing."
+    )
+    still_held: bool = Field(
+        default=True, description="Whether the instrument still has an open position in scope."
     )
 
 
@@ -270,7 +275,7 @@ class HoldingDto(BaseModel):
     quality_note: str | None = None
     unmatched_sales: list[UnmatchedSaleDto] = Field(
         default_factory=list,
-        description="Taxable sales of this instrument not covered by an earlier purchase on record.",
+        description="Sales/disposals of this instrument not covered by an earlier purchase on record.",
     )
 
 
@@ -994,7 +999,11 @@ class EventUpdateRequest(BaseModel):
     - other unit-based events with a positive price and amount (such as REDEMPTION, SWITCH_IN,
       SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE, RSU_VEST or priced OPENING_LOT/TRANSFER_IN) must
       keep |quantity x price - amount| <= 2% of max(quantity x price, amount) plus the tolerance
-      above, and a PATCH checks that only when quantity, price or amount actually changes.
+      above, and a PATCH checks that when quantity, price or amount changes or event_type changes;
+    - REDEMPTION, SWITCH_IN, SWITCH_OUT, DIVIDEND_REINVEST, SGB_ISSUE and RSU_VEST carry the cash
+      value in the amount: a positive price with a zero amount is refused on add, CSV and a PATCH
+      that sends quantity, price, amount or event_type (OPENING_LOT, TRANSFER_IN and TRANSFER_OUT
+      still allow a zero amount for an unknown cost or no cash flow).
 
     Numbers sent by the client (quantity, price, amount, fees) are plain ASCII decimals with an
     optional sign, at most 15 integer digits and 8 decimal places; exponents, underscores, commas,
