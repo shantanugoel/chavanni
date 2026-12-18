@@ -488,15 +488,22 @@ def _apply_corporate_action(
                 )
 
 
-def _event_position(ev: LedgerEvent) -> tuple[int, int, int]:
+def _event_position(ev: LedgerEvent) -> tuple[int, int, int, int]:
+    """Where the event's source row sits among same-day rows.
+
+    A row appended at import sits at its own id. A copy appended by undo sits where its source row
+    was: after the last event written before that row (`restored_root`), then by the order of the
+    commits (`restored_commit`) and the row's index in its file.
+    """
     return (
         int(ev.detail.get("restored_root") or ev.id),
+        int(ev.detail.get("restored_commit") or 0),
         int(ev.detail.get("restored_row_index") or 0),
         ev.id,
     )
 
 
-def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int, int]:
+def _event_sort_key(ev: LedgerEvent) -> tuple[date, int, str, int, int, int, int]:
     # Same-day buys sort before sells. Intraday matching (match_same_day_trades) owns the
     # speculative rule; see docs/tax-rules.md#intraday-speculative
     if ev.event_type == "OPENING_LOT":

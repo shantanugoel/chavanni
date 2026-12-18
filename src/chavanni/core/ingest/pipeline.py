@@ -389,6 +389,7 @@ def _find_same_day_conflict(
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
         ORDER BY COALESCE(json_extract(le.detail, '$.restored_root'), le.id),
+                 COALESCE(json_extract(le.detail, '$.restored_commit'), 0),
                  COALESCE(json_extract(le.detail, '$.restored_row_index'), 0), le.id
         """,
         (account_id, instrument_id, ev.trade_date.isoformat(), ev.event_type, ev.dedup_key),
@@ -705,6 +706,7 @@ def preview_import(
                           WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
                       )
                     ORDER BY COALESCE(json_extract(le.detail, '$.restored_root'), le.id),
+                             COALESCE(json_extract(le.detail, '$.restored_commit'), 0),
                              COALESCE(json_extract(le.detail, '$.restored_row_index'), 0), le.id
                     """,
                     tuple(params),
@@ -1348,6 +1350,17 @@ def _ledger_id_floor(conn: sqlite3.Connection, existing_imp: sqlite3.Row | None)
     return int(conn.execute("SELECT COALESCE(MAX(id), 0) FROM ledger_events").fetchone()[0])
 
 
+def _commit_seq(conn: sqlite3.Connection, existing_imp: sqlite3.Row | None) -> int:
+    """Place of a file's current commit among all commits. A file imported again goes last."""
+    if existing_imp is not None and existing_imp["status"] == "committed":
+        return int(json.loads(existing_imp["summary"])["commit_seq"])
+    return int(
+        conn.execute(
+            "SELECT COALESCE(MAX(json_extract(summary, '$.commit_seq')), 0) + 1 FROM import_files"
+        ).fetchone()[0]
+    )
+
+
 def _import_event_values(ev: ParsedEvent, detail: Mapping[str, object]) -> dict[str, object]:
     return {
         "event_type": ev.event_type,
@@ -1639,6 +1652,7 @@ def _import_transaction(
     # A forced re-parse of a still-committed file continues that commit and keeps it.
     summary: dict[str, object] = {"warnings": preview.warnings}
     summary["ledger_id_floor"] = _ledger_id_floor(conn, existing_imp)
+    summary["commit_seq"] = _commit_seq(conn, existing_imp)
 
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
@@ -2454,6 +2468,55 @@ def _still_replaced_by(
     return None
 
 
+def _lineage(conn: sqlite3.Connection, event_id: int) -> set[int]:
+    """The event and every earlier row it is a restored copy of."""
+    ids: set[int] = set()
+    current: int | None = event_id
+    while current is not None and current not in ids:
+        ids.add(current)
+        row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (current,)).fetchone()
+        origin = _detail_of(row).get("restored_from") if row is not None else None
+        current = int(origin) if origin is not None else None  # type: ignore[arg-type]
+    return ids
+
+
+def _handed_over_to(
+    lookups: _UndoLookups, replacement: sqlite3.Row, target_id: int, undone_import_id: int
+) -> tuple[int, int] | None:
+    """The copy of `replacement` that a surviving import took over when `replacement` was undone."""
+    seen: set[int] = set()
+    target_ids: set[int] | None = None
+    current: sqlite3.Row | None = replacement
+    while current is not None and int(current["id"]) not in seen:
+        seen.add(int(current["id"]))
+        copy = lookups.conn.execute(
+            """
+            SELECT * FROM ledger_events
+            WHERE source_kind = ? AND account_id = ? AND dedup_key = ?
+              AND json_extract(detail, '$.restored_from') = ?
+            ORDER BY id ASC LIMIT 1
+            """,
+            (current["source_kind"], current["account_id"], current["dedup_key"], int(current["id"])),
+        ).fetchone()
+        if copy is None:
+            break
+        current = copy
+        owner = copy["import_file_id"]
+        replaces = _detail_of(copy).get("replaces_event_id")
+        if (
+            replaces is not None
+            and owner is not None
+            and owner != undone_import_id
+            and lookups.commit_floor(int(owner)) is not None
+            and int(copy["id"]) > lookups.commit_floor(int(owner))  # type: ignore[operator]
+        ):
+            if target_ids is None:
+                target_ids = _lineage(lookups.conn, target_id)
+            if int(replaces) in target_ids:  # type: ignore[call-overload]
+                return int(owner), int(copy["id"])
+    return None
+
+
 def _same_trade_in_other_import(
     lookups: _UndoLookups, target: sqlite3.Row, undone_import_id: int, replaced_at: int
 ) -> tuple[int, int] | None:
@@ -2580,9 +2643,13 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
             if origin_floor is None or target_id <= origin_floor:
                 continue
 
-        if conn.execute(
+        stands_in = conn.execute(
             """
-            SELECT 1 FROM ledger_events le
+            SELECT le.id, le.import_file_id, NOT EXISTS (
+                SELECT 1 FROM ledger_events rev
+                WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+            ) AS active
+            FROM ledger_events le
             LEFT JOIN import_files f ON f.id = le.import_file_id
             WHERE le.source_kind = ? AND le.account_id = ? AND le.dedup_key = ?
               AND le.id > ? AND le.event_type != 'REVERSAL'
@@ -2608,6 +2675,7 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
                         )
                   )
               )
+            ORDER BY active DESC, le.id
             LIMIT 1
             """,
             (
@@ -2617,17 +2685,30 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
                 replacing_rev_id,
                 import_file_id,
             ),
-        ).fetchone() is not None:
-            continue
+        ).fetchone()
+        if stands_in is not None and not stands_in["active"]:
+            continue  # the user deleted or edited the row that stands for the target
 
         replacing_rev = conn.execute(
             "SELECT * FROM ledger_events WHERE id = ?", (replacing_rev_id,)
         ).fetchone()
+        # A replacement shared with another import was handed over to that import's copy by
+        # `_keep_shared_rows`; that copy now stands in for it, whatever replaced it since.
+        replacing = _replacing_rows(lookups, t, replacing_rev)
         still_replaced: tuple[int, int] | None = None
-        for repl in _replacing_rows(lookups, t, replacing_rev):
+        for repl in replacing:
+            still_replaced = _handed_over_to(lookups, repl, target_id, import_file_id)
+            if still_replaced is not None:
+                break
+        for repl in () if still_replaced else replacing:
             still_replaced = _still_replaced_by(lookups, repl, import_file_id, t)
             if still_replaced is not None:
                 break
+        if still_replaced is None and stands_in is not None:
+            # The same row from another import already stands for the target. The file that
+            # supplied the target, and any other file that shared it, now share that row.
+            _share_standing_row(conn, t, int(stands_in["id"]), stands_in["import_file_id"])
+            continue
         if still_replaced is None:
             still_replaced = _same_trade_in_other_import(lookups, t, import_file_id, replacing_rev_id)
 
@@ -2749,17 +2830,70 @@ def _restore_replaced_events(conn: sqlite3.Connection, import_file_id: int, now:
     return restored
 
 
-def _move_duplicate_matches(conn: sqlite3.Connection, old_id: int, new_id: int) -> None:
+def _move_duplicate_matches(
+    conn: sqlite3.Connection, old_id: int, new_id: int, *, owner: int | None = None
+) -> None:
+    """Point the files that share `old_id` at `new_id`. `owner` is the file new_id belongs to."""
     conn.execute(
-        "UPDATE import_duplicate_rows SET matched_event_id = ? WHERE matched_event_id = ?",
-        (new_id, old_id),
+        """
+        UPDATE OR IGNORE import_duplicate_rows SET matched_event_id = ?
+        WHERE matched_event_id = ? AND import_file_id IS NOT ?
+        """,
+        (new_id, old_id, owner),
     )
+    # A file does not share a row with itself, and one file has one link per event.
+    conn.execute("DELETE FROM import_duplicate_rows WHERE matched_event_id = ?", (old_id,))
+
+
+def _share_standing_row(
+    conn: sqlite3.Connection, target: sqlite3.Row, standing_id: int, owner: int | None
+) -> None:
+    """An active row of file `owner` stands in for `target`, whose file also contains it."""
+    _move_duplicate_matches(conn, int(target["id"]), standing_id, owner=owner)
+    origin = target["import_file_id"]
+    if origin is None or origin == owner:
+        return
+    detail = _detail_of(target)
+    position = int(detail.get("restored_root") or target["id"])
+    row_index = int(detail.get("restored_row_index") or 0) - 1
+    for key in ("replaces_event_id", "restored_from", "restored_by_undo_of_import_file_id"):
+        detail.pop(key, None)
+    values = _import_event_values_of_row(target, detail)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO import_duplicate_rows (
+            import_file_id, account_id, instrument_id, dedup_key, occurrence_index,
+            matched_event_id, after_event_id, row_index, event_data
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            origin, target["account_id"], target["instrument_id"], target["dedup_key"],
+            target["occurrence_index"], standing_id, position, row_index, json.dumps(values),
+        ),
+    )
+
+
+def _import_event_values_of_row(row: sqlite3.Row, detail: Mapping[str, object]) -> dict[str, object]:
+    return {
+        **{
+            key: row[key]
+            for key in (
+                "event_type", "trade_date", "settle_date", "quantity", "price", "amount", "fees",
+                "currency",
+            )
+        },
+        "detail": dict(detail),
+    }
 
 
 def _append_duplicate_row(
     conn: sqlite3.Connection, row: sqlite3.Row, values: dict[str, Any], now: str
 ) -> int:
-    values["detail"].update(restored_root=row["after_event_id"], restored_row_index=row["row_index"] + 1)
+    values["detail"].update(
+        restored_root=row["after_event_id"],
+        restored_commit=row["commit_seq"],
+        restored_row_index=row["row_index"] + 1,
+    )
     conn.execute(
         """
         DELETE FROM import_duplicate_rows
@@ -2777,12 +2911,13 @@ def _keep_shared_rows(conn: sqlite3.Connection, undone_id: int, now: str) -> int
     """Give each shared occurrence to the first surviving import that contains it."""
     candidates = conn.execute(
         """
-        SELECT d.*, f.source_kind, le.detail AS matched_detail
+        SELECT d.*, f.source_kind, json_extract(f.summary, '$.commit_seq') AS commit_seq,
+               le.detail AS matched_detail
         FROM ledger_events le
         JOIN import_duplicate_rows d ON d.matched_event_id = le.id
         JOIN import_files f ON f.id = d.import_file_id
         WHERE le.import_file_id = ? AND f.status = 'committed'
-        ORDER BY le.id, f.id
+        ORDER BY le.id, d.rowid
         """,
         (undone_id,),
     ).fetchall()
@@ -2831,7 +2966,8 @@ def _restore_skipped_openings(conn: sqlite3.Connection, undone_id: int, now: str
     """Give snapshot-only imports an opening balance once their prior history is gone."""
     pending = conn.execute(
         """
-        SELECT d.*, f.source_kind, a.owner_pan, i.kind
+        SELECT d.*, f.source_kind, json_extract(f.summary, '$.commit_seq') AS commit_seq,
+               a.owner_pan, i.kind
         FROM import_duplicate_rows d
         JOIN import_files f ON f.id = d.import_file_id
         JOIN accounts a ON a.id = d.account_id
@@ -2840,7 +2976,8 @@ def _restore_skipped_openings(conn: sqlite3.Connection, undone_id: int, now: str
           AND d.instrument_id IN (
               SELECT le.instrument_id FROM ledger_events le WHERE le.import_file_id = ?
           )
-        ORDER BY f.id, d.account_id, d.instrument_id, d.occurrence_index
+        ORDER BY json_extract(f.summary, '$.commit_seq'), f.id,
+                 d.account_id, d.instrument_id, d.occurrence_index
         """,
         (undone_id,),
     ).fetchall()
