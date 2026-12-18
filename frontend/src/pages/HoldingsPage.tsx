@@ -17,6 +17,7 @@ import {
 import { Money, ReturnBadge } from "../components/money/Money";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import { ApiError, type Shortfall } from "../lib/api";
+import { holdingTotals } from "../lib/holdingsTotals";
 import {
   costQualityReasons,
   unmatchedBadgeLabel,
@@ -67,22 +68,6 @@ const EDIT_EVENT_TYPES = [
 
 type PosFilter = "all" | "profit" | "loss" | "regular";
 
-/** Totals over holdings with a known cost. `cost` and `gain` are null when none is known. */
-function knownCostTotals(rows: HoldingDto[]): {
-  cost: number | null;
-  gain: number | null;
-  gainPct: number | null;
-  unknownCount: number;
-} {
-  const known = rows.filter((h) => h.cost_basis !== null);
-  if (known.length === 0) {
-    return { cost: null, gain: null, gainPct: null, unknownCount: rows.length };
-  }
-  const cost = known.reduce((s, h) => s + Number(h.cost_basis), 0);
-  const value = known.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0);
-  const gain = value - cost;
-  return { cost, gain, gainPct: cost > 0 ? (gain / cost) * 100 : null, unknownCount: rows.length - known.length };
-}
 type EvFilter = "all" | "buys" | "sells" | "income" | "other";
 
 export const HoldingsPage: React.FC<HoldingsPageProps> = ({
@@ -146,13 +131,11 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     setConfirmBulkDelete(false);
   }, [subTab]);
 
-  const totalValue = useMemo(
-    () => holdings.reduce((s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0), 0),
-    [holdings]
-  );
-  // Invested and P&L only cover holdings whose cost is known; the rest are counted, never guessed.
-  const costTotals = useMemo(() => knownCostTotals(holdings), [holdings]);
-  const totalCost = costTotals.cost;
+  // One shared rule with Overview/portfolio_totals(): invested and P&L cover only priced
+  // holdings with a known cost; unpriced holdings are counted once as "no price".
+  const costTotals = useMemo(() => holdingTotals(holdings), [holdings]);
+  const totalValue = costTotals.netWorth;
+  const totalCost = costTotals.invested;
   const totalGain = costTotals.gain;
   const totalGainPct = costTotals.gainPct;
   const soldOutSales = useMemo(
@@ -177,6 +160,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
     }
     return holdings;
   }, [holdings, posFilter]);
+
+  const filteredTotals = useMemo(() => holdingTotals(filteredHoldings), [filteredHoldings]);
 
   const filteredEvents = useMemo(() => {
     if (evFilter === "all") return events;
@@ -231,13 +216,19 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
       {
         id: "weight",
         accessorFn: (r) =>
-          totalValue > 0 && r.market_value !== null
+          totalValue !== null && totalValue > 0 && r.market_value !== null
             ? (Number(r.market_value) / totalValue) * 100
-            : 0,
+            : -1,
         header: "Weight",
         cell: ({ row }) => {
-          const mv = row.original.market_value !== null ? Number(row.original.market_value) : 0;
-          const wt = totalValue > 0 ? (mv / totalValue) * 100 : 0;
+          if (totalValue === null || totalValue <= 0 || row.original.market_value === null) {
+            return (
+              <span className="text-[var(--cv-ink-muted)]" title={row.original.market_value === null ? "Needs a price: share unavailable" : "The total value is ₹0"}>
+                —
+              </span>
+            );
+          }
+          const wt = (Number(row.original.market_value) / totalValue) * 100;
           return (
             <div className="inline-flex items-center justify-end gap-1.5">
               <div className="w-6 h-1.5 rounded-full bg-[var(--cv-surface-sunken)] overflow-hidden hidden min-[1400px]:block">
@@ -326,8 +317,15 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
         accessorFn: (r) => (r.unrealized_gain !== null ? Number(r.unrealized_gain) : -999999999),
         header: "Unrealized P&L",
         cell: ({ row }) =>
-          row.original.cost_basis === null ? (
-            <span className="text-[var(--cv-ink-muted)]" title="Needs the cost: not guessed">
+          row.original.cost_basis === null || row.original.market_value === null ? (
+            <span
+              className="text-[var(--cv-ink-muted)]"
+              title={
+                row.original.market_value === null
+                  ? "Needs a price: not guessed"
+                  : "Needs the cost: not guessed"
+              }
+            >
               —
             </span>
           ) : (
@@ -711,9 +709,22 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <div className="text-[16px] font-semibold mt-0.5">
               <Money value={totalCost} privacy={privacy} />
             </div>
-            {costTotals.unknownCount > 0 && (
+            {costTotals.costUnknownCount > 0 && (
               <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
-                Leaves out {costTotals.unknownCount} with unknown cost
+                Leaves out {costTotals.costUnknownCount} holding
+                {costTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost (
+                <Money value={costTotals.costUnknownValue} privacy={privacy} compact /> value)
+              </div>
+            )}
+            {costTotals.unpricedCount > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
+                Leaves out {costTotals.unpricedCount} holding
+                {costTotals.unpricedCount === 1 ? "" : "s"} with no price
+              </div>
+            )}
+            {costTotals.costUnknownCount === 0 && costTotals.unpricedCount === 0 && (
+              <div className="text-[11px] text-[var(--cv-ink-muted)] mt-0.5">
+                Cost basis across active lots
               </div>
             )}
           </div>
@@ -732,6 +743,18 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
             <div className="text-[16px] font-semibold mt-0.5">
               <Money value={totalGain} privacy={privacy} signed showArrow pct={totalGainPct} />
             </div>
+            {costTotals.costUnknownCount > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
+                Leaves out {costTotals.costUnknownCount} holding
+                {costTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost
+              </div>
+            )}
+            {costTotals.unpricedCount > 0 && (
+              <div className="text-[11px] text-[var(--cv-warning)] mt-0.5">
+                Leaves out {costTotals.unpricedCount} holding
+                {costTotals.unpricedCount === 1 ? "" : "s"} with no price
+              </div>
+            )}
           </div>
           <div className="min-w-[130px]">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
@@ -845,34 +868,54 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           )}
           footerRow={
             filteredHoldings.length > 0 ? (
-              <tr>
-                <td>Total ({filteredHoldings.length})</td>
-                <td className="num">
-                  {posFilter === "all" ? "100.0%" : "—"}
-                </td>
-                <td className="num">—</td>
-                <td className="num">—</td>
-                <td className="num">—</td>
-                <td className="num">
-                  <Money value={knownCostTotals(filteredHoldings).cost} privacy={privacy} />
-                </td>
-                <td className="num">
-                  <Money
-                    value={filteredHoldings.reduce(
-                      (s, h) => s + (h.market_value !== null ? Number(h.market_value) : 0),
-                      0
-                    )}
-                    privacy={privacy}
-                  />
-                </td>
-                <td className="num">
-                  {(() => {
-                    const t = knownCostTotals(filteredHoldings);
-                    return <Money value={t.gain} privacy={privacy} signed showArrow pct={t.gainPct} />;
-                  })()}
-                </td>
-                <td className="num">—</td>
-              </tr>
+              <>
+                <tr>
+                  <td>Total ({filteredHoldings.length})</td>
+                  <td className="num">
+                    {posFilter === "all" && (filteredTotals.netWorth ?? 0) > 0 ? "100.0%" : "—"}
+                  </td>
+                  <td className="num">—</td>
+                  <td className="num">—</td>
+                  <td className="num">—</td>
+                  <td className="num">
+                    <Money value={filteredTotals.invested} privacy={privacy} />
+                  </td>
+                  <td className="num">
+                    <Money value={filteredTotals.netWorth} privacy={privacy} />
+                  </td>
+                  <td className="num">
+                    <Money
+                      value={filteredTotals.gain}
+                      privacy={privacy}
+                      signed
+                      showArrow
+                      pct={filteredTotals.gainPct}
+                    />
+                  </td>
+                  <td className="num">—</td>
+                </tr>
+                {filteredTotals.costUnknownCount > 0 && (
+                  <tr>
+                    <td colSpan={9} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
+                      Invested and unrealized gain leave out {filteredTotals.costUnknownCount} holding
+                      {filteredTotals.costUnknownCount === 1 ? "" : "s"} with unknown cost (
+                      <Money value={filteredTotals.costUnknownValue} privacy={privacy} /> value);
+                      current value includes{" "}
+                      {filteredTotals.costUnknownCount === 1 ? "it" : "them"}.
+                    </td>
+                  </tr>
+                )}
+                {filteredTotals.unpricedCount > 0 && (
+                  <tr>
+                    <td colSpan={9} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
+                      Invested and unrealized gain leave out {filteredTotals.unpricedCount} holding
+                      {filteredTotals.unpricedCount === 1 ? "" : "s"} with no price; current value
+                      and day change also leave {filteredTotals.unpricedCount === 1 ? "it" : "them"}{" "}
+                      out.
+                    </td>
+                  </tr>
+                )}
+              </>
             ) : undefined
           }
         />

@@ -118,18 +118,44 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
     return h.digest()
 
 
+def _stat_identity(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
 class LedgerCache:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._lock = threading.Lock()
         self._conn: sqlite3.Connection | None = None
+        self._file_identity: tuple[int, int] | None = None
         self._version: int | None = None
         self._fingerprint: bytes | None = None
         self._entries: dict[date, Ledger] = {}
 
+    def _reset_connection(self) -> None:
+        conn = self._conn
+        self._conn = None
+        self._file_identity = None
+        self._version = None
+        self._fingerprint = None
+        self._entries.clear()
+        if conn is not None:
+            conn.close()
+
     def _connection(self) -> sqlite3.Connection:
+        identity = _stat_identity(self._db_path)
+        if identity is None:
+            self._reset_connection()
+            raise FileNotFoundError(self._db_path)
+        if self._conn is not None and identity != self._file_identity:
+            self._reset_connection()
         if self._conn is None:
             self._conn = connect_rw(self._db_path)
+            self._file_identity = identity
         return self._conn
 
     def get(self, as_of: date | None = None) -> Ledger:
@@ -159,9 +185,4 @@ class LedgerCache:
 
     def close(self) -> None:
         with self._lock:
-            if self._conn is not None:
-                self._conn.close()
-                self._conn = None
-            self._entries.clear()
-            self._version = None
-            self._fingerprint = None
+            self._reset_connection()

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1292,6 +1292,20 @@ def _replay(
     )
 
 
+# Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older
+# than this is not a day change: a month-old NAV must not show a month's move as one day.
+DAY_CHANGE_MAX_PREVIOUS_DAYS = 5
+
+
+def _price_dates(ledger: Ledger, instrument_id: int, series: list[PricePoint]) -> list[date]:
+    memo_key = ("price_dates", instrument_id)
+    dates = ledger.memo.get(memo_key)
+    if dates is None or len(dates) != len(series):
+        dates = [p.as_of for p in series]
+        ledger.memo[memo_key] = dates
+    return dates
+
+
 def latest_price(
     ledger: Ledger,
     instrument_id: int,
@@ -1304,11 +1318,7 @@ def latest_price(
     series = ledger.prices_by_inst.get(instrument_id)
     if not series:
         return None
-    memo_key = ("price_dates", instrument_id)
-    dates = ledger.memo.get(memo_key)
-    if dates is None or len(dates) != len(series):
-        dates = [p.as_of for p in series]
-        ledger.memo[memo_key] = dates
+    dates = _price_dates(ledger, instrument_id, series)
     idx = bisect_right(dates, target) - 1
     if idx < 0:
         return None
@@ -1316,6 +1326,29 @@ def latest_price(
     if target - pt.as_of > timedelta(days=max_step_back_days):
         return None
     return pt
+
+
+def previous_distinct_price(
+    ledger: Ledger, instrument_id: int, latest: PricePoint
+) -> PricePoint | None:
+    """Latest stored price on a strictly earlier date than `latest`, for a previous-day value.
+
+    Multiple rows on the latest date (for example two NAV sources) are all skipped, and the last
+    row of the latest earlier date is used, matching `latest_price`'s source ordering. The earlier
+    date must also be within `DAY_CHANGE_MAX_PREVIOUS_DAYS` calendar days of `latest`; otherwise
+    there is no day change.
+    """
+    series = ledger.prices_by_inst.get(instrument_id)
+    if not series:
+        return None
+    dates = _price_dates(ledger, instrument_id, series)
+    pos = bisect_left(dates, latest.as_of)
+    if pos <= 0:
+        return None
+    prev = series[pos - 1]
+    if (latest.as_of - prev.as_of).days > DAY_CHANGE_MAX_PREVIOUS_DAYS:
+        return None
+    return prev
 
 
 def scheme_basis_on(ledger: Ledger, instrument_id: int, on_date: date) -> str:
@@ -1593,9 +1626,22 @@ def compute_holdings(
         market_val = (units * price_val) if price_val is not None else None
         day_chg: Decimal | None = None
         day_chg_pct: Decimal | None = None
-        if pt and pt.prev_close and pt.prev_close > ZERO:
-            day_chg = (pt.price - pt.prev_close) * units
-            day_chg_pct = (pt.price - pt.prev_close) / pt.prev_close * HUNDRED
+        prev_price: Decimal | None = None
+        if pt is not None:
+            # AMFI NAVs carry no previous close: a fund's previous price is its last stored NAV on
+            # a different date within DAY_CHANGE_MAX_PREVIOUS_DAYS. Stocks/ETFs use only the feed's
+            # previous close; without it there is no day change (an older stored price could be
+            # from before a split or bonus, or a hand-entered/statement price).
+            is_fund = inst.effective_kind == "mutual_fund" or pt.source == "amfi_nav"
+            if is_fund:
+                prev_pt = previous_distinct_price(ledger, inst_id, pt)
+                if prev_pt is not None and prev_pt.price > ZERO:
+                    prev_price = prev_pt.price
+            elif pt.prev_close is not None and pt.prev_close > ZERO:
+                prev_price = pt.prev_close
+            if prev_price is not None:
+                day_chg = (pt.price - prev_price) * units
+                day_chg_pct = (pt.price - prev_price) / prev_price * HUNDRED
 
         unrealized = (
             (market_val - cost_basis) if market_val is not None and cost_basis is not None else None
@@ -1635,7 +1681,7 @@ def compute_holdings(
                 latest_price=price_val,
                 price_date=pt.as_of if pt else None,
                 price_source=pt.source if pt else None,
-                prev_close=pt.prev_close if pt else None,
+                prev_close=prev_price,
                 market_value=market_val,
                 day_change=day_chg,
                 day_change_pct=day_chg_pct,

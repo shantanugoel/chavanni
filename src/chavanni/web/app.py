@@ -43,6 +43,7 @@ from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
+    day_change_summary,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -940,13 +941,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         net_worth_opt = totals.net_worth
         total_gain = totals.gain
         total_gain_pct = totals.gain_pct
-        day_changes = [h.day_change for h in holdings_list if h.day_change is not None]
-        day_change = sum(day_changes, ZERO) if day_changes else None
-        day_chg_pct = (
-            (day_change / (net_worth_opt - day_change) * HUNDRED)
-            if day_change is not None and net_worth_opt is not None and (net_worth_opt - day_change) > ZERO
-            else None
-        )
+        day_summary = day_change_summary(holdings_list)
+        day_change = day_summary.change
+        day_chg_pct = day_summary.change_pct
 
         start_d = _period_start(period.upper(), today)
         twr_res = twr_and_series(
@@ -982,41 +979,47 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
             if not lead.endswith("."):
                 lead += "."
-            if totals.cost_unknown_count:
-                n_unknown = totals.cost_unknown_count
-                lead += (
-                    f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
-                    f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
-                )
-            # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
-            n_date_only = sum(
-                1
-                for h in holdings_list
-                if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+        if totals.cost_unknown_count:
+            n_unknown = totals.cost_unknown_count
+            lead += (
+                f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
+                f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
             )
-            n_sold_cost = sum(
-                1
-                for h in holdings_list
-                if h.cost_basis is not None
-                and COST_UNKNOWN in h.xirr_left_out_reasons
-                and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+        if totals.unpriced_count:
+            n_unpriced = totals.unpriced_count
+            lead += (
+                f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
+                f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
             )
-            if n_date_only > 0:
-                lead += (
-                    f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
-                    "with an unknown purchase date."
-                )
-            if n_sold_cost > 0:
-                lead += (
-                    f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
-                    "with an unknown cost for units already sold."
-                )
-            n_sales = totals.twr_excluded_count
-            if n_sales > 0:
-                lead += (
-                    f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
-                    "with a sale or transfer out whose price, value or earlier purchase is unknown."
-                )
+        # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+        n_date_only = sum(
+            1
+            for h in holdings_list
+            if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+        )
+        n_sold_cost = sum(
+            1
+            for h in holdings_list
+            if h.cost_basis is not None
+            and COST_UNKNOWN in h.xirr_left_out_reasons
+            and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+        )
+        if n_date_only > 0:
+            lead += (
+                f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
+                "with an unknown purchase date."
+            )
+        if n_sold_cost > 0:
+            lead += (
+                f" XIRR also leaves out {n_sold_cost} holding{'s' if n_sold_cost != 1 else ''} "
+                "with an unknown cost for units already sold."
+            )
+        n_sales = totals.twr_excluded_count
+        if n_sales > 0:
+            lead += (
+                f" XIRR and TWR leave out {n_sales} instrument{'s' if n_sales != 1 else ''} "
+                "with a sale or transfer out whose price, value or earlier purchase is unknown."
+            )
 
         # Freshness chips (honoring live app_settings staleness overrides)
         prefs = get_app_settings(conn)
@@ -1110,38 +1113,62 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
             entry = alloc_map.setdefault(
                 lbl,
-                {"cost": ZERO, "known_val": ZERO, "val": ZERO, "day": ZERO, "known": ZERO, "unknown": ZERO, "unknown_val": ZERO},
+                {
+                    "cost": ZERO,
+                    "known_val": ZERO,
+                    "val": ZERO,
+                    "day": ZERO,
+                    "known": ZERO,
+                    "unknown": ZERO,
+                    "unknown_val": ZERO,
+                    "unpriced": ZERO,
+                    "priced": ZERO,
+                    "day_has": ZERO,
+                },
             )
-            if h.cost_basis is None:
-                entry["unknown"] += Decimal("1")
-                entry["unknown_val"] += h.market_value or ZERO
+            if h.market_value is None:
+                # A holding with no price counts only as unpriced, whatever its cost.
+                entry["unpriced"] += Decimal("1")
             else:
-                entry["known"] += Decimal("1")
-                entry["cost"] += h.cost_basis
-                entry["known_val"] += h.market_value or ZERO
-            entry["val"] += h.market_value or ZERO
-            entry["day"] += h.day_change or ZERO
+                entry["priced"] += Decimal("1")
+                entry["val"] += h.market_value
+                if h.cost_basis is None:
+                    entry["unknown"] += Decimal("1")
+                    entry["unknown_val"] += h.market_value
+                else:
+                    entry["known"] += Decimal("1")
+                    entry["cost"] += h.cost_basis
+                    entry["known_val"] += h.market_value
+            if h.market_value is not None and h.day_change is not None:
+                entry["day_has"] += Decimal("1")
+                entry["day"] += h.day_change
 
-        # Cost and gain per row cover only holdings whose cost is known, as the headline invested
-        # does, so the rows add up to it; the rest is reported per row as cost_unknown_*.
+        # Cost and gain per row cover only priced holdings whose cost is known, as the headline
+        # invested does, so the rows add up to it; the rest is reported per row as
+        # cost_unknown_* (priced) and unpriced_count (no price).
         alloc_rows: list[AllocationRowDto] = []
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
             any_known = d["known"] > ZERO
             ug = (d["known_val"] - d["cost"]) if any_known else None
             ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
-            pct = (d["val"] / tot_v * HUNDRED) if tot_v > ZERO else ZERO
+            pct = (
+                (d["val"] / tot_v * HUNDRED)
+                if d["priced"] > ZERO and tot_v > ZERO
+                else None
+            )
             alloc_rows.append(
                 AllocationRowDto(
                     label=lbl,
                     cost_basis=(_s(d["cost"]) or "0.00") if any_known else None,
-                    market_value=_s(d["val"]),
-                    pct=f"{pct:.1f}",
-                    day_change=_s(d["day"]) if d["day"] != ZERO else None,
+                    market_value=_s(d["val"]) if d["priced"] > ZERO else None,
+                    pct=f"{pct:.1f}" if pct is not None else None,
+                    day_change=_s(d["day"]) if d["day_has"] > ZERO else None,
                     unrealized_gain=_s(ug),
                     unrealized_gain_pct=_s(ug_pct, 1),
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
+                    unpriced_count=int(d["unpriced"]),
                 )
             )
 
@@ -1276,10 +1303,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             asset_mix_slices = [
                 BreakdownSliceDto(
                     label=r.label,
-                    value=r.market_value or "0.00",
+                    value=r.market_value,
                     pct=r.pct,
                 )
                 for r in alloc_rows
+                if r.market_value is not None and r.pct is not None
             ]
 
         return OverviewResponse(
@@ -1291,6 +1319,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_gain_pct=_s(total_gain_pct, 1),
             day_change=_s(day_change),
             day_change_pct=_s(day_chg_pct, 1),
+            day_change_holdings_count=day_summary.holdings_count,
+            day_change_dates=[d.isoformat() for d in day_summary.dates],
             twr_pct=_s(twr_res.twr_pct, 1),
             twr_annualised=twr_res.annualised,
             benchmark_twr_pct=_s(twr_res.benchmark_twr_pct, 1),
@@ -1338,6 +1368,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             monthly_cashflows=monthly_cfs,
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
+            unpriced_count=totals.unpriced_count,
             xirr_excluded_count=totals.xirr_excluded_count,
             twr_excluded_count=totals.twr_excluded_count,
             returns_left_out=[
