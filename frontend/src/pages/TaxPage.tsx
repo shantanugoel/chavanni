@@ -61,6 +61,11 @@ function trimUnits(val: string): string {
   return trimmed === "" || trimmed === "-0" ? "0" : trimmed;
 }
 
+function unitsLabel(val: string): string {
+  const trimmed = trimUnits(val);
+  return trimmed === "1" ? "1 unit" : `${trimmed} units`;
+}
+
 function HarvestSuggestionCard({
   c,
   privacy,
@@ -86,10 +91,10 @@ function HarvestSuggestionCard({
           </div>
         </div>
       </div>
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[12px]">
         <div>
           <div className="text-[11px] text-[var(--cv-ink-muted)]">Sell (oldest units first)</div>
-          <div className="font-medium">{trimUnits(c.units)} units</div>
+          <div className="font-medium">{unitsLabel(c.units)}</div>
           <div className="text-[11px] text-[var(--cv-ink-muted)]">
             at <Money value={c.price} privacy={privacy} decimals={2} />
             {c.price_date !== c.sale_date ? ` (price ${c.price_date})` : ""}
@@ -102,10 +107,6 @@ function HarvestSuggestionCard({
         <div>
           <div className="text-[11px] text-[var(--cv-ink-muted)]">Long term</div>
           <Money value={c.long_term_gain} privacy={privacy} signed showArrow />
-        </div>
-        <div>
-          <div className="text-[11px] text-[var(--cv-ink-muted)]">Total</div>
-          <Money value={c.total_gain} privacy={privacy} signed showArrow />
         </div>
       </div>
       {Number(c.bonus_stripping_adjustment || 0) > 0 && (
@@ -144,12 +145,12 @@ function HarvestLeftOutCard({ e }: { e: HarvestLeftOutDto }) {
           </div>
         </div>
         <div className="text-right text-[12px] whitespace-nowrap">
-          {trimUnits(e.units)} units
+          {unitsLabel(e.units)}
         </div>
       </div>
       {hasLocks && (
         <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
-          Locked ELSS: {trimUnits(e.locked_units || "0")} units
+          Locked ELSS: {unitsLabel(e.locked_units || "0")}
           {e.unlocks_on && e.unlocks_last_on && e.unlocks_on !== e.unlocks_last_on
             ? ` · unlock from ${e.unlocks_on} to ${e.unlocks_last_on}`
             : e.unlocks_on

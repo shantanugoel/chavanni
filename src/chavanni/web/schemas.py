@@ -984,7 +984,11 @@ class GainsResponse(BaseModel):
 
 
 class HarvestWarningDto(BaseModel):
-    code: str = Field(description="Warning code: exit_load_unknown or short_term_part.")
+    code: str = Field(
+        description=(
+            "Warning code: exit_load_unknown, short_term_part or uses_tax_free_room."
+        )
+    )
     message: str
 
 
@@ -1104,17 +1108,18 @@ class TaxHarvestResponse(BaseModel):
     )
     loss_suggestions: list[HarvestSuggestionDto] = Field(
         description=(
-            "One option per account and instrument: a sale whose total result is a loss, sized to "
-            "the realised gains it can offset under the set-off rules (long-term only against "
-            "long-term). Shares the same offset budget."
+            "One option per account and instrument: a sale whose total result is a loss that "
+            "lowers the estimated tax or the slab-rate gain left, worked out separately from the "
+            "gain list. An old price is used and shown as price_stale in quality, not left out."
         )
     )
     left_out: list[HarvestLeftOutDto] = Field(
         description=(
             "Every holding with units that has no suggestion, or whose units are blocked, with "
-            "all its reasons together: unknown cost, purchase date, price, stale price, guessed "
-            "tax class, ELSS lock-in, intraday match, tax-free limit already used, only "
-            "short-term gains, or a loss that saves no tax."
+            "all its reasons together: unknown cost or purchase date, unknown price, guessed tax "
+            "class, ELSS lock-in, intraday match, tax-free limit already used, one-unit gain over "
+            "the room, no tax-free limit for this holding, short-term gain, bonus-stripping rule, "
+            "or a loss that saves no tax."
         )
     )
     loss_offset_note: str | None = Field(

@@ -747,6 +747,10 @@ def elss_status(
         "etf",
     )
     if is_fund_unit:
+        # ELSS is a tax-saving mutual fund scheme, never an ETF (or an equity unit stored with
+        # no AMFI heading), so an ETF with no known AMFI heading is simply not ELSS.
+        if kind == "etf":
+            return False
         return None
     return False
 

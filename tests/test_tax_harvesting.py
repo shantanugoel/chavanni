@@ -38,7 +38,9 @@ from chavanni.core.ledger.quality import (
     quality_payload,
 )
 from chavanni.core.seed_demo import seed_demo_data
+from chavanni.core.tax.fund_class import elss_status
 from chavanni.core.tax.gains import (
+    ltcg_112a_headroom,
     realized_gains,
     set_off_losses,
     tax_harvesting,
@@ -356,6 +358,10 @@ def _simple_case(b: Book, lots: list[tuple[str, str, str]], price: str) -> int:
 def _result(b: Book, **kwargs):
     ledger = b.ledger()
     return ledger, tax_harvesting(ledger, FY, PAN, **kwargs)
+
+
+def _result_from_ledger(ledger: Ledger):
+    return ledger, tax_harvesting(ledger, FY, PAN)
 
 
 def _only_units_gain(report):
@@ -924,9 +930,7 @@ def test_warnings_no_exit_load_on_shares_short_term_and_bonus_pending_ignored():
     )
 
 
-def test_statement_bonus_credit_without_action_allows_the_loss_and_has_no_warning():
-    # A statement bonus credit with no corporate action has no record/ex date, so the rule cannot
-    # be applied; the real calculation allows the loss and there is no warning-only text.
+def test_statement_bonus_credit_without_saved_action_leaves_the_loss_out():
     b = Book()
     acc = b.account()
     _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)
@@ -947,14 +951,98 @@ def test_statement_bonus_credit_without_action_allows_the_loss_and_has_no_warnin
         },
     )
     b.price(inst, TODAY.isoformat(), "520")
-    ledger, r = _result(b)
-    (loss,) = r.loss_suggestions
-    assert loss.total_gain == D("-48000.00")
-    assert all(w.code != "bonus_stripping" for w in loss.warnings)
-    assert "bonus_stripping" not in {
-        x["code"] for x in quality_payload(harvest_suggestion_quality(ledger, loss))["reasons"]
-    }
-    _assert_recorded_matches(ledger, loss)
+    _, r = _result(b)
+    assert r.loss_suggestions == []
+    (entry,) = [e for e in r.left_out if e.instrument_id == inst]
+    (reason,) = [x for x in entry.reasons if x.code == "bonus_stripping"]
+    msg = reason.message.lower()
+    assert "bonus-stripping" in msg and "may apply" in msg
+    assert "record date" in msg and "save the bonus" in msg
+
+def test_statement_bonus_credit_held_in_another_account_leaves_the_loss_out():
+    b = Book()
+    acc_a = b.account("TestBroker · A1")
+    acc_b = b.account("TestBroker · B2")
+    _existing_gain(b, acc_a, "160000", day="2026-05-01", short_term=True)
+    inst = b.instrument("Other Account Statement Bonus Ltd")
+    b.buy(acc_a, inst, "2026-10-20", "100", "100000")
+    b.event(
+        acc_b,
+        inst,
+        "TRANSFER_IN",
+        "2026-11-24",
+        "100",
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "description": "Bonus Issue",
+            "cost_known": True,
+            "acquired_known": True,
+        },
+    )
+    b.price(inst, TODAY.isoformat(), "520")
+    _, r = _result(b)
+    assert not any(
+        s.account_id == acc_a and s.instrument_id == inst
+        for s in r.loss_suggestions
+    )
+    entry = next(
+        e for e in r.left_out if e.account_id == acc_a and e.instrument_id == inst
+    )
+    assert any(
+        x.code == "bonus_stripping" and "credited by a statement" in x.message
+        for x in entry.reasons
+    )
+
+
+def test_statement_bonus_credit_outside_nine_months_or_with_saved_action_is_not_the_unknown_case():
+    # Credit older than nine months is not the unknown statement-credit case.
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "160000", day="2026-05-01", short_term=True)
+    inst = b.instrument("Old Statement Bonus Ltd")
+    b.buy(acc, inst, "2026-01-20", "100", "100000")
+    b.event(
+        acc,
+        inst,
+        "TRANSFER_IN",
+        "2026-03-17",
+        "100",
+        "0",
+        detail={
+            "cdsl_depository_txn": True,
+            "description": "Bonus Issue",
+            "cost_known": True,
+            "acquired_known": True,
+        },
+    )
+    b.price(inst, TODAY.isoformat(), "520")
+    _, r = _result(b)
+    assert len(r.loss_suggestions) == 1
+    assert not any(
+        "credited by a statement" in x.message
+        for e in r.left_out
+        for x in e.reasons
+    )
+
+    # With a saved bonus action the real rule decides, not the statement-credit fallback.
+    b2 = Book()
+    acc2 = b2.account()
+    _existing_gain(b2, acc2, "160000", day="2026-05-01", short_term=True)
+    inst2 = b2.instrument("Saved Action Bonus Ltd")
+    b2.buy(acc2, inst2, "2026-10-20", "100", "100000")
+    b2.bonus(
+        inst2,
+        "2026-11-20",
+        record_date="2026-11-20",
+        allotment_date="2026-11-24",
+    )
+    b2.price(inst2, TODAY.isoformat(), "520")
+    _, r2 = _result(b2)
+    assert r2.loss_suggestions == []
+    (entry,) = [e for e in r2.left_out if e.instrument_id == inst2]
+    msg = " ".join(x.message for x in entry.reasons)
+    assert "credited by a statement" not in msg
 
 
 def test_gain_suggestion_includes_bonus_stripping_cost_adjustment_and_quality_note_once():
@@ -1158,6 +1246,190 @@ def test_non_equity_gain_is_held_out_with_reason():
     assert r.gain_suggestions == []
     (entry,) = r.left_out
     assert "gain_not_tax_free_equity" in _left_reasons(entry)
+
+
+def test_review_a_long_term_loss_that_lowers_slab_gain_is_suggested():
+    b = Book()
+    acc = b.account()
+    # Realised: equity LTCG +50,000, equity STCL -60,000, debt-fund slab gain +40,000.
+    gainer = b.instrument("Long Gainer")
+    b.buy(acc, gainer, "2021-01-01", "100", "100000")
+    b.sell(acc, gainer, "2026-05-01", "100", "150000")
+    stloss = b.instrument("Short Loser")
+    b.buy(acc, stloss, "2026-04-01", "100", "100000")
+    b.sell(acc, stloss, "2026-06-01", "100", "40000")
+    debt = b.instrument(
+        "Debt Slab",
+        kind="mutual_fund",
+        category="Debt Scheme",
+        sub_category="Liquid Fund",
+    )
+    b.buy(acc, debt, "2022-01-01", "1000", "100000")
+    b.sell(acc, debt, "2026-05-01", "1000", "140000")
+    # Held: 100 shares bought 2020 at 1,000, now 500 -> LT loss 30,000 for 60 units.
+    held = b.instrument("Held Ltd")
+    b.buy(acc, held, "2020-01-01", "100", "100000")
+    b.price(held, TODAY.isoformat(), "500")
+    ledger, r = _result(b)
+    (loss,) = r.loss_suggestions
+    assert loss.units == D("60")
+    assert loss.total_gain == D("-30000.00")
+    assert loss.long_term_gain == D("-30000.00")
+    _assert_recorded_matches(ledger, loss)
+    draft, _ = _record(ledger, loss)
+    _tax, slab, _report = _metrics(draft)
+    assert slab == D("0.00")
+    # A 31-Jan-2018 value of 1 does not change this result.
+    ledger.nav_2018[held] = D("1")
+    _, r2 = _result_from_ledger(ledger)
+    (loss2,) = r2.loss_suggestions
+    assert (loss2.units, loss2.total_gain) == (D("60"), D("-30000.00"))
+
+
+def test_review_a_second_option_changing_the_first_is_dropped():
+    b = Book()
+    a1 = b.account("TestBroker · A1")
+    a2 = b.account("TestBroker · A2")
+    _existing_gain(b, a1, "130000", day="2026-06-01", short_term=True)  # STCG 30,000
+    bon = b.instrument("Bon")
+    b.buy(a1, bon, "2026-07-01", "100", "20000")
+    b.buy(a1, bon, "2026-09-01", "10", "20000")
+    b.buy(a2, bon, "2026-07-02", "10", "2000")
+    b.buy(a2, bon, "2026-09-01", "10", "20000")
+    b.bonus(bon, "2026-08-01", record_date="2026-08-01")
+    zeta = b.instrument("Zeta")
+    b.buy(a1, zeta, "2026-05-01", "100", "20000")
+    b.price(bon, TODAY.isoformat(), "100")
+    b.price(zeta, TODAY.isoformat(), "100")
+    ledger, r = _result(b)
+    assert [
+        (s.instrument_name, s.account_label, s.units, s.total_gain)
+        for s in r.loss_suggestions
+    ] == [("Bon", "TestBroker · A1", D("210"), D("-9000.00"))]
+    assert not any(
+        s.instrument_name == "Zeta"
+        for s in r.gain_suggestions + r.loss_suggestions
+    )
+    # Re-recording the listed options in order gives exactly the shown gain, and the earlier
+    # option keeps its figure.
+    draft = ledger
+    eid = max((e.id for e in ledger.events), default=0) + 1
+    for s in r.loss_suggestions:
+        draft = replace(draft, events=[*draft.events, _sale_event(s, eid)], memo={})
+        rep = replay_lots(draft, as_of=draft.as_of)
+        got = realized_gains(draft, FY, PAN, replay=rep)
+        rows = [x for x in got.rows if x.sell_event_id == eid]
+        assert sum((x.gain for x in rows), ZERO) == s.total_gain
+        eid += 1
+
+
+def test_left_out_reason_one_unit_gain_above_room():
+    b = Book()
+    acc = b.account()
+    inst = b.instrument("Big Price Ltd")
+    b.buy(acc, inst, "2021-01-05", "1", "10000")
+    b.price(inst, TODAY.isoformat(), "160000")
+    _, r = _result(b)
+    assert r.gain_suggestions == []
+    (entry,) = r.left_out
+    by_code = {x.code: x for x in entry.reasons}
+    assert "tax_free_limit_used" not in by_code
+    assert "gain_above_room" in by_code
+    msg = by_code["gain_above_room"].message.replace(",", "")
+    assert "125000" in msg and "150000" in msg and "room" in msg.lower()
+
+
+def test_left_out_reasons_not_tax_free_for_non_equity_and_short_term():
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "300000")  # LTCG 200,000 uses the whole room
+    gold = b.instrument("Gold Bond", kind="sgb")
+    b.buy(acc, gold, "2020-01-01", "100", "100000")
+    b.price(gold, TODAY.isoformat(), "200000")
+    short = b.instrument("Recent Share Ltd")
+    b.buy(acc, short, "2026-10-01", "100", "10000")
+    b.price(short, TODAY.isoformat(), "20000")
+    _, r = _result(b)
+    by_inst = {e.instrument_id: {x.code for x in e.reasons} for e in r.left_out}
+    assert "gain_not_tax_free_equity" in by_inst[gold]
+    assert "only_short_term_gains" in by_inst[short]
+    for codes in by_inst.values():
+        assert "tax_free_limit_used" not in codes
+
+
+def test_loss_touching_tax_free_room_says_so_on_the_option():
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "130000", day="2026-06-01", short_term=True)  # STCG 30,000
+    fund = b.instrument(
+        "Slab Loss Fund",
+        kind="mutual_fund",
+        category="Debt Scheme",
+        sub_category="Liquid Fund",
+    )
+    b.buy(acc, fund, "2026-04-01", "1000", "10000")
+    b.price(fund, TODAY.isoformat(), "5")
+    ledger, r = _result(b)
+    (loss,) = r.loss_suggestions
+    assert loss.units == D("999.996")
+    assert loss.total_gain == D("-4999.98")
+    warning = [w for w in loss.warnings if w.code == "uses_tax_free_room"]
+    assert warning, loss.warnings
+    assert "tax-free room" in warning[0].message.lower()
+    rep = replay_lots(ledger, as_of=ledger.as_of)
+    gains = realized_gains(ledger, FY, PAN, replay=rep)
+    room_before = ltcg_112a_headroom(
+        gains.rows, gains.ltcg_112a_exemption_limit, D("12.5")
+    )
+    draft, _ = _record(ledger, loss)
+    rep2 = replay_lots(draft, as_of=draft.as_of)
+    gains2 = realized_gains(draft, FY, PAN, replay=rep2)
+    room_after = ltcg_112a_headroom(
+        gains2.rows, gains2.ltcg_112a_exemption_limit, D("12.5")
+    )
+    assert room_before == D("125000.00")
+    assert room_after == D("0.00")
+
+
+def test_loss_only_reducing_exempt_covered_gain_is_not_suggested():
+    b = Book()
+    acc = b.account()
+    gainer = b.instrument("Exempt Gainer")
+    b.buy(acc, gainer, "2021-01-01", "100", "100000")
+    b.sell(acc, gainer, "2026-05-01", "100", "130000")  # LTCG 30,000, below room
+    loser = b.instrument("Covered Loser")
+    b.buy(acc, loser, "2020-01-01", "100", "100000")
+    b.price(loser, TODAY.isoformat(), "800")  # LT loss 20,000, still under room
+    _, r = _result(b)
+    assert r.loss_suggestions == []
+
+
+def test_etf_without_amfi_category_is_not_elss():
+    assert elss_status(kind="etf", isin="INF000T03ETF") is False
+    assert elss_status(kind="etf") is False
+    # An AMFI ELSS heading still decides the class whatever kind was stored.
+    assert (
+        elss_status(
+            kind="etf",
+            category="Equity Scheme",
+            sub_category="ELSS",
+        )
+        is True
+    )
+
+
+def test_short_term_warning_does_not_say_part_when_all_short():
+    b = Book()
+    acc = b.account()
+    _existing_gain(b, acc, "260000", day="2026-05-01", short_term=True)  # STCG 160,000
+    inst = b.instrument("All Short Ltd")
+    b.buy(acc, inst, "2026-06-01", "1000", "200000")
+    b.price(inst, TODAY.isoformat(), "100")
+    _, r = _result(b)
+    (loss,) = r.loss_suggestions
+    warn = next(w for w in loss.warnings if w.code == "short_term_part")
+    assert "part of" not in warn.message.lower()
+    assert "this sale is short term" in warn.message.lower()
 
 
 # --- Recording, sequential lists, limits, random and slow checks --------------------------------
@@ -1398,6 +1670,7 @@ def test_random_portfolios_record_every_suggestion_and_keep_total_tax(seed: int)
 
 def test_random_bonus_cases_include_adjusted_suggestions_and_ignore_due_bonus_losses() -> None:
     seen_adjusted = 0
+    adjusted_accounts: set[int] = set()
     for seed in range(12):
         b, pan = _random_book(seed)
         ledger = b.ledger()
@@ -1407,6 +1680,7 @@ def test_random_bonus_cases_include_adjusted_suggestions_and_ignore_due_bonus_lo
         for s in suggestions:
             if s.bonus_stripping_note or s.bonus_stripping_adjustment:
                 seen_adjusted += 1
+                adjusted_accounts.add(s.account_id)
                 quality = quality_payload(harvest_suggestion_quality(ledger, s))
                 assert "bonus_stripping" in [x["code"] for x in quality["reasons"]]
                 assert quality["note"].count(s.bonus_stripping_note) == 1
@@ -1415,6 +1689,7 @@ def test_random_bonus_cases_include_adjusted_suggestions_and_ignore_due_bonus_lo
             for e in report.left_out
         )
     assert seen_adjusted > 0
+    assert len(adjusted_accounts) > 1
 
 
 def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
@@ -1511,6 +1786,334 @@ def test_slow_try_every_n_confirms_choice_on_small_portfolios() -> None:
                 assert best is not None and best[1] == s.units, (seed, mode, s.instrument_id, best, s.units)
                 draft = replace(draft, events=[*draft.events, _sale_event(s, eid)], memo={})
                 eid += 1
+
+
+def test_harvesting_performance_targets() -> None:
+    import time
+
+    def book_ledger(holdings: int, lots: int):
+        b = Book()
+        acc = b.account()
+        # Some realised gains so loss search is exercised as well as gain search.
+        g = b.instrument("Realised Long")
+        b.buy(acc, g, "2021-01-01", "100", "100000")
+        b.sell(acc, g, "2026-06-01", "100", "500000")
+        st = b.instrument("Realised Short")
+        b.buy(acc, st, "2026-04-01", "100", "100000")
+        b.sell(acc, st, "2026-06-01", "100", "400000")
+        rng = __import__("random").Random(7)
+        for i in range(holdings):
+            inst = b.instrument(f"Perf Share {i} Ltd")
+            for j in range(lots):
+                day = "2021-01-01"
+                b.buy(acc, inst, day, "10", str(D(10) * D(100 + j * 3)))
+            b.price(inst, TODAY.isoformat(), rng.choice(["80", "120", "180", "280", "400"]))
+        return b.ledger()
+
+    def funds_ledger():
+        b = Book()
+        acc = b.account()
+        for fi in range(3):
+            inst = b.instrument(
+                f"Perf Fund {fi}",
+                kind="mutual_fund",
+                category="Equity Scheme",
+                sub_category="Flexi Cap Fund",
+            )
+            start = date(2024, 1, 1)
+            for j in range(900):
+                day = start + __import__("datetime").timedelta(days=j)
+                b.buy(acc, inst, day, "1", str(D(100) + D(j % 50)))
+            b.price(inst, TODAY.isoformat(), "500")
+        return b.ledger()
+
+    cases = (
+        ("300 holdings x 10 lots", book_ledger(300, 10), 1.0),
+        ("3600 lots", book_ledger(300, 12), 2.0),
+        ("3 funds x 900 daily", funds_ledger(), 2.0),
+    )
+    for label, ledger, limit in cases:
+        started = time.process_time()
+        tax_harvesting(ledger, FY, PAN)
+        elapsed = time.process_time() - started
+        assert elapsed < limit, f"{label}: {elapsed:.3f}s (target < {limit}s)"
+
+
+def test_seeded_random_against_plain_brute_force() -> None:
+    import random
+
+    for seed in range(120):
+        rng = random.Random(seed + 9000)
+        b = Book()
+        acc = b.account()
+        # Realised mix: long equity, short equity, and a debt-fund slab result.
+        long_inst = b.instrument(f"Real Long {seed}")
+        b.buy(acc, long_inst, "2021-01-01", "10", str(D(rng.choice([500, 1500, 3000]))))
+        b.sell(acc, long_inst, "2026-06-01", "10", str(D(rng.choice([500, 1500, 4000, 6000]))))
+        short_inst = b.instrument(f"Real Short {seed}")
+        b.buy(acc, short_inst, "2026-04-01", "10", str(D(rng.choice([500, 1500, 3000]))))
+        b.sell(acc, short_inst, "2026-07-01", "10", str(D(rng.choice([0, 1000, 3000, 5000]))))
+        if rng.random() < 0.7:
+            debt = b.instrument(
+                f"Real Debt {seed}",
+                kind="mutual_fund",
+                category="Debt Scheme",
+                sub_category="Liquid Fund",
+            )
+            b.buy(acc, debt, "2026-04-01", "100", str(D(rng.choice([5000, 10000]))))
+            b.sell(acc, debt, "2026-07-15", "100", str(D(rng.choice([3000, 9000, 15000]))))
+        held = b.instrument(f"Held {seed} Ltd")
+        bonus_case = seed % 4 == 0
+        split_case = seed % 5 == 0
+        lots = rng.randint(1, 2)
+        for j in range(lots):
+            if bonus_case and j == 0:
+                day = "2026-06-01"
+            elif split_case and j == 0:
+                day = "2021-01-01"
+            else:
+                day = rng.choice(["2020-01-10", "2024-03-15", "2026-06-01"])
+            qty = rng.randint(1, 4)
+            cost = rng.choice([40, 80, 120, 200, 320])
+            fees = rng.choice([0, 0, 5, 25])
+            b.buy(acc, held, day, str(qty), str(qty * cost), fees=str(fees))
+        if bonus_case:
+            b.bonus(held, "2026-08-01", record_date="2026-08-01", allotment_date="2026-09-01")
+        if split_case:
+            b.actions[held].append(
+                CorporateAction(
+                    id=7000 + seed,
+                    instrument_id=held,
+                    action_kind="SPLIT",
+                    ex_date=date(2025, 3, 1),
+                    record_date=None,
+                    ratio_num=D(2),
+                    ratio_den=D(1),
+                    detail={},
+                    source="test",
+                    allotment_date=None,
+                )
+            )
+        price = D(rng.choice(["20", "40", "80", "120", "180", "260", "400"]))
+        b.price(held, TODAY.isoformat(), str(price))
+        ledger = b.ledger()
+        report = tax_harvesting(ledger, FY, PAN)
+        actual_loss = next(
+            (s for s in report.loss_suggestions if s.instrument_id == held), None
+        )
+        actual_gain = next(
+            (s for s in report.gain_suggestions if s.instrument_id == held), None
+        )
+        assert not (actual_loss and actual_gain), seed
+        before_tax, before_slab, base_report = _metrics(ledger)
+        headroom = base_report.ltcg_112a_headroom if base_report.totals_complete else None
+        rep = replay_lots(ledger, as_of=ledger.as_of)
+        max_units = int(
+            sum(
+                (
+                    lot.remaining_units
+                    for lot in rep.open_lots
+                    if lot.instrument_id == held
+                    and lot.account_id == acc
+                    and lot.remaining_units > ZERO
+                ),
+                ZERO,
+            )
+        )
+        eid = max((e.id for e in ledger.events), default=0) + 1
+        brute_loss = None
+        brute_gain = None
+        for n in range(1, max_units + 1):
+            event = LedgerEvent(
+                id=eid,
+                event_type="SELL",
+                account_id=acc,
+                instrument_id=held,
+                trade_date=TODAY,
+                settle_date=None,
+                quantity=D(n),
+                price=price,
+                amount=D(n) * price,
+                fees=ZERO,
+                currency="INR",
+                related_event_id=None,
+                source_kind="manual",
+                import_file_id=None,
+                dedup_key=f"brute-{eid}",
+                occurrence_index=0,
+                detail={},
+            )
+            trial = replace(ledger, events=[*ledger.events, event], memo={})
+            rep2 = replay_lots(trial, as_of=trial.as_of)
+            if any(sm.sell_event_id == eid for sm in rep2.speculative_matches):
+                continue
+            gr = realized_gains(trial, FY, PAN, replay=rep2)
+            if any(ir.sell_event_id == eid for ir in gr.incomplete_rows):
+                continue
+            rows = [r for r in gr.rows if r.sell_event_id == eid]
+            if not rows or sum((r.units for r in rows), ZERO) != D(n):
+                continue
+            if any(r.term == "EXEMPT" for r in rows):
+                continue
+            so = set_off_losses(gr.rows, gr.ltcg_112a_exemption_limit)
+            tax = (
+                gr.estimated_stcg_111a_tax
+                + gr.estimated_ltcg_112a_tax
+                + gr.estimated_ltcg_112_tax
+            )
+            slab = so.slab_left
+            if tax > before_tax or slab > before_slab:
+                continue
+            short = sum((r.gain for r in rows if r.term == "STCG"), ZERO)
+            long = sum((r.gain for r in rows if r.term == "LTCG"), ZERO)
+            lt112 = sum(
+                (r.gain for r in rows if r.term == "LTCG" and r.section == "112A"),
+                ZERO,
+            )
+            if (tax < before_tax or slab < before_slab) and short + long < ZERO:
+                key = (tax, slab, D(n))
+                if brute_loss is None or key < brute_loss[0]:
+                    brute_loss = (key, D(n), short, long)
+            if lt112 > ZERO and (headroom is None or lt112 <= headroom):
+                key = (-lt112, D(n))
+                if brute_gain is None or key < brute_gain[0]:
+                    brute_gain = (key, D(n), short, long)
+        if brute_loss is not None:
+            assert actual_loss is not None and actual_gain is None, (seed, brute_loss)
+            assert actual_loss.units == brute_loss[1], (seed, brute_loss, actual_loss)
+            assert actual_loss.short_term_gain == brute_loss[2]
+            assert actual_loss.long_term_gain == brute_loss[3]
+        elif brute_gain is not None:
+            assert actual_gain is not None and actual_loss is None, (seed, brute_gain)
+            assert actual_gain.units == brute_gain[1], (seed, brute_gain, actual_gain)
+            assert actual_gain.short_term_gain == brute_gain[2]
+            assert actual_gain.long_term_gain == brute_gain[3]
+        else:
+            assert actual_loss is None and actual_gain is None, seed
+        for suggestion in (actual_loss, actual_gain):
+            if suggestion is not None:
+                _assert_recorded_matches(ledger, suggestion)
+
+
+def test_seeded_random_fractional_funds_against_plain_brute_force() -> None:
+    import random
+
+    step = D("0.001")
+    for seed in range(25):
+        rng = random.Random(seed + 12000)
+        b = Book()
+        acc = b.account()
+        gainer = b.instrument(f"Fund Gainer {seed}")
+        b.buy(acc, gainer, "2021-01-01", "100", "100000")
+        b.sell(acc, gainer, "2026-06-01", "100", str(D(rng.choice([160000, 220000, 300000]))))
+        st = b.instrument(f"Fund Short Gainer {seed}")
+        b.buy(acc, st, "2026-04-01", "100", "100000")
+        b.sell(acc, st, "2026-07-01", "100", str(D(rng.choice([100000, 180000]))))
+        held = b.instrument(
+            f"Fractional Fund {seed}",
+            kind="mutual_fund",
+            category="Equity Scheme",
+            sub_category="Flexi Cap Fund",
+        )
+        total = D("0.000")
+        for _ in range(rng.randint(1, 2)):
+            qty = D(rng.choice(["0.002", "0.003", "0.004"]))
+            total += qty
+            b.buy(acc, held, rng.choice(["2021-01-01", "2024-01-01"]), str(qty), str(qty * D(100)))
+        price = D(rng.choice(["80", "150", "500000", "1500000"]))
+        b.price(held, TODAY.isoformat(), str(price))
+        ledger = b.ledger()
+        report = tax_harvesting(ledger, FY, PAN)
+        actual_loss = next(
+            (s for s in report.loss_suggestions if s.instrument_id == held), None
+        )
+        actual_gain = next(
+            (s for s in report.gain_suggestions if s.instrument_id == held), None
+        )
+        assert not (actual_loss and actual_gain), seed
+        before_tax, before_slab, base_report = _metrics(ledger)
+        headroom = base_report.ltcg_112a_headroom if base_report.totals_complete else None
+        rep = replay_lots(ledger, as_of=ledger.as_of)
+        max_units = sum(
+            (
+                lot.remaining_units
+                for lot in rep.open_lots
+                if lot.instrument_id == held and lot.account_id == acc
+            ),
+            ZERO,
+        )
+        max_steps = int((max_units / step).to_integral_value(rounding="ROUND_FLOOR"))
+        eid = max((e.id for e in ledger.events), default=0) + 1
+        brute_loss = None
+        brute_gain = None
+        for n in range(1, max_steps + 1):
+            qty = step * n
+            amount = (qty * price).quantize(D("0.01"))
+            event = LedgerEvent(
+                id=eid,
+                event_type="SELL",
+                account_id=acc,
+                instrument_id=held,
+                trade_date=TODAY,
+                settle_date=None,
+                quantity=qty,
+                price=price,
+                amount=amount,
+                fees=ZERO,
+                currency="INR",
+                related_event_id=None,
+                source_kind="manual",
+                import_file_id=None,
+                dedup_key=f"brute-fund-{eid}",
+                occurrence_index=0,
+                detail={},
+            )
+            trial = replace(ledger, events=[*ledger.events, event], memo={})
+            rep2 = replay_lots(trial, as_of=trial.as_of)
+            if any(sm.sell_event_id == eid for sm in rep2.speculative_matches):
+                continue
+            gr = realized_gains(trial, FY, PAN, replay=rep2)
+            if any(ir.sell_event_id == eid for ir in gr.incomplete_rows):
+                continue
+            rows = [r for r in gr.rows if r.sell_event_id == eid]
+            if not rows or sum((r.units for r in rows), ZERO) != qty:
+                continue
+            if any(r.term == "EXEMPT" for r in rows):
+                continue
+            so = set_off_losses(gr.rows, gr.ltcg_112a_exemption_limit)
+            tax = (
+                gr.estimated_stcg_111a_tax
+                + gr.estimated_ltcg_112a_tax
+                + gr.estimated_ltcg_112_tax
+            )
+            slab = so.slab_left
+            if tax > before_tax or slab > before_slab:
+                continue
+            short = sum((r.gain for r in rows if r.term == "STCG"), ZERO)
+            long = sum((r.gain for r in rows if r.term == "LTCG"), ZERO)
+            lt112 = sum(
+                (r.gain for r in rows if r.term == "LTCG" and r.section == "112A"),
+                ZERO,
+            )
+            if (tax < before_tax or slab < before_slab) and short + long < ZERO:
+                key = (tax, slab, qty)
+                if brute_loss is None or key < brute_loss[0]:
+                    brute_loss = (key, qty, short, long)
+            if lt112 > ZERO and (headroom is None or lt112 <= headroom):
+                key = (-lt112, qty)
+                if brute_gain is None or key < brute_gain[0]:
+                    brute_gain = (key, qty, short, long)
+        if brute_loss is not None:
+            assert actual_loss is not None and actual_gain is None, (seed, brute_loss)
+            assert actual_loss.units == brute_loss[1], (seed, brute_loss, actual_loss)
+        elif brute_gain is not None:
+            assert actual_gain is not None and actual_loss is None, (seed, brute_gain)
+            assert actual_gain.units == brute_gain[1], (seed, brute_gain, actual_gain)
+        else:
+            assert actual_loss is None and actual_gain is None, seed
+        for suggestion in (actual_loss, actual_gain):
+            if suggestion is not None:
+                _assert_recorded_matches(ledger, suggestion)
 
 
 def test_api_and_mcp_get_tax_harvesting_show_the_same_fields(tmp_path: Path) -> None:
