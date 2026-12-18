@@ -996,7 +996,7 @@ export interface components {
             label: string;
             /**
              * Cost Basis
-             * @description Cost of the row's holdings whose cost is known (they add up to total_invested). None when no holding in the row has a known cost.
+             * @description Cost of the row's holdings whose cost is known and which have a price (they add up to total_invested). None when no holding in the row qualifies.
              */
             cost_basis: string | null;
             /** Market Value */
@@ -1007,14 +1007,14 @@ export interface components {
             day_change: string | null;
             /**
              * Unrealized Gain
-             * @description Over holdings whose cost is known.
+             * @description Over holdings whose cost is known and which have a price.
              */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
             /**
              * Cost Unknown Count
-             * @description Holdings in this row left out of cost and gain.
+             * @description Holdings in this row left out of cost and gain because their cost is unknown.
              * @default 0
              */
             cost_unknown_count: number;
@@ -1023,6 +1023,12 @@ export interface components {
              * @description Market value of those holdings.
              */
             cost_unknown_value?: string | null;
+            /**
+             * Unpriced Count
+             * @description Holdings in this row left out of invested, gain and day change because they have no price.
+             * @default 0
+             */
+            unpriced_count: number;
         };
         /** AuthStatusResponse */
         AuthStatusResponse: {
@@ -2304,6 +2310,17 @@ export interface components {
             day_change: string | null;
             /** Day Change Pct */
             day_change_pct: string | null;
+            /**
+             * Day Change Holdings Count
+             * @description Holdings with both a latest and previous price used in day_change. Day change's percentage divides by the previous value of these holdings only.
+             * @default 0
+             */
+            day_change_holdings_count: number;
+            /**
+             * Day Change Dates
+             * @description Distinct latest price dates (ISO, ascending) of the holdings in day_change, so a mixed-date day change is visible.
+             */
+            day_change_dates?: string[];
             /** Twr Pct */
             twr_pct: string | null;
             /** Twr Annualised */
@@ -2358,6 +2375,12 @@ export interface components {
              * @description Market value of the holdings counted in cost_unknown_count.
              */
             cost_unknown_value?: string | null;
+            /**
+             * Unpriced Count
+             * @description Holdings with no current price. Invested and gain leave them out; net worth has no value for them either.
+             * @default 0
+             */
+            unpriced_count: number;
             /**
              * Xirr Excluded Count
              * @description Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.

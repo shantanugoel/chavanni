@@ -43,6 +43,7 @@ from chavanni.core.analytics.lookthrough import compute_look_through
 from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
+    day_change_summary,
     portfolio_totals,
     twr_and_series,
 )
@@ -898,13 +899,9 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         net_worth_opt = totals.net_worth
         total_gain = totals.gain
         total_gain_pct = totals.gain_pct
-        day_changes = [h.day_change for h in holdings_list if h.day_change is not None]
-        day_change = sum(day_changes, ZERO) if day_changes else None
-        day_chg_pct = (
-            (day_change / (net_worth_opt - day_change) * HUNDRED)
-            if day_change is not None and net_worth_opt is not None and (net_worth_opt - day_change) > ZERO
-            else None
-        )
+        day_summary = day_change_summary(holdings_list)
+        day_change = day_summary.change
+        day_chg_pct = day_summary.change_pct
 
         start_d = _period_start(period.upper(), today)
         twr_res = twr_and_series(
@@ -938,7 +935,13 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 n_unknown = totals.cost_unknown_count
                 lead += (
                     f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
-                    f"{'are' if n_unknown != 1 else 'is'} left out of gain and XIRR."
+                    f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
+                )
+            if totals.unpriced_count:
+                n_unpriced = totals.unpriced_count
+                lead += (
+                    f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
+                    f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
                 )
             n_date_only = totals.xirr_excluded_count - totals.cost_unknown_count
             if n_date_only > 0:
@@ -1039,15 +1042,26 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
             entry = alloc_map.setdefault(
                 lbl,
-                {"cost": ZERO, "known_val": ZERO, "val": ZERO, "day": ZERO, "known": ZERO, "unknown": ZERO, "unknown_val": ZERO},
+                {
+                    "cost": ZERO,
+                    "known_val": ZERO,
+                    "val": ZERO,
+                    "day": ZERO,
+                    "known": ZERO,
+                    "unknown": ZERO,
+                    "unknown_val": ZERO,
+                    "unpriced": ZERO,
+                },
             )
+            if h.market_value is None:
+                entry["unpriced"] += Decimal("1")
             if h.cost_basis is None:
                 entry["unknown"] += Decimal("1")
                 entry["unknown_val"] += h.market_value or ZERO
-            else:
+            elif h.market_value is not None:
                 entry["known"] += Decimal("1")
                 entry["cost"] += h.cost_basis
-                entry["known_val"] += h.market_value or ZERO
+                entry["known_val"] += h.market_value
             entry["val"] += h.market_value or ZERO
             entry["day"] += h.day_change or ZERO
 
@@ -1071,6 +1085,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     unrealized_gain_pct=_s(ug_pct, 1),
                     cost_unknown_count=int(d["unknown"]),
                     cost_unknown_value=_s(d["unknown_val"]) if d["unknown"] > ZERO else None,
+                    unpriced_count=int(d["unpriced"]),
                 )
             )
 
@@ -1220,6 +1235,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             total_gain_pct=_s(total_gain_pct, 1),
             day_change=_s(day_change),
             day_change_pct=_s(day_chg_pct, 1),
+            day_change_holdings_count=day_summary.holdings_count,
+            day_change_dates=[d.isoformat() for d in day_summary.dates],
             twr_pct=_s(twr_res.twr_pct, 1),
             twr_annualised=twr_res.annualised,
             benchmark_twr_pct=_s(twr_res.benchmark_twr_pct, 1),
@@ -1267,6 +1284,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             monthly_cashflows=monthly_cfs,
             cost_unknown_count=totals.cost_unknown_count,
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
+            unpriced_count=totals.unpriced_count,
             xirr_excluded_count=totals.xirr_excluded_count,
         )
 

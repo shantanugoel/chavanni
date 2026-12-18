@@ -20,7 +20,7 @@ from starlette.routing import Mount
 
 from chavanni.core.analytics.income import compute_income
 from chavanni.core.analytics.lookthrough import compute_look_through
-from chavanni.core.analytics.returns import portfolio_totals, twr_and_series
+from chavanni.core.analytics.returns import day_change_summary, portfolio_totals, twr_and_series
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
@@ -417,8 +417,7 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
         totals = portfolio_totals(ledger, hs, pan=eff_pan, bucket=bucket)
         valued = [h for h in hs if h.market_value is not None]
         net_worth = sum((h.market_value for h in valued), ZERO) if valued else None
-        day_changes = [h.day_change for h in hs if h.day_change is not None]
-        day_change = sum(day_changes, ZERO) if day_changes else None
+        day_summary = day_change_summary(hs)
         twr_res = twr_and_series(
             ledger,
             date(eff_date.year, 4, 1) if eff_date.month >= 4 else date(eff_date.year - 1, 4, 1),
@@ -438,12 +437,16 @@ def create_mcp_server(config: Config | None = None) -> MCPServer:
             "total_invested": f"{invested:.2f}" if invested is not None else None,
             "net_worth": f"{net_worth:.2f}" if net_worth is not None else None,
             "unrealized_gain": f"{gain:.2f}" if gain is not None else None,
-            # Invested, gain and XIRR leave out holdings with an unknown cost (net worth includes
-            # them); XIRR also leaves out ones with an unknown purchase date.
+            # Invested and gain leave out holdings with an unknown cost or no price; XIRR leaves
+            # out ones with an unknown cost or purchase date (net worth includes the priced ones).
             "cost_unknown_count": totals.cost_unknown_count,
             "cost_unknown_value": f"{totals.cost_unknown_value:.2f}" if totals.cost_unknown_count else None,
+            "unpriced_count": totals.unpriced_count,
             "xirr_excluded_count": totals.xirr_excluded_count,
-            "day_change": f"{day_change:.2f}" if day_change is not None else None,
+            "day_change": f"{day_summary.change:.2f}" if day_summary.change is not None else None,
+            "day_change_pct": f"{day_summary.change_pct:.1f}" if day_summary.change_pct is not None else None,
+            "day_change_holdings_count": day_summary.holdings_count,
+            "day_change_dates": [d.isoformat() for d in day_summary.dates],
             "twr_pct": str(twr_res.twr_pct) if twr_res.twr_pct is not None else None,
             "twr_annualised": twr_res.annualised,
             "xirr_pct": str(xirr_res.rate_pct) if xirr_res.rate_pct is not None else None,

@@ -126,17 +126,23 @@ class AllocationRowDto(BaseModel):
     label: str
     cost_basis: str | None = Field(
         description=(
-            "Cost of the row's holdings whose cost is known (they add up to total_invested). None when "
-            "no holding in the row has a known cost."
+            "Cost of the row's holdings whose cost is known and which have a price (they add up to "
+            "total_invested). None when no holding in the row qualifies."
         )
     )
     market_value: str | None
     pct: str
     day_change: str | None
-    unrealized_gain: str | None = Field(description="Over holdings whose cost is known.")
+    unrealized_gain: str | None = Field(
+        description="Over holdings whose cost is known and which have a price."
+    )
     unrealized_gain_pct: str | None
-    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain.")
+    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain because their cost is unknown.")
     cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
+    unpriced_count: int = Field(
+        default=0,
+        description="Holdings in this row left out of invested, gain and day change because they have no price.",
+    )
 
 
 class TwrPointDto(BaseModel):
@@ -202,6 +208,20 @@ class OverviewResponse(BaseModel):
     total_gain_pct: str | None
     day_change: str | None
     day_change_pct: str | None
+    day_change_holdings_count: int = Field(
+        default=0,
+        description=(
+            "Holdings with both a latest and previous price used in day_change. Day change's "
+            "percentage divides by the previous value of these holdings only."
+        ),
+    )
+    day_change_dates: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Distinct latest price dates (ISO, ascending) of the holdings in day_change, so a "
+            "mixed-date day change is visible."
+        ),
+    )
     twr_pct: str | None
     twr_annualised: bool
     benchmark_twr_pct: str | None
@@ -231,6 +251,13 @@ class OverviewResponse(BaseModel):
     )
     cost_unknown_value: str | None = Field(
         default=None, description="Market value of the holdings counted in cost_unknown_count."
+    )
+    unpriced_count: int = Field(
+        default=0,
+        description=(
+            "Holdings with no current price. Invested and gain leave them out; net worth has no "
+            "value for them either."
+        ),
     )
     xirr_excluded_count: int = Field(
         default=0,

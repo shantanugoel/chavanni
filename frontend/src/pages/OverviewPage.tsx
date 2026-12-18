@@ -21,7 +21,7 @@ import { readChartTokens } from "../charts/theme";
 import { InfoTip } from "../components/common/InfoTip";
 import { Money, ReturnBadge } from "../components/money/Money";
 import type { NavTab } from "../components/shell/AppShell";
-import { lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
+import { formatDayMonth, lastCheckedLabel, pricesAsOfLabel } from "../lib/istDate";
 
 type OverviewResponse = components["schemas"]["OverviewResponse"];
 
@@ -104,10 +104,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const topLosers = useMemo(() => data.top_losers || [], [data.top_losers]);
   const monthlyCfs = useMemo(() => data.monthly_cashflows || [], [data.monthly_cashflows]);
 
-  const alphaPct =
+  const benchmarkDiffPp =
     data.twr_pct !== null && data.benchmark_twr_pct !== null
       ? Number(data.twr_pct) - Number(data.benchmark_twr_pct)
       : null;
+  const dayChangeDates = data.day_change_dates ?? [];
 
   const net12mInflow = useMemo(
     () => monthlyCfs.reduce((sum, m) => sum + Number(m.net || 0), 0),
@@ -396,6 +397,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       : null;
   const allocUnknownCount = data.allocation_rows.reduce((s, r) => s + (r.cost_unknown_count ?? 0), 0);
   const allocUnknownVal = data.allocation_rows.reduce((s, r) => s + Number(r.cost_unknown_value ?? 0), 0);
+  const allocUnpricedCount = data.allocation_rows.reduce((s, r) => s + (r.unpriced_count ?? 0), 0);
   const allocTotalGainPct =
     allocTotalCost !== null && allocTotalGain !== null && allocTotalCost > 0
       ? (allocTotalGain / allocTotalCost) * 100
@@ -513,6 +515,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 />
               </span>
             </div>
+            {data.holdings_count > 0 && (
+              <div className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                Day change covers {data.day_change_holdings_count} of {data.holdings_count} holding
+                {data.holdings_count === 1 ? "" : "s"}
+                {dayChangeDates.length > 0 &&
+                  ` · prices as of ${dayChangeDates.map((d) => formatDayMonth(d)).join(", ")}`}
+              </div>
+            )}
 
             <p className="font-serif-lead text-[17px] sm:text-[19px] text-[var(--cv-ink-muted)] max-w-[72ch]">
               {privacy ? maskInrText(data.lead_sentence) : data.lead_sentence}
@@ -549,14 +559,20 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[19px] font-semibold text-[var(--cv-ink)]">
               <Money value={data.total_invested} privacy={privacy} />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)]">
+            <div className="text-[12px] text-[var(--cv-ink-muted)] space-y-0.5">
               {data.cost_unknown_count > 0 ? (
-                <span className="text-[var(--cv-warning)]">
+                <div className="text-[var(--cv-warning)]">
                   Leaves out {data.cost_unknown_count} holding{data.cost_unknown_count === 1 ? "" : "s"} with
                   unknown cost (<Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
-                </span>
-              ) : (
-                "Cost basis across active lots"
+                </div>
+              ) : data.unpriced_count === 0 ? (
+                <div>Cost basis across active lots</div>
+              ) : null}
+              {data.unpriced_count > 0 && (
+                <div className="text-[var(--cv-warning)]">
+                  Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
+                  price
+                </div>
               )}
             </div>
           </div>
@@ -575,7 +591,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
               />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
-              Mark-to-market above cost
+              {data.unpriced_count > 0 ? (
+                <span className="text-[var(--cv-warning)]">
+                  Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
+                  price
+                </span>
+              ) : (
+                "Mark-to-market above cost"
+              )}
             </div>
           </div>
 
@@ -595,14 +618,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     {Math.abs(Number(data.benchmark_twr_pct)).toFixed(1)}%
                     {data.twr_annualised ? " p.a." : ""}
                   </span>
-                  {alphaPct !== null && (
+                  {benchmarkDiffPp !== null && (
                     <span
                       className={`font-semibold ${
-                        alphaPct >= 0 ? "text-[var(--cv-gain)]" : "text-[var(--cv-loss)]"
+                        benchmarkDiffPp >= 0 ? "text-[var(--cv-gain)]" : "text-[var(--cv-loss)]"
                       }`}
                     >
-                      ({alphaPct >= 0 ? "+" : "−"}
-                      {Math.abs(alphaPct).toFixed(1)}% alpha)
+                      vs Nifty 50: {benchmarkDiffPp >= 0 ? "+" : "−"}
+                      {Math.abs(benchmarkDiffPp).toFixed(1)} pp
                     </span>
                   )}
                 </span>
@@ -1306,13 +1329,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       </td>
                       <td className="num">
                         {row.cost_basis === null ? (
-                          <span className="text-[11px] text-[var(--cv-warning)]">Cost unknown</span>
+                          (row.cost_unknown_count ?? 0) === 0 && (row.unpriced_count ?? 0) > 0 ? (
+                            <span className="text-[11px] text-[var(--cv-ink-muted)]">—</span>
+                          ) : (
+                            <span className="text-[11px] text-[var(--cv-warning)]">Cost unknown</span>
+                          )
                         ) : (
                           <Money value={row.cost_basis} privacy={privacy} />
                         )}
                         {row.cost_basis !== null && (row.cost_unknown_count ?? 0) > 0 && (
                           <div className="text-[11px] text-[var(--cv-warning)]">
                             + {row.cost_unknown_count} with unknown cost
+                          </div>
+                        )}
+                        {(row.unpriced_count ?? 0) > 0 && (
+                          <div className="text-[11px] text-[var(--cv-warning)]">
+                            + {row.unpriced_count} with no price
                           </div>
                         )}
                       </td>
@@ -1359,6 +1391,15 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                         {allocUnknownCount === 1 ? "" : "s"} with unknown cost (
                         <Money value={allocUnknownVal} privacy={privacy} /> value); current value
                         includes {allocUnknownCount === 1 ? "it" : "them"}.
+                      </td>
+                    </tr>
+                  )}
+                  {allocUnpricedCount > 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
+                        Invested and unrealized gain leave out {allocUnpricedCount} holding
+                        {allocUnpricedCount === 1 ? "" : "s"} with no price; current value and day
+                        change also leave {allocUnpricedCount === 1 ? "it" : "them"} out.
                       </td>
                     </tr>
                   )}
