@@ -759,6 +759,13 @@ class HoldingDetailResponse(BaseModel):
             "including a fully sold-out holding, so the 31-Jan-2018 value form is shown."
         ),
     )
+    fmv_2018_split: str | None = Field(
+        default=None,
+        description=(
+            "First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). "
+            "The 31-Jan-2018 value is then used only for sales before it."
+        ),
+    )
 
 
 class Fmv2018Request(BaseModel):

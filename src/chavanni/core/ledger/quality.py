@@ -1079,6 +1079,26 @@ def instrument_fmv_2018_applicable(ledger, replay, instrument_id: int) -> bool:
     return False
 
 
+def fmv_2018_split_label(ledger, instrument_id: int) -> str | None:
+    """The first recorded split after 31 Jan 2018, as words ("split on 19 Sep 2019").
+
+    Shares split after that day get no 31-Jan-2018 value (docs/tax-rules.md, decision 2), so an
+    entered value is then used only for sales before this split, per share as counted at that time.
+    """
+    from chavanni.core.tax.rules import GRANDFATHERING_DATE
+
+    splits = [
+        ca
+        for ca in ledger.corporate_actions.get(instrument_id, [])
+        if ca.action_kind == "SPLIT" and ca.ex_date > GRANDFATHERING_DATE
+    ]
+    if not splits:
+        return None
+    first = min(splits, key=lambda ca: ca.ex_date)
+    word = "consolidation" if first.ratio_num < first.ratio_den else "split"
+    return f"{word} on {first.ex_date.day} {first.ex_date:%b %Y}"
+
+
 def event_quality(ledger, ev, *, pan_id: str | None = None) -> Quality:
     """Quality of one ledger event (cost/date knowledge, or a disposal with an unknown value)."""
     from chavanni.core.ledger.engine import (

@@ -608,6 +608,37 @@ def test_entered_by_you_note_and_missing_value_csv_status(tmp_path: Path) -> Non
 # --------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("splits", "expected"),
+    [
+        ([], None),
+        ([("BONUS", "2019-09-19", "1", "1")], None),
+        ([("SPLIT", "2018-01-31", "2", "1")], None),
+        ([("SPLIT", "2018-02-01", "2", "1")], "split on 1 Feb 2018"),
+        ([("SPLIT", "2022-07-28", "10", "1"), ("SPLIT", "2019-09-19", "2", "1")], "split on 19 Sep 2019"),
+        ([("SPLIT", "2019-09-19", "1", "10")], "consolidation on 19 Sep 2019"),
+    ],
+)
+def test_form_names_the_first_recorded_split_after_jan_2018(
+    tmp_path: Path, splits: list[tuple[str, str, str, str]], expected: str | None
+) -> None:
+    """The value is used only for sales before that split, so the form must not ask to divide by it."""
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    _event(conn, acc, inst, "BUY", "2017-05-10", "100", "1000", price="10")
+    for kind, ex_date, num, den in splits:
+        with write_tx(conn):
+            conn.execute(
+                "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+                "ratio_den, source, created_at) VALUES (?, ?, ?, ?, ?, 'test', '2026-01-01')",
+                (inst, kind, ex_date, num, den),
+            )
+    with _client(cfg, conn) as client:
+        assert client.get(f"/api/holdings/{inst}").json()["fmv_2018_split"] == expected
+    conn.close()
+
+
 def test_sold_out_pre_2018_lot_is_marked_and_link_opens_its_fmv_form(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     acc = _account(conn)

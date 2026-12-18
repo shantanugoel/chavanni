@@ -130,6 +130,7 @@ from chavanni.core.ledger.quality import (
     UNMATCHED_SALE_NOTE,
     event_quality,
     figure_quality,
+    fmv_2018_split_label,
     gains_report_quality,
     harvest_suggestion_quality,
     holding_quality,
@@ -2197,6 +2198,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             fmv_2018_source_label=fmv_2018_source_label(fmv18_source),
             fmv_2018_entered_by_user=fmv18_source == FMV_USER_SOURCE,
             fmv_2018_applicable=instrument_fmv_2018_applicable(ledger, rep, instrument_id),
+            fmv_2018_split=fmv_2018_split_label(ledger, instrument_id),
         )
 
     @app.patch(

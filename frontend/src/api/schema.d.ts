@@ -2593,6 +2593,11 @@ export interface components {
              * @default false
              */
             fmv_2018_applicable: boolean;
+            /**
+             * Fmv 2018 Split
+             * @description First recorded split or consolidation after 31 Jan 2018 ('split on 19 Sep 2019'). The 31-Jan-2018 value is then used only for sales before it.
+             */
+            fmv_2018_split?: string | null;
         };
         /** HoldingDto */
         HoldingDto: {
