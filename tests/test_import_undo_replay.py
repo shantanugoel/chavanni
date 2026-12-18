@@ -164,7 +164,7 @@ DAMAGE = {
     ),
     "a PAN is not a PAN": (
         "content",
-        "json_set(content, '$.account_pans.' || (SELECT key FROM json_each(json_extract(content, '$.account_ids')) LIMIT 1), 'NOTAPAN')",
+        "json_set(content, '$.confirmations.' || (SELECT key FROM json_each(json_extract(content, '$.account_ids')) LIMIT 1), 'NOTAPAN')",
     ),
     "the checksum is wrong": ("checksum", "'0000'"),
     "the content hash is wrong": ("content_sha", "'0000'"),

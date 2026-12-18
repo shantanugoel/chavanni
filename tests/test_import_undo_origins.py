@@ -685,9 +685,9 @@ def _move_account_to_pan(conn: sqlite3.Connection, account_id: int, pan: str) ->
 def test_an_account_moved_to_another_pan_is_replayed_into_the_account_it_was_filed_to(
     tmp_path: Path, answer: str, expected: tuple[int, int]
 ) -> None:
-    """The saved commit says which account each row was filed to; the replay does not work it out again
-    from the PAN, which the user has changed since (a Zerodha file with no PAN of its own would go to
-    another account, see no conflict, and double count)."""
+    """The replay sees the accounts as they were when the file was imported, not with the PAN the user
+    has moved one to since (a Zerodha file with no PAN of its own would go to another account, see no
+    conflict, and double count), and files the rows to the account the commit saved."""
     cfg, conn = _setup_ledger(tmp_path)
     za = _import(conn, cfg, zerodha(("INFY", INFY, "2026-04-05", "buy", "5", "90.00", "Z0")), "za.csv")
     _import(conn, cfg, zerodha(("INFY", INFY, "2026-04-10", "buy", "10", "100.00", "Z1")), "zb.csv")

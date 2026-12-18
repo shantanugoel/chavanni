@@ -99,15 +99,24 @@ CHAV_HEADER = "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,
 # What the replays of the sequence being run decided where nobody was asked: (file id, row or group,
 # kind) of each, in the order the undo told them (see `_Replay.unasked` and `.decisions`).
 UNASKED: list[tuple[int, str, str]] = []
+# And every answer such a replay gave, told or not (a row kept beside a row the user then deleted has
+# nothing to be told about): (commit, row or group, answer). The expected result answers them the same.
+DEFAULTED: list[tuple[int, str, str]] = []
+
+
+def note_replay(replay) -> None:  # type: ignore[no-untyped-def]
+    UNASKED.extend((f, k, d.kind) for (f, k), d in zip(replay.unasked, replay.decisions, strict=True))
+    DEFAULTED.extend(replay.defaults)
 
 
 @pytest.fixture(autouse=True)
 def _record_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
     UNASKED.clear()
+    DEFAULTED.clear()
     real = pl._apply_replay
 
     def apply(conn, replay, scope, now):  # type: ignore[no-untyped-def]
-        UNASKED.extend((f, k, d.kind) for (f, k), d in zip(replay.unasked, replay.decisions, strict=True))
+        note_replay(replay)
         return real(conn, replay, scope, now)
 
     monkeypatch.setattr(pl, "_apply_replay", apply)
@@ -225,14 +234,30 @@ def parsed(spec: dict):  # type: ignore[no-untyped-def]
 
 
 # Previewed, never imported: what they show must not depend on what was imported and undone before.
-TWO_IDENTICAL = HEADER + b"HDFCBANK,INE040A01034,2026-04-10,NSE,EQ,buy,10,1600,\n" * 2
+# Every row a file of the sequence has, twice in one file (a row that an undo left wrongly "deleted by
+# the user" shows as the second one being a duplicate of nothing), and two identical credits.
 TWO_IDENTICAL_CREDITS = cdsl(
     [("27-11-2026", REL, "CR", "4.000", "Off-Market Transfer")] * 2, [(REL, "RELIANCE", "8.000")]
 )
-PROBES = {
-    "p_two_identical_trades": dict(raw=TWO_IDENTICAL, pan=PAN),
-    "p_two_identical_credits": dict(raw=TWO_IDENTICAL_CREDITS, pan=PAN),
-}
+
+
+def probes_of(files: dict[str, dict]) -> dict[str, dict]:
+    probes = {"p_two_identical_credits": dict(raw=TWO_IDENTICAL_CREDITS, pan=PAN)}
+    for credit_day, narration, qty in CREDITS:
+        for stripped in (False, True):
+            raw = cdsl([(credit_day, REL, "CR", f"{qty}.000", narration)] * 2, [(REL, "RELIANCE", f"{2 * qty}.000")])
+            probes[f"p_credit_{credit_day}_{stripped}"] = dict(
+                raw=re.sub(rb'"2026\d{3}"', b'""', raw) if stripped else raw, pan=PAN
+            )
+    for spec in files.values():
+        if spec["kind"] not in ("zerodha", "chavanni"):
+            continue
+        head = HEADER if spec["kind"] == "zerodha" else CHAV_HEADER.encode()
+        for line in sorted({x for x in spec["raw"].split(b"\n")[1:] if x}):
+            probes[f"p_{spec['kind']}_{spec['pan'][:3]}_{line.decode()}"] = dict(
+                raw=head + (line + b"\n") * 2, pan=spec["pan"]
+            )
+    return probes
 
 
 def make_files(rng: random.Random) -> dict[str, dict]:
@@ -271,6 +296,30 @@ def make_files(rng: random.Random) -> dict[str, dict]:
     return files
 
 
+def clash_files(rng: random.Random) -> dict[str, dict]:
+    """Files that all hold one trade (the same row, a row a few rupees off, a row in another source or
+    account, the row twice, the row with another): any two of them clash, so that answers are given
+    about rows with several others that could be their partner, and then one of the others is undone."""
+    sym, isin, day, side, qty, px = rng.choice(SLOTS[:6])
+    other = rng.choice([x for x in SLOTS[:6] if x[1] == isin and x[2:] != (day, side, qty, px)] or [SLOTS[6]])
+
+    def zerodha_row(price: int, slot: tuple = (sym, isin, day, side, qty, px)) -> bytes:
+        return f"{slot[0]},{slot[1]},{slot[2]},NSE,EQ,{slot[3]},{slot[4]},{price},\n".encode()
+
+    def chav_row(shift: int) -> bytes:
+        d = date.fromisoformat(day) + timedelta(days=shift)
+        return f"TESTBROKER{PAN[:3]},{PAN},equity,{isin},{sym},{sym} Ltd,{side.upper()},{d},{qty},{px},{qty * px},0\n".encode()
+
+    return {
+        "k0": dict(kind="zerodha", raw=HEADER + zerodha_row(px), pan=PAN, link=False),
+        "k1": dict(kind="zerodha", raw=HEADER + zerodha_row(px + 5) + b"\n", pan=PAN, link=False),
+        "k2": dict(kind="chavanni", raw=CHAV_HEADER.encode() + chav_row(rng.choice([0, 0, 1, -1])) + b"\n" * 2, pan=PAN, link=False),
+        "k3": dict(kind="zerodha", raw=HEADER + zerodha_row(px) + zerodha_row(other[5], other) + b"\n" * 3, pan=PAN, link=True),
+        "k4": dict(kind="zerodha", raw=HEADER + zerodha_row(px) * 2 + b"\n" * 4, pan=PAN, link=False),
+        "k5": dict(kind="chavanni", raw=CHAV_HEADER.encode() + chav_row(rng.choice([0, 1])) + chav_row(2) + b"\n" * 5, pan=PAN, link=False),
+    }
+
+
 def setup(path: Path, primary: str = PAN):
     """A new database. The Zerodha account ZERODHA-PRIMARY is made here, for one PAN, in every database of
     a sequence: which PAN's rows are in it would else depend on whose file came first, even one later
@@ -307,6 +356,14 @@ def setup(path: Path, primary: str = PAN):
     return cfg, conn
 
 
+def move_account(conn, institution: str, external_id: str, pan: str) -> None:  # type: ignore[no-untyped-def]
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE accounts SET owner_pan = ?, owner_confirmed_at = ? WHERE institution = ? AND external_id = ?",
+            (pan, datetime.now(UTC).isoformat(), institution, external_id),
+        )
+
+
 def manual_account(conn) -> int:  # type: ignore[no-untyped-def]
     row = conn.execute("SELECT id FROM accounts WHERE institution='Manual' AND external_id='MAN1'").fetchone()
     if row:
@@ -321,13 +378,15 @@ def manual_account(conn) -> int:  # type: ignore[no-untyped-def]
     )
 
 
-def do_import(conn, cfg, spec, name, how, *, reparse=False, decided=None):  # type: ignore[no-untyped-def]
-    """Import (or, with `reparse`, import again) the file; returns its id and the preview committed."""
+def do_import(conn, cfg, spec, name, how, *, reparse=False, decided=None, check=None):  # type: ignore[no-untyped-def]
+    """Import (or, with `reparse`, import again) the file; returns its id and the preview committed.
+
+    `check` is called with the preview that is about to be committed."""
     with parsed(spec):
-        return _do_import(conn, cfg, spec, name, how, reparse, decided or {})
+        return _do_import(conn, cfg, spec, name, how, reparse, decided or {}, check)
 
 
-def _do_import(conn, cfg, spec, name, how, reparse, decided):  # type: ignore[no-untyped-def]
+def _do_import(conn, cfg, spec, name, how, reparse, decided, check=None):  # type: ignore[no-untyped-def]
     """`how`: choice (conflicts), preview ('blind' | 'confirmed'), answer ('add' | 'skip').
 
     `decided` holds what an undo decided where nobody was asked, by row (a conflict) or group: it is
@@ -341,6 +400,8 @@ def _do_import(conn, cfg, spec, name, how, reparse, decided):  # type: ignore[no
             probe = preview_import(conn, raw, name, force_reparse=reparse)
             confirmations = {a.account_key: spec["pan"] for a in probe.unconfirmed_accounts}
         prev = preview_import(conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse)
+        if check is not None:
+            check(prev)
         link = None
         if spec["link"]:
             demat = conn.execute("SELECT id FROM accounts WHERE external_id = ?", (DEMAT,)).fetchone()
@@ -500,7 +561,11 @@ class Run:
         self.name_of: dict[int, str] = {}  # import file id of the live database -> file name
         self.parent: dict[tuple, tuple] = {}  # rows of files that are one row: union-find on names
         self.edited_from: dict[tuple, tuple] = {}  # an edit's name -> the name of the row it was made on
-        self.decided: dict[tuple[str, str], str] = {}  # (file, row or group) -> what an undo answered
+        self.decided: dict[tuple[str, int, str], str] = {}  # (file, commit, row or group) -> what an undo answered
+        self.probes = probes_of(files)
+        # Which row each conflict row of a commit was answered about: (commit, statement row) -> name
+        self.partner_of: dict[tuple[tuple, str], tuple] = {}
+        self.problem: str | None = None  # an answer the expected result had to give about another row
 
     # Which rows are the same row: one file's row that another file's row already held.
     def _root(self, h: tuple) -> tuple:
@@ -536,6 +601,9 @@ class Run:
         """Remember the commit and which of its rows another row already held."""
         self.book.committed(fid, which)
         for d in prev.diff_events:
+            if d.status == "conflict" and d.conflicting_event_id is not None:
+                partner = self.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)).fetchone()
+                self.partner_of[(which, str(d.row_index))] = self.book.handle(partner)
             if d.held_event_id is not None:
                 held = self.conn.execute("SELECT * FROM ledger_events WHERE id = ?", (d.held_event_id,)).fetchone()
                 self.same_row(("c", which, d.row_index), self.book.handle(held))
@@ -553,7 +621,7 @@ class Run:
             f"{name}.csv",
             inst["how"],
             reparse=True,
-            decided=self.decisions_about(name),
+            decided=self.decisions_about(name, inst["reparsed"] + 1),
         )
         assert fid == inst["fid"]
         inst["reparsed"] += 1
@@ -561,19 +629,24 @@ class Run:
         STATS["reparses"] += 1
         self.ops.append(("reparse", inst, inst["reparsed"]))
 
-    def decisions_about(self, name: str) -> dict[str, str]:
-        return {key: answer for (file, key), answer in self.decided.items() if file == name}
+    def decisions_about(self, name: str, n: int) -> dict[str, str]:
+        """What undos answered where nobody was asked, for the file's n-th commit (0: its import)."""
+        return {key: answer for (file, which, key), answer in self.decided.items() if (file, which) == (name, n)}
 
     def undo(self, name: str):  # type: ignore[no-untyped-def]
         inst = self.live.pop(name)
         self.log.append(f"undo {name}")
         UNASKED.clear()
+        DEFAULTED.clear()
         result = reverse_import(self.conn, inst["fid"])
         inst["alive"] = False
         self.ops.append(("undo", inst))
         self.decided = {k: v for k, v in self.decided.items() if k[0] != name}
-        for file_id, key, kind in UNASKED:
-            self.decided[(self.name_of[file_id], key)] = ANSWERED[kind]
+        for seq, key, answer in DEFAULTED:
+            inst_id, n = self.book.commits[seq]
+            self.decided[(self.insts[inst_id]["name"], n, key)] = answer
+        for _, _, kind in UNASKED:
+            assert ANSWERED[kind] in {a for _, _, a in DEFAULTED}, (kind, DEFAULTED)
             STATS[f"decided: {kind}"] += 1
         return result
 
@@ -667,16 +740,42 @@ class Run:
         self.ops.append(("split", isin, day))
         self.log.append(f"split {isin[-4:]} {day}")
 
+    def move_pan(self) -> None:
+        """What the app's "reassign PAN" does to an account (one that every database has from the start)."""
+        institution, external_id = self.rng.choice(
+            [("Zerodha", "ZERODHA-PRIMARY"), ("CDSL", DEMAT), ("Manual", "MAN1")]
+        )
+        pan = self.rng.choice([PAN, PAN2])
+        move_account(self.conn, institution, external_id, pan)
+        STATS["pan moves"] += 1
+        self.ops.append(("move_pan", institution, external_id, pan))
+        self.log.append(f"move {institution} to {pan[:3]}")
+
     def previews(self, conn) -> dict:  # type: ignore[no-untyped-def]
         """What every file not imported would show as new or duplicate, rows in order."""
         shown = {}
-        for name, spec in {**{n: f for n, f in self.files.items() if n not in self.live}, **PROBES}.items():
+        for name, spec in {**{n: f for n, f in self.files.items() if n not in self.live}, **self.probes}.items():
             with parsed(spec):
                 probe = preview_import(conn, spec["raw"], name + ".csv")
                 confirmed = {a.account_key: spec["pan"] for a in probe.unconfirmed_accounts}
                 p = preview_import(conn, spec["raw"], name + ".csv", pan_confirmations=confirmed)
             shown[name] = [(d.row_index, d.status) for d in p.diff_events]
         return shown
+
+    def wrong_partner(self, conn, book: Book, which: tuple, name: str, prev) -> None:  # type: ignore[no-untyped-def]
+        """The expected result never gives an answer about a row it was not given for: a conflict whose
+        partner is not the one answered (or the same row as it) must have been decided by an undo."""
+        decided = self.decisions_about(name, which[1])
+        for d in prev.diff_events:
+            if d.status != "conflict" or d.conflicting_event_id is None or str(d.row_index) in decided:
+                continue
+            row = conn.execute("SELECT * FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)).fetchone()
+            saved = self.partner_of.get((which, str(d.row_index)))
+            if saved is None or book.handle(row) not in self.same_as(saved):
+                self.problem = (
+                    f"row {d.row_index} of {name} (commit {which}) clashes with {book.handle(row)} but was answered "
+                    f"about {saved}, and no undo decided it"
+                )
 
     def row_of(self, conn, book: Book, name: tuple):  # type: ignore[no-untyped-def]
         """The active row a change made on `name` goes to here: the row of that name or one that is
@@ -693,10 +792,12 @@ class Run:
         """The surviving actions, done in order on a new database."""
         cfg, conn = setup(self.tmp / "fresh", self.primary)
         book = Book(conn)
+        self.problem = None
         for op in self.ops:
             if op[0] in ("imp", "reparse"):
                 if op[1]["alive"]:
                     name = op[1]["name"]
+                    which = (op[1]["id"], op[2] if op[0] == "reparse" else 0)
                     fid, _ = do_import(
                         conn,
                         cfg,
@@ -704,7 +805,8 @@ class Run:
                         name + ".csv",
                         op[1]["how"],
                         reparse=op[0] == "reparse",
-                        decided=self.decisions_about(name),
+                        decided=self.decisions_about(name, which[1]),
+                        check=lambda prev, which=which, name=name: self.wrong_partner(conn, book, which, name, prev),
                     )
                     book.committed(fid, (op[1]["id"], op[2] if op[0] == "reparse" else 0))
             elif op[0] == "add":
@@ -730,6 +832,8 @@ class Run:
                 remove_ignored_instrument(conn, int(inst[0]))
             elif op[0] == "split":
                 split(conn, op[1], op[2])
+            elif op[0] == "move_pan":
+                move_account(conn, op[1], op[2], op[3])
         result = state(conn)
         self.fresh_rows = rows(conn)
         if previews:
@@ -778,8 +882,11 @@ def decisions_missing(result, files: dict, names: dict[int, str]) -> str | None:
 
 LAST: Run | None = None  # the sequence run last, to look at when it failed
 STATS: Counter[str] = Counter()  # for the wide search: what the sequences did and where they stopped
-USER_CHANGES = ["add", "edit", "delete", "remove", "reparse", "unignore", "corporate_action"]
-USER_WEIGHTS = [3, 7, 3, 2, 2, 2, 1]
+USER_CHANGES = ["add", "edit", "delete", "remove", "reparse", "unignore", "corporate_action", "move_pan"]
+USER_WEIGHTS = [3, 7, 3, 2, 2, 2, 1, 2]
+# Among files that clash, rows are deleted more often: a deleted row of a file that stays, and an undo
+# after which the file no longer has it.
+CLASH_WEIGHTS = [2, 4, 8, 1, 2, 1, 0, 2]
 
 
 def _difference(live: dict, fresh: dict) -> str:
@@ -806,6 +913,15 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
     # Or only the depository files and the tradebooks of their company: what explains what.
     depository = sorted(n for n in files if n[0] in "rd")
     only_depository = not only_cas and bool(depository) and random.Random(seed).random() < 0.4
+    # Or only files that clash with each other (drawn apart from the rest, so other sequences stay).
+    clashing = random.Random(seed * 7 + 1)
+    only_clash = clashing.random() < 0.35
+    if only_clash:
+        files = clash_files(clashing)
+        run.files = files
+        run.probes = probes_of(files)
+        only_cas = only_depository = False
+        run.focus = 0.4
     forced_undos = 0  # after an instrument is removed, two undos in a row
     # In that case the tradebooks come first and the depository files after them, so that the
     # trades explain the depository rows and undoing the trades leaves them to be decided.
@@ -815,7 +931,12 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
     STATS["sequences"] += 1
     try:
         for _ in range(rng.randint(8, 18)):
-            names = cas_files if only_cas else depository if only_depository else sorted(files)
+            names = (
+                cas_files if only_cas
+                else depository if only_depository
+                else sorted(n for n in files if n[0] == "k") if only_clash
+                else sorted(files)
+            )
             undone = False
             if first:
                 k = first.pop(0)
@@ -828,7 +949,7 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
                 forced_undos -= 1
                 k = rng.choice(sorted(run.live))
             elif rng.random() < 0.35:
-                what = rng.choices(USER_CHANGES, USER_WEIGHTS)[0]
+                what = rng.choices(USER_CHANGES, CLASH_WEIGHTS if only_clash else USER_WEIGHTS)[0]
                 if what == "remove":
                     run.remove()
                     forced_undos = 2 if rng.random() < 0.5 else 0
@@ -858,6 +979,8 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
             if undone:
                 live["previews"] = run.previews(run.conn)
                 STATS["previews compared"] += len(live["previews"])
+            if run.problem:
+                return f"{run.problem}: {run.log}"
             if live != fresh:
                 return f"differs in {[k for k in live if live[k] != fresh[k]]}: {run.log} {_difference(live, fresh)}"
         return None
@@ -872,8 +995,10 @@ def run_sequence(seed: int, tmp: Path) -> str | None:
         run.conn.close()
 
 
-# Seeds the wide search found failures at, then a spread.
-SEEDS = [1653, 2218, 2255, 2281, 2326, 2521, 2717, 2877, 7561, 41309, *range(40)]
+# Seeds the wide search found failures at, then a spread. The last five fail when an old answer is
+# applied to whichever row it now clashes with (888000024, 888000400, 888000760) and when a deleted
+# row of a file that stays keeps suppressing it after an undo (888000368, 887000425).
+SEEDS = [1653, 2218, 2255, 2281, 2326, 2521, 2717, 2877, 7561, 41309, *range(40), 888000024, 888000400, 888000760, 888000368, 887000425]
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -882,13 +1007,14 @@ def test_random_imports_undos_and_user_changes_match_fresh_database(tmp_path: Pa
 
 
 # Sequences in which an undo had to decide something nobody was asked about, one of each kind the
-# search can reach (a bonus group is always asked when its file is imported: see test_import_undo_origins).
+# search can reach.
 DECIDED = [
     (111, "replaced"),
     (791, "kept_both"),
-    (316, "units_added"),
+    (1342, "units_added"),
     (6343, "units_removed"),
-    (2334, "sale_price_unknown"),
+    (10007, "sale_price_unknown"),
+    (9394, "bonus_added"),
 ]
 
 

@@ -144,6 +144,15 @@ def saved_sets_off(conn: sqlite3.Connection) -> list[str]:
     return off
 
 
+def account_states(conn: sqlite3.Connection) -> dict[str, list[Any]]:
+    """Every account's PAN, status and `superseded_by` now: what a record saves of the accounts, so
+    that a replay sees them as they were then (a user can move an account to another PAN later)."""
+    return {
+        str(r["id"]): [r["owner_pan"], r["status"], r["superseded_by"]]
+        for r in conn.execute("SELECT id, owner_pan, status, superseded_by FROM accounts")
+    }
+
+
 def next_seq(conn: sqlite3.Connection, table: str) -> int:
     """The number the next row of an AUTOINCREMENT table gets (numbers never repeat)."""
     return int(
@@ -167,7 +176,7 @@ def record_user_action(
     that is the highest number ever used, even if its import was undone since).
     """
     assert kind in ACTION_KINDS
-    text = json.dumps(content, sort_keys=True)
+    text = json.dumps({**content, "states": account_states(conn)}, sort_keys=True)
     sha = content_checksum(text)
     after = commits_so_far(conn)
     seq = next_seq(conn, "user_actions")

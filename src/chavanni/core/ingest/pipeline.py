@@ -79,6 +79,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
 )
 from chavanni.core.ledger.user_actions import (
+    account_states,
     action_checksum,
     commit_checksum,
     commits_scope,
@@ -541,14 +542,11 @@ def preview_statement(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     ask_depository: bool = True,
-    account_ids: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
     `ask_depository=False` skips the trial runs that work out depository questions when the file
-    has no depository rows; it never changes the answer for a file that has some. `account_ids`
-    says which account each statement account is filed to (a replay knows: it is what the commit
-    saved), instead of working it out again from the PAN, which the user can have changed since.
+    has no depository rows; it never changes the answer for a file that has some.
     """
     confirmations = _clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
@@ -572,10 +570,7 @@ def preview_statement(
     secondary_joint_keys: set[str] = set()
 
     for acc in parsed.accounts:
-        if account_ids is not None and acc.account_key in account_ids:
-            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_ids[acc.account_key],)).fetchone()
-        else:
-            row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
+        row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
@@ -2331,6 +2326,7 @@ def _import_transaction(
             account_ids=account_ids,
             instrument_ids=instrument_ids,
             account_pans=account_pans,
+            confirmations=confirmations,
             conflict_actions=conflict_actions,
             answers={
                 gkey: ans
@@ -2379,16 +2375,18 @@ def _store_commit(
     account_ids: Mapping[str, int],
     instrument_ids: Mapping[str, int],
     account_pans: Mapping[str, str | None],
+    confirmations: Mapping[str, str],
     conflict_actions: Mapping[int, str],
     answers: Mapping[str, str],
     force_reparse: bool,
 ) -> None:
     """Save the parsed statement and every choice needed to commit it again (`import_commits`).
 
-    A replay sees what the commit ended with: the account and PAN of every statement account,
-    the answers, the ignore list. `beside` lists, for each row the commit kept without a conflict
-    answer (new or duplicate), the same-day and cross-source rows that were active next to it
-    when the commit finished. A replay in which that row is a conflict (no one was asked then)
+    A replay sees what the commit ended with: the account of every statement account, the PAN the
+    user gave for each (the preview a replay makes is the one made with it), the answers, the
+    ignore list, and the PAN and status of every account. `beside` lists, for each row the commit
+    kept without a conflict answer (new or duplicate), the same-day and cross-source rows that
+    were active next to it when the commit finished. A replay in which that row is a conflict (no one was asked then)
     keeps both when its partner is one of them, since it was never in the way, and replaces the
     partner otherwise. `held` says, for every row that was already held (a duplicate), the origin of
     the row that held it: that row is the same row, so a change made on it is a change to this
@@ -2438,17 +2436,13 @@ def _store_commit(
             }
             if origins:
                 beside[str(d.row_index)] = sorted(origins)
-    account_states = {
-        str(r["id"]): [r["owner_pan"], r["status"], r["superseded_by"]]
-        for r in conn.execute("SELECT id, owner_pan, status, superseded_by FROM accounts")
-    }
     content = {
         "statement": statement_to_json(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
         "account_ids": dict(account_ids),
-        "account_pans": {k: v for k, v in account_pans.items() if v},
-        "account_states": account_states,
+        "confirmations": dict(confirmations),
+        "account_states": account_states(conn),
         "instrument_ids": dict(instrument_ids),
         "resolutions": {str(i): act for i, act in conflict_actions.items()},
         "answers": dict(answers),
@@ -2656,7 +2650,7 @@ class _StoredCommit:
     statement: ParsedStatement
     instrument_ids: dict[str, int]
     account_ids: dict[str, int]
-    account_pans: dict[str, str]
+    confirmations: dict[str, str]  # the PAN given for each statement account when it was committed
     account_states: dict[int, tuple[str | None, str, int | None]]  # account -> PAN, status, superseded_by when it finished
     resolutions: dict[str, str]
     answers: dict[str, str]
@@ -2665,6 +2659,13 @@ class _StoredCommit:
     held: dict[int, str]  # statement row -> origin of the row that already held it
     ignored: list[dict[str, Any]]
     force_reparse: bool
+
+
+def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
+    return {
+        int(k): (None if v[0] is None else str(v[0]), str(v[1]), None if v[2] is None else int(v[2]))
+        for k, v in saved.items()
+    }
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2678,6 +2679,7 @@ class _StoredAction:
     origin: str | None  # of the row it was made on (edit, delete) or made (add)
     row: dict[str, Any]  # an added row, whole
     args: dict[str, Any]
+    account_states: dict[int, tuple[str | None, str, int | None]]  # the accounts as they were then
 
 
 def _damaged_commit(import_file_id: int) -> IngestionError:
@@ -2755,11 +2757,8 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             statement=statement,
             instrument_ids=content["instrument_ids"],
             account_ids=content["account_ids"],
-            account_pans=content["account_pans"],
-            account_states={
-                int(k): (None if v[0] is None else str(v[0]), str(v[1]), None if v[2] is None else int(v[2]))
-                for k, v in content["account_states"].items()
-            },
+            confirmations=content["confirmations"],
+            account_states=_parse_states(content["account_states"]),
             resolutions=content["resolutions"],
             answers=content["answers"],
             beside={str(k): frozenset(str(o) for o in v) for k, v in content["beside"].items()},
@@ -2804,6 +2803,7 @@ def _load_actions(conn: sqlite3.Connection, scope: list[int]) -> list[_StoredAct
                 raise _damaged_action()
             try:
                 content = json.loads(r["content"])
+                states = _parse_states(content.pop("states"))
                 found.append(
                     _StoredAction(
                         seq=int(r["seq"]),
@@ -2813,6 +2813,7 @@ def _load_actions(conn: sqlite3.Connection, scope: list[int]) -> list[_StoredAct
                         origin=content.get("origin"),
                         row=dict(content["row"]) if "row" in content else {},
                         args=dict(content["args"]) if "args" in content else dict(content),
+                        account_states=states,
                     )
                 )
             except (ValueError, KeyError, TypeError, AttributeError):
@@ -2926,6 +2927,11 @@ class _Replay:
         # whether the result still stands: (file, row or group, what it was, the rows it is about).
         self._decided: list[tuple[int, str, Callable[[Decimal], UndoDecision], list[int], list[int]]] = []
         self.unasked: list[tuple[int, str]] = []  # (file, row or group) of each decision that stands
+        # (commit, row or group, answer) of everything answered where nobody was asked, told or not
+        self.defaults: list[tuple[int, str, str]] = []
+        # (commit, statement row, answer, origin of the row it is about) of each answer made here: it
+        # is saved with the commit, so that the next undo answers the same
+        self.revised: list[tuple[int, str, str, str]] = []
         self.decisions: list[UndoDecision] = []  # what was done about each, in words
         self._same: dict[str, list[str]] = {}  # origin -> the origins that are the same row
         self._edited_from: dict[int, str | None] = {}  # edit number -> origin of the row it was made on
@@ -2990,28 +2996,20 @@ class _Replay:
                         f"and {inst.name} is no longer the same instrument it was filed to. "
                         "Nothing was changed."
                     )
-        # The accounts are as they were when the file was imported (PAN, active or superseded): which
-        # rows are beside which was decided then, and a PAN the user has moved an account to since,
-        # or an account retired, is no reason for another answer.
-        for account_id, (pan, status, superseded_by) in c.account_states.items():
-            self.db.execute(
-                "UPDATE accounts SET owner_pan = ?, status = ?, superseded_by = ? WHERE id = ?",
-                (pan, status, superseded_by, account_id),
-            )
+        self._restore_accounts(c.account_states)
         preview = preview_statement(
             self.db,
             parsed,
             file_row["sha256"],
             file_row["filename"],
             force_reparse=c.force_reparse,
-            pan_confirmations=c.account_pans,
+            pan_confirmations=c.confirmations,
             ask_depository=False,
-            account_ids=c.account_ids,
         )
         resolutions: dict[int, str] = {}
         # (row or group, what was done given the units still added, its preview rows, other rows of
         # the replay it is about)
-        pending: list[tuple[str, Callable[[Decimal], UndoDecision], tuple[int, ...], list[int]]] = []
+        pending: list[tuple[str, str, Callable[[Decimal], UndoDecision], tuple[int, ...], list[int]]] = []
         for diff in preview.diff_events:
             if diff.status != "conflict":
                 continue
@@ -3023,7 +3021,8 @@ class _Replay:
                 "WHERE le.id = ?",
                 (diff.conflicting_event_id,),
             ).fetchone()
-            # An answer was about one row. Against another row nobody was asked.
+            # An answer was about one row: it applies to that row (or one that is the same row) and to
+            # nothing else. Against another row nobody was asked.
             if action is not None and not self._is_same_row(c.partners.get(original), partner["origin"]):
                 action = None
             if action is None:
@@ -3035,9 +3034,11 @@ class _Replay:
                     & {partner["origin"], *self._same.get(partner["origin"], ())}
                 )
                 action = "keep_both" if was_beside else "replace_existing"
+                self.revised.append((c.seq, original, action, partner["origin"]))
                 pending.append(
                     (
                         original,
+                        action,
                         lambda _left, event=diff.event, partner=partner, kept=was_beside: _conflict_decision(
                             c, file_row["filename"], parsed, event, partner, kept_both=kept
                         ),
@@ -3057,6 +3058,7 @@ class _Replay:
                     pending.append(
                         (
                             g.group_key,
+                            "add",
                             lambda left, name=g.instrument_name, kind=kind: _group_decision(
                                 c, file_row["filename"], name, left, kind
                             ),
@@ -3071,7 +3073,7 @@ class _Replay:
                     self.db,
                     preview,
                     now=self.now,
-                    pan_confirmations=c.account_pans,
+                    pan_confirmations=c.confirmations,
                     include_conflicts=False,
                     resolutions=resolutions,
                     group_answers=answers,
@@ -3089,9 +3091,10 @@ class _Replay:
                 f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
                 f"can no longer be imported the way it was: {_sentence(exc)} Nothing was changed."
             ) from exc
-        for key, decision, rows, others in pending:
+        for key, answer, decision, rows, others in pending:
             made = [outcome.inserted_event_ids[i] for i in rows if i in outcome.inserted_event_ids]
             self._decided.append((c.import_file_id, key, decision, made, others))
+            self.defaults.append((c.seq, key, answer))
 
     def finish(self) -> None:
         """Keep the decisions that still stand once every commit and action has been replayed.
@@ -3126,6 +3129,7 @@ class _Replay:
 
     def _act(self, a: _StoredAction) -> None:
         """Do again what the user did, on the row that is the same row here. Without one: nothing."""
+        self._restore_accounts(a.account_states)
         try:
             if a.kind == "remove":
                 # The ignore list is the commits' to set (each carries the list it saw).
@@ -3160,6 +3164,16 @@ class _Replay:
                 f"{_sentence(exc)} Nothing was changed."
             ) from exc
 
+    def _restore_accounts(self, states: dict[int, tuple[str | None, str, int | None]]) -> None:
+        """The accounts as they were when a file was imported or the user did something (PAN, active
+        or superseded): which rows are beside which was decided then, and a PAN the user has moved an
+        account to since, or an account retired, is no reason for another answer."""
+        for account_id, (pan, status, superseded_by) in states.items():
+            self.db.execute(
+                "UPDATE accounts SET owner_pan = ?, status = ?, superseded_by = ? WHERE id = ?",
+                (pan, status, superseded_by, account_id),
+            )
+
     def _is_same_row(self, saved: str | None, now: str | None) -> bool:
         """Whether two origins name one row (or rows recorded as the same row)."""
         return saved is not None and now is not None and (
@@ -3191,6 +3205,28 @@ class _Replay:
                 return None  # not an edit, or an edit that was done here and is not active now
             origin = self._edited_from.get(int(origin[1:]))
         return None
+
+
+def _save_answers(conn: sqlite3.Connection, revised: list[tuple[int, str, str, str]]) -> None:
+    """Keep what an undo answered where nobody was asked, with the commit it is about.
+
+    The user was told; a later undo must not answer the same row another way because the rows it
+    clashes with are others by then. The commit's checksums are made again.
+    """
+    for seq in sorted({r[0] for r in revised}):
+        row = conn.execute(
+            "SELECT import_file_id, instruments, content FROM import_commits WHERE seq = ?", (seq,)
+        ).fetchone()
+        content = json.loads(row["content"])
+        for _, original, action, partner in (r for r in revised if r[0] == seq):
+            content["resolutions"][original] = action
+            content["partners"][original] = partner
+        text = json.dumps(content)
+        sha = content_checksum(text)
+        conn.execute(
+            "UPDATE import_commits SET content = ?, content_sha = ?, checksum = ? WHERE seq = ?",
+            (text, sha, commit_checksum(seq, int(row["import_file_id"]), row["instruments"], sha), seq),
+        )
 
 
 def _apply_replay(
@@ -3504,6 +3540,7 @@ def _reverse_import(
         try:
             replay.run(others, actions)
             reversed_count, restored = _apply_replay(conn, replay, ids, now)
+            _save_answers(conn, replay.revised)
         finally:
             replay.db.close()
         conn.execute("DELETE FROM import_commits WHERE import_file_id = ?", (import_file_id,))
