@@ -120,6 +120,16 @@ class IncomeReport:
     unknown_interest: Decimal = ZERO
 
 
+def _known_or_none(value: Decimal, unknown: Decimal) -> Decimal | None:
+    """A taxable or exempt figure, or None when unknown interest is all there is to say.
+
+    A known part is shown and the unknown part is listed next to it; a zero that may hide unknown
+    interest is never shown as ₹0.
+    """
+    known = _q2(value)
+    return None if unknown > ZERO and known == ZERO else known
+
+
 def _dividend_payer(inst: Instrument, ev: LedgerEvent) -> str:
     """Who paid a dividend: indian_company | indian_fund | foreign | unknown.
 
@@ -451,14 +461,18 @@ def _compute_income(
     for iid, d in inst_acc.items():
         inst = ledger.instruments[iid]
         inst_reasons = list(d["reasons"])
+        unknown_amt = Decimal(d["unknown_amt"])
+        taxable_amount = _known_or_none(Decimal(d["tax"]), unknown_amt)
+        exempt_amount = _known_or_none(Decimal(d["ex"]), unknown_amt)
+        some_known = taxable_amount is not None or exempt_amount is not None
         inst_q = (
             exact_quality(note="All inputs are known.")
             if not inst_reasons
             else build_quality(
                 inst_reasons,
                 figure="income",
-                figure_known=True,
-                cap_unknown=True,
+                figure_known=some_known,
+                cap_unknown=some_known,
             )
         )
         by_inst.append(
@@ -469,10 +483,10 @@ def _compute_income(
                 kind=inst.kind,
                 events_count=int(d["cnt"]),
                 total_amount=_q2(Decimal(d["total"])),
-                taxable_amount=_q2(Decimal(d["tax"])),
-                exempt_amount=_q2(Decimal(d["ex"])),
+                taxable_amount=taxable_amount,
+                exempt_amount=exempt_amount,
                 quality=inst_q,
-                unknown_interest=_q2(Decimal(d["unknown_amt"])),
+                unknown_interest=_q2(unknown_amt),
             )
         )
     by_inst.sort(key=lambda r: r.total_amount, reverse=True)
@@ -485,8 +499,9 @@ def _compute_income(
         b = month_buckets[(yr, m)]
         d_val = _q2(Decimal(b["div"]))
         ed_val = _q2(Decimal(b["ex_div"]))
-        ti_val = _q2(Decimal(b["tax_int"]))
-        ei_val = _q2(Decimal(b["ex_int"]))
+        unknown_int = Decimal(b["unknown_int_amt"])
+        ti_val = _known_or_none(Decimal(b["tax_int"]), unknown_int)
+        ei_val = _known_or_none(Decimal(b["ex_int"]), unknown_int)
         gross_int = _q2(Decimal(b["int_gross"]))
         monthly.append(
             MonthlyIncomePoint(
@@ -497,7 +512,7 @@ def _compute_income(
                 taxable_interest=ti_val,
                 exempt_interest=ei_val,
                 total=_q2(d_val + ed_val + gross_int),
-                unknown_interest=_q2(Decimal(b["unknown_int_amt"])),
+                unknown_interest=_q2(unknown_int),
             )
         )
 
@@ -594,8 +609,8 @@ def _compute_income(
         total_income=_q2(tot_div + tot_ex_div + tot_gross_int),
         taxable_dividend=_q2(tot_div),
         exempt_dividend=_q2(tot_ex_div),
-        taxable_interest=_q2(tot_tax_int),
-        exempt_interest=_q2(tot_ex_int),
+        taxable_interest=_known_or_none(tot_tax_int, tot_unknown_int),
+        exempt_interest=_known_or_none(tot_ex_int, tot_unknown_int),
         not_verified=(
             saw_115bbda
             or saw_unknown_payer

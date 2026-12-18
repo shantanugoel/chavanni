@@ -1575,7 +1575,9 @@ def _replay(
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
-                    if tot_c <= ZERO or unknown_corpus > ZERO:
+                    if ev.trade_date >= EPF_TAXABLE_START and (
+                        tot_c <= ZERO or unknown_corpus > ZERO
+                    ):
                         # No balance/composition to split by, or a full withdrawal before this
                         # credit: the split is unknown, never 0 taxable (issue #22 fix round).
                         state.epf_unknown_interest_events.add(ev.id)

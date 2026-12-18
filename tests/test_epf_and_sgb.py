@@ -493,8 +493,7 @@ def test_epf_without_year_split_shows_unknown_not_lifetime_ratio(tmp_path: Path)
     _event(conn, acc, inst, "INTEREST", "2025-03-31", "10000", {}, "u2")
     ledger = load_ledger(conn, as_of=date(2026, 6, 30))
     inc = compute_income(ledger, "2024-25", pan=PAN)
-    assert inc.taxable_interest == Decimal("0.00")
-    assert inc.exempt_interest == Decimal("0.00")
+    assert (inc.taxable_interest, inc.exempt_interest) == (None, None)
     assert inc.unknown_interest == Decimal("10000.00")
     assert inc.events[0].taxable_amount is None
     assert inc.events[0].exempt_amount is None

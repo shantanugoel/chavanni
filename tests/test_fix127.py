@@ -428,8 +428,7 @@ def test_epf_post_2021_opening_balance_without_taxable_part_is_unknown_until_giv
     assert inc.events[0].taxable_amount is None
     assert inc.events[0].exempt_amount is None
     assert inc.events[0].tax_bucket == "unknown"
-    assert inc.taxable_interest == Decimal("0.00")
-    assert inc.exempt_interest == Decimal("0.00")
+    assert (inc.taxable_interest, inc.exempt_interest) == (None, None)
     assert inc.unknown_interest == Decimal("240000.00")
     assert inc.quality.state == "incomplete"
     assert any(r.code == EPF_SPLIT_UNKNOWN for r in inc.quality.reasons)
@@ -509,8 +508,7 @@ def test_epf_interest_after_full_withdrawal_is_unknown_and_before_is_known(tmp_p
     inc = compute_income(ledger, "2025-26", pan=PAN)
     assert inc.events[0].taxable_amount is None
     assert inc.events[0].exempt_amount is None
-    assert inc.taxable_interest == Decimal("0.00")
-    assert inc.exempt_interest == Decimal("0.00")
+    assert (inc.taxable_interest, inc.exempt_interest) == (None, None)
     assert inc.unknown_interest == Decimal("30000.00")
     assert inc.quality.state == "incomplete"
     assert any(r.code == EPF_SPLIT_UNKNOWN for r in inc.quality.reasons)
@@ -978,3 +976,78 @@ def test_check_sgb_table_script_date_parsing_works_on_python_312() -> None:
     spec.loader.exec_module(mod)
     assert mod._normal_date_token("30-Nov-2015") == "2015-11-30"
     assert mod._normal_date_token("30-Nov-15") == "2015-11-30"
+
+
+# ---------------------------------------------------------------------------
+# Second check: an unknown split is never shown as a zero
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_epf_interest_is_null_everywhere_and_never_zero(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn, kind="fixed_income", ext="EPF-U")
+    inst = _instrument(conn, "epf", "EPF U")
+    _event(conn, acc, inst, "OPENING_LOT", "2026-04-01", "500000")
+    _event(conn, acc, inst, "INTEREST", "2026-09-30", "40000")
+    with _client(cfg, conn) as client:
+        url = f"/api/income?fy=2026-27&pan_id={_pid(conn)}"
+        inc = client.get(url).json()
+        (row,) = inc["by_instrument"]
+        (month,) = [m for m in inc["monthly_series"] if m["month_key"] == "2026-09"]
+        assert (row["taxable_amount"], row["exempt_amount"]) == (None, None)
+        assert row["quality"]["state"] == "unknown"
+        assert (month["taxable_interest"], month["exempt_interest"]) == (None, None)
+        assert (inc["taxable_interest"], inc["exempt_interest"]) == (None, None)
+        assert row["unknown_interest"] == inc["unknown_interest"] == "40000.00"
+
+        # A known part stays visible next to the unknown one.
+        ppf = _instrument(conn, "ppf", "PPF")
+        _event(conn, acc, ppf, "INTEREST", "2026-09-30", "1000", dedup="ppf")
+        inc = client.get(url).json()
+        assert (inc["taxable_interest"], inc["exempt_interest"]) == (None, "1000.00")
+        assert inc["quality"]["state"] == "incomplete"
+
+
+def test_epf_interest_before_april_2021_is_exempt_even_without_a_balance(tmp_path: Path) -> None:
+    _cfg, conn = _setup(tmp_path)
+    acc = _account(conn, kind="fixed_income", ext="EPF-OLD")
+    inst = _instrument(conn, "epf", "EPF Old")
+    _event(conn, acc, inst, "INTEREST", "2020-03-31", "60000", dedup="i1")
+    _event(
+        conn, acc, inst, "CONTRIBUTION", "2021-04-30", "100000", dedup="c1",
+        detail={"employee_amount": "100000", "employer_amount": "0"},
+    )
+    _event(conn, acc, inst, "INTEREST", "2022-03-31", "8000", dedup="i2")
+    ledger = load_ledger(conn, as_of=date(2026, 6, 30))
+    old = compute_income(ledger, "2019-20", pan=PAN)
+    assert (old.taxable_interest, old.exempt_interest) == (Decimal("0.00"), Decimal("60000.00"))
+    later = compute_income(ledger, "2021-22", pan=PAN)
+    assert (later.taxable_interest, later.exempt_interest) == (Decimal("0.00"), Decimal("8000.00"))
+
+
+def test_search_shows_the_clean_gold_bond_price_and_a_zero_face_value_is_refused(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    inst = _instrument(conn, "sgb", "Gold Bond", isin="IN0020230184", ticker="SGBFEB32IV")
+    unknown = _instrument(conn, "sgb", "Mystery Bond", isin="IN0020990018", ticker="SGBX")
+    acc = _account(conn)
+    _event(conn, acc, inst, "BUY", "2026-12-01", "62630", quantity="10")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price, prev_close) "
+            "VALUES (?, '2026-12-18', 'nse_bhavcopy', '13500', '13400')",
+            (inst,),
+        )
+    with _client(cfg, conn) as client:
+        (found,) = [
+            r for r in client.get("/api/instruments/search?q=Gold").json() if r["id"] == inst
+        ]
+        (holding,) = client.get("/api/holdings").json()
+        assert Decimal(found["latest_price"]).quantize(Decimal("0.01")) == Decimal("13448.95")
+        assert Decimal(holding["latest_price"]).quantize(Decimal("0.01")) == Decimal("13448.95")
+        bad = client.patch(
+            f"/api/instruments/{unknown}/sgb-details", json={"face_value": "0"}, headers=ORIGIN
+        )
+        assert bad.status_code == 400, bad.text
+        assert "more than 0" in bad.json()["detail"]

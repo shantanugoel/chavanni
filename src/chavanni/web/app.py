@@ -151,7 +151,11 @@ from chavanni.core.settings import (
     revoke_mcp_token,
     set_app_settings,
 )
-from chavanni.core.sgb import effective_sgb_details, tranche_for_isin
+from chavanni.core.sgb import (
+    clean_sgb_exchange_prices,
+    effective_sgb_details,
+    tranche_for_isin,
+)
 from chavanni.core.tax.class_override import (
     ClassOverrideError,
     check_overridable,
@@ -2215,6 +2219,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 parsed_dec = parse_event_decimal(label, text)
                 if parsed_dec < ZERO:
                     raise ValueError(f"The {label} can't be negative.")
+                if field == "face_value" and parsed_dec == ZERO:
+                    raise ValueError("The face value must be more than 0.")
                 if field == "coupon_pct" and parsed_dec > Decimal("20"):
                     raise ValueError("The coupon percent can't be more than 20.")
                 metadata[field] = format(parsed_dec, "f")
@@ -3753,17 +3759,33 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         q: str = Query(default="", max_length=100),
     ) -> list[InstrumentSearchDto]:
         require_full_session(request, conn, cfg)
+
+        def _search_price(r: sqlite3.Row) -> str | None:
+            if r["latest_price"] is None:
+                return None
+            price = Decimal(r["latest_price"])
+            if r["kind"] == "sgb":
+                # The same clean price the holding shows, without the accrued coupon (#22).
+                cleaned, _estimated = clean_sgb_exchange_prices(
+                    r["isin"],
+                    json.loads(r["metadata"] or "{}"),
+                    [(date.fromisoformat(r["price_as_of"]), r["price_source"], price, None)],
+                )
+                price = cleaned[0][0]
+            return str(price)
+
         like = f"%{q.strip()}%"
         rows = conn.execute(
             """
             SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name, i.plan_type,
-                   i.category, i.sub_category,
-                   (
-                       SELECT p.price FROM prices p
-                       WHERE p.instrument_id = i.id
-                       ORDER BY p.as_of DESC LIMIT 1
-                   ) AS latest_price
+                   i.category, i.sub_category, i.metadata,
+                   p.price AS latest_price, p.as_of AS price_as_of, p.source AS price_source
             FROM instruments i
+            LEFT JOIN prices p ON p.rowid = (
+                SELECT q.rowid FROM prices q
+                WHERE q.instrument_id = i.id
+                ORDER BY q.as_of DESC LIMIT 1
+            )
             WHERE i.kind != 'benchmark'
               AND (? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?)
             ORDER BY (CASE WHEN latest_price IS NOT NULL THEN 0 ELSE 1 END), i.name ASC
@@ -3792,7 +3814,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 exchange=r["exchange"],
                 name=r["name"],
                 plan_type=r["plan_type"],
-                latest_price=str(r["latest_price"]) if r["latest_price"] is not None else None,
+                latest_price=_search_price(r),
             )
             for r in rows
         ]

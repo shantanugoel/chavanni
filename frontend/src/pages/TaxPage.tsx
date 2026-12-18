@@ -332,8 +332,8 @@ export const TaxPage: React.FC<TaxPageProps> = ({
     if (!income) return null;
     const exemptDivVal = Number(income.exempt_dividend || 0);
     const exemptVal = Number(income.exempt_interest || 0);
-    const interestUnknown =
-      income.taxable_interest === null || income.exempt_interest === null;
+    const taxableUnknown =
+      income.taxable_interest === null && Number(income.taxable_dividend) === 0;
     return (
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -360,9 +360,9 @@ export const TaxPage: React.FC<TaxPageProps> = ({
             <div className="text-[20px] font-semibold">
               <Money
                 value={
-                  interestUnknown
+                  taxableUnknown
                     ? null
-                    : Number(income.taxable_dividend) + Number(income.taxable_interest)
+                    : Number(income.taxable_dividend) + Number(income.taxable_interest ?? 0)
                 }
                 privacy={privacy}
                 decimals={2}
