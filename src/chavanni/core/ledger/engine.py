@@ -1599,19 +1599,25 @@ def latest_price(
     return _per_unit_on(ledger, pt, target)
 
 
-def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
-    """`pt` per unit as units are on `target`, after the splits and bonuses since the price's date.
+def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
+    """Turns a price per unit on `start` into one per unit on `target`, after splits and bonuses.
 
-    A demerger leaves the price as it is: how the value was divided isn't in the price.
+    A number of units goes the other way: divide it by this. A demerger leaves the price as it is:
+    how the value was divided isn't in the price.
     """
     factor = ONE
-    for ca in ledger.corporate_actions.get(pt.instrument_id, []):
-        if ca.ex_date <= pt.as_of or ca.ex_date > target or ca.ratio_den <= ZERO:
+    for ca in ledger.corporate_actions.get(instrument_id, []):
+        if ca.ex_date <= start or ca.ex_date > target or ca.ratio_den <= ZERO:
             continue
         if ca.action_kind == "SPLIT" and ca.ratio_num > ZERO:
             factor = factor * ca.ratio_den / ca.ratio_num
         elif ca.action_kind == "BONUS" and ca.ratio_den + ca.ratio_num > ZERO:
             factor = factor * ca.ratio_den / (ca.ratio_den + ca.ratio_num)
+    return factor
+
+
+def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
+    factor = per_unit_factor(ledger, pt.instrument_id, pt.as_of, target)
     if factor == ONE:
         return pt
     return replace(

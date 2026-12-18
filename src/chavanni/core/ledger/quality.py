@@ -630,12 +630,11 @@ def mismatch_reasons(
     total = _ZERO
     unknown = False
     for r in rows:
-        price = _latest_stored_price(ledger, int(r.instrument_id))
-        diff = getattr(r, "diff_units", None)
-        if price is None or diff is None:
+        value = _mismatch_value(ledger, r)
+        if value is None:
             unknown = True
         else:
-            total += abs(diff) * price
+            total += value
     return [
         make_reason(
             UNITS_MISMATCH,
@@ -902,11 +901,16 @@ def _guess_only_note(note: str | None) -> bool:
     return "tax class is a guess" in low and "split" not in low
 
 
-def _latest_stored_price(ledger, instrument_id: int) -> Decimal | None:
-    from chavanni.core.ledger.engine import latest_price
+def _mismatch_value(ledger, row) -> Decimal | None:
+    """Today's value of a row's difference in units, which is counted on the statement's date."""
+    from chavanni.core.ledger.engine import latest_price, per_unit_factor
 
-    pt = latest_price(ledger, instrument_id, ledger.as_of, max_step_back_days=None)
-    return pt.price if pt is not None else None
+    diff = getattr(row, "diff_units", None)
+    inst_id = int(row.instrument_id)
+    pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
+    if pt is None or diff is None:
+        return None
+    return abs(diff) * pt.price / per_unit_factor(ledger, inst_id, row.as_of, ledger.as_of)
 
 
 def lot_quality(
@@ -1042,17 +1046,11 @@ def _reconcile_mismatches_for(reconcile_rows, instrument_id: int, pan: str | Non
 
 
 def reconcile_row_quality(
-    row, *, ledger=None, price: Decimal | None = None, pan_id: str | None = None
+    row, *, ledger, pan_id: str | None = None
 ) -> Quality:
     """Quality of one statement-vs-ledger row: value is the unit difference at the latest price."""
     if getattr(row, "status", None) == "mismatch":
-        diff = getattr(row, "diff_units", None)
-        if price is None and ledger is not None:
-            price = _latest_stored_price(ledger, int(row.instrument_id))
-        if diff is not None:
-            value = abs(diff) * price if price is not None else None
-        else:
-            value = getattr(row, "reported_value", None)
+        value = _mismatch_value(ledger, row)
         reasons = [make_reason(UNITS_MISMATCH, value=value)]
         return build_quality(reasons, pan_id=pan_id)
     return exact_quality(note="Statement units match the ledger.")
@@ -1485,6 +1483,12 @@ def returns_quality(
         empty_note=None,
         figure_known=figure_known,
     )
+    if figure_known and filtered and all(r.code in (PRICE_STALE, UNITS_MISMATCH) for r in filtered):
+        # Nothing is left out: these instruments count with the units and price the app has.
+        note = " ".join(
+            [f"{figure.upper()} counts every instrument, but not every input is certain."]
+            + [_reason_sentence(r) for r in filtered]
+        )
     if not figure_known and not filtered:
         note = "No return can be worked out for these flows."
     return Quality(

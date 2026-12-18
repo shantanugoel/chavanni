@@ -1304,6 +1304,9 @@ def test_returns_carry_the_mismatch_of_a_sold_out_holding(tmp_path: Path) -> Non
         for figure in ("net_worth_quality", "xirr_quality", "twr_quality"):
             assert got[figure]["state"] != "exact", figure
             assert [r["code"] for r in got[figure]["reasons"]] == ["units_mismatch"], figure
+        for figure in ("xirr_quality", "twr_quality"):
+            note = got[figure]["note"]
+            assert "counts every instrument" in note and "leaves" not in note
     conn.close()
 
 
@@ -1318,4 +1321,32 @@ def test_a_guessed_class_does_not_say_that_sales_are_left_out(tmp_path: Path) ->
         tax = client.get(f"/api/gains?fy={FY}&pan_id={_pid(conn)}").json()["tax_quality"]
     assert (tax["state"], [r["code"] for r in tax["reasons"]]) == ("estimated", ["classification_guessed"])
     assert "leave out" not in tax["note"]
+    conn.close()
+
+
+@pytest.mark.parametrize("new_price", [None, "10"])
+def test_a_mismatch_from_before_a_split_keeps_its_value(tmp_path: Path, new_price: str | None) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-01-05", "100", "100", "10000")
+    _price(conn, inst, "2026-06-01", "100")
+    _snapshot(conn, acc, inst, as_of="2026-06-01", reported_units="110", reported_value="11000")
+    _ca(conn, inst, "SPLIT", "2026-07-01", "10", "1")
+    if new_price:
+        _price(conn, inst, "2026-12-17", new_price)
+    ov, mcp_ov = _overview(cfg, conn)
+    with _client(cfg, conn) as client:
+        (row,) = client.get("/api/reconcile").json()
+        (holding,) = client.get("/api/holdings").json()
+    for quality in (
+        ov["net_worth_quality"],
+        mcp_ov["net_worth_quality"],
+        ov["xirr_quality"],
+        row["quality"],
+        holding["quality"],
+    ):
+        values = [Decimal(r["value"]) for r in quality["reasons"] if r["code"] == "units_mismatch"]
+        assert values == [Decimal("1000")], quality
     conn.close()
