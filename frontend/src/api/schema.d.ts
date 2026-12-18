@@ -996,36 +996,45 @@ export interface components {
             label: string;
             /**
              * Cost Basis
-             * @description Cost of the row's holdings whose cost is known and which have a price (they add up to total_invested). None when no holding in the row qualifies.
+             * @description Cost of the row's priced holdings whose cost is known (they add up to total_invested). None when no priced holding in the row has a known cost.
              */
             cost_basis: string | null;
-            /** Market Value */
+            /**
+             * Market Value
+             * @description Market value of the row's priced holdings. None when no holding in the row has a price.
+             */
             market_value: string | null;
-            /** Pct */
-            pct: string;
-            /** Day Change */
+            /**
+             * Pct
+             * @description Share of priced portfolio value. None when no holding in the row has a price.
+             */
+            pct: string | null;
+            /**
+             * Day Change
+             * @description Sum of day changes of the row's priced holdings that have a day change; None when none do (including a row with no priced holdings).
+             */
             day_change: string | null;
             /**
              * Unrealized Gain
-             * @description Over holdings whose cost is known and which have a price.
+             * @description Over priced holdings whose cost is known.
              */
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
             /**
              * Cost Unknown Count
-             * @description Holdings in this row left out of cost and gain because their cost is unknown.
+             * @description Priced holdings in this row left out of cost and gain because their cost is unknown (holdings with no price count in unpriced_count instead).
              * @default 0
              */
             cost_unknown_count: number;
             /**
              * Cost Unknown Value
-             * @description Market value of those holdings.
+             * @description Market value of the priced holdings counted in cost_unknown_count; None when that count is 0.
              */
             cost_unknown_value?: string | null;
             /**
              * Unpriced Count
-             * @description Holdings in this row left out of invested, gain and day change because they have no price.
+             * @description Holdings in this row with no price, whatever their cost; they are not also counted in cost_unknown_count and are left out of invested, gain and day change.
              * @default 0
              */
             unpriced_count: number;
@@ -1606,7 +1615,10 @@ export interface components {
             price_date: string | null;
             /** Price Source */
             price_source: string | null;
-            /** Market Value */
+            /**
+             * Market Value
+             * @description Market value when a price is available; None for a holding with no price.
+             */
             market_value: string | null;
             /**
              * Day Change
@@ -2302,10 +2314,13 @@ export interface components {
             net_worth: string | null;
             /**
              * Total Invested
-             * @description Cost of holdings whose cost is known. None when no holding's cost is known.
+             * @description Cost of priced holdings whose cost is known. Holdings with no price are counted in unpriced_count and priced holdings with an unknown cost in cost_unknown_count; both are left out. None when no priced holding has a known cost.
              */
             total_invested: string | null;
-            /** Total Gain */
+            /**
+             * Total Gain
+             * @description Market value minus cost over exactly the priced holdings whose cost is known. None when no holding qualifies.
+             */
             total_gain: string | null;
             /** Total Gain Pct */
             total_gain_pct: string | null;
@@ -2375,18 +2390,18 @@ export interface components {
             monthly_cashflows?: components["schemas"]["MonthlyCashflowDto"][];
             /**
              * Cost Unknown Count
-             * @description Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth includes their market value.
+             * @description Priced holdings with an unknown cost (holdings with no price count in unpriced_count instead, whatever their cost). Invested, gain and XIRR leave them out; net worth includes their market value.
              * @default 0
              */
             cost_unknown_count: number;
             /**
              * Cost Unknown Value
-             * @description Market value of the holdings counted in cost_unknown_count.
+             * @description Market value of the priced holdings counted in cost_unknown_count; None when that count is 0.
              */
             cost_unknown_value?: string | null;
             /**
              * Unpriced Count
-             * @description Holdings with no current price. Invested and gain leave them out; net worth has no value for them either.
+             * @description Holdings with no current price, whatever their cost (they are not also counted in cost_unknown_count). Invested and gain leave them out; net worth has no value for them.
              * @default 0
              */
             unpriced_count: number;
@@ -2396,6 +2411,12 @@ export interface components {
              * @default 0
              */
             xirr_excluded_count: number;
+            /**
+             * Xirr Date Unknown Count
+             * @description Priced holdings with a known cost that XIRR leaves out because an acquisition in their history has an unknown purchase date; holdings with no price are counted in unpriced_count instead.
+             * @default 0
+             */
+            xirr_date_unknown_count: number;
         };
         /** PanDto */
         PanDto: {

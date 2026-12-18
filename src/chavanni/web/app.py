@@ -931,24 +931,24 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             )
             if not lead.endswith("."):
                 lead += "."
-            if totals.cost_unknown_count:
-                n_unknown = totals.cost_unknown_count
-                lead += (
-                    f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
-                    f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
-                )
-            if totals.unpriced_count:
-                n_unpriced = totals.unpriced_count
-                lead += (
-                    f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
-                    f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
-                )
-            n_date_only = totals.xirr_excluded_count - totals.cost_unknown_count
-            if n_date_only > 0:
-                lead += (
-                    f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
-                    "with an unknown purchase date."
-                )
+        if totals.cost_unknown_count:
+            n_unknown = totals.cost_unknown_count
+            lead += (
+                f" {n_unknown} holding{'s' if n_unknown != 1 else ''} with an unknown cost "
+                f"{'are' if n_unknown != 1 else 'is'} left out of invested, gain and XIRR."
+            )
+        if totals.unpriced_count:
+            n_unpriced = totals.unpriced_count
+            lead += (
+                f" {n_unpriced} holding{'s' if n_unpriced != 1 else ''} with no price "
+                f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
+            )
+        n_date_only = totals.xirr_date_unknown_count
+        if n_date_only > 0:
+            lead += (
+                f" XIRR also leaves out {n_date_only} holding{'s' if n_date_only != 1 else ''} "
+                "with an unknown purchase date."
+            )
 
         # Freshness chips (honoring live app_settings staleness overrides)
         prefs = get_app_settings(conn)
@@ -1051,36 +1051,48 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                     "unknown": ZERO,
                     "unknown_val": ZERO,
                     "unpriced": ZERO,
+                    "priced": ZERO,
+                    "day_has": ZERO,
                 },
             )
             if h.market_value is None:
+                # A holding with no price counts only as unpriced, whatever its cost.
                 entry["unpriced"] += Decimal("1")
-            if h.cost_basis is None:
-                entry["unknown"] += Decimal("1")
-                entry["unknown_val"] += h.market_value or ZERO
-            elif h.market_value is not None:
-                entry["known"] += Decimal("1")
-                entry["cost"] += h.cost_basis
-                entry["known_val"] += h.market_value
-            entry["val"] += h.market_value or ZERO
-            entry["day"] += h.day_change or ZERO
+            else:
+                entry["priced"] += Decimal("1")
+                entry["val"] += h.market_value
+                if h.cost_basis is None:
+                    entry["unknown"] += Decimal("1")
+                    entry["unknown_val"] += h.market_value
+                else:
+                    entry["known"] += Decimal("1")
+                    entry["cost"] += h.cost_basis
+                    entry["known_val"] += h.market_value
+            if h.market_value is not None and h.day_change is not None:
+                entry["day_has"] += Decimal("1")
+                entry["day"] += h.day_change
 
-        # Cost and gain per row cover only holdings whose cost is known, as the headline invested
-        # does, so the rows add up to it; the rest is reported per row as cost_unknown_*.
+        # Cost and gain per row cover only priced holdings whose cost is known, as the headline
+        # invested does, so the rows add up to it; the rest is reported per row as
+        # cost_unknown_* (priced) and unpriced_count (no price).
         alloc_rows: list[AllocationRowDto] = []
         tot_v = sum((v["val"] for v in alloc_map.values()), ZERO)
         for lbl, d in sorted(alloc_map.items(), key=lambda x: x[1]["val"], reverse=True):
             any_known = d["known"] > ZERO
             ug = (d["known_val"] - d["cost"]) if any_known else None
             ug_pct = (ug / d["cost"] * HUNDRED) if ug is not None and d["cost"] > ZERO else None
-            pct = (d["val"] / tot_v * HUNDRED) if tot_v > ZERO else ZERO
+            pct = (
+                (d["val"] / tot_v * HUNDRED)
+                if d["priced"] > ZERO and tot_v > ZERO
+                else None
+            )
             alloc_rows.append(
                 AllocationRowDto(
                     label=lbl,
                     cost_basis=(_s(d["cost"]) or "0.00") if any_known else None,
-                    market_value=_s(d["val"]),
-                    pct=f"{pct:.1f}",
-                    day_change=_s(d["day"]) if d["day"] != ZERO else None,
+                    market_value=_s(d["val"]) if d["priced"] > ZERO else None,
+                    pct=f"{pct:.1f}" if pct is not None else None,
+                    day_change=_s(d["day"]) if d["day_has"] > ZERO else None,
                     unrealized_gain=_s(ug),
                     unrealized_gain_pct=_s(ug_pct, 1),
                     cost_unknown_count=int(d["unknown"]),
@@ -1220,10 +1232,11 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             asset_mix_slices = [
                 BreakdownSliceDto(
                     label=r.label,
-                    value=r.market_value or "0.00",
+                    value=r.market_value,
                     pct=r.pct,
                 )
                 for r in alloc_rows
+                if r.market_value is not None and r.pct is not None
             ]
 
         return OverviewResponse(
@@ -1286,6 +1299,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
             cost_unknown_value=_s(totals.cost_unknown_value) if totals.cost_unknown_count else None,
             unpriced_count=totals.unpriced_count,
             xirr_excluded_count=totals.xirr_excluded_count,
+            xirr_date_unknown_count=totals.xirr_date_unknown_count,
         )
 
     @app.get("/api/holdings", response_model=list[HoldingDto], tags=["portfolio"])

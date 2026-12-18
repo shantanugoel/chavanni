@@ -591,9 +591,10 @@ class PortfolioTotals:
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
     `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
-    known and which have a price (`cost_unknown_count` and `unpriced_count` are left out). XIRR
-    also needs every purchase date, so it leaves out any instrument with an unknown cost or date
-    anywhere in its history (`xirr_excluded_count`).
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also needs every purchase date, so it leaves out any instrument with an unknown cost
+    or date anywhere in its history (`xirr_excluded_count`).
     See core/ledger/quality.py. Web and MCP both use this.
     """
 
@@ -606,6 +607,7 @@ class PortfolioTotals:
     unpriced_count: int
     xirr: XirrResult
     xirr_excluded_count: int
+    xirr_date_unknown_count: int = 0
 
 
 def _portfolio_totals_impl(
@@ -623,7 +625,12 @@ def _portfolio_totals_impl(
     if holdings_list and not valued:
         net_worth = None
 
-    cost_unknown_h = [h for h in holdings_list if h.cost_basis is None]
+    # A holding with no price counts only in unpriced_count, whatever its cost; unknown cost
+    # then counts only priced holdings, and its value is the value of those priced holdings.
+    cost_unknown_h = [
+        h for h in holdings_list if h.market_value is not None and h.cost_basis is None
+    ]
+    cost_unknown_any_h = [h for h in holdings_list if h.cost_basis is None]
     # Invested and gain cover exactly the priced holdings whose cost is known: an unpriced
     # holding's cost is left out too, never subtracted from the gain as a made-up loss.
     eligible = [h for h in valued if h.cost_basis is not None]
@@ -639,6 +646,13 @@ def _portfolio_totals_impl(
 
     unknown_insts = instruments_with_unknown_acquisition(ledger, pan=pan)
     xirr_excluded = [h for h in holdings_list if h.cost_basis is None or h.instrument_id in unknown_insts]
+    xirr_date_unknown_count = sum(
+        1
+        for h in holdings_list
+        if h.market_value is not None
+        and h.cost_basis is not None
+        and h.instrument_id in unknown_insts
+    )
     xirr_value = (
         sum((h.market_value for h in valued if h.instrument_id not in unknown_insts and h.cost_basis is not None), ZERO)
         if net_worth is not None
@@ -649,7 +663,7 @@ def _portfolio_totals_impl(
         pan=pan,
         bucket=bucket,
         current_value=xirr_value,
-        exclude_instruments=unknown_insts | {h.instrument_id for h in cost_unknown_h},
+        exclude_instruments=unknown_insts | {h.instrument_id for h in cost_unknown_any_h},
     )
     return PortfolioTotals(
         net_worth=net_worth,
@@ -661,6 +675,7 @@ def _portfolio_totals_impl(
         unpriced_count=len(unpriced_h),
         xirr=xirr(cfs),
         xirr_excluded_count=len(xirr_excluded),
+        xirr_date_unknown_count=xirr_date_unknown_count,
     )
 
 
@@ -674,9 +689,10 @@ def portfolio_totals(
     """Net worth, invested, gain and XIRR for a list of holdings, without made-up costs.
 
     `net_worth` values every priced holding. Invested and gain cover only holdings whose cost is
-    known and which have a price (`cost_unknown_count` and `unpriced_count` are left out). XIRR
-    also needs every purchase date, so it leaves out any instrument with an unknown cost or date
-    anywhere in its history (`xirr_excluded_count`).
+    known and which have a price. A holding with no price counts in `unpriced_count` only, whatever
+    its cost; `cost_unknown_count`/`cost_unknown_value` cover only priced holdings with an unknown
+    cost. XIRR also needs every purchase date, so it leaves out any instrument with an unknown cost
+    or date anywhere in its history (`xirr_excluded_count`).
     See core/ledger/quality.py. Web and MCP both use this.
     """
     with localcontext() as ctx:

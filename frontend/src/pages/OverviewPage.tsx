@@ -382,27 +382,6 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
     [monthlyCfs, privacy]
   );
 
-  // Each row's cost and gain cover only its holdings with a known cost, so the totals add up to the
-  // headline Invested; holdings with an unknown cost are counted separately (cost_unknown_*).
-  const allocTotalVal = data.allocation_rows.reduce(
-    (s, r) => s + (r.market_value !== null ? Number(r.market_value) : 0),
-    0
-  );
-  const allocKnown = data.allocation_rows.filter((r) => r.cost_basis !== null);
-  const allocTotalCost =
-    allocKnown.length > 0 ? allocKnown.reduce((s, r) => s + Number(r.cost_basis), 0) : null;
-  const allocTotalGain =
-    allocTotalCost !== null
-      ? allocKnown.reduce((s, r) => s + Number(r.unrealized_gain ?? 0), 0)
-      : null;
-  const allocUnknownCount = data.allocation_rows.reduce((s, r) => s + (r.cost_unknown_count ?? 0), 0);
-  const allocUnknownVal = data.allocation_rows.reduce((s, r) => s + Number(r.cost_unknown_value ?? 0), 0);
-  const allocUnpricedCount = data.allocation_rows.reduce((s, r) => s + (r.unpriced_count ?? 0), 0);
-  const allocTotalGainPct =
-    allocTotalCost !== null && allocTotalGain !== null && allocTotalCost > 0
-      ? (allocTotalGain / allocTotalCost) * 100
-      : null;
-
   const staleChips = data.freshness_chips.filter((c) => c.stale);
   const freshCount = data.freshness_chips.length - staleChips.length;
 
@@ -590,14 +569,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                 pct={data.total_gain_pct}
               />
             </div>
-            <div className="text-[12px] text-[var(--cv-ink-muted)]">
-              {data.unpriced_count > 0 ? (
-                <span className="text-[var(--cv-warning)]">
+            <div className="text-[12px] text-[var(--cv-ink-muted)] space-y-0.5">
+              {data.cost_unknown_count > 0 && (
+                <div className="text-[var(--cv-warning)]">
+                  Leaves out {data.cost_unknown_count} holding
+                  {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost (
+                  <Money value={data.cost_unknown_value} privacy={privacy} compact /> value)
+                </div>
+              )}
+              {data.unpriced_count > 0 && (
+                <div className="text-[var(--cv-warning)]">
                   Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
                   price
-                </span>
-              ) : (
-                "Mark-to-market above cost"
+                </div>
+              )}
+              {data.cost_unknown_count === 0 && data.unpriced_count === 0 && (
+                <div>Mark-to-market above cost</div>
               )}
             </div>
           </div>
@@ -646,10 +633,22 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             <div className="text-[12px] text-[var(--cv-ink-muted)]">
               {data.xirr_multi_root_warning ? "Multi-root cashflows flagged" : "Money-weighted"}
             </div>
-            {data.xirr_excluded_count > 0 && (
+            {data.unpriced_count > 0 && (
               <div className="text-[12px] text-[var(--cv-warning)]">
-                Leaves out {data.xirr_excluded_count} holding{data.xirr_excluded_count === 1 ? "" : "s"} with
-                unknown cost or date
+                Leaves out {data.unpriced_count} holding{data.unpriced_count === 1 ? "" : "s"} with no
+                price
+              </div>
+            )}
+            {data.cost_unknown_count > 0 && (
+              <div className="text-[12px] text-[var(--cv-warning)]">
+                Leaves out {data.cost_unknown_count} holding
+                {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost
+              </div>
+            )}
+            {data.xirr_date_unknown_count > 0 && (
+              <div className="text-[12px] text-[var(--cv-warning)]">
+                Leaves out {data.xirr_date_unknown_count} holding
+                {data.xirr_date_unknown_count === 1 ? "" : "s"} with an unknown purchase date
               </div>
             )}
           </div>
@@ -862,7 +861,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                         Total
                       </span>
                       <span className="text-[12px] font-semibold text-[var(--cv-ink)]">
-                        {fmtCompactInr(Number(data.net_worth || 0), privacy)}
+                        {data.net_worth !== null ? fmtCompactInr(Number(data.net_worth), privacy) : "—"}
                       </span>
                     </div>
                   </div>
@@ -1275,9 +1274,10 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       <span>Portfolio Health · All holdings in profit</span>
                     </div>
                     <p className="text-[12px] text-[var(--cv-ink-muted)] leading-relaxed">
-                      Every priced position in {data.scope_label} currently trades above its FIFO
-                      cost basis. Check LTCG exemption harvesting headroom or inspect look-through
-                      overlap.
+                      {data.cost_unknown_count > 0 || data.unpriced_count > 0
+                        ? `Every priced position with a known cost in ${data.scope_label} currently trades above its FIFO cost basis. Holdings with unknown cost or no price are not included.`
+                        : `Every priced position in ${data.scope_label} currently trades above its FIFO cost basis.`}{" "}
+                      Check LTCG exemption harvesting headroom or inspect look-through overlap.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1351,7 +1351,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                       <td className="num font-semibold">
                         <Money value={row.market_value} privacy={privacy} />
                       </td>
-                      <td className="num">{row.pct}%</td>
+                      <td className="num">{row.pct !== null ? `${row.pct}%` : "—"}</td>
                       <td className="num">
                         <Money
                           value={row.unrealized_gain}
@@ -1368,38 +1368,38 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                   <tr>
                     <td>Total</td>
                     <td className="num">
-                      <Money value={allocTotalCost} privacy={privacy} />
+                      <Money value={data.total_invested} privacy={privacy} />
                     </td>
                     <td className="num">
-                      <Money value={allocTotalVal} privacy={privacy} />
+                      <Money value={data.net_worth} privacy={privacy} />
                     </td>
-                    <td className="num">100.0%</td>
+                    <td className="num">{data.net_worth !== null ? "100.0%" : "—"}</td>
                     <td className="num">
                       <Money
-                        value={allocTotalGain}
+                        value={data.total_gain}
                         privacy={privacy}
                         signed
                         showArrow
-                        pct={allocTotalGainPct}
+                        pct={data.total_gain_pct}
                       />
                     </td>
                   </tr>
-                  {allocUnknownCount > 0 && (
+                  {data.cost_unknown_count > 0 && (
                     <tr>
                       <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                        Invested and unrealized gain leave out {allocUnknownCount} holding
-                        {allocUnknownCount === 1 ? "" : "s"} with unknown cost (
-                        <Money value={allocUnknownVal} privacy={privacy} /> value); current value
-                        includes {allocUnknownCount === 1 ? "it" : "them"}.
+                        Invested and unrealized gain leave out {data.cost_unknown_count} holding
+                        {data.cost_unknown_count === 1 ? "" : "s"} with unknown cost (
+                        <Money value={data.cost_unknown_value} privacy={privacy} /> value); current
+                        value includes {data.cost_unknown_count === 1 ? "it" : "them"}.
                       </td>
                     </tr>
                   )}
-                  {allocUnpricedCount > 0 && (
+                  {data.unpriced_count > 0 && (
                     <tr>
                       <td colSpan={5} className="text-[11.5px] font-normal text-[var(--cv-warning)]">
-                        Invested and unrealized gain leave out {allocUnpricedCount} holding
-                        {allocUnpricedCount === 1 ? "" : "s"} with no price; current value and day
-                        change also leave {allocUnpricedCount === 1 ? "it" : "them"} out.
+                        Invested and unrealized gain leave out {data.unpriced_count} holding
+                        {data.unpriced_count === 1 ? "" : "s"} with no price; current value and day
+                        change also leave {data.unpriced_count === 1 ? "it" : "them"} out.
                       </td>
                     </tr>
                   )}

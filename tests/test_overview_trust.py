@@ -1295,3 +1295,172 @@ def test_every_alert_key_hashes_typed_pan_and_account_number_and_dismisses(
         notes = compute_risk_notes(typed_stale, cfg, dismissed={}, pan_ids=ids)
         dismiss(_key(notes, "stale:"), "stale")
     conn.close()
+
+
+def test_holding_with_no_price_and_no_cost_counts_only_as_unpriced(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    priced = _instrument(
+        conn, kind="equity", isin="INE467B01029", ticker="TCS", name="TCS Ltd"
+    )
+    neither = _instrument(
+        conn, kind="equity", isin="INE154A01025", ticker="ITC", name="ITC Ltd"
+    )
+    _event(conn, acc, priced, "BUY", "2025-01-10", "10", "100", "1000.00")
+    _event(
+        conn,
+        acc,
+        neither,
+        "BUY",
+        "2025-01-10",
+        "5",
+        "50",
+        "250.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _price(conn, priced, "2026-12-16", "120", prev_close="119")
+
+    with _client(cfg, conn) as client:
+        ov = client.get("/api/overview").json()
+        assert ov["net_worth"] == "1200.00"
+        assert ov["total_invested"] == "1000.00"
+        assert ov["total_gain"] == "200.00"
+        assert ov["cost_unknown_count"] == 0
+        assert ov["cost_unknown_value"] is None
+        assert ov["unpriced_count"] == 1
+        assert "1 holding with no price is left out of invested and gain." in ov["lead_sentence"]
+        assert "unknown cost" not in ov["lead_sentence"]
+        assert "₹0" not in ov["lead_sentence"]
+        stocks = next(r for r in ov["allocation_rows"] if r["unpriced_count"] == 1)
+        assert stocks["cost_basis"] == "1000.00"
+        assert stocks["market_value"] == "1200.00"
+        assert stocks["unrealized_gain"] == "200.00"
+        assert stocks["cost_unknown_count"] == 0
+        assert stocks["cost_unknown_value"] is None
+        assert stocks["unpriced_count"] == 1
+
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["cost_unknown_count"] == 0
+    assert mcp_ov["cost_unknown_value"] is None
+    assert mcp_ov["unpriced_count"] == 1
+    conn.close()
+
+
+def test_all_unpriced_row_and_portfolio_report_unavailable_values(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    stock = _instrument(
+        conn, kind="equity", isin="INE040A01034", ticker="HDFCBANK", name="HDFC Bank Ltd"
+    )
+    _event(conn, acc, stock, "BUY", "2025-01-10", "10", "1000", "10000.00")
+
+    with _client(cfg, conn) as client:
+        ov = client.get("/api/overview").json()
+        assert ov["net_worth"] is None
+        assert ov["total_invested"] is None
+        assert ov["total_gain"] is None
+        assert ov["total_gain_pct"] is None
+        assert ov["cost_unknown_count"] == 0
+        assert ov["cost_unknown_value"] is None
+        assert ov["unpriced_count"] == 1
+        assert "1 holding with no price is left out of invested and gain." in ov["lead_sentence"]
+        assert "unknown cost" not in ov["lead_sentence"]
+        assert len(ov["allocation_rows"]) == 1
+        row = ov["allocation_rows"][0]
+        assert row["cost_basis"] is None
+        assert row["market_value"] is None
+        assert row["pct"] is None
+        assert row["day_change"] is None
+        assert row["unrealized_gain"] is None
+        assert row["unrealized_gain_pct"] is None
+        assert row["cost_unknown_count"] == 0
+        assert row["cost_unknown_value"] is None
+        assert row["unpriced_count"] == 1
+        assert not any(s["value"] == "0.00" for s in ov["asset_mix"])
+
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["net_worth"] is None
+    assert mcp_ov["total_invested"] is None
+    assert mcp_ov["unrealized_gain"] is None
+    assert mcp_ov["cost_unknown_count"] == 0
+    assert mcp_ov["unpriced_count"] == 1
+    conn.close()
+
+
+def test_priced_unknown_cost_count_and_value_exclude_unpriced_holdings(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    acc = _account(conn)
+    priced_unknown = _instrument(
+        conn, kind="equity", isin="INE009A01021", ticker="INFY", name="Infosys Ltd"
+    )
+    unpriced_unknown = _instrument(
+        conn, kind="equity", isin="INE467B01029", ticker="TCS", name="TCS Ltd"
+    )
+    unpriced_known = _instrument(
+        conn, kind="equity", isin="INE154A01025", ticker="ITC", name="ITC Ltd"
+    )
+    _event(
+        conn,
+        acc,
+        priced_unknown,
+        "BUY",
+        "2025-01-10",
+        "10",
+        "100",
+        "1000.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _event(
+        conn,
+        acc,
+        unpriced_unknown,
+        "BUY",
+        "2025-01-10",
+        "5",
+        "50",
+        "250.00",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    _event(conn, acc, unpriced_known, "BUY", "2025-01-10", "2", "100", "200.00")
+    _price(conn, priced_unknown, "2026-12-16", "120", prev_close="119")
+
+    with _client(cfg, conn) as client:
+        ov = client.get("/api/overview").json()
+        assert ov["cost_unknown_count"] == 1
+        assert ov["cost_unknown_value"] == "1200.00"
+        assert ov["unpriced_count"] == 2
+        assert ov["total_invested"] is None
+        assert ov["total_gain"] is None
+        assert (
+            "1 holding with an unknown cost is left out of invested, gain and XIRR."
+            in ov["lead_sentence"]
+        )
+        assert (
+            "2 holdings with no price are left out of invested and gain."
+            in ov["lead_sentence"]
+        )
+
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["cost_unknown_count"] == 1
+    assert mcp_ov["cost_unknown_value"] == "1200.00"
+    assert mcp_ov["unpriced_count"] == 2
+    conn.close()
+
+
+def test_empty_portfolio_overview_net_worth_matches_between_web_and_mcp(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn)
+    _account(conn)
+    with _client(cfg, conn) as client:
+        ov = client.get("/api/overview").json()
+        assert ov["net_worth"] == "0.00"
+        assert ov["total_invested"] == "0.00"
+    mcp_ov = _mcp(cfg, "get_overview", {})
+    assert mcp_ov["net_worth"] == "0.00"
+    assert mcp_ov["total_invested"] == "0.00"
+    conn.close()

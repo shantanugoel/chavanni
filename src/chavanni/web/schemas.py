@@ -126,22 +126,49 @@ class AllocationRowDto(BaseModel):
     label: str
     cost_basis: str | None = Field(
         description=(
-            "Cost of the row's holdings whose cost is known and which have a price (they add up to "
-            "total_invested). None when no holding in the row qualifies."
+            "Cost of the row's priced holdings whose cost is known (they add up to total_invested). "
+            "None when no priced holding in the row has a known cost."
         )
     )
-    market_value: str | None
-    pct: str
-    day_change: str | None
+    market_value: str | None = Field(
+        description=(
+            "Market value of the row's priced holdings. None when no holding in the row has a price."
+        )
+    )
+    pct: str | None = Field(
+        description=(
+            "Share of priced portfolio value. None when no holding in the row has a price."
+        )
+    )
+    day_change: str | None = Field(
+        description=(
+            "Sum of day changes of the row's priced holdings that have a day change; None when "
+            "none do (including a row with no priced holdings)."
+        )
+    )
     unrealized_gain: str | None = Field(
-        description="Over holdings whose cost is known and which have a price."
+        description="Over priced holdings whose cost is known."
     )
     unrealized_gain_pct: str | None
-    cost_unknown_count: int = Field(default=0, description="Holdings in this row left out of cost and gain because their cost is unknown.")
-    cost_unknown_value: str | None = Field(default=None, description="Market value of those holdings.")
+    cost_unknown_count: int = Field(
+        default=0,
+        description=(
+            "Priced holdings in this row left out of cost and gain because their cost is unknown "
+            "(holdings with no price count in unpriced_count instead)."
+        ),
+    )
+    cost_unknown_value: str | None = Field(
+        default=None,
+        description=(
+            "Market value of the priced holdings counted in cost_unknown_count; None when that count is 0."
+        ),
+    )
     unpriced_count: int = Field(
         default=0,
-        description="Holdings in this row left out of invested, gain and day change because they have no price.",
+        description=(
+            "Holdings in this row with no price, whatever their cost; they are not also counted in "
+            "cost_unknown_count and are left out of invested, gain and day change."
+        ),
     )
 
 
@@ -202,9 +229,18 @@ class OverviewResponse(BaseModel):
     scope_label: str
     net_worth: str | None
     total_invested: str | None = Field(
-        description="Cost of holdings whose cost is known. None when no holding's cost is known."
+        description=(
+            "Cost of priced holdings whose cost is known. Holdings with no price are counted in "
+            "unpriced_count and priced holdings with an unknown cost in cost_unknown_count; both "
+            "are left out. None when no priced holding has a known cost."
+        )
     )
-    total_gain: str | None
+    total_gain: str | None = Field(
+        description=(
+            "Market value minus cost over exactly the priced holdings whose cost is known. None "
+            "when no holding qualifies."
+        )
+    )
     total_gain_pct: str | None
     day_change: str | None = Field(
         description=(
@@ -257,23 +293,35 @@ class OverviewResponse(BaseModel):
     cost_unknown_count: int = Field(
         default=0,
         description=(
-            "Holdings with an unknown cost. Invested, gain and XIRR leave them out; net worth "
+            "Priced holdings with an unknown cost (holdings with no price count in unpriced_count "
+            "instead, whatever their cost). Invested, gain and XIRR leave them out; net worth "
             "includes their market value."
         ),
     )
     cost_unknown_value: str | None = Field(
-        default=None, description="Market value of the holdings counted in cost_unknown_count."
+        default=None,
+        description=(
+            "Market value of the priced holdings counted in cost_unknown_count; None when that count is 0."
+        ),
     )
     unpriced_count: int = Field(
         default=0,
         description=(
-            "Holdings with no current price. Invested and gain leave them out; net worth has no "
-            "value for them either."
+            "Holdings with no current price, whatever their cost (they are not also counted in "
+            "cost_unknown_count). Invested and gain leave them out; net worth has no value for them."
         ),
     )
     xirr_excluded_count: int = Field(
         default=0,
         description="Holdings XIRR leaves out: those with an unknown cost, or an unknown purchase date in their history.",
+    )
+    xirr_date_unknown_count: int = Field(
+        default=0,
+        description=(
+            "Priced holdings with a known cost that XIRR leaves out because an acquisition in their "
+            "history has an unknown purchase date; holdings with no price are counted in "
+            "unpriced_count instead."
+        ),
     )
 
 
@@ -319,7 +367,9 @@ class HoldingDto(BaseModel):
     latest_price: str | None
     price_date: str | None
     price_source: str | None
-    market_value: str | None
+    market_value: str | None = Field(
+        description="Market value when a price is available; None for a holding with no price."
+    )
     day_change: str | None = Field(
         description=(
             "Day change from the feed previous close, or for funds from the previous stored NAV "
