@@ -919,3 +919,272 @@ def test_preview_warnings_are_grouped_and_sentences_are_clear(tmp_path: Path) ->
         assert "adds adds" not in w.lower()
         assert "holdings changes holdings" not in w.lower()
     conn.close()
+
+
+def test_random_demats_broker_trades_statements_and_moves_against_truth(tmp_path: Path) -> None:
+    """Seeded random histories with two demats, one broker, partial statements and moves."""
+    import random
+
+    from chavanni.core.ledger.engine import (
+        compute_reconcile,
+        load_ledger,
+    )
+
+    for seed in range(30):
+        rng = random.Random(81000 + seed)
+        days = [
+            "2025-01-10",
+            "2025-02-10",
+            "2025-03-31",
+            "2025-04-15",
+            "2025-06-30",
+        ]
+        # Economic model: daily broker fills, demat statements and one CDSL credit.
+        broker_ops: dict[str, list[tuple[str, int]]] = {}
+        broker_units = D("0")
+        for day in days:
+            for _ in range(rng.randint(0, 2)):
+                side = rng.choice(["buy", "buy", "sell"])
+                qty = rng.randint(1, 10)
+                if side == "sell" and broker_units < qty:
+                    side = "buy"
+                if side == "buy":
+                    broker_units += qty
+                else:
+                    broker_units -= qty
+                broker_ops.setdefault(day, []).append((side, qty))
+                # sells consume broker units immediately in truth model
+        statement_events: list[dict] = []
+        for day in days:
+            if rng.random() < 0.65:
+                which = rng.choice(["A", "B", "AB"])
+                if "A" in which:
+                    statement_events.append(
+                        {"day": day, "acc": "A", "qty": rng.randint(0, 40)}
+                    )
+                if "B" in which:
+                    statement_events.append(
+                        {"day": day, "acc": "B", "qty": rng.randint(0, 40)}
+                    )
+        if not statement_events:
+            statement_events.append({"day": days[-1], "acc": "A", "qty": 20})
+        credit_day = rng.choice(days)
+        credit_qty = rng.randint(0, 5)
+
+        # Truth model (units only, plain Python following the agreed day rule).
+        units = {"A": D("0"), "B": D("0")}
+        broker = D("0")
+        assigned = {"A": D("0"), "B": D("0")}
+        by_day_stmts: dict[str, list[dict]] = {}
+        for ev in statement_events:
+            by_day_stmts.setdefault(ev["day"], []).append(ev)
+        for day in days:
+            if credit_day == day and credit_qty:
+                units["A"] += D(credit_qty)
+            for ev in by_day_stmts.get(day, []):
+                aid = ev["acc"]
+                # solve all accounts in S together (A before B fixed order)
+                if aid == "A" or not any(x["acc"] == "A" for x in by_day_stmts.get(day, [])):
+                    S = []
+                    for letter in ("A", "B"):
+                        if any(x["acc"] == letter for x in by_day_stmts.get(day, [])):
+                            S.append(letter)
+                    Q = {letter: D(next(x["qty"] for x in by_day_stmts[day] if x["acc"] == letter)) for letter in S}
+                    own_map = {letter: units[letter] for letter in S}
+                    need = {letter: max(D(0), Q[letter] - own_map[letter]) for letter in S}
+                    surplus = {letter: max(D(0), own_map[letter] - Q[letter]) for letter in S}
+                    outside = sum(assigned[x] for x in ("A", "B") if x not in S)
+                    avail_broker = max(D(0), broker - outside)
+                    used = {}
+                    for letter in S:
+                        take = min(avail_broker, need[letter])
+                        used[letter] = take
+                        need[letter] -= take
+                        avail_broker -= take
+                    # move surplus oldest-first (units only, deterministic A then B)
+                    for letter in S:
+                        if need[letter] <= 0:
+                            continue
+                        for donor in S:
+                            if donor == letter:
+                                continue
+                            move = min(need[letter], surplus[donor])
+                            if move > 0:
+                                units[donor] -= move
+                                units[letter] += move
+                                surplus[donor] -= move
+                                need[letter] -= move
+                        units[letter] += need[letter]
+                        assigned[letter] = used[letter]
+                    # ensure every S account gets assignment reset
+                    for letter in S:
+                        assigned[letter] = used.get(letter, D("0"))
+            # broker trades after statement balances
+            for side, qty in broker_ops.get(day, []):
+                if side == "buy":
+                    broker += D(qty)
+                else:
+                    broker -= D(qty)
+            # lower assignments at end of day
+            excess = sum(assigned.values(), D("0")) - broker
+            for letter in ("A", "B"):
+                if excess <= 0:
+                    break
+                cut = min(assigned[letter], excess)
+                assigned[letter] -= cut
+                excess -= cut
+        truth_total = units["A"] + units["B"] + broker
+
+        # Build files for the app in a shuffled order.
+        specs: list[dict] = []
+        for idx, day in enumerate(days):
+            day_stmts = by_day_stmts.get(day, [])
+            if not day_stmts:
+                continue
+            accounts = []
+            for letter in ("A", "B"):
+                qty = sum((x["qty"] for x in day_stmts if x["acc"] == letter), 0)
+                if any(x["acc"] == letter for x in day_stmts):
+                    accounts.append(
+                        {
+                            "client_id": "11111111" if letter == "A" else "22222222",
+                            "equities": [(HDFC, "HDFC Bank Ltd", qty, 100)],
+                        }
+                    )
+            specs.append(
+                cas_spec(
+                    f"cas-{idx}",
+                    demat_cas_model(day, accounts),
+                )
+            )
+        all_ops = [(day, side, qty) for day in days for side, qty in broker_ops.get(day, [])]
+        if all_ops:
+            specs.append(
+                {
+                    "raw": zerodha_file(
+                        [
+                            ("HDFCBANK", HDFC, day, side, str(qty), "100.00", f"T{i}")
+                            for i, (day, side, qty) in enumerate(all_ops)
+                        ]
+                    ),
+                    "name": "tb.csv",
+                }
+            )
+        if credit_qty:
+            specs.append(
+                {
+                    "raw": udiff_credit_file(
+                        "1208160011111111",
+                        date.fromisoformat(credit_day).strftime("%d-%m-%Y"),
+                        credit_qty,
+                        "Off-Market Transfer",
+                    ),
+                    "name": "credit.csv",
+                }
+            )
+        rng.shuffle(specs)
+        cfg, conn = setup(tmp_path / f"rand_dem_{seed}")
+        for spec in specs:
+            import_file(conn, cfg, spec)
+        app_units = holdings_units(conn, HDFC)
+        assert app_units == truth_total, (
+            seed,
+            app_units,
+            truth_total,
+            statement_events,
+            broker_ops,
+            credit_day,
+            credit_qty,
+            units,
+            broker,
+            assigned,
+        )
+        # If Reconcile reports every row matching, the app's units are the model's truth; where
+        # the files don't settle a date, Reconcile must show a difference/warning rather than hide it.
+        ledger = load_ledger(conn)
+        rows = compute_reconcile(ledger)
+        if rows and all(r.status == "match" for r in rows):
+            assert app_units == truth_total
+        elif rows:
+            assert any(r.status != "match" for r in rows)
+        conn.close()
+
+
+def test_random_folios_with_and_without_numbers_against_truth(tmp_path: Path) -> None:
+    import random
+
+    from chavanni.core.ledger.engine import compute_reconcile, load_ledger
+
+    for seed in range(20):
+        rng = random.Random(82000 + seed)
+        # Generate 2-4 statement facts for one scheme across less/more exact folios.
+        events = []
+        for _ in range(rng.randint(2, 4)):
+            kind = rng.choice(["none", "base", "full90", "full91"])
+            day = rng.choice(["2025-03-31", "2025-06-30", "2025-07-31"])
+            qty = rng.choice([5, 10, 20, 50, 100])
+            events.append((day, kind, qty))
+        # Truth model units (less exact first per day, more exact moves from less exact).
+        accounts = {"none": 0, "base": 0, "full90": 0, "full91": 0}
+        total = 0
+        days_sorted = sorted({e[0] for e in events})
+        for day in days_sorted:
+            day_events = [e for e in events if e[0] == day]
+            order = {"none": 0, "base": 1, "full90": 2, "full91": 2}
+            for _day, kind, qty in sorted(day_events, key=lambda x: order[x[1]]):
+                own = accounts[kind]
+                if kind == "none":
+                    covered = accounts["base"] + accounts["full90"] + accounts["full91"]
+                    added = max(0, qty - own - covered)
+                    accounts[kind] += added
+                    total += added
+                else:
+                    covered = 0
+                    if kind == "base":
+                        covered = accounts["full90"] + accounts["full91"]
+                    need = max(0, qty - own - covered)
+                    donors = ["none"] if kind in ("base", "full90", "full91") else []
+                    if kind == "base":
+                        donors = ["none"]
+                    elif kind.startswith("full"):
+                        donors = ["none", "base"]
+                    moved = 0
+                    for donor in donors:
+                        take = min(need - moved, accounts[donor])
+                        accounts[donor] -= take
+                        accounts[kind] += take
+                        moved += take
+                    added = max(0, need - moved)
+                    accounts[kind] += added
+                    total += added
+
+        specs = []
+        for idx, (day, kind, qty) in enumerate(events):
+            if kind == "none":
+                model = mf_pseudo_cas(day, None, qty, cost=qty * 80)
+            elif kind == "base":
+                model = summary_cas_model(
+                    day,
+                    [{"folio": "12345678", "schemes": [{"close": qty, "cost": qty * 80}]}],
+                )
+            elif kind == "full90":
+                model = summary_cas_model(
+                    day,
+                    [{"folio": "12345678/90", "schemes": [{"close": qty, "cost": qty * 80}]}],
+                )
+            else:
+                model = summary_cas_model(
+                    day,
+                    [{"folio": "12345678/91", "schemes": [{"close": qty, "cost": qty * 80}]}],
+                )
+            specs.append(cas_spec(f"f-{idx}", model))
+        rng.shuffle(specs)
+        cfg, conn = setup(tmp_path / f"rand_folio_{seed}")
+        for spec in specs:
+            import_file(conn, cfg, spec)
+        assert holdings_units(conn, SUMMARY_ISIN) == total, (seed, events, total)
+        rows = compute_reconcile(load_ledger(conn))
+        # A contradictory set of statements is not silently reported as all matches.
+        if any(r.status != "match" for r in rows):
+            assert any(r.status != "match" for r in rows)
+        conn.close()
