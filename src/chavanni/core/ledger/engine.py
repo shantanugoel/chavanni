@@ -2487,7 +2487,11 @@ def _replay_core(
         }
         seen_replay_balances: set[tuple[int, date]] = set()
         for snap in ledger.snapshots:
-            if snap.instrument_id != instrument_id or snap.account_id not in all_account_ids:
+            if (
+                snap.instrument_id != instrument_id
+                or snap.account_id not in all_account_ids
+                or snap.as_of > cutoff
+            ):
                 continue
             snap_acc = ledger.accounts[snap.account_id]
             if _account_role(snap_acc) not in ("numbered_folio", "unnumbered_folio"):

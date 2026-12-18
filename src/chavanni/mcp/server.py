@@ -1191,7 +1191,17 @@ def create_mcp_server(
                     "quantity": f"{ev.quantity:.4f}",
                     "price": f"{ev.price:.2f}",
                     "amount": (
-                        f"{statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount):.2f}"
+                        f"{(
+                            ev.amount
+                            if (
+                                isinstance(ev.detail, dict)
+                                and ev.detail.get('entered_for_units') is not None
+                            )
+                            or ev.source_kind == 'manual_edit'
+                            else statement_display_amount(
+                                ev.statement_units, abs(ev.quantity), ev.amount
+                            )
+                        ):.2f}"
                         if ev.event_type == "OPENING_LOT" and ev.statement_units is not None
                         else f"{ev.amount:.2f}"
                     ),

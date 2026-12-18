@@ -1273,24 +1273,6 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                   [
                                     ["all", `All (${prev.diff_events.length})`],
                                     ["new", `+ New (${prev.new_count})`],
-                                    ...(prev.diff_events.some(
-                                      (d) =>
-                                        d.event_type === "OPENING_LOT" &&
-                                        d.statement_units != null &&
-                                        Number(d.quantity) === 0
-                                    )
-                                      ? ([
-                                          [
-                                            "already_counted",
-                                            `Already counted (${prev.diff_events.filter(
-                                              (d) =>
-                                                d.event_type === "OPENING_LOT" &&
-                                                d.statement_units != null &&
-                                                Number(d.quantity) === 0
-                                            ).length})`,
-                                          ],
-                                        ] as const)
-                                      : []),
                                     ...(prev.settles_count > 0
                                       ? ([["settles", `≈ Settles (${prev.settles_count})`]] as const)
                                       : []),

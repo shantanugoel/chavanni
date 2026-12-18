@@ -619,6 +619,9 @@ def _statement_fields(ev: LedgerEvent) -> dict[str, object]:
 def _display_event_amount(ev: LedgerEvent) -> Decimal:
     """Amount shown for an event: a statement balance shows the amount for its added units."""
     if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("entered_for_units") is not None or ev.source_kind == "manual_edit":
+            return ev.amount
         return statement_display_amount(ev.statement_units, abs(ev.quantity), ev.amount)
     return ev.amount
 
@@ -2403,6 +2406,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ledger = load_ledger(conn)
         shown = next((ev for ev in ledger.events if ev.id == event_id), None)
         patch_quantity = body.quantity
+        patch_amount = body.amount
         display_units = None
         if (
             shown is not None
@@ -2411,6 +2415,18 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
         ):
             shown_units = abs(shown.quantity)
             display_units = shown_units
+            if patch_amount is not None and body.cost_known is not True:
+                # The screen shows the amount for the units this balance adds. Sending that amount
+                # back unchanged is a no-op, not a change to the stored full statement amount.
+                try:
+                    sent_amt = parse_event_decimal("amount", patch_amount)
+                except ValueError:
+                    sent_amt = None
+                shown_amt = statement_display_amount(
+                    shown.statement_units, shown_units, shown.amount
+                )
+                if sent_amt is not None and sent_amt == shown_amt:
+                    patch_amount = None
             if (
                 patch_quantity is not None
                 and (body.event_type is None or body.event_type.strip().upper() == "OPENING_LOT")
@@ -2437,7 +2453,7 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 trade_date=body.trade_date,
                 quantity=patch_quantity,
                 price=body.price,
-                amount=body.amount,
+                amount=patch_amount,
                 fees=body.fees,
                 cost_known=body.cost_known,
                 acquired_on=body.acquired_on,
