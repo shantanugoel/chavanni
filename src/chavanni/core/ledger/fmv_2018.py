@@ -76,15 +76,15 @@ def set_user_fmv_2018(conn: sqlite3.Connection, instrument_id: int, fmv: Decimal
             """
             INSERT INTO nav_2018_01_31 (instrument_id, fmv, source)
             VALUES (?, ?, ?)
-            ON CONFLICT(instrument_id) DO UPDATE
-            SET fmv = excluded.fmv, source = excluded.source
+            ON CONFLICT(instrument_id, source) DO UPDATE
+            SET fmv = excluded.fmv
             """,
             (instrument_id, format(fmv, "f"), USER_SOURCE),
         )
 
 
 def clear_user_fmv_2018(conn: sqlite3.Connection, instrument_id: int) -> bool:
-    """Remove the value the user entered, falling back to any stored or official value."""
+    """Remove only the user's row, leaving any stored/official value in place."""
     with write_tx(conn):
         cur = conn.execute(
             "DELETE FROM nav_2018_01_31 WHERE instrument_id = ? AND source = ?",

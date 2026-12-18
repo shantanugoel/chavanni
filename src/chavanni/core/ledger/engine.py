@@ -553,13 +553,19 @@ def load_ledger(
     nav_2018: dict[int, Decimal] = {}
     nav_2018_source: dict[int, str] = {}
     nav_query = (
-        f"SELECT instrument_id, fmv, source FROM nav_2018_01_31 WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)})"
+        "SELECT instrument_id, fmv, source FROM nav_2018_01_31 "
+        f"WHERE instrument_id IN ({','.join('?' for _ in loaded_ids)}) "
+        "ORDER BY instrument_id ASC, CASE WHEN source = 'user' THEN 0 ELSE 1 END, rowid ASC"
         if loaded_ids
         else "SELECT instrument_id, fmv, source FROM nav_2018_01_31 WHERE 0"
     )
     for r in conn.execute(nav_query, tuple(loaded_ids)):
-        nav_2018[r["instrument_id"]] = Decimal(r["fmv"])
-        nav_2018_source[r["instrument_id"]] = str(r["source"])
+        iid = r["instrument_id"]
+        if iid in nav_2018:
+            # The user's own row wins; otherwise the first stored/official row is used.
+            continue
+        nav_2018[iid] = Decimal(r["fmv"])
+        nav_2018_source[iid] = str(r["source"])
     # Listed shares and equity ETFs/units come from the compact official exchange list shipped
     # inside the package (issue #24). A stored row (a user entry or a feed/demo value) always wins.
     # Exact ISIN only; non-exchange-traded mutual funds use their stored NAV, never this list.

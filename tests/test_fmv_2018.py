@@ -385,6 +385,60 @@ def test_user_entered_value_is_editable_removable_and_used_for_tax(tmp_path: Pat
     conn.close()
 
 
+def test_user_entry_is_a_separate_row_and_removing_restores_stored_official_value(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    acc = _account(conn)
+    inst = _instrument(conn, MISSING, ticker="TESTCO", name="Test Co Ltd")
+    _event(conn, acc, inst, "BUY", "2016-05-10", "10", "1000", price="100")
+    _event(conn, acc, inst, "SELL", "2026-06-10", "10", "30000", price="3000")
+    # An official/stored value seeded by a feed must not be overwritten or deleted by a user entry.
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO nav_2018_01_31 (instrument_id, fmv, source) VALUES (?, '44.89', 'casparser_isin')",
+            (inst,),
+        )
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        base = client.get(f"/api/instruments/{inst}/fmv-2018").json()
+        assert base["fmv"] == "44.89" and base["source"] == "casparser_isin"
+
+        r = client.put(
+            f"/api/instruments/{inst}/fmv-2018", json={"fmv": "45.00"}, headers=ORIGIN
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["fmv"] == "45.00" and r.json()["entered_by_user"] is True
+        rows = [
+            (row["fmv"], row["source"])
+            for row in conn.execute(
+                "SELECT fmv, source FROM nav_2018_01_31 WHERE instrument_id = ? ORDER BY source",
+                (inst,),
+            )
+        ]
+        assert rows == [("44.89", "casparser_isin"), ("45.00", "user")]
+        gains_user = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        assert gains_user["rows"][0]["fmv_2018_total"] == "450.00"
+
+        d = client.delete(f"/api/instruments/{inst}/fmv-2018", headers=ORIGIN)
+        assert d.status_code == 200
+        body = d.json()
+        assert body["fmv"] == "44.89"
+        assert body["source"] == "casparser_isin"
+        assert body["entered_by_user"] is False
+        rows = [
+            (row["fmv"], row["source"])
+            for row in conn.execute(
+                "SELECT fmv, source FROM nav_2018_01_31 WHERE instrument_id = ? ORDER BY source",
+                (inst,),
+            )
+        ]
+        assert rows == [("44.89", "casparser_isin")]
+        gains_official = client.get(f"/api/gains?fy={FY}&pan_id={pid}").json()
+        assert gains_official["rows"][0]["fmv_2018_total"] == "448.90"
+    conn.close()
+
+
 def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path) -> None:
     cfg, conn = _setup(tmp_path)
     with _client(cfg, conn) as client:
