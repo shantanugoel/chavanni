@@ -41,7 +41,7 @@ from chavanni.core.ledger.models import (
     OpenLot,
     ReplayResult,
 )
-from chavanni.core.ledger.quality import is_bonus_credit
+from chavanni.core.tax.bonus_stripping import statement_bonus_difference_notes
 
 # The kinds the replay applies. A merger or an ISIN change would be stored and then ignored, so they
 # are refused until the engine supports them (#26).
@@ -283,6 +283,11 @@ def parse_draft(
         if record > today + timedelta(days=MAX_ALLOTMENT_LEAD_DAYS):
             raise CorporateActionError(
                 f"The record date cannot be more than {MAX_ALLOTMENT_LEAD_DAYS} days after today."
+            )
+        if ex > record:
+            raise CorporateActionError(
+                "The ex-date cannot be after the record date: in India the ex-date is the "
+                "record date or the trading day before it."
             )
         if record > _one_year_after(ex) or ex > _one_year_after(record):
             raise CorporateActionError(
@@ -832,17 +837,11 @@ def preview_action(
                     f"{_format_decimal(multiple, 2)} times as many. A 1-for-1 bonus doubles "
                     "a holding, so check this is the ratio the company announced."
                 )
-            if any(
-                ev.instrument_id == instrument_id
-                and ev.event_type in {"BUY", "TRANSFER_IN", "OPENING_LOT", "BONUS", "DIVIDEND_REINVEST"}
-                and is_bonus_credit(ev.detail)
-                and ev.id not in after_rep.matched_statement_bonus_credits
-                for ev in ledger.events
-            ):
-                warnings.append(
-                    "A bonus credit is already imported for this instrument, so saving another "
-                    "bonus here may count it twice. Check the imported transactions first."
+            warnings.extend(
+                statement_bonus_difference_notes(
+                    ledger, after_rep, action_id=draft_id, pan=pan
                 )
+            )
         elif draft.action_kind == "SPLIT" and draft.ratio_num < draft.ratio_den:
             warnings.append(
                 "Fewer new shares than old ones: this is a consolidation (a reverse split), "

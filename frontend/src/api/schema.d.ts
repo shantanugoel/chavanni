@@ -2646,6 +2646,11 @@ export interface components {
              * @description Statement bonus credits with no saved bonus action, with suggested form values.
              */
             bonus_credit_prefills?: components["schemas"]["BonusCreditPrefillDto"][];
+            /**
+             * Bonus Credit Notes
+             * @description Shared notes where a saved bonus and its statement credits differ by 1 unit or more.
+             */
+            bonus_credit_notes?: string[];
             /** Fmv 2018 01 31 */
             fmv_2018_01_31: string | null;
             /**

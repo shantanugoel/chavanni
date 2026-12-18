@@ -730,7 +730,9 @@ def test_mcp_get_holdings_and_overview_report_pending_bonus(world: World) -> Non
     assert "Includes 100 bonus shares due on 15 Dec 2026." in (overview["pending_bonus_note"] or "")
 
 
-def test_preview_warns_when_a_imported_bonus_credit_already_exists(world: World) -> None:
+def test_preview_matches_an_imported_bonus_credit_once_without_a_double_count_warning(
+    world: World,
+) -> None:
     inst = world.instrument()
     world.buy(world.acc_a, inst, "2020-01-10", "100", "10000")
     world.event(
@@ -744,11 +746,19 @@ def test_preview_warns_when_a_imported_bonus_credit_already_exists(world: World)
     )
     with world.client() as client:
         p = client.post(
-            "/api/corporate-actions/preview", json=_body(inst, ex_date="2021-03-01"), headers=ORIGIN
+            "/api/corporate-actions/preview",
+            json=_body(
+                inst,
+                ex_date="2021-01-10",
+                record_date="2021-01-10",
+                allotment_date="2021-01-15",
+            ),
+            headers=ORIGIN,
         )
         assert p.status_code == 200, p.text
-        warnings = p.json()["warnings"]
-    assert any("bonus credit" in w.lower() for w in warnings)
+        body = p.json()
+    assert body["units_before"] == body["units_after"] == "200"
+    assert not any("count it twice" in w.lower() for w in body["warnings"])
 
 
 # ---------------------------------------------------------------------------------------

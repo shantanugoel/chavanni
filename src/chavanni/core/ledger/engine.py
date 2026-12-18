@@ -89,7 +89,7 @@ from chavanni.core.tax.bonus_stripping import (
     apply_bonus_stripping_day,
     bonus_cost_adjustment_note,
     is_statement_bonus_credit_event,
-    link_statement_bonus_credit,
+    statement_bonus_credit_action,
     updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
@@ -2310,6 +2310,9 @@ def _replay_core(
     corporate_action_effects: list[BonusEffect] = []
     pending_bonus_credits: list[BonusEffect] = []
     matched_statement_bonus_credits: dict[int, int] = {}
+    statement_bonus_credit_linked_units: dict[int, Decimal] = {}
+    statement_bonus_credit_remaining_units: dict[int, Decimal] = {}
+    statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = {}
     cash_balances: dict[tuple[int, int], CashBalanceState] = {}
     units_by_acc_inst: dict[tuple[int, int], Decimal] = {}
     unmatched_disposals: list[UnmatchedDisposal] = []
@@ -2693,7 +2696,6 @@ def _replay_core(
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
         ]
-        action_by_id = {ca.id: ca for ca in actions}
         action_steps = _action_steps(actions, cutoff)
         statement_credits = [
             StatementBonusCredit(
@@ -2706,14 +2708,16 @@ def _replay_core(
             for ev in events_all
             if is_statement_bonus_credit_event(ev)
         ]
-        matched_bonus_effects: set[tuple[int, int]] = set()
+        explained_by_action_account: dict[tuple[int, int], Decimal] = {}
         # What each account was entitled to at the ex-date of a bonus not credited yet.
         awaiting_credit: dict[tuple[int, int], _PendingBonus] = {}
         transfer_tracker = BonusTransferTracker()
         transfer_in_events = [
             (ev.trade_date, ev.account_id, abs(ev.quantity))
             for ev in events_all
-            if ev.event_type == "TRANSFER_IN" and abs(ev.quantity) > ZERO
+            if ev.event_type == "TRANSFER_IN"
+            and abs(ev.quantity) > ZERO
+            and not is_statement_bonus_credit_event(ev)
         ]
 
         ca_idx = 0
@@ -2834,23 +2838,36 @@ def _replay_core(
                         continue
                     is_statement_bonus = is_statement_bonus_credit_event(ev)
                     if is_statement_bonus:
-                        link = link_statement_bonus_credit(
-                            credit_date=ev.trade_date,
-                            credit_units=abs(ev.quantity),
-                            account_id=aid,
-                            instrument_id=instrument_id,
-                            actions_by_id=action_by_id,
-                            effects=corporate_action_effects,
-                            used_effects=matched_bonus_effects,
-                        )
-                        if link is not None:
-                            _action, linked_effect = link
-                            matched_bonus_effects.add(
-                                (linked_effect.action_id, linked_effect.account_id)
+                        effect_units = {
+                            (eff.action_id, eff.account_id): eff.credited_units
+                            for eff in corporate_action_effects
+                            if eff.instrument_id == instrument_id
+                        }
+                        linked_action, linked_units, remaining_units = (
+                            statement_bonus_credit_action(
+                                credit_date=ev.trade_date,
+                                credit_units=abs(ev.quantity),
+                                account_id=aid,
+                                instrument_id=instrument_id,
+                                actions=actions,
+                                effect_units=effect_units,
+                                explained=explained_by_action_account,
                             )
-                            matched_statement_bonus_credits[ev.id] = linked_effect.action_id
-                            # The saved bonus action already credits these units (account by account).
-                            continue
+                        )
+                        if linked_action is not None:
+                            matched_statement_bonus_credits[ev.id] = linked_action.id
+                            statement_bonus_credit_linked_units[ev.id] = linked_units
+                            statement_bonus_credit_remaining_units[ev.id] = remaining_units
+                            key = (linked_action.id, aid)
+                            statement_bonus_credit_totals_by_action[key] = (
+                                statement_bonus_credit_totals_by_action.get(key, ZERO)
+                                + abs(ev.quantity)
+                            )
+                            if remaining_units <= ZERO:
+                                continue
+                            qty = remaining_units
+                        amount = ZERO
+                        fees = ZERO
                     # An original acquisition date (a merger or transfer, or a purchase date the
                     # user entered for an opening balance) replaces the trade date for FIFO and term.
                     facts_event = ev
@@ -3115,7 +3132,7 @@ def _replay_core(
                 transfer_in_events=transfer_in_events,
                 scheme_class_fn=scheme_class_on,
                 statement_credits=statement_credits,
-                linked_bonus_credits=matched_statement_bonus_credits,
+                statement_credit_remaining=statement_bonus_credit_remaining_units,
             )
             if updates:
                 _apply_pending_updates(awaiting_credit, corporate_action_effects, updates)
@@ -3163,6 +3180,9 @@ def _replay_core(
             corporate_action_effects=corporate_action_effects,
             pending_bonus_credits=pending_bonus_credits,
             matched_statement_bonus_credits=matched_statement_bonus_credits,
+            statement_bonus_credit_linked_units=statement_bonus_credit_linked_units,
+            statement_bonus_credit_remaining_units=statement_bonus_credit_remaining_units,
+            statement_bonus_credit_totals_by_action=statement_bonus_credit_totals_by_action,
         ),
         cp_out,
     )

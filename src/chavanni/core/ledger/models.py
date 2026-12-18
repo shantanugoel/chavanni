@@ -684,8 +684,16 @@ class ReplayResult:
     corporate_action_effects: list[BonusEffect] = field(default_factory=list)
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
-    # Statement bonus credit event id -> saved bonus action id whose units replace it (#125).
+    # Statement bonus credit event id -> saved bonus action id chosen for it (#125).
     matched_statement_bonus_credits: dict[int, int] = field(default_factory=dict)
+    # Event id -> units of that statement credit explained by the saved bonus action.
+    statement_bonus_credit_linked_units: dict[int, Decimal] = field(default_factory=dict)
+    # Event id -> units left as an unlinked statement bonus credit after rounding is dropped.
+    statement_bonus_credit_remaining_units: dict[int, Decimal] = field(default_factory=dict)
+    # (action id, account id) -> total statement credit units assigned to that bonus action.
+    statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True, slots=True)

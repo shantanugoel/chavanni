@@ -250,7 +250,7 @@ def test_statement_bonus_credit_warning_keeps_loss_and_marks_quality(
 @pytest.mark.parametrize(
     ("variant", "warns"),
     [
-        ("sale_on_credit_date", False),
+        ("sale_on_credit_date", True),
         ("sale_at_gain", False),
         ("sale_after_9_months", False),
         ("bonus_not_held_after_sale", False),
@@ -313,7 +313,7 @@ def test_saving_bonus_from_statement_credit_matches_hand_entered_bonus(tmp_path:
     try:
         for w, with_credit in ((a, True), (b, False)):
             w.inst = w.instrument()
-            w.buy(w.acc_a, w.inst, "2025-05-10", "100", "20000")
+            w.buy(w.acc_a, w.inst, "2025-04-01", "100", "20000")
             if with_credit:
                 _bonus_credit(w, w.acc_a, w.inst, "2025-06-01", "100")
             w.sell(w.acc_a, w.inst, "2025-07-01", "100", "10000")
@@ -358,7 +358,7 @@ def test_saving_bonus_from_statement_credit_matches_hand_entered_bonus(tmp_path:
                 json={
                     "instrument_id": a.inst,
                     "action_kind": "BONUS",
-                    "ex_date": prefill["ex_date"],
+                    "ex_date": "2025-06-01",
                     "record_date": "2025-06-01",
                     "allotment_date": prefill["allotment_date"],
                     "ratio_num": prefill["ratio_num"],
@@ -409,7 +409,7 @@ def test_saving_bonus_from_statement_credit_matches_hand_entered_bonus(tmp_path:
         b.conn.close()
 
 
-def test_account_by_account_credit_and_fraction_alignment_match_hand_bonus(tmp_path: Path) -> None:
+def test_fraction_difference_of_one_unit_stays_as_statement_credit(tmp_path: Path) -> None:
     def build(name: str, with_credit: bool) -> World:
         w = World(tmp_path / name)
         inst = w.instrument()
@@ -433,8 +433,10 @@ def test_account_by_account_credit_and_fraction_alignment_match_hand_bonus(tmp_p
                 out[lot.account_id] = out.get(lot.account_id, D(0)) + lot.remaining_units
             return out
 
-        assert units_by_account(a) == units_by_account(b) == {a.acc_a: D(4), a.other: D(6)}
-        assert _snapshot(a, a.inst) == _snapshot(b, b.inst)
+        # The statement shows 2 bonus units in A: the action gives 1 and the extra 1 stays as an
+        # unlinked statement credit (the larger of the two, never their sum).
+        assert units_by_account(a) == {a.acc_a: D(5), a.other: D(6)}
+        assert units_by_account(b) == {b.acc_a: D(4), b.other: D(6)}
     finally:
         a.conn.close()
         b.conn.close()
@@ -475,8 +477,8 @@ def test_only_some_accounts_have_statement_credit_and_hand_bonus_matches(tmp_pat
 def test_bonus_credit_prefill_ratio_clean_or_empty_and_account_by_account(world: World) -> None:
     inst = world.instrument()
     other = world.account(PAN_A, "A2")
-    world.buy(world.acc_a, inst, "2025-05-10", "100", "20000")
-    world.buy(other, inst, "2025-05-10", "100", "20000")
+    world.buy(world.acc_a, inst, "2025-04-01", "100", "20000")
+    world.buy(other, inst, "2025-04-01", "100", "20000")
     _bonus_credit(world, world.acc_a, inst, "2025-06-01", "50")
     ledger = load_ledger(world.conn, as_of=date(2025, 6, 2))
     (prefill,) = statement_bonus_credit_prefills(ledger, instrument_id=inst, pan=PAN_A)
@@ -561,6 +563,60 @@ def test_import_preview_warns_when_purchase_and_sale_files_create_the_case(tmp_p
         # Once the context did not exist before, previewing another file does not repeat it.
         again = preview_import(conn, raw, "buy_sell_again.csv")
         assert not any("Bonus stripping may apply" in w for w in again.warnings)
+    finally:
+        conn.close()
+
+
+def test_import_preview_links_multiple_rows_and_shows_the_same_mismatch_note_as_banner(
+    tmp_path: Path,
+) -> None:
+    cfg, conn = _setup(tmp_path)
+    try:
+        _import(
+            conn,
+            cfg,
+            _csv_file(_csv_row("BUY", "2025-05-01", "60", "200", "12000")),
+            "buy60.csv",
+        )
+        action_id = _save_bonus(conn, cfg)  # 1:1, ex/record/allotment 1 Jun 2025
+        # A mismatch of 40 units (statement 100 vs bonus 60), imported after the bonus is saved.
+        mismatch = (
+            f'"BO ID","{BO}"\n"PAN","{PAN}"\n'
+            '"Txn Date","Settlement ID","ISIN","Security Description","Debit/Credit",'
+            '"Quantity","Current Balance","Counter Party BO ID","Description"\n'
+            f'"03-06-2025","S1","{ISIN}","HDFC BANK LTD EQ","CR","100.000","100.000",'
+            '"1208160000000000","Bonus Issue"\n'
+        ).encode()
+        prev = preview_import(conn, mismatch, "mismatch.csv")
+        note = next(
+            (w for w in prev.warnings if "this bonus gives 60" in w and "statement" in w),
+            None,
+        )
+        assert note is not None and "100" in note and "never their sum" in note, prev.warnings
+        assert not any("may count it twice" in w for w in prev.warnings)
+        group = next(g for g in prev.depository_groups if g.isin == ISIN)
+        assert group.add_units == D(40)  # only the leftover 40 units are added
+
+        answers = {g.group_key: "add" for g in prev.depository_groups if g.needs_answer}
+        commit_import(
+            conn,
+            cfg,
+            prev,
+            mismatch,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+            depository_answers=answers,
+        )
+        inst = int(
+            conn.execute("SELECT id FROM instruments WHERE isin = ?", (ISIN,)).fetchone()[0]
+        )
+        sess = create_session(conn, scope="full")
+        with TestClient(create_app(cfg), base_url="https://localhost") as client:
+            client.cookies.set(session_cookie_name(cfg), sess.session_id)
+            detail = client.get(f"/api/holdings/{inst}").json()
+        # The holding banner carries the exact same note as the import preview.
+        assert note in detail["bonus_credit_notes"]
+        assert _units_and_gain(conn)[0] == D(160)
+        assert action_id > 0
     finally:
         conn.close()
 
@@ -709,7 +765,7 @@ def test_seeded_random_statement_credit_with_saved_bonus_equals_hand_bonus(
     credit_flags = [rng.random() < 0.6 for _ in range(n_accounts)]
     if not any(credit_flags):
         credit_flags[rng.randrange(n_accounts)] = True
-    deltas = [rng.choice([0, 0, 0, 1, -1]) for _ in range(n_accounts)]
+    deltas = [0 for _ in range(n_accounts)]
     sale_qty = D(rng.randint(1, int(sum(accounts_qty))))
     sale_price = D(rng.randint(20, 700))
     credit_quantities: dict[int, Decimal] = {}

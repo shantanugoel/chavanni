@@ -790,6 +790,10 @@ class HoldingDetailResponse(BaseModel):
         default_factory=list,
         description="Statement bonus credits with no saved bonus action, with suggested form values.",
     )
+    bonus_credit_notes: list[str] = Field(
+        default_factory=list,
+        description="Shared notes where a saved bonus and its statement credits differ by 1 unit or more.",
+    )
     fmv_2018_01_31: str | None
     fmv_2018_source: str | None = Field(
         default=None,

@@ -42,6 +42,8 @@ interface CorporateActionsProps {
   privacy: boolean;
   /** Statement bonus credits with no saved bonus action (#125). */
   bonusCreditPrefills?: BonusCreditPrefill[];
+  /** Shared notes where the saved bonus and statement credits differ by 1 unit or more. */
+  bonusCreditNotes?: string[];
   /** When set, open the bonus form prefilled from the credit with this date. */
   openBonusCreditDate?: string | null;
   onOpenedBonusCredit?: () => void;
@@ -184,6 +186,7 @@ const ActionForm: React.FC<FormProps> = ({
       ? formFromBonusCreditPrefill(prefill)
       : emptyCorporateActionForm(today)
   );
+  const requireRecordDate = prefill !== null && form.kind === "BONUS";
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -204,7 +207,7 @@ const ActionForm: React.FC<FormProps> = ({
   };
 
   useEffect(() => {
-    if (!readyForPreview(form)) {
+    if (!readyForPreview(form, requireRecordDate)) {
       setPreview(null);
       setPreviewError(null);
       return;
@@ -234,7 +237,7 @@ const ActionForm: React.FC<FormProps> = ({
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [form, instrumentId, editing?.id, selectedPan]);
+  }, [form, instrumentId, editing?.id, selectedPan, requireRecordDate]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -356,10 +359,13 @@ const ActionForm: React.FC<FormProps> = ({
 
       <div className={`grid gap-2 grid-cols-1 ${bonus ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
         <label className="space-y-0.5">
-          <span className="block text-[11px] text-[var(--cv-ink-muted)]">Ex-date</span>
+          <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+            Ex-date{requireRecordDate ? " (required)" : ""}
+          </span>
           <input
             type="date"
             value={form.exDate}
+            required={requireRecordDate}
             min={EARLIEST_ACTION_DATE}
             max={today}
             onChange={(e) => set({ exDate: e.target.value })}
@@ -368,10 +374,13 @@ const ActionForm: React.FC<FormProps> = ({
         </label>
         {bonus && (
           <label className="space-y-0.5">
-            <span className="block text-[11px] text-[var(--cv-ink-muted)]">Record date (optional)</span>
+            <span className="block text-[11px] text-[var(--cv-ink-muted)]">
+              {requireRecordDate ? "Record date (required)" : "Record date (optional)"}
+            </span>
             <input
               type="date"
               value={form.recordDate}
+              required={requireRecordDate}
               min={EARLIEST_ACTION_DATE}
               max={maxAllotment}
               onChange={(e) => set({ recordDate: e.target.value })}
@@ -594,6 +603,7 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
   selectedPan,
   privacy,
   bonusCreditPrefills = [],
+  bonusCreditNotes = [],
   openBonusCreditDate = null,
   onOpenedBonusCredit,
   onChanged,
@@ -679,19 +689,26 @@ export const CorporateActions: React.FC<CorporateActionsProps> = ({
         )}
       </div>
 
-      {bonusCreditPrefills.length > 0 && formFor === null && (
+      {(bonusCreditPrefills.length > 0 || bonusCreditNotes.length > 0) && formFor === null && (
         <div
           role="note"
           className="p-2.5 rounded-[6px] border border-[var(--cv-warning)]/50 bg-[var(--cv-warning-soft)] text-[12px] space-y-1.5"
         >
           <div className="font-semibold text-[var(--cv-warning)]">
-            Statement bonus credit needs its record date
+            Statement bonus credit
           </div>
-          <p className="text-[var(--cv-ink-muted)] leading-snug">
-            A bonus credit from a statement has no saved bonus action, so bonus stripping may apply
-            to a loss in the 9 months after it. Save the bonus with its record date; the imported
-            credit will not be counted twice.
-          </p>
+          {bonusCreditPrefills.length > 0 && (
+            <p className="text-[var(--cv-ink-muted)] leading-snug">
+              A bonus credit from a statement has no saved bonus action, so bonus stripping may apply
+              to a loss around it. Save the bonus with its record date; matching statement credits
+              are counted with the saved bonus, never added on top.
+            </p>
+          )}
+          {bonusCreditNotes.map((note) => (
+            <p key={note} className="text-[var(--cv-ink-muted)] leading-snug">
+              {note}
+            </p>
+          ))}
           <ul className="space-y-1">
             {bonusCreditPrefills.map((p) => (
               <li key={`${p.credit_date}-${p.account_labels?.join(",") ?? ""}`} className="flex flex-wrap items-center gap-2">

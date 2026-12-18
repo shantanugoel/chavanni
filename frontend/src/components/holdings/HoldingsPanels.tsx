@@ -885,6 +885,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             selectedPan={selectedPan}
             privacy={privacy}
             bonusCreditPrefills={detail.bonus_credit_prefills ?? []}
+            bonusCreditNotes={detail.bonus_credit_notes ?? []}
             openBonusCreditDate={openBonusCreditDate ?? panelBonusCreditDate}
             onOpenedBonusCredit={() => {
               setPanelBonusCreditDate(null);

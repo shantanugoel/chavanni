@@ -43,6 +43,8 @@ PRICE_MISSING = "price_missing"
 COST_KNOWN_KEY = "cost_known"
 ACQUIRED_KNOWN_KEY = "acquired_known"
 ACQUIRED_ON_KEY = "original_acq_date"
+# The CAS parser maps a BONUS transaction to a zero-amount BUY; this marks it as a bonus credit.
+BONUS_CREDIT_KEY = "bonus_credit"
 ENTERED_FOR_UNITS_KEY = "entered_for_units"
 # Set when the user supplied a cost in an edit, so rows can show cost source "user-entered" (#23).
 USER_ENTERED_COST_KEY = "cost_entered_by_user"
@@ -241,11 +243,47 @@ def is_opening_balance(detail: Mapping[str, object]) -> bool:
     return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
 
 
+_BONUS_FOLLOW_WORDS = frozenset(
+    {
+        "issue",
+        "issues",
+        "allotment",
+        "allotted",
+        "share",
+        "shares",
+        "unit",
+        "units",
+        "credit",
+        "credited",
+        "entitlement",
+        "stock",
+        "stocks",
+        "securities",
+        "bonus",
+    }
+)
+
+
 def is_bonus_credit(detail: Mapping[str, object]) -> bool:
-    """A depository credit whose narration says it is a bonus issue (cost is nil by law)."""
-    text = f"{detail.get('description') or ''} {detail.get('narration') or ''}"
-    normalized = _NARRATION_SEPARATOR_RE.sub(" ", text)
-    return bool(_BONUS_RE.search(normalized))
+    """A statement credit whose own narration says it is a bonus issue (cost is nil by law).
+
+    A CAS BONUS row is marked explicitly by the parser. For narrations, match the words for the
+    kind of movement (Bonus Issue, Bonus Allotment, BONUS, ...), not a company named Bonus Ltd.
+    """
+    if detail.get(BONUS_CREDIT_KEY) is True:
+        return True
+    raw = detail.get("narration") or detail.get("description") or ""
+    normalized = _NARRATION_SEPARATOR_RE.sub(" ", str(raw)).strip().lower()
+    tokens = normalized.split()
+    for i, token in enumerate(tokens):
+        if token != "bonus":
+            continue
+        if i == len(tokens) - 1:
+            return True
+        following = tokens[i + 1]
+        if following in _BONUS_FOLLOW_WORDS or following[:1].isdigit():
+            return True
+    return False
 
 
 def acquisition_facts(

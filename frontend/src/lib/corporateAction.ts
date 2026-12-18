@@ -53,8 +53,16 @@ export function corporateActionUpdateBody(
 }
 
 /** Whether every field the preview needs has something in it. */
-export function readyForPreview(form: CorporateActionFormValues): boolean {
-  return Boolean(form.exDate.trim() && form.held.trim() && form.received.trim());
+export function readyForPreview(
+  form: CorporateActionFormValues,
+  requireRecordDate = false
+): boolean {
+  return Boolean(
+    form.exDate.trim() &&
+      form.held.trim() &&
+      form.received.trim() &&
+      (!requireRecordDate || form.kind !== "BONUS" || form.recordDate.trim())
+  );
 }
 
 /** "1 share" / "2 shares", or "1 unit" / "2 units" for a mutual fund. */
@@ -107,7 +115,7 @@ export function formFromSaved(saved: {
 /** A statement bonus credit's suggested bonus form values (issue #125). */
 export interface BonusCreditPrefill {
   credit_date: string;
-  ex_date: string;
+  ex_date?: string | null;
   record_date?: string | null;
   allotment_date: string;
   ratio_num: string;
@@ -116,11 +124,11 @@ export interface BonusCreditPrefill {
   account_labels?: string[];
 }
 
-/** The existing bonus form filled from a statement credit; its record date is left to the user. */
+/** The existing bonus form filled from a statement credit; ex-date and record date are left empty. */
 export function formFromBonusCreditPrefill(prefill: BonusCreditPrefill): CorporateActionFormValues {
   return {
     kind: "BONUS",
-    exDate: prefill.ex_date,
+    exDate: prefill.ex_date ?? "",
     recordDate: prefill.record_date ?? "",
     allotmentDate: prefill.allotment_date,
     held: prefill.ratio_den,
