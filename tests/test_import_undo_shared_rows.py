@@ -746,3 +746,46 @@ def test_random_cas_and_trade_sequences_match_fresh_database(tmp_path: Path, see
             sc.imp(name)
         sc.check()
     sc.close()
+
+
+# --------------------------------------------------------------------------------------
+# Regression sequences found by random search (one trade, four files, `replace_existing`)
+# --------------------------------------------------------------------------------------
+
+
+def _one_slot_files(row: str, odd_price: str, usual_price: str) -> dict[str, bytes]:
+    """Five tradebooks (f0..f4) of one trade; f0 has `odd_price`, the others `usual_price`."""
+    out: dict[str, bytes] = {}
+    for idx in range(5):
+        price = odd_price if idx == 0 else usual_price
+        out[f"f{idx}"] = HEADER + row.format(price=price).encode() + b"\n" * idx
+    return out
+
+
+def _run_sequence(tmp_path: Path, files: dict[str, bytes], steps: str) -> None:
+    sc = _scenario(tmp_path, **files)
+    sc.resolution = "replace_existing"
+    for step in steps.split(", "):
+        verb, name = step.split(" ")
+        (sc.imp if verb == "import" else sc.undo)(name)
+        sc.check()
+    sc.close()
+
+
+def test_one_trade_in_four_files_is_never_counted_twice_infy(tmp_path: Path) -> None:
+    files = _one_slot_files(
+        "INFY,INE009A01021,2026-04-12,NSE,EQ,buy,5,{price},\n", "1805.00", "1800.00"
+    )
+    steps = "import f4, import f0, import f1, import f2, undo f0, import f0, undo f1, undo f0"
+    _run_sequence(tmp_path, files, steps)
+
+
+def test_one_trade_in_four_files_is_never_counted_twice_reliance(tmp_path: Path) -> None:
+    files = _one_slot_files(
+        "RELIANCE,INE002A01018,2026-04-15,NSE,EQ,buy,4,{price},\n", "2505.00", "2500.00"
+    )
+    steps = (
+        "import f4, import f2, import f0, undo f2, import f1, import f2, undo f0, import f0, "
+        "undo f1, undo f0"
+    )
+    _run_sequence(tmp_path, files, steps)

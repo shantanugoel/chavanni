@@ -102,23 +102,6 @@ CREATE TABLE IF NOT EXISTS ledger_events (
     UNIQUE(source_kind, account_id, dedup_key, occurrence_index)
 ) STRICT;
 
--- Rows a committed file contains but whose ledger representation was already present.
-CREATE TABLE IF NOT EXISTS import_duplicate_rows (
-    import_file_id INTEGER NOT NULL REFERENCES import_files(id),
-    account_id INTEGER NOT NULL REFERENCES accounts(id),
-    instrument_id INTEGER NOT NULL REFERENCES instruments(id),
-    dedup_key TEXT NOT NULL,
-    occurrence_index INTEGER NOT NULL,
-    matched_event_id INTEGER REFERENCES ledger_events(id),
-    after_event_id INTEGER REFERENCES ledger_events(id),
-    row_index INTEGER NOT NULL,
-    event_data TEXT NOT NULL,
-    PRIMARY KEY(import_file_id, account_id, dedup_key, occurrence_index)
-) STRICT;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_import_duplicate_match
-    ON import_duplicate_rows(matched_event_id, import_file_id);
-
 CREATE INDEX IF NOT EXISTS idx_ledger_events_acc_inst_date
     ON ledger_events(account_id, instrument_id, trade_date, id);
 CREATE INDEX IF NOT EXISTS idx_ledger_events_import_file
@@ -142,7 +125,6 @@ CREATE TABLE IF NOT EXISTS statement_snapshots (
     id INTEGER PRIMARY KEY,
     import_file_id INTEGER NOT NULL REFERENCES import_files(id),
     account_id INTEGER NOT NULL REFERENCES accounts(id),
-    statement_account_id INTEGER REFERENCES accounts(id),
     instrument_id INTEGER NOT NULL REFERENCES instruments(id),
     as_of TEXT NOT NULL,
     reported_units TEXT NOT NULL,
