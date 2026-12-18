@@ -50,6 +50,14 @@ function metricCard(page: Page, label: string) {
   return page.getByText(label, { exact: true }).locator("..");
 }
 
+async function expectOverview(page: Page, units: number): Promise<void> {
+  const value = holdingValue(units);
+  const cost = holdingCost(units);
+  await expect(page.locator("main h1").first()).toContainText(inr(value));
+  await expect(metricCard(page, "Invested Capital")).toContainText(inr(cost));
+  await expect(metricCard(page, "Unrealized P&L")).toContainText(`+${inr(value - cost)}`);
+}
+
 function primaryNav(page: Page) {
   return page.getByRole("navigation", { name: "Primary" });
 }
@@ -79,10 +87,7 @@ test("signs in with a CLI session and shows Overview", async ({ page, appServer 
   await expect(page.getByText("Invested Capital")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out" })).toBeVisible();
   await selectPan(page, panLabel(HOLDING.pan));
-  await expect(page.locator("main h1").first()).toContainText(inr(holdingValue(HOLDING.initialUnits)));
-  await expect(metricCard(page, "Invested Capital")).toContainText(
-    inr(holdingCost(HOLDING.initialUnits))
-  );
+  await expectOverview(page, HOLDING.initialUnits);
   expect(page.url()).not.toMatch(/[A-Za-z]{5}\d{4}[A-Za-z]/);
 });
 
@@ -93,9 +98,7 @@ test("import preview and commit update Holdings and Overview without reloading",
   await signInWithCreateSession(appServer, page.context());
   await page.goto(appServer.url);
   await selectPan(page, panLabel(HOLDING.pan));
-  await expect(metricCard(page, "Invested Capital")).toContainText(
-    inr(holdingCost(HOLDING.initialUnits))
-  );
+  await expectOverview(page, HOLDING.initialUnits);
   // Load Holdings before the import so the test notices a missing refresh after commit.
   await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
   await expectHoldingRow(page, HOLDING.initialUnits);
@@ -121,13 +124,7 @@ test("import preview and commit update Holdings and Overview without reloading",
   await expectHoldingRow(page, newUnits);
 
   await primaryNav(page).getByRole("button", { name: "Overview" }).click();
-  await expect(metricCard(page, "Invested Capital")).toContainText(
-    inr(holdingCost(newUnits))
-  );
-  await expect(metricCard(page, "Invested Capital")).not.toContainText(
-    inr(holdingCost(newUnits) * 2)
-  );
-  await expect(page.locator("main h1").first()).toContainText(inr(holdingValue(newUnits)));
+  await expectOverview(page, newUnits);
   expect(
     await page.evaluate(
       () => (window as unknown as { __chavanniSamePage?: string }).__chavanniSamePage
@@ -307,9 +304,13 @@ test("opens a holding panel with its values", async ({ page, appServer }) => {
   await holdingRow.click();
   const panel = page.getByRole("complementary", { name: HOLDING.name });
   await expect(panel).toBeVisible();
-  await expect(panel).toContainText("Market value");
-  await expect(panel).toContainText(inr(holdingValue(HOLDING.initialUnits), 2));
-  await expect(panel).toContainText(inr(holdingCost(HOLDING.initialUnits), 2));
+  // Each amount beside its own label, so swapped figures can't pass.
+  const value = holdingValue(HOLDING.initialUnits);
+  const cost = holdingCost(HOLDING.initialUnits);
+  const figure = (label: string) => panel.getByText(label, { exact: true }).first().locator("..");
+  await expect(figure("Market value")).toHaveText(`Market value${inr(value, 2)}`);
+  await expect(figure("Cost basis")).toHaveText(`Cost basis${inr(cost, 2)}`);
+  await expect(figure("Unrealized P&L")).toContainText(`+${inr(value - cost, 2)}`);
   await expect.poll(async () => (await chartNumbers(panel)).length).toBeGreaterThan(0);
   await expect(
     panel.getByRole("button", { name: "Record transaction for this holding" })
