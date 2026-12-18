@@ -2721,17 +2721,6 @@ export interface components {
             /** Ignored */
             ignored: boolean;
         };
-        /** ReverseImportDto */
-        ReverseImportDto: {
-            /** Import File Id */
-            import_file_id: number;
-            /** Reversed Events */
-            reversed_events: number;
-            /** Restored Events */
-            restored_events: number;
-            /** Decisions */
-            decisions: components["schemas"]["UndoDecisionDto"][];
-        };
         /**
          * ReturnsLeftOutDto
          * @description One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84).
@@ -2757,6 +2746,17 @@ export interface components {
              * @description Whether TWR leaves those instruments out too.
              */
             twr: boolean;
+        };
+        /** ReverseImportDto */
+        ReverseImportDto: {
+            /** Import File Id */
+            import_file_id: number;
+            /** Reversed Events */
+            reversed_events: number;
+            /** Restored Events */
+            restored_events: number;
+            /** Decisions */
+            decisions: components["schemas"]["UndoDecisionDto"][];
         };
         /** RiskNoteDto */
         RiskNoteDto: {
