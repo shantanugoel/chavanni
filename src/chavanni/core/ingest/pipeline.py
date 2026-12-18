@@ -2722,8 +2722,8 @@ def _units_added_decision(
             "not asked."
         ),
         if_wrong=(
-            "If you don't hold these units, delete the row on the Events page. If you do, enter "
-            "their cost and purchase date there."
+            "If you don't hold these units, delete the row in Holdings → Ledger events. If you do, "
+            "enter their cost and purchase date there."
         ),
     )
 
@@ -2743,7 +2743,7 @@ def _conflict_decision(
     theirs = f"{other}'s {partner['event_type'].lower()} of {_plain(partner['quantity'])} on {partner['trade_date']}"
     if kept_both:
         what = f"Kept both {name} rows: {mine} and {theirs}. They look like one trade; you were not asked."
-        wrong = "If they are one trade, delete one of the two rows on the Events page."
+        wrong = "If they are one trade, delete one of the two rows in Holdings → Ledger events."
     else:
         what = (
             f"{name}: {mine} replaced {theirs}. The two clash and you were not asked which to keep."
