@@ -547,6 +547,11 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
             raise IngestionError(
                 f"The ledger archive is damaged and could not be read ({exc}). Nothing was saved."
             ) from exc
+        except Exception as exc:  # noqa: BLE001 - every reading error must be a clear refusal
+            raise IngestionError(
+                f"The ledger archive could not be read ({type(exc).__name__}: {exc}). "
+                "Nothing was saved."
+            ) from exc
     _validate_archive_references(tables)
     return ExportArchive(
         format_version=version,

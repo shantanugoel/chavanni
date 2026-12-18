@@ -279,6 +279,8 @@ def _collect_imports(config: Config) -> dict[str, bytes]:
         return out
     if root.is_symlink() or not root.is_dir():
         raise BackupError(f"{root} is not a regular folder; cannot back up the raw statements.")
+    found: list[tuple[str, Path, int]] = []
+    total = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         base = Path(dirpath)
         for dname in list(dirnames):
@@ -301,7 +303,23 @@ def _collect_imports(config: Config) -> dict[str, bytes]:
                 )
             rel = p.relative_to(root).as_posix()
             safe_import_relpath(rel)
+            try:
+                size = p.stat().st_size
+            except OSError as exc:
+                raise BackupError(f"Cannot read {p.relative_to(root)} ({exc}).") from exc
+            total += size
+            if total > MAX_TAR_PAYLOAD_BYTES:
+                raise BackupError(
+                    f"The backup is too large: the raw statements exceed the "
+                    f"{MAX_TAR_PAYLOAD_BYTES // (1024 * 1024)} MB limit (same limit restore "
+                    "accepts). Nothing was written."
+                )
+            found.append((rel, p, size))
+    for rel, p, _size in found:
+        try:
             out[rel] = p.read_bytes()
+        except OSError as exc:
+            raise BackupError(f"Cannot read {rel} ({exc}). Nothing was written.") from exc
     return out
 
 

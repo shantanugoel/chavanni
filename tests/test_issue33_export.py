@@ -189,6 +189,14 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
         f"/api/events/{wipro_open['id']}", json={"acquired_on": "2020-01-15"}, headers=hdrs
     )
     assert r.status_code == 200, r.text
+    # A user-entered 31-Jan-2018 FMV (schema v5 keyed by instrument and source) must round-trip.
+    hdfc_hold = next(h for h in holdings if h["name"].startswith("HDFC Bank"))
+    r = client.put(
+        f"/api/instruments/{hdfc_hold['instrument_id']}/fmv-2018",
+        json={"fmv": "2000.00"},
+        headers=hdrs,
+    )
+    assert r.status_code == 200, r.text
     # A dismissed note is a user choice too.
     sconn = connect_rw(src.db_path)
     try:
@@ -237,6 +245,19 @@ def test_export_import_demo_roundtrip_identical_and_second_import_adds_nothing(
     for path in api_paths:
         after = _json_api(dst_client, path)
         assert after == before[path], f"{path} differs after export/import"
+    # The user-entered 2018 FMV and the existing stored value both came back.
+    conn_nav = connect_rw(dst.db_path)
+    try:
+        nav_rows = conn_nav.execute(
+            "SELECT source, fmv FROM nav_2018_01_31 WHERE instrument_id = ? ORDER BY source",
+            (hdfc_hold["instrument_id"],),
+        ).fetchall()
+        assert [(r["source"], r["fmv"]) for r in nav_rows] == [
+            ("nse_seed", "1810.00"),
+            ("user", "2000.00"),
+        ]
+    finally:
+        conn_nav.close()
     # Specifically the facts from the issue.
     events = _json_api(dst_client, "/api/events?limit=5000")
     assert any(e["instrument_name"] == "Custom Asset" for e in events)
@@ -447,16 +468,19 @@ def test_every_schema_table_is_classified(tmp_path: Path) -> None:
     left_out = set(LEFT_OUT_TABLES)
     assert exported.isdisjoint(rebuilt) and exported.isdisjoint(left_out) and rebuilt.isdisjoint(left_out)
     assert exported | rebuilt | left_out == tables
-    # Every exported table has columns/a CSV file, and every archive column exists on its table.
-    assert {"ledger_events.csv", *[f for _t, (f, _c) in []]} <= set(TABLE_COLUMNS)
-    assert set(TABLE_COLUMNS["ledger_events.csv"]) == set(EVENT_COLUMNS)
-    # A table the app exports must also be in the exported classification.
-    archive_tables = {
-        f.removesuffix(".csv") for f in TABLE_COLUMNS
-    } | {"app_settings"}
-    assert exported >= {t for t in archive_tables if t in exported}
-
-
+    # Every exported table is actually written to the archive by a known CSV column list.
+    for table in exported:
+        if table == "ledger_events":
+            assert set(TABLE_COLUMNS["ledger_events.csv"]) == set(EVENT_COLUMNS)
+        else:
+            assert f"{table}.csv" in TABLE_COLUMNS, table
+    # Every deliberately left-out table explains why and is not in the archive.
+    for table, reason in LEFT_OUT_TABLES.items():
+        assert reason.strip()
+        assert f"{table}.csv" not in TABLE_COLUMNS
+    # Tables from the archive columns are all real schema tables.
+    archive_tables = {name.removesuffix(".csv") for name in TABLE_COLUMNS}
+    assert archive_tables <= tables
 def test_web_export_archive_endpoints_and_unknown_csv_version(tmp_path: Path) -> None:
     src = _demo_cfg(tmp_path, "web")
     client = _client(src)
