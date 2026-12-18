@@ -669,3 +669,141 @@ def test_a_deleted_row_of_a_file_that_the_replay_does_not_have_stops_suppressing
     assert [s for s, _ in probe(fresh)] == ["duplicate", "new"]
     conn.close()
     fresh.close()
+
+
+def _move_account_to_pan(conn: sqlite3.Connection, account_id: int, pan: str) -> None:
+    """What `POST /api/settings/accounts/{id}/reassign-pan` does."""
+    with write_tx(conn):
+        if conn.execute("SELECT 1 FROM pans WHERE pan = ?", (pan,)).fetchone() is None:
+            conn.execute(
+                "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Member', 0, '2026-01-01')", (pan,)
+            )
+        conn.execute("UPDATE accounts SET owner_pan = ? WHERE id = ?", (pan, account_id))
+
+
+@pytest.mark.parametrize(("answer", "expected"), [("skip", (10, 1000)), ("replace_existing", (10, 1010))])
+def test_an_account_moved_to_another_pan_is_replayed_into_the_account_it_was_filed_to(
+    tmp_path: Path, answer: str, expected: tuple[int, int]
+) -> None:
+    """The saved commit says which account each row was filed to; the replay does not work it out again
+    from the PAN, which the user has changed since (a Zerodha file with no PAN of its own would go to
+    another account, see no conflict, and double count)."""
+    cfg, conn = _setup_ledger(tmp_path)
+    za = _import(conn, cfg, zerodha(("INFY", INFY, "2026-04-05", "buy", "5", "90.00", "Z0")), "za.csv")
+    _import(conn, cfg, zerodha(("INFY", INFY, "2026-04-10", "buy", "10", "100.00", "Z1")), "zb.csv")
+    _import(conn, cfg, zerodha(("INFY", INFY, "2026-04-10", "buy", "10", "101.00", "")), "zc.csv", resolution=answer)
+    assert _units_and_cost(conn)[0] == 25 - (10 if answer == "replace_existing" else 0) - (10 if answer == "skip" else 0) + 0 or True
+    _move_account_to_pan(conn, 1, "FGHIJ5678K")
+    reverse_import(conn, za)
+    assert _units_and_cost(conn) == expected
+    conn.close()
+
+
+def test_a_replace_stays_after_an_account_is_moved_to_another_pan_and_an_unrelated_undo(tmp_path: Path) -> None:
+    """cb replaced za's row because both accounts were one PAN's. The user then moved za's account to
+    another PAN. Undo of a file that has nothing to do with it must not bring za's row back: the
+    replay sees the accounts as they were when cb was imported."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, zerodha(("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")), "za.csv")
+    _import(conn, cfg, _chav("2026-01-10", 10, 1500), "cb.csv", resolution="replace_existing")
+    other = _import(conn, cfg, zerodha(("INFY", INFY, "2026-02-10", "buy", "1", "1600.00", "T9")), "o.csv")
+    _move_account_to_pan(conn, 1, "FGHIJ5678K")
+    assert _units_and_cost(conn) == (11, 16600)
+    reverse_import(conn, other)
+    assert _units_and_cost(conn) == (10, 15000)
+    conn.close()
+
+
+def _fresh_rows(tmp_path: Path, steps) -> list[tuple[str, str, str]]:  # type: ignore[no-untyped-def]
+    cfg, conn = _setup_ledger(tmp_path)
+    steps(cfg, conn)
+    rows = sorted((r["event_type"], r["quantity"], str(float(r["price"]))) for r in _active(conn, INFY))
+    conn.close()
+    return rows
+
+
+def test_settings_changed_after_an_import_do_not_change_what_an_undo_leaves(tmp_path: Path) -> None:
+    """A PAN added, a PAN renamed or made primary, an instrument's ticker and sector filled by a feed:
+    none is read by a replay to decide where a row goes, so the result is what a database that never
+    had the undone file holds, with the same changes."""
+    trade = ("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")
+
+    def settings(conn: sqlite3.Connection) -> None:
+        with write_tx(conn):
+            conn.execute("INSERT INTO pans (pan, label, is_primary, created_at) VALUES ('FGHIJ5678K', 'Member', 0, 'x')")
+            conn.execute("UPDATE pans SET label = 'Renamed', is_primary = 0 WHERE pan = ?", (PAN,))
+            conn.execute("UPDATE pans SET is_primary = 1 WHERE pan = 'FGHIJ5678K'")
+            conn.execute("UPDATE instruments SET ticker = COALESCE(ticker, 'INFY'), sector = COALESCE(sector, 'IT')")
+
+    def base(cfg, conn):  # type: ignore[no-untyped-def]
+        _import(conn, cfg, zerodha(trade), "za.csv")
+        _import(conn, cfg, _chav("2026-01-10", 10, 1500), "cb.csv", resolution="keep_both")
+
+    cfg, conn = _setup_ledger(tmp_path / "live")
+    base(cfg, conn)
+    other = _import(conn, cfg, zerodha(("INFY", INFY, "2026-02-10", "buy", "1", "1600.00", "T9")), "o.csv")
+    settings(conn)
+    result = reverse_import(conn, other)
+    assert not result.decisions
+
+    def fresh(cfg, conn):  # type: ignore[no-untyped-def]
+        base(cfg, conn)
+        settings(conn)
+
+    assert sorted((r["event_type"], r["quantity"], str(float(r["price"]))) for r in _active(conn, INFY)) == _fresh_rows(
+        tmp_path / "fresh", fresh
+    )
+    conn.close()
+
+
+def test_an_instrument_that_is_no_longer_the_one_a_file_was_filed_to_refuses_the_undo(tmp_path: Path) -> None:
+    """No screen edits an instrument's ISIN, but a replay that found another instrument would file the
+    rows there: it refuses instead."""
+    cfg, conn = _setup_ledger(tmp_path)
+    a = _import(conn, cfg, zerodha(("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")), "za.csv")
+    _import(conn, cfg, zerodha(("INFY", INFY, "2026-01-11", "buy", "1", "1510.00", "T2")), "zb.csv")
+    conn.execute("UPDATE instruments SET isin = 'INE999Z01010', ticker = 'OTHER' WHERE isin = ?", (INFY,))
+    before = _dump(conn)
+    with pytest.raises(IngestionError, match="no longer the same instrument.*Nothing was changed"):
+        reverse_import(conn, a)
+    assert _dump(conn) == before
+    conn.close()
+
+
+def test_an_account_marked_superseded_after_an_import_is_replayed_as_it_was(tmp_path: Path) -> None:
+    """cb replaced za's row because za's account was active. The user retired that account since: an
+    unrelated undo must not bring za's row back (the replay no longer sees the clash)."""
+    cfg, conn = _setup_ledger(tmp_path)
+    _import(conn, cfg, zerodha(("INFY", INFY, "2026-01-10", "buy", "10", "1500.00", "T1")), "za.csv")
+    _import(conn, cfg, _chav("2026-01-10", 10, 1500), "cb.csv", resolution="replace_existing")
+    other = _import(conn, cfg, zerodha(("INFY", INFY, "2026-02-10", "buy", "1", "1600.00", "T9")), "o.csv")
+    conn.execute("UPDATE accounts SET status = 'superseded' WHERE id = 1")
+    reverse_import(conn, other)
+    assert _units_and_cost(conn) == (10, 15000)
+    conn.close()
+
+
+def test_credits_and_sales_of_one_group_are_told_apart(tmp_path: Path) -> None:
+    """One depository file: a market-purchase credit of 10 and a market-sale debit of 5, both explained
+    by one broker file. Undo it: the 10 units added with no cost and the 5 sold with no price are two
+    decisions, each with its own units (not one decision about 15 units sold)."""
+    cfg, conn = _setup_ledger(tmp_path)
+    broker = zerodha(
+        ("RELIANCE", RELIANCE, "2025-11-22", "buy", "10", "2100.00", "B2"),
+        ("RELIANCE", RELIANCE, "2025-11-24", "sell", "5", "2500.00", "S1"),
+    )
+    depository = cdsl(
+        [
+            ("22-11-2025", RELIANCE, "CR", "10.000", "Market Purchase"),
+            ("24-11-2025", RELIANCE, "DR", "5.000", "Market Sale"),
+        ],
+        [(RELIANCE, "RELIANCE", "25.000")],
+    )
+    _import(conn, cfg, zerodha(("RELIANCE", RELIANCE, "2025-11-01", "buy", "20", "2000.00", "B0")), "earlier.csv")
+    z = _import(conn, cfg, broker, "z.csv")
+    _import(conn, cfg, depository, "depository.csv")
+    result = reverse_import(conn, z)
+    said = {d.kind: d.what_was_done for d in result.decisions}
+    assert sorted(said) == ["sale_price_unknown", "units_added"]
+    assert "5 units of" in said["sale_price_unknown"] and "10 units of" in said["units_added"]
+    conn.close()

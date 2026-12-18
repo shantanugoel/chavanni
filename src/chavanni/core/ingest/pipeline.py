@@ -33,6 +33,7 @@ from chavanni.core.ingest.depository import (
     group_question_kind,
     group_reason,
     load_accounts,
+    question_kind_for,
     select_settled_rows,
     snapshot_without_rows,
     stored_settlements_from_states,
@@ -540,11 +541,14 @@ def preview_statement(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     ask_depository: bool = True,
+    account_ids: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
     `ask_depository=False` skips the trial runs that work out depository questions when the file
-    has no depository rows; it never changes the answer for a file that has some.
+    has no depository rows; it never changes the answer for a file that has some. `account_ids`
+    says which account each statement account is filed to (a replay knows: it is what the commit
+    saved), instead of working it out again from the PAN, which the user can have changed since.
     """
     confirmations = _clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
@@ -568,7 +572,10 @@ def preview_statement(
     secondary_joint_keys: set[str] = set()
 
     for acc in parsed.accounts:
-        row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
+        if account_ids is not None and acc.account_key in account_ids:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (account_ids[acc.account_key],)).fetchone()
+        else:
+            row = _resolve_account(conn, acc, confirmations.get(acc.account_key) or acc.detected_pan)[1]
         existing_pan = row["owner_pan"] if row else None
         if row:
             existing_acc_ids[acc.account_key] = int(row["id"])
@@ -2431,12 +2438,17 @@ def _store_commit(
             }
             if origins:
                 beside[str(d.row_index)] = sorted(origins)
+    account_states = {
+        str(r["id"]): [r["owner_pan"], r["status"], r["superseded_by"]]
+        for r in conn.execute("SELECT id, owner_pan, status, superseded_by FROM accounts")
+    }
     content = {
         "statement": statement_to_json(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
         "account_ids": dict(account_ids),
         "account_pans": {k: v for k, v in account_pans.items() if v},
+        "account_states": account_states,
         "instrument_ids": dict(instrument_ids),
         "resolutions": {str(i): act for i, act in conflict_actions.items()},
         "answers": dict(answers),
@@ -2645,6 +2657,7 @@ class _StoredCommit:
     instrument_ids: dict[str, int]
     account_ids: dict[str, int]
     account_pans: dict[str, str]
+    account_states: dict[int, tuple[str | None, str, int | None]]  # account -> PAN, status, superseded_by when it finished
     resolutions: dict[str, str]
     answers: dict[str, str]
     beside: dict[str, frozenset[str]]  # statement row -> origins of the rows beside it
@@ -2743,6 +2756,10 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
             instrument_ids=content["instrument_ids"],
             account_ids=content["account_ids"],
             account_pans=content["account_pans"],
+            account_states={
+                int(k): (None if v[0] is None else str(v[0]), str(v[1]), None if v[2] is None else int(v[2]))
+                for k, v in content["account_states"].items()
+            },
             resolutions=content["resolutions"],
             answers=content["answers"],
             beside={str(k): frozenset(str(o) for o in v) for k, v in content["beside"].items()},
@@ -2814,7 +2831,7 @@ def _plain(value: object) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-_NOT_ASKED = "The trades that used to explain them were in a file that is now undone, so you were not asked."
+_NOT_ASKED = "Nothing in your other files explains them now, so you were not asked."
 
 # What an undo says about a depository group that now needs an answer nobody gave, by what the
 # file asked about: (decision kind, what was done, what to do if it is wrong). Every way out is
@@ -2962,6 +2979,25 @@ class _Replay:
             "SELECT sha256, filename FROM import_files WHERE id = ?", (c.import_file_id,)
         ).fetchone()
         _save_ignored_instruments(self.db, c.ignored, now=self.now)
+        # Each instrument is found again by what the statement says of it; if that is now another
+        # instrument (or none), the rows would be filed to the wrong one.
+        for key, inst in parsed.instruments.items():
+            if ids[key] in self.scope:
+                found = _find_existing_instrument(self.db, inst)
+                if found is None or int(found["id"]) != int(ids[key]):
+                    raise IngestionError(
+                        f"Import #{c.import_file_id} would have to be imported again for this undo, "
+                        f"and {inst.name} is no longer the same instrument it was filed to. "
+                        "Nothing was changed."
+                    )
+        # The accounts are as they were when the file was imported (PAN, active or superseded): which
+        # rows are beside which was decided then, and a PAN the user has moved an account to since,
+        # or an account retired, is no reason for another answer.
+        for account_id, (pan, status, superseded_by) in c.account_states.items():
+            self.db.execute(
+                "UPDATE accounts SET owner_pan = ?, status = ?, superseded_by = ? WHERE id = ?",
+                (pan, status, superseded_by, account_id),
+            )
         preview = preview_statement(
             self.db,
             parsed,
@@ -2970,6 +3006,7 @@ class _Replay:
             force_reparse=c.force_reparse,
             pan_confirmations=c.account_pans,
             ask_depository=False,
+            account_ids=c.account_ids,
         )
         resolutions: dict[int, str] = {}
         # (row or group, what was done given the units still added, its preview rows, other rows of
@@ -3009,19 +3046,24 @@ class _Replay:
                     )
                 )
             resolutions[diff.row_index] = action
-        # A group that was never asked, or no longer needs an answer, keeps its rows ("add").
+        # A group that was never asked, or no longer needs an answer, keeps its rows ("add"). What was
+        # done is told for each kind of row (credits and sales are not one number of units).
         for g in preview.depository_groups:
             if g.needs_answer and g.group_key not in c.answers:
-                pending.append(
-                    (
-                        g.group_key,
-                        lambda left, name=g.instrument_name, kind=g.question_kind: _group_decision(
-                            c, file_row["filename"], name, left, kind or "credit"
-                        ),
-                        g.row_indices,
-                        [],
+                by_kind: dict[str, list[int]] = defaultdict(list)
+                for i in g.row_indices:
+                    by_kind[question_kind_for(parsed.events[i])].append(i)
+                for kind, rows in sorted(by_kind.items()):
+                    pending.append(
+                        (
+                            g.group_key,
+                            lambda left, name=g.instrument_name, kind=kind: _group_decision(
+                                c, file_row["filename"], name, left, kind
+                            ),
+                            tuple(rows),
+                            [],
+                        )
                     )
-                )
         answers = {g.group_key: c.answers.get(g.group_key, "add") for g in preview.depository_groups}
         try:
             with write_tx(self.db):
