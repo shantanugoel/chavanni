@@ -297,7 +297,7 @@ const SgbDetailsPanel: React.FC<{
               />
             </label>
             <label className="space-y-0.5">
-              <span className="block text-[11px] text-[var(--cv-ink-muted)]">Coupon (% p.a.)</span>
+              <span className="block text-[11px] text-[var(--cv-ink-muted)]">Coupon (% p.a., 0–20)</span>
               <input
                 type="text"
                 inputMode="decimal"

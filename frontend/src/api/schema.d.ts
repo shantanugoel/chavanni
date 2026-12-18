@@ -3886,7 +3886,7 @@ export interface components {
             face_value?: string | null;
             /**
              * Coupon Pct
-             * @description Coupon percent per year, plain decimal; empty string clears.
+             * @description Coupon percent per year from 0 to 20, plain decimal; empty string clears.
              */
             coupon_pct?: string | null;
         };

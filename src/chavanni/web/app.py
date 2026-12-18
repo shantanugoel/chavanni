@@ -2215,6 +2215,8 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
                 parsed_dec = parse_event_decimal(label, text)
                 if parsed_dec < ZERO:
                     raise ValueError(f"The {label} can't be negative.")
+                if field == "coupon_pct" and parsed_dec > Decimal("20"):
+                    raise ValueError("The coupon percent can't be more than 20.")
                 metadata[field] = format(parsed_dec, "f")
             issue_s = metadata.get("issue_date")
             maturity_s = metadata.get("maturity_date")

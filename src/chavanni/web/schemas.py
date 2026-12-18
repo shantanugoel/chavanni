@@ -1361,7 +1361,7 @@ class SgbDetailsUpdateRequest(BaseModel):
         default=None, description="Nominal issue price per gram, plain decimal; empty string clears."
     )
     coupon_pct: str | None = Field(
-        default=None, description="Coupon percent per year, plain decimal; empty string clears."
+        default=None, description="Coupon percent per year from 0 to 20, plain decimal; empty string clears."
     )
 
 

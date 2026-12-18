@@ -354,12 +354,13 @@ def test_sgb_details_saved_later_clean_existing_prices_and_missing_details_are_e
             headers=ORIGIN,
         )
         assert high.status_code == 200
-        bad = client.patch(
-            f"/api/instruments/{unknown_id}/sgb-details",
-            json={"coupon_pct": "-1"},
-            headers=ORIGIN,
-        )
-        assert bad.status_code == 400
+        for bad_coupon in ("-1", "20.01"):
+            bad = client.patch(
+                f"/api/instruments/{unknown_id}/sgb-details",
+                json={"coupon_pct": bad_coupon},
+                headers=ORIGIN,
+            )
+            assert bad.status_code == 400, bad_coupon
         # Clearing the coupon makes the clean basis unknown again -> estimated, raw price.
         cleared = client.patch(
             f"/api/instruments/{unknown_id}/sgb-details",
