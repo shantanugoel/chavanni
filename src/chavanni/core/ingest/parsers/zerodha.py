@@ -10,11 +10,13 @@ from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from xml.etree.ElementTree import ParseError
 
 import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
+from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     IngestionError,
     ParsedAccount,
@@ -24,7 +26,6 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
-from chavanni.core.ledger.models import is_etf_instrument
 
 PARSER_VERSION = "zerodha-v2"
 
@@ -273,12 +274,24 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
     sheet_names: list[str] = []
     try:
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    except (OSError, zipfile.BadZipFile, InvalidFileException, EOFError, ValueError, KeyError) as exc:
-        raise IngestionError(f"Could not read Zerodha XLSX file: {exc}") from exc
+    except (
+        OSError,
+        zipfile.BadZipFile,
+        InvalidFileException,
+        EOFError,
+        ValueError,
+        KeyError,
+        ParseError,
+    ) as exc:
+        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
 
     try:
         sheet_names = list(wb.sheetnames)
         out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(wb, read_only=True)
+    except IngestionError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain read refusal
+        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
     finally:
         wb.close()
 
@@ -286,7 +299,7 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         # Fallback to standard workbook mode in case sparse/custom Console XLSX XML breaks read_only streaming.
         try:
             wb_full = openpyxl.load_workbook(io.BytesIO(data), read_only=False, data_only=True)
-        except (OSError, zipfile.BadZipFile, InvalidFileException, EOFError, ValueError, KeyError):
+        except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
         if wb_full is not None:
             try:
@@ -296,6 +309,10 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
                     return out2, cid2 or detected_client_id, True, samples2
                 sample_rows = samples2 or sample_rows
                 seen_tokens |= tokens2
+            except IngestionError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain refusal
+                raise IngestionError(f"Could not read the Excel file: {exc}") from exc
             finally:
                 wb_full.close()
 
@@ -432,24 +449,13 @@ def parse_zerodha_tradebook(
         max_d = t_date if max_d is None or t_date > max_d else max_d
 
         if inst_key not in instruments:
-            if segment == "MF":
-                kind = (
-                    "etf"
-                    if is_etf_instrument(kind="mutual_fund", name=symbol, ticker=symbol)
-                    else "mutual_fund"
-                )
-                inst_exch = "AMFI"
-            else:
-                kind = (
-                    "sgb"
-                    if symbol.startswith("SGB")
-                    else (
-                        "etf"
-                        if is_etf_instrument(kind="equity", name=symbol, ticker=symbol, isin=isin)
-                        else "equity"
-                    )
-                )
-                inst_exch = exchange
+            kind, _reason = instrument_kind_for_row(
+                isin=isin,
+                name=symbol,
+                ticker=symbol,
+                segment=segment,
+            )
+            inst_exch = "AMFI" if segment == "MF" else exchange
             instruments[inst_key] = ParsedInstrument(
                 instrument_key=inst_key,
                 kind=kind,

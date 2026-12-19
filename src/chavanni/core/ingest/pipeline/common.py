@@ -62,6 +62,7 @@ ZERO_DEC = Decimal("0")
 
 
 CHAVANNI_CSV_SOURCE = "chavanni_csv"
+MAPPED_SOURCE = "column_mapping"
 
 
 def number_repeated_rows(
@@ -264,6 +265,53 @@ def _active_events_for_dedup(
         """,
         (source_kind, account_id, dedup_key),
     ).fetchall()
+
+
+def _active_events_for_dedup_all_sources(
+    conn: sqlite3.Connection,
+    account_id: int,
+    dedup_key: str,
+) -> list[sqlite3.Row]:
+    """Active rows with this dedup key in the account, from every source kind (issue #40)."""
+    return conn.execute(
+        """
+        SELECT le.id, le.import_file_id, le.source_kind, le.occurrence_index,
+               le.trade_date, le.quantity, le.amount, le.price,
+               COALESCE(f.filename, le.source_kind) AS filename
+        FROM ledger_events le
+        LEFT JOIN import_files f ON f.id = le.import_file_id
+        WHERE le.account_id = ? AND le.dedup_key = ?
+          AND le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.occurrence_index ASC, le.id ASC
+        """,
+        (account_id, dedup_key),
+    ).fetchall()
+
+
+def _same_dedup_conflict_from_other_source(
+    source_kind: str,
+    ev: ParsedEvent,
+    active_matches: list[sqlite3.Row],
+) -> sqlite3.Row | None:
+    """The active row from another source kind that fills this row's occurrence slot.
+
+    Same-source rows are the ordinary duplicate lookup. A matching dedup key from another kind of
+    file is a conflict with the ordinary skip/keep/replace choices, not a silent skip and not a
+    second purchase. Occurrence numbers keep two identical trades two: two equal rows in the new
+    file against one in the ledger give one conflict and one new row.
+    """
+    same_source = [r for r in active_matches if r["source_kind"] == source_kind]
+    others = [r for r in active_matches if r["source_kind"] != source_kind]
+    if not others:
+        return None
+    slot = int(ev.occurrence_index) - len(same_source)
+    if 0 <= slot < len(others):
+        return others[slot]
+    return None
 
 
 def _user_suppressed_events_for_dedup(

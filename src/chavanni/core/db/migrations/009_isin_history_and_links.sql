@@ -1,4 +1,4 @@
--- Schema v8: ISIN links, corporate action target companies and price-file candidates (issue #26).
+-- Schema v9: ISIN links, corporate action target companies and price-file candidates (issue #26).
 --
 -- A link is one row: the old instrument, its successor instrument, the date, where it came from,
 -- the corporate action that made it and when it was undone. It moves nothing. The ledger rows,

@@ -52,20 +52,23 @@ from chavanni.core.ingest.models import (
     SettledDepositoryRow,
     UnconfirmedAccount,
 )
+from chavanni.core.ingest.parsers import mapped
 from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )
 from chavanni.core.ingest.pipeline.common import (
     CHAVANNI_CSV_SOURCE,
+    MAPPED_SOURCE,
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
-    _active_events_for_dedup,
+    _active_events_for_dedup_all_sources,
     _covering_folio_duplicates,
     _cross_source_conflicts,
     _find_existing_instrument,
     _is_depository_event,
     _RunOutcome,
     _same_day_conflicts,
+    _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
     number_repeated_rows,
 )
@@ -144,6 +147,9 @@ def detect_and_parse(
     *,
     password: str | None = None,
     source_kind: str | None = None,
+    mapping: Mapping[str, object] | None = None,
+    conn: sqlite3.Connection | None = None,
+    from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -152,26 +158,51 @@ def detect_and_parse(
         raise IngestionError("Uploaded file is empty.")
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
-    try:
-        detection = parser_registry.detect(raw_bytes, filename, source_kind)
-    except IngestionError as exc:
-        if str(exc).startswith("Unsupported source_kind"):
-            raise
-        raise unknown_file_error(raw_bytes, filename) from exc
-    try:
+    if mapping is not None:
+        detection = parser_registry.Detection(mapped.NAME, "column mapping supplied", 1.0)
+        context = mapped.MappingParseContext(
+            conn=conn,
+            mapping=mapping,
+            saved_mapping=from_saved_mapping,
+        )
         return parser_registry.parse(
             detection,
             raw_bytes,
             filename,
             password=password,
             source_kind=source_kind,
+            context=context,
         )
-    except PasswordRequiredError:
-        raise
+    unknown_exc: IngestionError | None = None
+    try:
+        detection = parser_registry.detect(raw_bytes, filename, source_kind)
     except IngestionError as exc:
-        if _format_mismatch_error(detection.parser, exc):
-            raise unknown_file_error(raw_bytes, filename) from exc
-        raise
+        if str(exc).startswith("Unsupported source_kind"):
+            raise
+        unknown_exc = unknown_file_error(raw_bytes, filename)
+        detection = None
+    if detection is not None:
+        try:
+            return parser_registry.parse(
+                detection,
+                raw_bytes,
+                filename,
+                password=password,
+                source_kind=source_kind,
+            )
+        except PasswordRequiredError:
+            raise
+        except IngestionError as exc:
+            if _format_mismatch_error(detection.parser, exc):
+                unknown_exc = unknown_file_error(raw_bytes, filename)
+            else:
+                raise
+    assert unknown_exc is not None
+    if conn is not None and source_kind is None:
+        saved = mapped.parse_with_saved_mapping(conn, raw_bytes, filename)
+        if saved is not None:
+            return saved
+    raise unknown_exc
 
 
 def _same_decimal(a: object, b: object) -> bool:
@@ -275,6 +306,7 @@ def preview_import(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    mapping: Mapping[str, object] | None = None,
     account_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
@@ -289,7 +321,14 @@ def preview_import(
     ):
         archive = parse_ledger_export(raw_bytes)
         return build_export_preview(conn, archive, raw_bytes, filename)
-    parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
+    parsed = detect_and_parse(
+        raw_bytes,
+        filename,
+        password=password,
+        source_kind=source_kind,
+        mapping=mapping,
+        conn=conn,
+    )
     return preview_statement(
         conn,
         parsed,
@@ -347,7 +386,7 @@ def preview_statement(
     account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
     warnings.extend(redact_text(w) for w in matching.account_warnings)
-    if parsed.source_kind == CHAVANNI_CSV_SOURCE:
+    if parsed.source_kind in (CHAVANNI_CSV_SOURCE, MAPPED_SOURCE):
         parsed = dataclasses.replace(
             parsed,
             events=number_repeated_rows(parsed.events, {**account_identities, **existing_acc_ids}),
@@ -385,7 +424,7 @@ def preview_statement(
     incoming_rows: list[IncomingRow] = []
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
-    dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
+    dedup_cache: dict[tuple[int, str], list[sqlite3.Row]] = {}
     suppressed_cache: dict[tuple[str, int, str], int] = {}
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
@@ -397,6 +436,20 @@ def preview_statement(
         if iid not in group_cache:
             group_cache[iid] = link_groups.group_of(iid)
         return group_cache[iid]
+
+    inst_row_cache: dict[tuple[object, ...], sqlite3.Row | None] = {}
+
+    def _cached_inst_row(inst: object) -> sqlite3.Row | None:
+        key = (
+            getattr(inst, "isin", None),
+            getattr(inst, "amfi_code", None),
+            getattr(inst, "ticker", None),
+            getattr(inst, "kind", None),
+            getattr(inst, "name", None),
+        )
+        if key not in inst_row_cache:
+            inst_row_cache[key] = _find_existing_instrument(conn, inst)
+        return inst_row_cache[key]
     event_partners = parsed_event_partners(parsed.events)
 
     for row_idx, ev in enumerate(parsed.events):
@@ -440,7 +493,7 @@ def preview_statement(
         conflicting_id: int | None = None
         held_id: int | None = None
         skipped_before_flag = False
-        inst_row = _find_existing_instrument(conn, inst)
+        inst_row = _cached_inst_row(inst)
         inst_group = _group_for(int(inst_row["id"])) if inst_row is not None else None
 
         ignored_hit = match_ignored_instrument(
@@ -479,19 +532,24 @@ def preview_statement(
             continue
 
         covering_duplicate = False
+        clashing: list[int] = []
         if acc_id is not None:
-            ckey = (parsed.source_kind, acc_id, ev.dedup_key)
-            if ckey not in dedup_cache:
-                dedup_cache[ckey] = _active_events_for_dedup(
-                    conn, parsed.source_kind, acc_id, ev.dedup_key
+            all_key = (acc_id, ev.dedup_key)
+            if all_key not in dedup_cache:
+                dedup_cache[all_key] = _active_events_for_dedup_all_sources(
+                    conn, acc_id, ev.dedup_key
                 )
-            active_matches = dedup_cache[ckey]
+            all_matches = dedup_cache[all_key]
+            active_matches = [
+                r for r in all_matches if r["source_kind"] == parsed.source_kind
+            ]
             if ev.occurrence_index < len(active_matches):
                 status = "duplicate"
                 held_id = int(active_matches[ev.occurrence_index]["id"])
                 reason = f"Matches existing ledger event #{held_id}."
                 reason = _epf_duplicate_reason(conn, ev, held_id, reason)
             else:
+                ckey = (parsed.source_kind, acc_id, ev.dedup_key)
                 if ckey not in suppressed_cache:
                     suppressed_cache[ckey] = _user_suppressed_count_for_dedup(
                         conn, parsed.source_kind, acc_id, ev.dedup_key
@@ -499,6 +557,26 @@ def preview_statement(
                 if ev.occurrence_index < len(active_matches) + suppressed_cache[ckey]:
                     status = "duplicate"
                     reason = "Previously deleted or edited by user"
+                else:
+                    matched_other = _same_dedup_conflict_from_other_source(
+                        parsed.source_kind, ev, all_matches
+                    )
+                    if matched_other is not None and not ev.detail.get(
+                        "cdsl_depository_txn"
+                    ) and not (
+                        ev.detail.get("opening_balance_only")
+                        or ev.detail.get("demat_opening_balance")
+                    ):
+                        status = "conflict"
+                        conflicting_id = int(matched_other["id"])
+                        clashing = [conflicting_id]
+                        other_file = redact_text(
+                            str(matched_other["filename"] or matched_other["source_kind"])
+                        )
+                        reason = (
+                            f"Same trade is already in {other_file} "
+                            f"(#{conflicting_id})."
+                        )
 
         is_opening_only = bool(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
@@ -527,7 +605,6 @@ def preview_statement(
                     f"Same transaction in covering folio {crow['institution']} · "
                     f"{crow['external_id']} (#{crow['id']})"
                 )
-        clashing: list[int] = []
         if (
             status == "new"
             and acc_id is not None
@@ -725,6 +802,11 @@ def preview_statement(
         settled_depository=safe_settled,
         depository_groups=safe_groups,
         account_overrides=dict(overrides),
+        column_mapping=parsed.column_mapping,
+        used_saved_mapping=bool(
+            isinstance(parsed.column_mapping, dict)
+            and parsed.column_mapping.get("used_saved_mapping")
+        ),
         account_pins=dict(pins),
     )
 
@@ -1354,6 +1436,7 @@ def preview_import_with_auto_unlock(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    mapping: Mapping[str, object] | None = None,
     account_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
@@ -1367,6 +1450,7 @@ def preview_import_with_auto_unlock(
             force_reparse=force_reparse,
             pan_confirmations=pan_confirmations,
             account_overrides=account_overrides,
+            mapping=mapping,
             account_pins=account_pins,
         )
     except PasswordRequiredError as first_exc:
@@ -1390,6 +1474,7 @@ def preview_import_with_auto_unlock(
                     force_reparse=force_reparse,
                     pan_confirmations=pan_confirmations,
                     account_overrides=account_overrides,
+                    mapping=mapping,
                     account_pins=account_pins,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
