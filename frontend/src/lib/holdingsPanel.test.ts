@@ -21,7 +21,7 @@ describe("showsEventAmount", () => {
     expect(showsEventAmount(event({ amount: "100.00" }))).toBe(true);
     expect(showsEventAmount(event({ cost_known: false }))).toBe(false);
     expect(showsEventAmount(event({ amount: "100.00", event_type: "TRANSFER_IN" }))).toBe(true);
-    // A bonus BUY at nil cost is a known nil cost, not an unpriced purchase.
-    expect(showsEventAmount(event({ event_type: "BUY", amount: "0.00" }))).toBe(true);
+    // A CAS bonus (stored as BUY at nil cost) and a CDSL bonus row both show "—".
+    expect(showsEventAmount(event({ event_type: "BUY", amount: "0.00" }))).toBe(false);
   });
 });

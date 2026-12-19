@@ -59,7 +59,7 @@ from chavanni.core.ledger.quality import (
     effective_fmv_2018_per_unit,
     is_bonus_credit,
 )
-from chavanni.core.rounding import PAISE, to_paisa
+from chavanni.core.rounding import PAISE, to_paisa, without_noise
 from chavanni.core.tax.rules import (
     TaxRuleDecision,
     add_months,
@@ -369,7 +369,7 @@ def match_tax_outcome(
     ):
         fmv_total = fmv_unit * match.units
         deemed = max(actual_cost, min(fmv_total, match.sale_amount))
-        if deemed > actual_cost:
+        if without_noise(deemed) > without_noise(actual_cost):
             grandfathered = True
         cost_of_acq = deemed
     sale_q = to_paisa(match.sale_amount)

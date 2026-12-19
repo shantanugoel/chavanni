@@ -41,7 +41,7 @@ QUALITY_REASONS_DESC = (
     "`sale_price_unknown`, `disposal_value_unknown`, `price_missing`, `unmatched_disposal`, "
     "`fmv_2018_missing`, `units_mismatch`, `price_stale`, `classification_guessed`, "
     "`holding_period_unverified`, `epf_employee_amount_missing`, `epf_split_unknown`, "
-    "`bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts "
+    "`provident_invested_unknown`, `bonus_stripping` and `sgb_price_estimated`. The `quality` object carries the state, counts "
     "and affected value; see core/ledger/quality.py (issue #17)."
 )
 
@@ -1883,8 +1883,19 @@ class CommitBlockedDto(BaseModel):
     missing: list[str]
 
 
+class OwnerConflictDto(BaseModel):
+    """The chosen PAN belongs to another person for this real account number."""
+
+    code: str = "owner_conflict"
+    account_key: str | None = Field(
+        default=None,
+        description="The card's account key from the previous preview, so the reason sits next to that account.",
+    )
+    message: str
+
+
 class ImportPreviewErrorResponse(BaseModel):
-    detail: str | UnknownFileDto | CommitBlockedDto
+    detail: str | UnknownFileDto | CommitBlockedDto | OwnerConflictDto
 
 
 class LostEditDto(BaseModel):

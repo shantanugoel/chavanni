@@ -7,6 +7,7 @@ import type { EventEditPayload } from "./lib/eventEdit";
 import type { ManualPrefill } from "./components/holdings/ManualEventPanel";
 import { AppShell, type NavBadge, type NavTab } from "./components/shell/AppShell";
 import { RightPanel } from "./components/shell/RightPanel";
+import { hasOpenFocusTrap } from "./hooks/useFocusTrap";
 import { useAuthStatus } from "./hooks/useAuthStatus";
 import { useHoldingDetail } from "./hooks/useHoldingDetail";
 import { useLedgerData } from "./hooks/useLedgerData";
@@ -576,6 +577,27 @@ export const App: React.FC = () => {
     }
     return out;
   }, [overview, reconcileRows, loadedTabs.reconcile, dataHealth]);
+
+  // Escape closes a panel even while its holding detail is still loading (before the panel's
+  // focus trap is mounted). When a trap is mounted it handles Escape itself as the topmost trap.
+  useEffect(() => {
+    if (selectedInstrumentId === null && !manualPanelOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || hasOpenFocusTrap()) return;
+      e.preventDefault();
+      if (manualPanelOpen) {
+        setManualPanelOpen(false);
+        setManualPrefill(null);
+        return;
+      }
+      setSelectedInstrumentId(null);
+      setBonusCreditOpen(null);
+      setPendingEditEventId(null);
+      setPendingFmvOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedInstrumentId, manualPanelOpen]);
 
   if (auth === null) {
     return (
