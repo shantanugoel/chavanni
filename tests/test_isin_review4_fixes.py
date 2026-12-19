@@ -66,39 +66,9 @@ def _roundtrip(world: World, tmp_path: Path) -> None:
 def test_d1_archive_exports_and_imports_malformed_ordinary_isins(world: World, tmp_path: Path) -> None:
     with world.client() as client:
         for idx, isin in enumerate(("UNLISTED1", "ABC", "INE040A0103")):
-            buy = client.post(
-                "/api/manual-events",
-                json={
-                    "pan": PAN_A,
-                    "kind": "equity",
-                    "isin": isin,
-                    "name": f"Malformed {idx}",
-                    "event_type": "BUY",
-                    "trade_date": f"2025-0{idx + 1}-10",
-                    "quantity": "100",
-                    "price": "100",
-                    "amount": "10000",
-                },
-                headers=ORIGIN,
-            )
-            assert buy.status_code == 200, buy.text
-            iid = buy.json()["instrument_id"]
-            div = client.post(
-                "/api/manual-events",
-                json={
-                    "pan": PAN_A,
-                    "kind": "equity",
-                    "isin": isin,
-                    "name": f"Malformed {idx}",
-                    "event_type": "DIVIDEND",
-                    "trade_date": "2025-06-10",
-                    "quantity": "1",
-                    "price": "0",
-                    "amount": "100",
-                },
-                headers=ORIGIN,
-            )
-            assert div.status_code == 200, div.text
+            iid = world.instrument(kind="equity", name=f"Malformed {idx}", isin=isin)
+            world.event(world.acc_a, iid, "BUY", f"2025-0{idx + 1}-10", "100", "10000")
+            world.event(world.acc_a, iid, "DIVIDEND", "2025-06-10", "1", "100")
             split = client.post(
                 "/api/corporate-actions",
                 json={
@@ -127,7 +97,6 @@ def test_d1_archive_exports_and_imports_malformed_ordinary_isins(world: World, t
     archive = export_ledger_archive(world.conn)
     assert archive
     _roundtrip(world, tmp_path)
-
 
 # ---------------------------------------------------------------------------------------
 # Review D 2: effective kind in one helper; archive ignores retired action kinds

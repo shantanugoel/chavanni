@@ -76,4 +76,45 @@ describe("ManualEventPanel", () => {
     fireEvent.change(kind, { target: { value: "sgb" } });
     expect(eventType.value).toBe("SGB_ISSUE");
   });
+
+  it("sends the same save key on a retry and a new key after a successful save", async () => {
+    let fail = true;
+    const onAddManualEvent = vi.fn(async () => {
+      if (fail) {
+        fail = false;
+        throw new Error("Chavanni can't be reached. The entry may already be saved; pressing Save again is safe.");
+      }
+      return { account_label: "Manual · HOME-1" };
+    });
+    render(
+      <ManualEventPanel
+        open
+        pans={pans}
+        accounts={[]}
+        onClose={vi.fn()}
+        onAddManualEvent={onAddManualEvent}
+      />
+    );
+    fireEvent.change(screen.getByLabelText("Instrument name"), {
+      target: { value: "Made Up Share Ltd" },
+    });
+    fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(1));
+    const firstKey = (onAddManualEvent.mock.calls[0] as unknown as [Record<string, unknown>])[0].save_key;
+    expect(typeof firstKey).toBe("string");
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(2));
+    const secondKey = (onAddManualEvent.mock.calls[1] as unknown as [Record<string, unknown>])[0].save_key;
+    expect(secondKey).toBe(firstKey);
+    // The next form attempt gets a new key.
+    fireEvent.change(screen.getByLabelText("Instrument name"), {
+      target: { value: "Second Share Ltd" },
+    });
+    fireEvent.change(screen.getByLabelText("Price / NAV"), { target: { value: "200" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save transaction" }));
+    await waitFor(() => expect(onAddManualEvent).toHaveBeenCalledTimes(3));
+    const thirdKey = (onAddManualEvent.mock.calls[2] as unknown as [Record<string, unknown>])[0].save_key;
+    expect(thirdKey).not.toBe(firstKey);
+  });
 });

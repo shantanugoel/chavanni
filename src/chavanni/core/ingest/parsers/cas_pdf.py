@@ -698,6 +698,95 @@ def _parse_demat_cas(cas_data: dict[str, Any], file_type: str) -> ParsedStatemen
     )
 
 
+_CHILD_CODE = r"""
+import os, pickle, sys
+from chavanni.core.ingest.parsers.cas_pdf import _parse_cas_pdf_local
+from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
+try:
+    data = sys.stdin.buffer.read()
+    res = _parse_cas_pdf_local(data, password=os.environ.pop("CHAVANNI_PDF_PASSWORD", "") or None)
+    sys.stdout.buffer.write(b"CHV_OK\n" + pickle.dumps(res))
+except PasswordRequiredError as exc:
+    sys.stdout.buffer.write(b"CHV_PW\n" + str(exc).encode("utf-8"))
+except IngestionError as exc:
+    sys.stdout.buffer.write(b"CHV_ERR\n" + str(exc).encode("utf-8"))
+except BaseException:
+    sys.stdout.buffer.write(b"CHV_FAIL\n")
+"""
+
+
+def _parse_pdf_child(data: bytes, password: str | None) -> ParsedStatement:
+    """Parse an encrypted PDF in a child with a memory and time limit, after unlocking it there."""
+    import os
+    import pickle
+    import subprocess
+    import sys
+
+    from chavanni.core.ingest.pdf_limits import PDF_REFUSAL
+
+    env = dict(os.environ)
+    env["CHAVANNI_PDF_PASSWORD"] = password or ""
+    limit = 256 * 1024 * 1024
+
+    def _limit() -> None:
+        try:
+            import resource
+
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+            resource.setrlimit(resource.RLIMIT_CPU, (20, 20))
+        except Exception:
+            pass
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", _CHILD_CODE],
+            input=data,
+            capture_output=True,
+            timeout=25,
+            env=env,
+            preexec_fn=_limit if os.name == "posix" else None,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise IngestionError(PDF_REFUSAL) from exc
+    out = proc.stdout or b""
+    if out.startswith(b"CHV_OK\n"):
+        try:
+            return pickle.loads(out[len(b"CHV_OK\n"):])
+        except Exception as exc:  # noqa: BLE001
+            raise IngestionError(PDF_REFUSAL) from exc
+    if out.startswith(b"CHV_PW\n"):
+        raise PasswordRequiredError(out[len(b"CHV_PW\n"):].decode("utf-8", "replace"))
+    if out.startswith(b"CHV_ERR\n"):
+        msg = out[len(b"CHV_ERR\n"):].decode("utf-8", "replace")
+        if "pdf" in msg.lower() and ("limit" in msg.lower() or "too large" in msg.lower()):
+            raise IngestionError(PDF_REFUSAL)
+        raise IngestionError(msg or PDF_REFUSAL)
+    raise IngestionError(PDF_REFUSAL)
+
+
+def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
+    """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes."""
+    from chavanni.core.ingest.pdf_limits import (
+        PDF_REFUSAL,
+        PdfLimitError,
+        check_pdf_limits,
+        pdf_is_encrypted,
+    )
+
+    if pdf_is_encrypted(data):
+        # Encrypted streams can only be unpacked after unlocking; the child's memory/time limit
+        # keeps a hostile file from using the server's memory while it is decrypted and parsed.
+        return _parse_pdf_child(data, password)
+    try:
+        check_pdf_limits(data)
+    except PdfLimitError as exc:
+        raise IngestionError(PDF_REFUSAL) from exc
+    except Exception:  # noqa: BLE001 - damaged-looking file is left to the parser's clear error
+        pass
+    return _parse_cas_pdf_local(data, password=password)
+
+
 NAME = "cas_pdf"
 _EXPLICIT_KINDS = frozenset({"cas", "cas_cams", "cas_kfintech", "cas_nsdl", "cas_cdsl"})
 
@@ -726,8 +815,8 @@ def parse(
 PARSER = Parser(NAME, detect, parse)
 
 
-def parse_cas_pdf(data: bytes, *, password: str | None = None) -> ParsedStatement:
-    """Parse CAMS/KFintech MF CAS or NSDL/CDSL Demat CAS PDF bytes."""
+def _parse_cas_pdf_local(data: bytes, *, password: str | None = None) -> ParsedStatement:
+    """Parse the PDF bytes in this process (used by normal files and the limited child)."""
     try:
         raw_obj = casparser.read_cas_pdf(io.BytesIO(data), password=password or "", output="dict")
     except IncorrectPasswordError as exc:

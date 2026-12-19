@@ -564,7 +564,7 @@ def test_sgb_table_has_all_tranches_and_details_come_from_it() -> None:
     assert known.coupon_pct == Decimal("2.50")
     # Unknown ISIN: the user's entered details are used.
     unknown = effective_sgb_details(
-        "IN0020999999",
+        "IN0020999994",
         {
             "issue_date": "2024-01-01",
             "maturity_date": "2032-01-01",
@@ -579,7 +579,7 @@ def test_sgb_table_has_all_tranches_and_details_come_from_it() -> None:
 
 def test_sgb_accrued_interest_hand_worked_and_clean_bhavcopy_price(tmp_path: Path) -> None:
     details = effective_sgb_details(
-        "IN0020999999",
+        "IN0020999994",
         {"issue_date": "2024-01-01", "maturity_date": "2032-01-01", "face_value": "1000", "coupon_pct": "10"},
     )
     # 1 Jan -> 14 Mar 2024 = 31 + 29 + 13 = 73 days. 1000 * 10% * 73/365 = 20.00.
@@ -599,7 +599,7 @@ def test_sgb_accrued_interest_hand_worked_and_clean_bhavcopy_price(tmp_path: Pat
         unknown_id = int(
             conn.execute(
                 "INSERT INTO instruments (kind, isin, ticker, name, metadata) VALUES "
-                "('sgb', 'IN0020999999', 'SGBUNK', 'Unknown SGB', ?)",
+                "('sgb', 'IN0020999994', 'SGBUNK', 'Unknown SGB', ?)",
                 (json.dumps({"issue_date": "2024-01-01", "maturity_date": "2032-01-01", "face_value": "1000", "coupon_pct": "10"}),),
             ).lastrowid
         )
@@ -621,7 +621,7 @@ def test_sgb_accrued_interest_hand_worked_and_clean_bhavcopy_price(tmp_path: Pat
 
     csv_body = (
         "TradDt,BizDt,Sgmt,Src,FinInstrmTp,FinInstrmId,ISIN,TckrSymb,SctySrs,ClsPric,PrvsClsgPric\n"
-        "2024-03-14,2024-03-14,CM,NSE,STK,1,IN0020999999,SGBUNK,GB,1020.00,1019.00\n"
+        "2024-03-14,2024-03-14,CM,NSE,STK,1,IN0020999994,SGBUNK,GB,1020.00,1019.00\n"
         # 13 Jun 2016: last coupon 30 May 2016 = 14 days. 2684 * 2.75% * 14/365 = 2.83.
         "2016-06-13,2016-06-13,CM,NSE,STK,2,IN0020150085,SGBNOV23,GB,3000.00,2999.00\n"
     )
@@ -630,7 +630,7 @@ def test_sgb_accrued_interest_hand_worked_and_clean_bhavcopy_price(tmp_path: Pat
         zf.writestr("bhav.csv", csv_body)
     # The known row's trade date predates the first file's date; inject each date separately.
     for _d, row in (
-        ("2024-03-14", "2024-03-14,2024-03-14,CM,NSE,STK,1,IN0020999999,SGBUNK,GB,1020.00,1019.00\n"),
+        ("2024-03-14", "2024-03-14,2024-03-14,CM,NSE,STK,1,IN0020999994,SGBUNK,GB,1020.00,1019.00\n"),
         ("2016-06-13", "2016-06-13,2016-06-13,CM,NSE,STK,2,IN0020150085,SGBNOV23,GB,3000.00,2999.00\n"),
     ):
         b = io.BytesIO()
@@ -726,7 +726,7 @@ def test_sgb_from_import_gets_issue_details_and_unknown_isin_can_be_entered(tmp_
             client,
             kind="sgb",
             ticker="SGBUNK",
-            isin="IN0020999999",
+            isin="IN0020999994",
             name="Unknown Gold Bond",
             event_type="BUY",
             trade_date="2024-02-01",

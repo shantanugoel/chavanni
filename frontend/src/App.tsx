@@ -195,7 +195,7 @@ export const App: React.FC = () => {
   const [bannerError, setBannerErrorState] = useState<string | null>(null);
   const setBannerError = useCallback((message: string | null) => setBannerErrorState(message), []);
   const { themeMode, resolvedTheme, cycleTheme } = useThemeMode();
-  const { auth, loadAuth } = useAuthStatus(setBannerError);
+  const { auth, authError, loadAuth } = useAuthStatus(setBannerError);
   const dataMode = auth?.data_mode === "sample" ? "sample" : "real";
   useEffect(() => {
     setApiDataMode(dataMode);
@@ -256,6 +256,7 @@ export const App: React.FC = () => {
     secretNames,
     syncing,
     tabLoading,
+    tabError,
     dataEpoch,
     loadedTabs,
     refreshData,
@@ -601,6 +602,27 @@ export const App: React.FC = () => {
   }, [selectedInstrumentId, manualPanelOpen]);
 
   if (auth === null) {
+    if (authError) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-[var(--cv-surface)] p-4">
+          <div role="alert" className="cv-card p-6 max-w-md w-full space-y-3 text-center">
+            <h1 className="text-[18px] font-semibold text-[var(--cv-ink)]">
+              {authError}
+            </h1>
+            <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
+              Chavanni could not be reached. Check that the server is running, then try again.
+            </p>
+            <button
+              type="button"
+              onClick={() => void loadAuth()}
+              className="inline-flex items-center justify-center px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+            >
+              Try again
+            </button>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen flex items-center justify-center bg-[var(--cv-surface)] text-[var(--cv-ink-muted)] text-[14px]">
         Loading Chavanni…
@@ -836,7 +858,25 @@ export const App: React.FC = () => {
 
       <PageLoadErrorBoundary resetKey={tab}>
         <React.Suspense fallback={<LoadingCard message={TAB_LOADING_LABELS[tab]} />}>
-          {!loadedTabs[tab] ? (
+          {!loadedTabs[tab] && tabError ? (
+            <div role="alert" className="cv-card p-6 max-w-xl mx-auto space-y-3 text-center">
+              <h2 className="text-[17px] font-semibold text-[var(--cv-ink)]">
+                {tabError.includes("can't be reached") ? "Chavanni can't be reached" : "This page could not be loaded"}
+              </h2>
+              <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
+                {tabError.includes("can't be reached")
+                  ? "Check that the server is running, then try again."
+                  : tabError}
+              </p>
+              <button
+                type="button"
+                onClick={() => void refreshData()}
+                className="inline-flex items-center justify-center px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+              >
+                Try again
+              </button>
+            </div>
+          ) : !loadedTabs[tab] ? (
             <LoadingCard message={TAB_LOADING_LABELS[tab]} />
           ) : (
             <>

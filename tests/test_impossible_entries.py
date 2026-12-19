@@ -616,7 +616,7 @@ def test_priced_non_buy_sell_event_accepts_stamp_duty_and_exit_load_difference(e
 def test_chavanni_csv_rejects_mismatched_priced_non_buy_sell_row(env) -> None:
     cfg, conn, client = env
     bad = _csv(
-        "A1,QQQQQ1111Q,mutual_fund,INF999Z01AB1,FUND,Example Fund,REDEMPTION,2026-06-01,10,100,50000,0\n"
+        "A1,QQQQQ1111Q,mutual_fund,INF999Z01AB9,FUND,Example Fund,REDEMPTION,2026-06-01,10,100,50000,0\n"
     )
     with pytest.raises(IngestionError) as exc:
         parse_chavanni_csv(bad)
@@ -632,7 +632,7 @@ def test_chavanni_csv_rejects_mismatched_priced_non_buy_sell_row(env) -> None:
     assert _event_rows(conn) == 0
 
     good = _csv(
-        "A1,QQQQQ1111Q,mutual_fund,INF999Z01AB1,FUND,Example Fund,REDEMPTION,2026-06-01,10,100,1005,0\n"
+        "A1,QQQQQ1111Q,mutual_fund,INF999Z01AB9,FUND,Example Fund,REDEMPTION,2026-06-01,10,100,1005,0\n"
     )
     parsed = parse_chavanni_csv(good)
     assert len(parsed.events) == 1
@@ -895,7 +895,7 @@ def test_unmatched_sales_read_model_lists_open_and_sold_out_sales_with_scope(env
     _add_manual(
         client,
         kind="mutual_fund",
-        isin="INF999Z01AB1",
+        isin="INF999Z01AB9",
         ticker="FUND",
         name="Example Fund",
         account_external_id="MANUAL-MF",
@@ -908,7 +908,7 @@ def test_unmatched_sales_read_model_lists_open_and_sold_out_sales_with_scope(env
     )
     tcs_id = _instrument_id(conn, "INE467B01029")
     infy_id = _instrument_id(conn, "INE009A01021")
-    mf_id = _instrument_id(conn, "INF999Z01AB1")
+    mf_id = _instrument_id(conn, "INF999Z01AB9")
 
     all_sales = client.get(f"/api/unmatched-sales?pan_id={_pid(conn)}").json()
     by_inst = {s["instrument_id"]: s for s in all_sales}
@@ -934,7 +934,7 @@ def test_sold_out_unmatched_leaves_totals_overview_and_holdings_unchanged(env) -
     r = _manual(
         client,
         kind="mutual_fund",
-        isin="INF999Z01AB1",
+        isin="INF999Z01AB9",
         ticker="FUND",
         name="Example Fund",
         account_external_id="MANUAL-MF",

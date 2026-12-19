@@ -5,15 +5,12 @@ from __future__ import annotations
 import csv
 import io
 import re
-import zipfile
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from xml.etree.ElementTree import ParseError
 
 import openpyxl
-from openpyxl.utils.exceptions import InvalidFileException
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
@@ -26,6 +23,7 @@ from chavanni.core.ingest.models import (
     compute_dedup_key,
 )
 from chavanni.core.ingest.parsers.interface import Detection, Parser
+from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 
 PARSER_VERSION = "zerodha-v2"
 
@@ -272,18 +270,9 @@ def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict
 
 def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
     sheet_names: list[str] = []
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
-    except (
-        OSError,
-        zipfile.BadZipFile,
-        InvalidFileException,
-        EOFError,
-        ValueError,
-        KeyError,
-        ParseError,
-    ) as exc:
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
+    checked = open_xlsx_checked(data, all_sheets=True, read_only=True)
+    wb = checked.workbook
+    assert wb is not None
 
     try:
         sheet_names = list(wb.sheetnames)
@@ -298,7 +287,7 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
     if not found_header:
         # Fallback to standard workbook mode in case sparse/custom Console XLSX XML breaks read_only streaming.
         try:
-            wb_full = openpyxl.load_workbook(io.BytesIO(data), read_only=False, data_only=True)
+            wb_full = open_xlsx_checked(data, all_sheets=True, read_only=False).workbook
         except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
         if wb_full is not None:

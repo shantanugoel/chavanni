@@ -348,6 +348,10 @@ def update_job_schedule(
     if spec is None:
         raise KeyError(f"Unknown scheduled job '{job_name}'.")
     norm_cron = validate_cron(cron)
+    if next_run_ist(norm_cron) is None:
+        raise ValueError(
+            "That schedule never runs (no matching date and time within a year); choose another schedule."
+        )
     en_key, cron_key = scheduler_setting_keys(spec)
     set_app_settings(conn, {en_key: "true" if enabled else "false", cron_key: norm_cron})
     for row in get_job_schedules(conn):

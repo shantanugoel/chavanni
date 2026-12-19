@@ -5,6 +5,7 @@ import type { InboxImportState } from "../../hooks/useInboxImport";
 import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
+import { maskPanText } from "../../lib/pan";
 
 export const InboxPreview: React.FC<{
   s: InboxImportState;
@@ -12,7 +13,7 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const firstMissingRef = useRef<HTMLLIElement | null>(null);
   const missingCountRef = useRef(missingPoints.length);
@@ -36,7 +37,7 @@ export const InboxPreview: React.FC<{
                     className="text-[16px] font-semibold focus:outline-none"
                   >
                     {batchItems.length === 1
-                      ? `Diff preview: ${batchItems[0].fileName ?? batchItems[0].file.name}`
+                      ? `Diff preview: ${maskPanText(batchItems[0].fileName ?? batchItems[0].file.name)}`
                       : `Batch diff preview: ${batchItems.length} files`}
                   </h2>
                   <p className="text-[12px] text-[var(--cv-ink-muted)]">
@@ -120,7 +121,6 @@ export const InboxPreview: React.FC<{
                     disabled={
                       committableItems.length === 0 ||
                       committing ||
-                      previewing ||
                       missingPoints.length > 0 ||
                       needsLostEditConfirmation
                     }
@@ -186,7 +186,7 @@ export const InboxPreview: React.FC<{
                                             (a) => cardKey(a) === cardKey(acc)
                                           )
                                         )
-                                        .map((it) => it.fileName ?? it.file.name)
+                                        .map((it) => maskPanText(it.fileName ?? it.file.name))
                                     )
                                   ).join(", ")}
                                 </div>
@@ -352,7 +352,7 @@ export const InboxPreview: React.FC<{
                             <ChevronRight className="w-4 h-4 shrink-0 text-[var(--cv-ink-muted)]" />
                           )}
                           <span className="font-semibold text-[13px] truncate">
-                            {item.fileName ?? item.file.name}
+                            {maskPanText(item.fileName ?? item.file.name)}
                           </span>
                           {prev && (
                             <span className="text-[11px] text-[var(--cv-ink-muted)]">

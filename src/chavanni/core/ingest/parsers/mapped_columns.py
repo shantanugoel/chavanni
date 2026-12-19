@@ -18,21 +18,14 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any
 
-import openpyxl
-
 from chavanni.core.ingest.file_guidance import (
-    XLSX_MAX_COLUMNS,
-    XLSX_MAX_ROWS,
-    XLSX_MAX_UNPACKED_BYTES,
     decode_csv_text,
     detect_csv_delimiter,
     find_heading_row,
     mask_column_name,
-    xlsx_sheet_info,
-    xlsx_sheet_scan,
-    xlsx_unpacked_size,
 )
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 from chavanni.core.ledger.mutations import MAX_DECIMAL_PLACES, MAX_INTEGER_DIGITS
 from chavanni.core.log_redaction import redact_text
 
@@ -253,50 +246,25 @@ def _cell_text(value: object) -> str:
 
 
 def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
-    unpacked = xlsx_unpacked_size(raw_bytes)
-    if unpacked > XLSX_MAX_UNPACKED_BYTES:
-        raise IngestionError(
-            f"This Excel file unpacks to {unpacked / (1024 * 1024):.0f} MB; files over "
-            "100 MB are refused before reading."
-        )
-    try:
-        sheet_info = xlsx_sheet_info(raw_bytes)
-    except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
-    public_sheets = [{"name": s["name"], "hidden": bool(s["hidden"])} for s in sheet_info]
-    if len(sheet_info) > 1 and not sheet:
+    checked = open_xlsx_checked(raw_bytes, sheet=sheet)
+    public_sheets = [
+        {"name": s["name"], "hidden": bool(s["hidden"])} for s in checked.sheets
+    ]
+    if checked.needs_sheet_choice:
         return LoadedTable(
             kind="excel",
             kind_label="Excel workbook",
             sheets=public_sheets,
             sheet_question=True,
         )
-    chosen = sheet or (sheet_info[0]["name"] if sheet_info else "")
-    found = next((s for s in sheet_info if s["name"] == chosen), None)
-    if found is None:
-        raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
-    sheet_path = str(found.get("path") or "")
-    try:
-        max_row, max_col, formula_count = xlsx_sheet_scan(raw_bytes, sheet_path)
-    except Exception as exc:  # noqa: BLE001 - invalid sheet XML is a plain read refusal
-        raise IngestionError(
-            "Could not read the Excel file: the sheet is damaged or not valid XML."
-        ) from exc
-    if max_row > XLSX_MAX_ROWS:
-        raise IngestionError(
-            f"This sheet has more than {XLSX_MAX_ROWS:,} rows; it was refused before reading."
-        )
-    if max_col > XLSX_MAX_COLUMNS:
-        raise IngestionError(
-            f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
-        )
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
-    except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
-        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
+    found = checked.found
+    chosen = checked.selected or ""
+    wb = checked.workbook
+    assert found is not None and wb is not None
+    formula_count = checked.formula_count
     try:
         if chosen not in wb.sheetnames:
-            raise IngestionError(f"The sheet {_quoted(chosen)} was not found in this workbook.")
+            raise IngestionError(f'The sheet "{chosen}" was not found in this workbook.')
         ws = wb[chosen]
         if hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()

@@ -79,6 +79,7 @@ export function useLedgerData({
   const [secretNames, setSecretNames] = useState<string[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [tabLoading, setTabLoading] = useState(false);
+  const [tabError, setTabError] = useState<string | null>(null);
   const [dataEpoch, setDataEpoch] = useState(0);
   const [loadedTabs, setLoadedTabs] = useState<Partial<Record<NavTab, boolean>>>({});
 
@@ -188,6 +189,7 @@ export function useLedgerData({
 
       const run = async () => {
         setBannerError(null);
+        setTabError(null);
         activeLoadCountRef.current += 1;
         setTabLoading(true);
         const reqInit: RequestInit | undefined = signal ? { signal } : undefined;
@@ -339,7 +341,9 @@ export function useLedgerData({
           setLoadedTabs((prev) => (prev[targetTab] ? prev : { ...prev, [targetTab]: true }));
         } catch (err) {
           if ((err as { name?: string })?.name === "AbortError") return;
-          setBannerError(err instanceof Error ? err.message : "Failed to load portfolio data");
+          const message =
+            err instanceof Error ? err.message : "Chavanni can't be reached.";
+          setTabError(message);
         } finally {
           inflightTabPromiseRef.current.delete(provisionalSig);
           activeLoadCountRef.current = Math.max(0, activeLoadCountRef.current - 1);
@@ -422,6 +426,7 @@ export function useLedgerData({
     setDataEpoch(0);
     setLoadedTabs({});
     setTabLoading(false);
+    setTabError(null);
     setSyncing(false);
     setMeta(null);
     setOverview(null);
@@ -474,6 +479,7 @@ export function useLedgerData({
     secretNames,
     syncing,
     tabLoading,
+    tabError,
     dataEpoch,
     loadedTabs,
     refreshData,

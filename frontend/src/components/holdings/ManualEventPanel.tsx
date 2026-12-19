@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../../api/schema";
 import { ApiError, type Shortfall } from "../../lib/api";
 import { todayIst } from "../../lib/istDate";
+import { makeSaveKey } from "../../lib/saveKey";
 import { ShortfallNotice } from "../common/ShortfallNotice";
 import { RightPanel } from "../shell/RightPanel";
 import { chosenAccountId, eventTypeForKind } from "../../lib/manualAccounts";
@@ -58,6 +59,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   const [searchResults, setSearchResults] = useState<InstrumentSearchDto[]>([]);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customPanMode, setCustomPanMode] = useState(false);
+  const [saveKey, setSaveKey] = useState(() => makeSaveKey());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const [mForm, setMForm] = useState({
@@ -87,6 +89,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
 
   useEffect(() => {
     if (open) {
+      setSaveKey(makeSaveKey());
       setFormErr(null);
       setManualShortfall(null);
       setSearchResults([]);
@@ -165,6 +168,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     if (!(mForm.kind === "epf" && mForm.event_type === "OPENING_LOT")) {
       delete payload.taxable_corpus;
     }
+    payload.save_key = saveKey;
     return payload;
   };
 
@@ -173,6 +177,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     setFormErr(null);
     try {
       const result = await onAddManualEvent(payload);
+      setSaveKey(makeSaveKey());
       const accountLabel = result?.account_label?.trim();
       if (accountLabel) onSaved?.(`Saved in ${accountLabel}`);
       setManualShortfall(null);

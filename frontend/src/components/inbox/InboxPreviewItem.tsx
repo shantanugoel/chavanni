@@ -1,6 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import React, { useState } from "react";
-import { maskPan } from "../../lib/pan";
+import { maskPan, maskPanText } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
 import type { InboxImportState } from "../../hooks/useInboxImport";
@@ -67,7 +67,7 @@ export const InboxPreviewItem: React.FC<{
                           {mappingOpen && previewWithMapping && (
                             <ColumnMappingPanel
                               file={item.file}
-                              fileName={item.fileName ?? item.file.name}
+                              fileName={maskPanText(item.fileName ?? item.file.name)}
                               initialMapping={
                                 item.mapping ??
                                 (prev?.column_mapping as Record<string, unknown> | null | undefined) ??

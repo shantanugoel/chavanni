@@ -49,7 +49,18 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (url.startsWith("/api/") && !headers.has("X-Chavanni-Data-Mode")) {
     headers.set("X-Chavanni-Data-Mode", currentDataMode);
   }
-  const res = await fetch(url, { ...init, headers });
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch (err) {
+    const method = (init?.method || "GET").toUpperCase();
+    if (method === "GET" || method === "HEAD") {
+      throw new Error("Chavanni can't be reached.");
+    }
+    throw new Error(
+      "Chavanni can't be reached. The entry may already be saved; pressing Save again is safe."
+    );
+  }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     let body: unknown = null;

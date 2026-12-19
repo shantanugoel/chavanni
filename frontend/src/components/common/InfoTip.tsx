@@ -73,6 +73,25 @@ export interface InfoTipProps {
 
 const EDGE_GAP = 8;
 
+const FOCUSABLE_SELECTOR =
+  'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+
+/** The next focusable control after `trigger` in page order, never anything inside `tip`. */
+function focusAfter(trigger: HTMLButtonElement, tip: HTMLElement | null): void {
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => {
+      if (tip?.contains(el)) return false;
+      const rect = el.getBoundingClientRect();
+      const style = window.getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+    }
+  );
+  const index = candidates.indexOf(trigger);
+  const next = index >= 0 ? candidates[index + 1] : undefined;
+  if (next) next.focus();
+  else (document.activeElement as HTMLElement | null)?.blur();
+}
+
 // Only one explanation popover is open at a time (tabbing to one and hovering another must not
 // show both). Each open popover registers how to close itself here.
 const openInfoTips = new Map<string, () => void>();
@@ -344,6 +363,9 @@ export const InfoTip: React.FC<InfoTipProps> = ({
                   } else if (e.key === "Tab" && e.shiftKey) {
                     e.preventDefault();
                     buttonRef.current?.focus();
+                  } else if (e.key === "Tab" && !e.shiftKey) {
+                    e.preventDefault();
+                    focusAfter(buttonRef.current as HTMLButtonElement, tipRef.current);
                   }
                 }}
                 className="mt-1.5 shrink-0 inline-block text-[11.5px] font-semibold text-[var(--cv-accent)] hover:underline"

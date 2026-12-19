@@ -43,8 +43,8 @@ DEMAT_EXT = "1208160099998888"
 HDFC = "INE040A01034"
 INFY = "INE009A01021"
 TCS = "INE467B01029"
-FUND = "INF999Z01AB1"
-FUND2 = "INF999Z01CD2"
+FUND = "INF999Z01AB9"
+FUND2 = "INF999Z01CD1"
 
 ORIGIN = {"Origin": "https://localhost"}
 
@@ -885,8 +885,8 @@ def test_patch_rejects_unsafe_or_unclear_cost_and_date_edits(tmp_path: Path) -> 
 def test_demat_cas_etf_under_mutual_funds_uses_positive_total_cost(tmp_path: Path) -> None:
     """An ETF listed under mutual funds keeps a positive statement total_cost as a known cost."""
     cfg, conn = _setup(tmp_path)
-    etf_cost = "INF999Z01ET1"
-    etf_no_cost = "INF999Z01ET2"
+    etf_cost = "INF999Z01ET3"
+    etf_no_cost = "INF999Z01ET4"
     funds = [
         {
             "name": "Example Nifty 50 ETF - Direct Plan - Growth",

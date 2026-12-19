@@ -193,7 +193,7 @@ def _csv_text(columns: tuple[str, ...], rows: list[dict[str, Any]]) -> str:
     return buf.getvalue()
 
 
-def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _event_rows(conn: sqlite3.Connection, *, include_save_keys: bool = True) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT le.*, a.owner_pan AS pan, a.external_id AS account, a.kind AS account_kind,
@@ -242,6 +242,17 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "created_at": r["created_at"],
             "origin": r["origin"],
         }
+        if not include_save_keys and any(
+            key in detail for key in ("save_key", "save_fingerprint", "save_reply")
+        ):
+            wide["detail_json"] = json.dumps(
+                {
+                    k: v
+                    for k, v in detail.items()
+                    if k not in ("save_key", "save_fingerprint", "save_reply")
+                },
+                sort_keys=True,
+            )
         for key in (
             "employee_amount",
             "employer_amount",
@@ -332,7 +343,7 @@ def export_ledger_archive(conn: sqlite3.Connection) -> bytes:
 
 def export_ledger_csv(conn: sqlite3.Connection, pan: str | None = None) -> str:
     """Events-only CSV download with the same shared columns and cell escaping as the archive."""
-    rows = _event_rows(conn)
+    rows = _event_rows(conn, include_save_keys=False)
     if pan is not None:
         rows = [r for r in rows if str(r["pan"]) == pan]
     reversed_ids = {

@@ -16,6 +16,13 @@ from chavanni.core.ledger.mutations import (
     parse_event_date,
     parse_event_decimal,
 )
+from chavanni.core.ledger.save_keys import (
+    SaveKeyConflict,
+    clean_save_key,
+    find_event_rows,
+    save_fingerprint,
+    with_save_meta,
+)
 from chavanni.core.nps import (
     NPS_TAX_NOTE,
     NpsValidationError,
@@ -192,10 +199,48 @@ def add_nps_account(body: NpsAccountCreateRequest, request: Request, conn: DbDep
     return _account_dto(conn, row)
 
 
+def _save_key_and_fp(body, request: Request, conn) -> tuple[str | None, str | None]:
+    require_full_session(request, conn, get_config(request))
+    try:
+        key = clean_save_key(body.save_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    fp = save_fingerprint(body.model_dump(exclude={"save_key"})) if key else None
+    return key, fp
+
+
+def _replay_event_save(conn, save_key: str | None, save_fp: str | None):
+    if not save_key:
+        return None
+    try:
+        rows = find_event_rows(conn, save_key, save_fp or "")
+    except SaveKeyConflict as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not rows:
+        return None
+    import json
+
+    first = rows[0]
+    detail = json.loads(first["detail"] or "{}")
+    reply = dict(detail.get("save_reply") or {})
+    if "from_event_id" in reply or any(
+        str(r["event_type"]) == "TRANSFER_IN" for r in rows
+    ):
+        out_row = next((r for r in rows if r["event_type"] == "TRANSFER_OUT"), None)
+        in_row = next((r for r in rows if r["event_type"] == "TRANSFER_IN"), None)
+        if out_row is not None:
+            reply["from_event_id"] = int(out_row["id"])
+        if in_row is not None:
+            reply["to_event_id"] = int(in_row["id"])
+        return reply
+    reply["event_id"] = int(first["id"])
+    return reply
+
+
 @router.post("/api/nps/contributions", tags=["portfolio"])
 def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: DbDep) -> dict:
     cfg = get_config(request)
-    require_full_session(request, conn, cfg)
+    save_key, save_fp = _save_key_and_fp(body, request, conn)
     try:
         pan = _pan(body.pan)
         pran_value, account_tier = _resolve_nps_account(
@@ -221,6 +266,9 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
     now = datetime.now(UTC).isoformat()
     try:
         with write_tx(conn):
+            replay = _replay_event_save(conn, save_key, save_fp)
+            if replay is not None:
+                return replay
             _ensure_pan(conn, pan, now)
             result = record_nps_contribution(
                 conn,
@@ -240,6 +288,7 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
                 employer_amount=body.employer_amount,
                 voluntary_amount=body.voluntary_amount,
                 now=now,
+                save_meta=with_save_meta({}, save_key, save_fp) if save_key else None,
             )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
@@ -252,7 +301,7 @@ def add_nps_contribution(body: NpsContributionRequest, request: Request, conn: D
 @router.post("/api/nps/scheme-changes", tags=["portfolio"])
 def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: DbDep) -> dict:
     cfg = get_config(request)
-    require_full_session(request, conn, cfg)
+    save_key, save_fp = _save_key_and_fp(body, request, conn)
     try:
         pan = _pan(body.pan)
         pran_value, _account_tier = _resolve_nps_account(
@@ -273,6 +322,9 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
     now = datetime.now(UTC).isoformat()
     try:
         with write_tx(conn):
+            replay = _replay_event_save(conn, save_key, save_fp)
+            if replay is not None:
+                return replay
             _ensure_pan(conn, pan, now)
             result = record_nps_scheme_change(
                 conn,
@@ -289,6 +341,7 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
                 to_name=body.to_name,
                 now=now,
                 confirm_shortfall=bool(body.confirm_shortfall),
+                save_meta=with_save_meta({}, save_key, save_fp) if save_key else None,
             )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
@@ -300,8 +353,7 @@ def add_nps_scheme_change(body: NpsSchemeChangeRequest, request: Request, conn: 
 
 @router.post("/api/nps/charges", tags=["portfolio"])
 def add_nps_charge(body: NpsChargeRequest, request: Request, conn: DbDep) -> dict:
-    cfg = get_config(request)
-    require_full_session(request, conn, cfg)
+    save_key, save_fp = _save_key_and_fp(body, request, conn)
     try:
         pan = _pan(body.pan)
         pran_value, _account_tier = _resolve_nps_account(
@@ -314,6 +366,9 @@ def add_nps_charge(body: NpsChargeRequest, request: Request, conn: DbDep) -> dic
     now = datetime.now(UTC).isoformat()
     try:
         with write_tx(conn):
+            replay = _replay_event_save(conn, save_key, save_fp)
+            if replay is not None:
+                return replay
             _ensure_pan(conn, pan, now)
             result = record_nps_charge(
                 conn,
@@ -324,6 +379,7 @@ def add_nps_charge(body: NpsChargeRequest, request: Request, conn: DbDep) -> dic
                 units=units,
                 now=now,
                 confirm_shortfall=bool(body.confirm_shortfall),
+                save_meta=with_save_meta({}, save_key, save_fp) if save_key else None,
             )
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc

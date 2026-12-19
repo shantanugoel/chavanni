@@ -6,6 +6,7 @@ import type { ImportFileDto, UndoResult } from "../../lib/inbox";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { InboxErrorBanner } from "./InboxErrorBanner";
 import { sourceKindLabel } from "../../lib/sourceLabels";
+import { maskPanText } from "../../lib/pan";
 
 function isPasswordRequired(err: unknown): boolean {
   return (
@@ -121,7 +122,7 @@ export const InboxHistoryTab: React.FC<{
               {imports.map((imp) => (
                 <tr key={imp.id}>
                   <td className="font-mono-code">#{imp.id}</td>
-                  <td className="font-semibold">{imp.filename}</td>
+                  <td className="font-semibold">{maskPanText(imp.filename)}</td>
                   <td>{sourceKindLabel(imp.source_kind)}</td>
                   <td className="font-mono-code text-[12px]">
                     {formatIst(imp.imported_at)}
@@ -196,7 +197,7 @@ export const InboxHistoryTab: React.FC<{
                           <div className="flex items-center gap-1.5">
                             <input
                               type="password"
-                              aria-label={`PDF password for ${imp.filename}`}
+                              aria-label={`PDF password for ${maskPanText(imp.filename)}`}
                               value={rereadPassword}
                               onChange={(e) => setRereadPassword(e.target.value)}
                               className="w-36 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-rule)] bg-[var(--cv-surface)]"

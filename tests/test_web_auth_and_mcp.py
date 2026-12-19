@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
+from mcp.server.mcpserver.exceptions import ToolError
 
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
@@ -298,5 +298,5 @@ def test_mcp_enhancements_pan_resolution_family_tax_and_filters(tmp_path: Path) 
     )
     assert len(filtered) >= 1 and all(e["instrument_id"] == target_inst for e in filtered)
 
-    with pytest.raises(UnexpectedToolError):
+    with pytest.raises(ToolError, match="Invalid ISO date"):
         asyncio.run(mcp.call_tool("list_events", {"from_date": "not-a-date"}))

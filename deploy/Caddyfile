@@ -3,9 +3,23 @@
 # WebAuthn passkeys cannot use an IP address as their relying party).
 # Browser URL: https://chavanni.home.example.com
 
+{
+	servers {
+		# A slow upload that never finishes is cut off by Caddy (uvicorn has no body read timeout).
+		timeouts {
+			read_body 60s
+		}
+	}
+}
+
 chavanni.home.example.com {
-    tls {
-        dns cloudflare {env.CLOUDFLARE_API_TOKEN}
-    }
-    reverse_proxy 127.0.0.1:8765
+	tls {
+		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+	}
+	# Matches the server's 54 MB multipart import limit (JSON and sign-in routes are much smaller
+	# and are capped again inside the app).
+	request_body {
+		max_size 54MB
+	}
+	reverse_proxy 127.0.0.1:8765
 }

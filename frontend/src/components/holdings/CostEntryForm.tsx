@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { components } from "../../api/schema";
 import { derivedPriceHint, rupeesInput, type EventEditPayload } from "../../lib/eventEdit";
+import { makeSaveKey } from "../../lib/saveKey";
 import { ACQUIRED_ON_EVENT_TYPES } from "../../lib/holdingsPanel";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
@@ -23,6 +24,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
   const [charges, setCharges] = useState(event.cost_known ? event.fees : "0");
   const [acquiredOn, setAcquiredOn] = useState(event.acquired_on || "");
   const [err, setErr] = useState<string | null>(null);
+  const [saveKey] = useState(() => makeSaveKey());
   const units = Number.isFinite(Number(event.quantity)) ? Number(event.quantity).toLocaleString("en-IN", { maximumFractionDigits: 4 }) : event.quantity;
   const costHint = derivedPriceHint(cost, event.quantity);
   return (
@@ -42,6 +44,7 @@ export const CostEntryForm: React.FC<CostEntryFormProps> = ({ event, busy, onSub
           setErr("Enter the cost, the purchase date, or both.");
           return;
         }
+        payload.save_key = saveKey;
         try {
           await onSubmit(payload);
         } catch (ex) {

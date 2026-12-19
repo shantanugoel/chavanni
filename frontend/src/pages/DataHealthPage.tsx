@@ -20,6 +20,7 @@ import {
   type HealthItemLike,
 } from "../lib/dataHealth";
 import { apiJson } from "../lib/api";
+import { makeSaveKey } from "../lib/saveKey";
 import { formatDayMonth, formatIst } from "../lib/istDate";
 import { maskQualityText } from "../lib/quality";
 import { accountNameWithOwner } from "../lib/pan";
@@ -136,6 +137,7 @@ const ItemRow: React.FC<{
   const [confirming, setConfirming] = useState(false);
   const [linking, setLinking] = useState(false);
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [linkSaveKey, setLinkSaveKey] = useState(() => makeSaveKey());
 
   const confirmLink = async () => {
     if (!suggestion) return;
@@ -153,8 +155,10 @@ const ItemRow: React.FC<{
           ratio_den: "1",
           new_isin: suggestion.new_isin,
           new_instrument_id: suggestion.new_instrument_id,
+          save_key: linkSaveKey,
         }),
       });
+      setLinkSaveKey(makeSaveKey());
       await onChanged?.();
     } catch (err) {
       setLinkError(err instanceof Error && err.message ? err.message : "Could not link the ISINs.");

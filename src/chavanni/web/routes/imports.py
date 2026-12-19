@@ -243,7 +243,7 @@ def _reread_dto(
         undo_decisions=[
             UndoDecisionDto(
                 import_file_id=d.import_file_id,
-                filename=d.filename,
+                filename=redact_text(d.filename),
                 instrument=d.instrument,
                 kind=d.kind,
                 what_was_done=d.what_was_done,
@@ -319,7 +319,7 @@ def _cache_preview_response(
     return ImportPreviewResponse(
         preview_token=token,
         file_sha256=prev.file_sha256,
-        filename=prev.filename,
+        filename=redact_text(prev.filename),
         source_kind=prev.source_kind,
         parser_version=prev.parser_version,
         already_imported=prev.already_imported,
@@ -720,7 +720,7 @@ def list_imports(request: Request, conn: DbDep) -> list[ImportFileDto]:
     return [
         ImportFileDto(
             id=r["id"],
-            filename=r["filename"],
+            filename=redact_text(str(r["filename"])),
             source_kind=r["source_kind"],
             parser_version=r["parser_version"],
             imported_at=r["imported_at"],
@@ -753,7 +753,7 @@ def api_reverse_import(
         decisions=[
             UndoDecisionDto(
                 import_file_id=d.import_file_id,
-                filename=d.filename,
+                filename=redact_text(d.filename),
                 instrument=d.instrument,
                 kind=d.kind,
                 what_was_done=d.what_was_done,
