@@ -122,10 +122,11 @@ export const OverviewHero: React.FC<{
                 signed
                 showArrow
                 pct={data.total_gain_pct}
+                wrapPct
               />
             </div>
             <div className="text-[12px] text-[var(--cv-ink-muted)] flex flex-wrap items-center gap-1.5">
-              <span>Mark-to-market above cost</span>
+              <span>Mark-to-market {Number(data.total_gain ?? 0) < 0 ? "below" : "above"} cost</span>
               <QualityBadge quality={data.gain_quality} subject="Unrealized P&L" compact />
               {Number(data.bonus_stripping_adjustment ?? "0") > 0 && (
                 <span title="Ignored bonus-stripping losses are added to tax cost; invested stays what was paid.">

@@ -39,7 +39,8 @@ const VIEWPORTS = [
 
 async function waitLoaded(page: Page, path: string): Promise<void> {
   if (path === "/overview") {
-    await expect(page.locator("main h1").first()).toBeVisible();
+    // The first page each test opens: several tabs may start on a cold server at once.
+    await expect(page.locator("main h1").first()).toBeVisible({ timeout: 30_000 });
   } else if (path === "/holdings") {
     await expect(page.getByRole("button", { name: /Positions \(/ })).toBeVisible();
   } else if (path === "/health") {

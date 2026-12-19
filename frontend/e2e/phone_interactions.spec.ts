@@ -166,18 +166,35 @@ test("Reconcile Action column is not fixed over account numbers at 390 px", asyn
   expect(await wrapper.getAttribute("tabindex")).toBe("0");
 });
 
-test("Overview Unrealized P&L clears its divider at 1280 px", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await openApp(page, "/overview");
-  await expect(page.getByText("Invested Capital")).toBeVisible();
-  const cell = page.getByText("Unrealized P&L", { exact: true }).locator("..");
-  const value = cell.locator("span").filter({ hasText: /▲|▼|₹/ }).first();
-  const cellBox = await cell.boundingBox();
-  const valueBox = await value.boundingBox();
-  expect(cellBox).not.toBeNull();
-  expect(valueBox).not.toBeNull();
-  if (cellBox && valueBox) {
-    expect(valueBox.x + valueBox.width).toBeLessThanOrEqual(cellBox.x + cellBox.width - 8);
+test("Overview Unrealized P&L stays inside its cell, also for crores", async ({ page }) => {
+  await signInWithCreateSession(server, page.context());
+  const figures: Array<[string, string] | null> = [
+    null, // as the server sends it
+    ["12345678", "124.9"],
+    ["-224965000", "-90.0"],
+    ["1224965000", "1290.5"],
+  ];
+  let figure: [string, string] | null = null;
+  await page.route("**/api/overview*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (figure) [body.total_gain, body.total_gain_pct] = figure;
+    await route.fulfill({ response, json: body });
+  });
+  for (const width of [1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (figure of figures) {
+      await page.goto(`${server.url}/overview`);
+      const cell = page.getByText("Unrealized P&L", { exact: true }).locator("..");
+      await expect(cell).toBeVisible();
+      if (figure) await expect(cell).toContainText(`${figure[1].replace("-", "")}%`);
+      const space = await cell.evaluate((el) => {
+        const edge = el.getBoundingClientRect().right;
+        const parts = Array.from(el.querySelectorAll("span"));
+        return edge - Math.max(...parts.map((part) => part.getBoundingClientRect().right));
+      });
+      expect(space, `${figure} at ${width} px`).toBeGreaterThanOrEqual(8);
+    }
   }
 });
 
