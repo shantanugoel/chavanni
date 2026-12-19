@@ -92,6 +92,28 @@ def test_reread_sees_sale_amounts_swapping_which_purchase_each_sale_uses(tmp_pat
     conn.close()
 
 
+@pytest.mark.parametrize(("first_units", "second_units"), [("10", "20"), ("10", "10")])
+def test_reread_sees_swapped_purchases_of_one_day_before_february_2018(
+    tmp_path: Path, first_units: str, second_units: str
+) -> None:
+    """The 2018 value is compared with each purchase's cost, so the swap changes the gain."""
+    cfg, conn = ig.setup(tmp_path)
+    buy1 = ig.zerodha(("HDFCBANK", ig.HDFC, "2016-02-10", "buy", first_units, "50.00", "B1"))
+    buy2 = ig.zerodha(("HDFCBANK", ig.HDFC, "2016-02-10", "buy", second_units, "10.00", "B2"))
+    sales = ig.zerodha(
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", second_units, "60.00", "S1"),
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "10", "20.00", "S2"),
+    )
+    first_id = _import_tradebook(cfg, conn, buy1, "buy1.csv")
+    _import_tradebook(cfg, conn, buy2, "buy2.csv")
+    _import_tradebook(cfg, conn, sales, "sales.csv")
+    with ig.client_for(cfg, conn) as client:
+        prev = _reread(client, first_id)
+        assert prev.status_code == 200, prev.text
+        assert prev.json()["reread"]["nothing_changes"] is False
+    conn.close()
+
+
 def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     file1 = _tradebook_with_times(
@@ -367,6 +389,18 @@ def test_csv_scheme_change_both_replace_works_and_partial_replace_explains(tmp_p
         headers=nps.ORIGIN,
     )
     assert both.status_code == 200, both.text
+
+
+def test_passkey_domain_follows_the_host_name_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from chavanni.core.config import Config
+
+    cfg = ig.setup(tmp_path)[0]
+    monkeypatch.delenv("CHAVANNI_RP_ID", raising=False)
+    monkeypatch.setenv("CHAVANNI_HOSTNAME", "money.example.org")
+    loaded = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
+    assert (loaded.hostname, loaded.rp_id) == ("money.example.org", "money.example.org")
 
 
 # 12. Config.toml saved as UTF-16 or with a wrong type gives a plain message after restore.

@@ -15,7 +15,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from chavanni.core.account_labels import account_label
@@ -47,6 +47,7 @@ from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import plain_units
 from chavanni.core.nps import nps_change_id
 from chavanni.core.secrets import mask_pan
+from chavanni.core.tax.rules import GRANDFATHERING_DATE
 
 _FINGERPRINT_TABLES = (
     "pans",
@@ -296,19 +297,32 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     # compare the cost and dates of the replay too. Costs are rounded to the paisa only here: a
     # re-read may split one day's cost by a sub-paisa amount differently without changing any figure
     # shown or stored. Summing the parts of one day before rounding avoids a false change from a
-    # different split of the same day's cost.
+    # different split of the same day's cost. For purchases up to 31 Jan 2018 the taxable cost is
+    # worked out per purchase and sale, so there only parts with the same prices are summed.
     def _paisa(value: Decimal) -> Decimal:
         return value.quantize(Decimal("0.01"))
 
+    def _old_price(acquired: date, value: Decimal, units: Decimal) -> str:
+        if acquired > GRANDFATHERING_DATE or not units:
+            return ""
+        return plain_units((value / units).quantize(Decimal("0.0001")))
+
     lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
-    held_groups: dict[tuple[int, int, str, bool, bool], list[Decimal]] = {}
+    held_groups: dict[tuple[int, int, str, bool, bool, str], list[Decimal]] = {}
     for lot in rep.open_lots:
-        key = (lot.account_id, lot.instrument_id, str(lot.acq_date), lot.cost_known, lot.acquired_known)
+        key = (
+            lot.account_id,
+            lot.instrument_id,
+            str(lot.acq_date),
+            lot.cost_known,
+            lot.acquired_known,
+            _old_price(lot.acq_date, lot.remaining_cost, lot.remaining_units),
+        )
         agg = held_groups.setdefault(key, [Decimal("0"), Decimal("0"), Decimal("0")])
         agg[0] += lot.remaining_units
         agg[1] += lot.remaining_cost
         agg[2] += lot.remaining_fees
-    for (account_id, instrument_id, acq_date, cost_known, acquired_known), agg in held_groups.items():
+    for (account_id, instrument_id, acq_date, cost_known, acquired_known, _), agg in held_groups.items():
         lots[(account_id, instrument_id)].append(
             (
                 "held",
@@ -322,7 +336,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
             )
         )
     sold_groups: dict[
-        tuple[int, int, str, str, bool, bool, bool], list[Decimal]
+        tuple[int, int, str, str, bool, bool, bool, str, str], list[Decimal]
     ] = {}
     for sold in rep.closed_matches:
         key = (
@@ -333,6 +347,8 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
             sold.cost_known,
             sold.acquired_known,
             sold.sale_price_known,
+            _old_price(sold.acq_date, sold.cost_amount, sold.units),
+            _old_price(sold.acq_date, sold.sale_amount, sold.units),
         )
         agg = sold_groups.setdefault(key, [Decimal("0")] * 6)
         agg[0] += sold.units
@@ -341,7 +357,17 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         agg[3] += sold.sale_amount
         agg[4] += sold.allocated_sell_fees
         agg[5] += sold.stt
-    for (account_id, instrument_id, acq_date, sell_date, cost_known, acquired_known, sale_known), agg in sold_groups.items():
+    for (
+        account_id,
+        instrument_id,
+        acq_date,
+        sell_date,
+        cost_known,
+        acquired_known,
+        sale_known,
+        _buy_price,
+        _sale_price,
+    ), agg in sold_groups.items():
         lots[(account_id, instrument_id)].append(
             (
                 "sold",

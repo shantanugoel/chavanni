@@ -127,11 +127,12 @@ class Config:
             if not isinstance(web_cfg, dict):
                 raise _wrong("[web] must be a table")
             raw_hostname = web_cfg.get("hostname", "localhost")
-            raw_rp_id = web_cfg.get("rp_id", raw_hostname)
-            raw_rp_name = web_cfg.get("rp_name", "Chavanni")
-            if not isinstance(raw_hostname, str) or not isinstance(raw_rp_id, str) or not isinstance(raw_rp_name, str):
-                raise _wrong("hostname, rp_id and rp_name must be text")
             hostname = os.environ.get("CHAVANNI_HOSTNAME") or raw_hostname
+            # The passkey domain follows the final host name, wherever that was set.
+            raw_rp_id = web_cfg.get("rp_id", hostname)
+            raw_rp_name = web_cfg.get("rp_name", "Chavanni")
+            if not all(isinstance(v, str) for v in (raw_hostname, raw_rp_id, raw_rp_name)):
+                raise _wrong("hostname, rp_id and rp_name must be text")
             rp_id = os.environ.get("CHAVANNI_RP_ID") or raw_rp_id
             rp_name = raw_rp_name
 
