@@ -88,7 +88,7 @@ from chavanni.core.ledger.save_keys import (
     clean_save_key,
     find_action_row,
     find_event_rows,
-    save_fingerprint,
+    fingerprint_request_body,
     with_save_meta,
 )
 from chavanni.core.log_redaction import redact_text
@@ -871,9 +871,7 @@ def patch_event(
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = (
-        save_fingerprint(body.model_dump(exclude={"save_key"})) if save_key else None
-    )
+    save_fp = fingerprint_request_body(body) if save_key else None
     ledger = load_ledger(conn)
     if save_key:
         try:
@@ -887,7 +885,7 @@ def patch_event(
                 return _event_dto(ledger, active)
             raise HTTPException(
                 status_code=409,
-                detail="That entry was already deleted; the old save key won't add it again.",
+                detail="That entry was already changed or deleted; repeating this form won't add it again.",
             )
     shown = next((ev for ev in ledger.listed_events if ev.id == event_id), None)
     patch_quantity = body.quantity
@@ -1072,9 +1070,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = (
-        save_fingerprint(body.model_dump(exclude={"save_key"})) if save_key else None
-    )
+    save_fp = fingerprint_request_body(body) if save_key else None
     now = datetime.now(UTC).isoformat()
     pan = body.pan.strip().upper()
     if not _PAN_RE.match(pan):
@@ -1085,12 +1081,42 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
     ev_type = body.event_type.strip().upper()
     if ev_type not in _ALLOWED_MANUAL_EVENTS:
         raise HTTPException(status_code=400, detail=f"Unsupported event_type '{body.event_type}'.")
+    raw_name = str(body.name or "").strip()
+    raw_isin = clean_isin(body.isin) if body.isin else None
+    raw_ticker = str(body.ticker or "").strip().upper() or None
+    existing_inst_id: int | None = None
+    existing_inst_row = None
     try:
-        inst_name = normalize_account_name(body.name, field="Holding name")
-        isin_value = clean_isin(body.isin) if body.isin else None
-        ticker_value = (
-            normalize_account_name(body.ticker, field="Ticker").upper() if body.ticker else None
-        )
+        if kind != "nps":
+            if raw_isin:
+                existing_inst_row = resolve_isin_row(conn, raw_isin)
+            if existing_inst_row is None and raw_ticker:
+                existing_inst_row = conn.execute(
+                    "SELECT * FROM instruments WHERE ticker = ? AND kind = ? ORDER BY id LIMIT 1",
+                    (raw_ticker, kind),
+                ).fetchone()
+            if existing_inst_row is None and not raw_isin and not raw_ticker and raw_name:
+                existing_inst_row = conn.execute(
+                    "SELECT * FROM instruments WHERE kind = ? AND lower(name) = lower(?) "
+                    "AND isin IS NULL AND ticker IS NULL ORDER BY id LIMIT 1",
+                    (kind, raw_name),
+                ).fetchone()
+            if existing_inst_row is not None:
+                existing_inst_id = int(existing_inst_row["id"])
+        if existing_inst_id is not None:
+            # Adding to an existing imported holding keeps its stored name/ISIN/ticker; validation
+            # rules for a new holding do not refuse an old imported name or ISIN.
+            inst_name = raw_name or str(existing_inst_row["name"] or "")
+            isin_value = raw_isin or clean_isin(existing_inst_row["isin"])
+            ticker_value = raw_ticker or (
+                str(existing_inst_row["ticker"]).upper() if existing_inst_row["ticker"] else None
+            )
+        else:
+            inst_name = normalize_account_name(raw_name, field="Holding name")
+            isin_value = raw_isin
+            ticker_value = (
+                normalize_account_name(raw_ticker, field="Ticker").upper() if raw_ticker else None
+            )
     except IngestionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not inst_name and kind != "nps":
@@ -1193,6 +1219,13 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             else:
                 from chavanni.core.ingest.accounts import resolve_manual_account
 
+                account_isins: tuple[str, ...] | None = None
+                if existing_inst_id is not None and existing_inst_row is not None:
+                    stored_isin = clean_isin(existing_inst_row["isin"])
+                    if stored_isin:
+                        account_isins = (stored_isin,)
+                elif isin_value and valid_isin_format(isin_value):
+                    account_isins = (isin_value,)
                 _resolved, acc_row = resolve_manual_account(
                     conn,
                     pan=pan,
@@ -1200,23 +1233,18 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     institution=body.account_institution,
                     external_id=body.account_external_id,
                     account_id=body.account_id,
-                    file_isins=(isin_value,) if isin_value else None,
+                    file_isins=account_isins,
                     now=now,
                 )
                 assert acc_row is not None
                 acc_id = int(acc_row["id"])
-                if isin_value:
-                    if not valid_isin_format(isin_value):
-                        raise ValueError(
-                            "ISIN must be 12 letters or digits (for example INE040A01034)."
-                        )
-                    if not valid_isin_check_digit(isin_value):
-                        raise ValueError(
-                            "ISIN has a wrong check digit. Check the ISIN and try again."
-                        )
 
                 inst = None
-                if isin_value:
+                if existing_inst_id is not None:
+                    inst = conn.execute(
+                        "SELECT id FROM instruments WHERE id = ?", (existing_inst_id,)
+                    ).fetchone()
+                if inst is None and isin_value:
                     inst = resolve_isin_row(conn, isin_value)
                 if inst is None and ticker_value:
                     inst = conn.execute(
@@ -1233,6 +1261,15 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                         (kind, inst_name),
                     ).fetchone()
                 if inst is None:
+                    if isin_value:
+                        if not valid_isin_format(isin_value):
+                            raise ValueError(
+                                "ISIN must be 12 letters or digits (for example INE040A01034)."
+                            )
+                        if not valid_isin_check_digit(isin_value):
+                            raise ValueError(
+                                "ISIN has a wrong check digit. Check the ISIN and try again."
+                            )
                     inst_id = int(
                         conn.execute(
                             """
@@ -1340,9 +1377,7 @@ def add_corporate_action(
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = (
-        save_fingerprint(body.model_dump(exclude={"save_key"})) if save_key else None
-    )
+    save_fp = fingerprint_request_body(body) if save_key else None
     draft = dataclasses.replace(
         _draft_from(body), save_key=save_key, save_fingerprint=save_fp
     )
@@ -1377,9 +1412,7 @@ def update_corporate_action(
         save_key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    save_fp = (
-        save_fingerprint(body.model_dump(exclude={"save_key"})) if save_key else None
-    )
+    save_fp = fingerprint_request_body(body) if save_key else None
     if save_key:
         try:
             existing = find_action_row(conn, save_key, save_fp or "")

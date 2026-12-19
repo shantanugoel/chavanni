@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useRef, useState } from "react";
 import { ApiError } from "../lib/api";
 import { maskPanText } from "../lib/pan";
 import {
@@ -99,9 +99,7 @@ export function useInboxImport({
   // people/accounts/instruments it created stay.
   const [undoResult, setUndoResult] = useState<UndoResult | null>(null);
   const [confirmLostEdits, setConfirmLostEdits] = useState(false);
-  const [commitRetryTick, setCommitRetryTick] = useState(0);
   const previewSeqRef = useRef(0);
-  const commitAfterRepreviewRef = useRef(false);
 
   const repreviewWithPanMap = async (
     nextPanMap: Record<string, string>,
@@ -229,13 +227,7 @@ export function useInboxImport({
       );
       setStepText(null);
     } finally {
-      if (seq === previewSeqRef.current) {
-        setPreviewing(false);
-        if (commitAfterRepreviewRef.current) {
-          commitAfterRepreviewRef.current = false;
-          setCommitRetryTick((n) => n + 1);
-        }
-      }
+      if (seq === previewSeqRef.current) setPreviewing(false);
     }
   };
 
@@ -642,11 +634,7 @@ export function useInboxImport({
     const commitTargets = batchItems.filter(
       (item) => item.preview && !item.preview.already_imported && !item.commitResult
     );
-    if (commitTargets.length === 0 || committing) return;
-    if (previewing) {
-      commitAfterRepreviewRef.current = true;
-      return;
-    }
+    if (commitTargets.length === 0 || committing || previewing) return;
     if (batchMissingPoints(batchItems, panMap, accountOverrides, accountErrors).length > 0) return;
     if (lostEditMessages.length > 0 && !confirmLostEdits) return;
 
@@ -803,11 +791,6 @@ export function useInboxImport({
   const currentStep = commitResult ? 3 : batchItems.length > 0 ? 2 : 1;
   const panIdFor = (pan: string | undefined) =>
     pans.find((p) => p.pan === pan)?.pan_id ?? "";
-
-  useEffect(() => {
-    if (commitRetryTick > 0) void handleCommit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [commitRetryTick]);
 
   return {
     files,

@@ -134,11 +134,17 @@ for (const path of ["/overview", "/holdings", "/overlap", "/tax"] as const) {
   });
 }
 
-test("first click on Commit after typing a PAN commits the import", async ({ page }) => {
+test("Commit is inactive while typing a PAN re-previews, then commits on a click", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await open(page, "/inbox");
   await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+  let previewCalls = 0;
+  await page.route("**/api/imports/preview", async (route) => {
+    previewCalls += 1;
+    if (previewCalls > 1) await new Promise((resolve) => setTimeout(resolve, 700));
+    await route.continue();
+  });
   const csv = [
     "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees",
     "E2E-NEW-ACCOUNT,QQQQQ1111Q,equity,INE009A01021,NEWCO,New First Click Ltd,BUY,2025-01-10,1,100,100,0",
@@ -156,9 +162,17 @@ test("first click on Commit after typing a PAN commits the import", async ({ pag
   await panInput.focus();
   await page.keyboard.press("Control+a");
   await page.keyboard.type("QQQQQ1111Q");
-  // One click, while the field still has focus (it blurs and re-previews before the click).
-  await page.getByRole("button", { name: /Commit 1 transaction/ }).click();
+  // Leaving the field starts the re-preview; Commit says Checking… and is disabled until the
+  // preview it would commit is current. Nothing is remembered from a click while it is busy.
+  await page.keyboard.press("Tab");
+  const checking = page.getByRole("button", { name: "Checking…" });
+  await expect(checking).toBeVisible();
+  await expect(checking).toBeDisabled();
+  const commit = page.getByRole("button", { name: /Commit 1 transaction/ });
+  await expect(commit).toBeEnabled();
+  await commit.click();
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
+  await page.unroute("**/api/imports/preview");
 });
 
 test("a tab opened while the server cannot be reached says so and Try again works", async ({ page }) => {

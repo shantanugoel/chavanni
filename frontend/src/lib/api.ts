@@ -44,6 +44,18 @@ export class ApiError extends Error {
   }
 }
 
+function hasSaveKeyBody(init?: RequestInit): boolean {
+  if (!init || typeof init.body !== "string") return false;
+  try {
+    const body = JSON.parse(init.body) as unknown;
+    if (!body || typeof body !== "object") return false;
+    const key = (body as { save_key?: unknown }).save_key;
+    return typeof key === "string" && key.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (url.startsWith("/api/") && !headers.has("X-Chavanni-Data-Mode")) {
@@ -57,9 +69,12 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
     if (method === "GET" || method === "HEAD") {
       throw new Error("Chavanni can't be reached.");
     }
-    throw new Error(
-      "Chavanni can't be reached. The entry may already be saved; pressing Save again is safe."
-    );
+    if (hasSaveKeyBody(init)) {
+      throw new Error(
+        "Chavanni can't be reached. The entry may already be saved; pressing Save again is safe."
+      );
+    }
+    throw new Error("Chavanni can't be reached.");
   }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;

@@ -17,7 +17,9 @@ from typing import Any, Literal
 import uvicorn
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ConfigDict
 from starlette.applications import Starlette
 from starlette.routing import Mount
 
@@ -34,9 +36,12 @@ from chavanni.core.analytics.returns import (
 from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
+from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
+    ACQUISITION_EVENTS,
+    DISPOSAL_EVENTS,
     compute_holdings,
     compute_reconcile,
     compute_unmatched_sales,
@@ -51,6 +56,7 @@ from chavanni.core.ledger.engine import (
     scheme_class_on,
 )
 from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.ledger.mutations import ALLOWED_EDIT_EVENT_TYPES
 from chavanni.core.ledger.quality import (
     RETURN_LEFT_OUT_LABELS,
     TWR_LEFT_OUT_REASONS,
@@ -112,6 +118,20 @@ from chavanni.core.tax.rules import RULES_DISCLAIMER, rule_evidence_for, rules_p
 from chavanni.web.security_headers import RejectPanQueryMiddleware, SecurityHeadersMiddleware
 
 log = logging.getLogger(__name__)
+
+# Reject unknown argument names on every MCP tool instead of silently ignoring them (#166 review).
+ArgModelBase.model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
+
+_VALID_EVENT_TYPES = tuple(
+    sorted(
+        set(ALLOWED_EVENT_TYPES)
+        | set(ALLOWED_EDIT_EVENT_TYPES)
+        | set(ACQUISITION_EVENTS)
+        | set(DISPOSAL_EVENTS)
+        | {"REVERSAL"}
+    )
+)
+_VALID_EVENT_TYPE_SET = frozenset(_VALID_EVENT_TYPES)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -335,9 +355,19 @@ def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
 
 
 def _require_instrument(ledger: Ledger, instrument_id: int | None) -> None:
-    if instrument_id is not None and instrument_id not in ledger.instruments:
+    if instrument_id is None:
+        return
+    if ledger.memo.get(_RESTRICTED_KEY):
+        visible = {ev.instrument_id for ev in ledger.events}
+        visible.update(ev.instrument_id for ev in ledger.moved_rows.values())
+        visible.update(ev.instrument_id for ev in ledger.settlement_remainders.values())
+        known = instrument_id in visible
+    else:
+        known = instrument_id in ledger.instruments
+    if not known:
+        # No id in the message: a hidden instrument and a missing one must read exactly the same.
         raise ValueError(
-            f"Unknown instrument_id {instrument_id}. Use get_holdings, get_lots or list_events to see valid ids."
+            "Unknown instrument_id. Use get_holdings, get_lots or list_events to see valid ids."
         )
 
 
@@ -1327,6 +1357,10 @@ def create_mcp_server(
         safe_limit = _clamp_limit(limit)
         safe_offset = _clamp_offset(offset)
         ev_type_filter = event_type.strip().upper() if event_type and event_type.strip() else None
+        if ev_type_filter and ev_type_filter not in _VALID_EVENT_TYPE_SET:
+            raise ValueError(
+                f"Unknown event_type '{event_type}'. Valid event types: {', '.join(_VALID_EVENT_TYPES)}."
+            )
 
         conn = _open_ro()
         try:

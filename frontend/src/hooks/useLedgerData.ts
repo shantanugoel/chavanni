@@ -93,6 +93,8 @@ export function useLedgerData({
   const liveHealthKeyRef = useRef("");
   const healthLatestRef = useRef<LatestOnly<DataHealthResponse>>(createLatestOnly(() => {}));
   const activeLoadCountRef = useRef(0);
+  const activeTabRef = useRef(tab);
+  activeTabRef.current = tab;
 
   const scopeQs = useCallback(() => {
     const p = new URLSearchParams();
@@ -189,7 +191,7 @@ export function useLedgerData({
 
       const run = async () => {
         setBannerError(null);
-        setTabError(null);
+        if (targetTab === activeTabRef.current) setTabError(null);
         activeLoadCountRef.current += 1;
         setTabLoading(true);
         const reqInit: RequestInit | undefined = signal ? { signal } : undefined;
@@ -343,7 +345,8 @@ export function useLedgerData({
           if ((err as { name?: string })?.name === "AbortError") return;
           const message =
             err instanceof Error ? err.message : "Chavanni can't be reached.";
-          setTabError(message);
+          // A background refresh for another tab must not put its error over the open page.
+          if (targetTab === activeTabRef.current) setTabError(message);
         } finally {
           inflightTabPromiseRef.current.delete(provisionalSig);
           activeLoadCountRef.current = Math.max(0, activeLoadCountRef.current - 1);
@@ -453,6 +456,22 @@ export function useLedgerData({
     setSecretNames([]);
   }, []);
 
+  const currentQscope = scopeQs();
+  const loadedKey = tabKeyRef.current[tab];
+  const loadedParts = loadedKey === undefined ? null : loadedKey.split("|");
+  // The loaded scope is the person + bucket query (index 1 of the key) for scoped tabs.
+  const loadedScope =
+    loadedParts === null
+      ? null
+      : tab === "inbox" || tab === "settings"
+      ? ""
+      : loadedParts[1] ?? "";
+  // When the person or scope changed, old figures must never stand under the new scope.
+  // Period/FY changes keep the page (marked as earlier choice if that load fails) so controls
+  // such as the Tax year and person pickers stay usable while the new answer loads.
+  const tabDataStaleForChoice =
+    loadedTabs[tab] === true && loadedScope !== null && loadedScope !== currentQscope;
+
   return {
     meta,
     overview,
@@ -480,6 +499,7 @@ export function useLedgerData({
     syncing,
     tabLoading,
     tabError,
+    tabDataStaleForChoice,
     dataEpoch,
     loadedTabs,
     refreshData,

@@ -13,7 +13,7 @@ import { useHoldingDetail } from "./hooks/useHoldingDetail";
 import { useLedgerData } from "./hooks/useLedgerData";
 import { useThemeMode } from "./hooks/useThemeMode";
 import type { InboxSubTab } from "./pages/InboxPage";
-import { panById, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
+import { panById, setKnownPans, splitPanFromHash, splitPanFromSearch } from "./lib/pan";
 import { buildSameOriginUrl } from "./lib/url";
 import { currentFyIst } from "./lib/istDate";
 import { apiJson, setApiDataMode } from "./lib/api";
@@ -257,6 +257,7 @@ export const App: React.FC = () => {
     syncing,
     tabLoading,
     tabError,
+    tabDataStaleForChoice,
     dataEpoch,
     loadedTabs,
     refreshData,
@@ -274,6 +275,10 @@ export const App: React.FC = () => {
     setSelectedFy,
     setBannerError,
   });
+
+  useEffect(() => {
+    setKnownPans((meta?.pans || []).map((p) => p.pan));
+  }, [meta]);
   const { holdingDetail, setHoldingDetail } = useHoldingDetail(
     auth,
     selectedInstrumentId,
@@ -858,28 +863,56 @@ export const App: React.FC = () => {
 
       <PageLoadErrorBoundary resetKey={tab}>
         <React.Suspense fallback={<LoadingCard message={TAB_LOADING_LABELS[tab]} />}>
-          {!loadedTabs[tab] && tabError ? (
-            <div role="alert" className="cv-card p-6 max-w-xl mx-auto space-y-3 text-center">
-              <h2 className="text-[17px] font-semibold text-[var(--cv-ink)]">
-                {tabError.includes("can't be reached") ? "Chavanni can't be reached" : "This page could not be loaded"}
-              </h2>
-              <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
-                {tabError.includes("can't be reached")
-                  ? "Check that the server is running, then try again."
-                  : tabError}
-              </p>
+          {(!loadedTabs[tab] || tabDataStaleForChoice) && tabError ? (
+            <>
+              <div role="alert" className="cv-card p-6 max-w-xl mx-auto space-y-3 text-center">
+                <h2 className="text-[17px] font-semibold text-[var(--cv-ink)]">
+                  {tabError.includes("can't be reached") ? "Chavanni can't be reached" : "This page could not be loaded"}
+                </h2>
+                <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
+                  {tabError.includes("can't be reached")
+                    ? "Check that the server is running, then try again."
+                    : tabError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refreshData()}
+                  className="inline-flex items-center justify-center px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+                >
+                  Try again
+                </button>
+              </div>
+            </>
+          ) : !loadedTabs[tab] || tabDataStaleForChoice ? (
+            <LoadingCard message={TAB_LOADING_LABELS[tab]} />
+          ) : (
+            <>
+          {tabError && (
+            <div
+              role="alert"
+              className="mb-4 p-3 rounded-[8px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[13px] flex flex-wrap items-center justify-between gap-3"
+            >
+              <div>
+                <div className="font-semibold">
+                  {tabError.includes("can't be reached")
+                    ? "Chavanni can't be reached"
+                    : "Could not refresh this page"}
+                </div>
+                <div className="text-[12px] mt-0.5">
+                  {tabError.includes("can't be reached")
+                    ? "Showing figures from the last successful load; check that the server is running."
+                    : `${tabError} Showing figures from the last successful load.`}
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => void refreshData()}
-                className="inline-flex items-center justify-center px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold"
+                className="inline-flex items-center justify-center px-3 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
               >
                 Try again
               </button>
             </div>
-          ) : !loadedTabs[tab] ? (
-            <LoadingCard message={TAB_LOADING_LABELS[tab]} />
-          ) : (
-            <>
+          )}
           {tab === "overview" && overview && (
             <OverviewPage
               data={overview}

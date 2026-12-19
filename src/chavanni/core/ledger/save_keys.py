@@ -19,8 +19,12 @@ from typing import Any
 SAVE_KEY_FIELD = "save_key"
 SAVE_FINGERPRINT_FIELD = "save_fingerprint"
 SAVE_META_FIELDS = (SAVE_KEY_FIELD, SAVE_FINGERPRINT_FIELD)
+# Confirmations after a warning do not change what is saved, so a retry with or without them is
+# the same entry (issue #167 review: "Record anyway" after a lost answer).
+SAVE_CONFIRMATION_FIELDS = frozenset({"confirm_shortfall"})
 SAVE_CONFLICT_MESSAGE = (
-    "This save key was already used for a different entry. Open the form again to start a new entry."
+    "This form was already used for a different entry; the first entry was saved and kept. "
+    "Open the form again to add a new one."
 )
 
 
@@ -43,6 +47,12 @@ def save_fingerprint(payload: dict[str, Any]) -> str:
     """One stable hash of the request content (never of the key itself)."""
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def fingerprint_request_body(body: object) -> str:
+    """Fingerprint one request without its key or confirmation-only flags."""
+    dump = body.model_dump
+    return save_fingerprint(dump(exclude={"save_key", *SAVE_CONFIRMATION_FIELDS}))
 
 
 def with_save_meta(
@@ -119,6 +129,7 @@ def find_action_row(
 
 
 __all__ = [
+    "SAVE_CONFIRMATION_FIELDS",
     "SAVE_CONFLICT_MESSAGE",
     "SAVE_FINGERPRINT_FIELD",
     "SAVE_KEY_FIELD",
@@ -126,6 +137,7 @@ __all__ = [
     "SaveKeyConflict",
     "clean_save_key",
     "find_action_row",
+    "fingerprint_request_body",
     "find_event_rows",
     "save_fingerprint",
     "with_save_meta",

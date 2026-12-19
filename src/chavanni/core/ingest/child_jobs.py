@@ -1,0 +1,171 @@
+"""JSON codec and the jobs run inside the limited child process (#168 review)."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from chavanni.core.ingest.models import (
+    IngestionError,
+    ParsedAccount,
+    ParsedEvent,
+    ParsedInstrument,
+    ParsedSnapshot,
+    ParsedStatement,
+    PasswordRequiredError,
+)
+
+
+def encode_scalar(value: Any) -> Any:
+    """Plain JSON data with explicit tags for Decimal, dates and tuples (never pickle)."""
+    if isinstance(value, Decimal):
+        return {"__chv_type__": "decimal", "value": str(value)}
+    if isinstance(value, datetime):
+        return {"__chv_type__": "datetime", "value": value.isoformat()}
+    if isinstance(value, date):
+        return {"__chv_type__": "date", "value": value.isoformat()}
+    if isinstance(value, tuple):
+        return {"__chv_type__": "tuple", "value": [encode_scalar(v) for v in value]}
+    if isinstance(value, list):
+        return [encode_scalar(v) for v in value]
+    if isinstance(value, dict):
+        return {
+            str(k): encode_scalar(v)
+            for k, v in value.items()
+        }
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def decode_scalar(value: Any) -> Any:
+    if isinstance(value, list):
+        return [decode_scalar(v) for v in value]
+    if isinstance(value, dict):
+        kind = value.get("__chv_type__")
+        if kind and set(value) == {"__chv_type__", "value"}:
+            raw = value.get("value")
+            if kind == "decimal":
+                return Decimal(str(raw))
+            if kind == "date":
+                return date.fromisoformat(str(raw))
+            if kind == "datetime":
+                return datetime.fromisoformat(str(raw))
+            if kind == "tuple":
+                return tuple(decode_scalar(v) for v in (raw or []))
+        return {str(k): decode_scalar(v) for k, v in value.items()}
+    return value
+
+
+def _encode_dataclass(obj: Any) -> dict[str, Any]:
+    return {
+        field.name: encode_scalar(getattr(obj, field.name))
+        for field in dataclasses.fields(obj)
+    }
+
+
+def _decode_dataclass(cls: Any, data: dict[str, Any]) -> Any:
+    return cls(
+        **{
+            field.name: decode_scalar(data.get(field.name))
+            for field in dataclasses.fields(cls)
+        }
+    )
+
+
+def statement_to_jsonable(statement: ParsedStatement) -> dict[str, Any]:
+    return {
+        "source_kind": statement.source_kind,
+        "parser_version": statement.parser_version,
+        "accounts": [_encode_dataclass(a) for a in statement.accounts],
+        "instruments": {
+            k: _encode_dataclass(v) for k, v in statement.instruments.items()
+        },
+        "events": [_encode_dataclass(e) for e in statement.events],
+        "snapshots": [_encode_dataclass(s) for s in statement.snapshots],
+        "warnings": list(statement.warnings),
+        "column_mapping": encode_scalar(statement.column_mapping),
+    }
+
+
+def statement_from_jsonable(data: dict[str, Any]) -> ParsedStatement:
+    return ParsedStatement(
+        source_kind=str(data.get("source_kind") or ""),
+        parser_version=str(data.get("parser_version") or ""),
+        accounts=[
+            _decode_dataclass(ParsedAccount, a) for a in (data.get("accounts") or [])
+        ],
+        instruments={
+            str(k): _decode_dataclass(ParsedInstrument, v)
+            for k, v in (data.get("instruments") or {}).items()
+        },
+        events=[_decode_dataclass(ParsedEvent, e) for e in (data.get("events") or [])],
+        snapshots=[
+            _decode_dataclass(ParsedSnapshot, s) for s in (data.get("snapshots") or [])
+        ],
+        warnings=[str(w) for w in (data.get("warnings") or [])],
+        column_mapping=decode_scalar(data.get("column_mapping")),
+    )
+
+
+def table_to_jsonable(table: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for field in dataclasses.fields(table):
+        value = getattr(table, field.name)
+        if field.name == "rows":
+            out[field.name] = [_encode_dataclass(row) for row in value]
+        else:
+            out[field.name] = encode_scalar(value)
+    return out
+
+
+def table_from_jsonable(data: dict[str, Any], cls: Any, row_cls: Any) -> Any:
+    kwargs: dict[str, Any] = {}
+    for field in dataclasses.fields(cls):
+        value = data.get(field.name)
+        if field.name == "rows":
+            kwargs[field.name] = [_decode_dataclass(row_cls, r) for r in (value or [])]
+        else:
+            kwargs[field.name] = decode_scalar(value)
+    return cls(**kwargs)
+
+
+def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
+    """Execute one job in the child and return a plain JSON-ready envelope."""
+    job = str(header.get("job") or "")
+    options = header.get("options") or {}
+    password = header.get("password") or None
+    try:
+        if job == "cas_pdf":
+            from chavanni.core.ingest.parsers.cas_pdf import _parse_cas_pdf_local
+
+            value = _parse_cas_pdf_local(data, password=password)
+            return {"ok": True, "value": statement_to_jsonable(value)}
+        if job == "xlsx_mapped":
+            from chavanni.core.ingest.parsers import mapped_columns
+
+            value = mapped_columns._read_xlsx_local(data, options.get("sheet"))
+            return {"ok": True, "value": table_to_jsonable(value)}
+        if job == "xlsx_zerodha":
+            from chavanni.core.ingest.parsers import zerodha
+
+            value = zerodha._rows_from_xlsx_local(data)
+            return {"ok": True, "value": encode_scalar(value)}
+    except PasswordRequiredError as exc:
+        return {"ok": False, "kind": "password", "message": str(exc)}
+    except IngestionError as exc:
+        return {"ok": False, "kind": "ingestion", "message": str(exc)}
+    return {"ok": False, "kind": "refused", "message": ""}
+
+
+__all__ = [
+    "decode_scalar",
+    "encode_scalar",
+    "run_child_job",
+    "statement_from_jsonable",
+    "statement_to_jsonable",
+    "table_from_jsonable",
+    "table_to_jsonable",
+]

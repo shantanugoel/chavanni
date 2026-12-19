@@ -1,0 +1,250 @@
+"""Run PDF and Excel readers in one memory- and time-limited child process (#168 review).
+
+Every PDF (with or without a password) and every Excel workbook is read in a separate Python
+process. The child receives its job, password and file bytes on stdin as plain data; it never gets
+a password through an argument or the environment. Results come back as plain JSON, never pickle.
+The operating system limits the child's address space and CPU time; the parent also watches its
+RSS (needed where RLIMIT_AS is unavailable, such as macOS) and kills/reaps it on timeout or memory
+use. One child runs at a time; other callers wait. A killed, timed-out, out-of-memory or
+unstartable child becomes one plain `IngestionError`, and the server carries on.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+from typing import Any
+
+from chavanni.core.ingest.models import IngestionError, PasswordRequiredError
+
+PDF_REFUSAL = "This PDF is too large or too complex to open safely and was refused before reading."
+XLSX_REFUSAL = (
+    "This Excel file is too large or too complex to open safely and was refused before reading."
+)
+CHILD_MEMORY_LIMIT = 1024 * 1024 * 1024
+CHILD_CPU_SECONDS = 60
+CHILD_WALL_SECONDS = 60.0
+_MEMORY_RESERVE = 256 * 1024 * 1024
+_MIN_MEMORY_LIMIT = 128 * 1024 * 1024
+_HEADER_BYTES = 4
+
+_CHILD_LOCK = threading.Lock()
+
+_CHILD_CODE = r"""
+import json, sys
+
+try:
+    raw_len = sys.stdin.buffer.read(4)
+    if len(raw_len) != 4:
+        raise ValueError("short header")
+    header_len = int.from_bytes(raw_len, "big")
+    header = json.loads(sys.stdin.buffer.read(header_len).decode("utf-8"))
+    data = sys.stdin.buffer.read()
+    memory = int(header.get("memory_bytes") or 0)
+    cpu = int(header.get("cpu_seconds") or 0)
+    try:
+        import resource
+
+        if memory > 0:
+            try:
+                _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+                high = memory if hard == resource.RLIM_INFINITY else min(memory, int(hard))
+                if high > 0:
+                    resource.setrlimit(resource.RLIMIT_AS, (min(memory, high), high))
+            except (OSError, ValueError):
+                pass
+        if cpu > 0:
+            try:
+                resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
+            except (OSError, ValueError):
+                pass
+    except Exception:
+        pass
+    from chavanni.core.ingest.child_jobs import run_child_job
+
+    payload = run_child_job(header, data)
+except MemoryError:
+    payload = {"ok": False, "kind": "refused", "message": ""}
+except BaseException:
+    payload = {"ok": False, "kind": "refused", "message": ""}
+
+try:
+    out = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+except BaseException:
+    out = b'{"ok":false,"kind":"refused","message":""}'
+sys.stdout.buffer.write(out)
+"""
+
+
+def available_memory_bytes() -> int | None:
+    """Free memory the operating system says is available, when it can be read cheaply."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return max(0, int(line.split()[1])) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return int(pages) * int(page_size)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def child_memory_limit() -> int:
+    """1 GiB, lowered when little memory is free so the child cannot starve the server."""
+    available = available_memory_bytes()
+    if available is None or available >= CHILD_MEMORY_LIMIT + _MEMORY_RESERVE:
+        return CHILD_MEMORY_LIMIT
+    return max(_MIN_MEMORY_LIMIT, available - _MEMORY_RESERVE)
+
+
+def _process_rss_bytes(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    if sys.platform == "darwin":
+        try:
+            probe = subprocess.run(
+                ["ps", "-o", "rss=", "-p", str(pid)],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            text = probe.stdout.strip()
+            if text.isdigit():
+                return int(text) * 1024
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return None
+
+
+def run_limited_job(
+    job: str,
+    data: bytes,
+    *,
+    password: str | None = None,
+    options: dict[str, Any] | None = None,
+    refusal_message: str,
+    timeout: float | None = None,
+) -> Any:
+    """Run one PDF/Excel job in a limited child and return the raw JSON value.
+
+    Raises `IngestionError` (or `PasswordRequiredError` reported by the child) with no child left
+    behind. Password is sent only in the JSON header on stdin.
+    """
+    memory = child_memory_limit()
+    wall = float(timeout if timeout is not None else CHILD_WALL_SECONDS)
+    cpu = max(1, int(wall))
+    header = {
+        "job": job,
+        "password": password,
+        "options": options or {},
+        "memory_bytes": memory,
+        "cpu_seconds": cpu,
+    }
+    header_bytes = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    payload = (
+        len(header_bytes).to_bytes(_HEADER_BYTES, "big") + header_bytes + data
+    )
+
+    with _CHILD_LOCK:
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-c", _CHILD_CODE],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=dict(os.environ),
+            )
+        except (OSError, ValueError):
+            raise IngestionError(refusal_message) from None
+
+        stop = threading.Event()
+        killed = threading.Event()
+
+        def watch_memory() -> None:
+            while not stop.wait(0.05):
+                rss = _process_rss_bytes(proc.pid)
+                if rss is None:
+                    return
+                if rss > memory:
+                    killed.set()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                    return
+
+        watcher = threading.Thread(target=watch_memory, name="chavanni-child-watch", daemon=True)
+        watcher.start()
+        try:
+            out, _ = proc.communicate(input=payload, timeout=wall)
+        except BrokenPipeError:
+            try:
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            raise IngestionError(refusal_message) from None
+        except subprocess.TimeoutExpired:
+            killed.set()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.communicate(timeout=5)
+            except Exception:  # noqa: BLE001 - already refused; just make sure it is gone
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            raise IngestionError(refusal_message) from None
+        finally:
+            stop.set()
+            watcher.join(timeout=1)
+
+        if killed.is_set() or proc.returncode != 0:
+            raise IngestionError(refusal_message)
+        try:
+            result = json.loads((out or b"").decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise IngestionError(refusal_message) from None
+        if not isinstance(result, dict):
+            raise IngestionError(refusal_message)
+        if result.get("ok"):
+            return result.get("value")
+        kind = str(result.get("kind") or "")
+        message = str(result.get("message") or "")
+        if kind == "password":
+            raise PasswordRequiredError(
+                message
+                or "Incorrect or missing CAS PDF password. Enter the password or save it in Settings."
+            )
+        if kind == "ingestion" and message:
+            raise IngestionError(message)
+        raise IngestionError(refusal_message)
+
+
+__all__ = [
+    "CHILD_CPU_SECONDS",
+    "CHILD_MEMORY_LIMIT",
+    "CHILD_WALL_SECONDS",
+    "PDF_REFUSAL",
+    "XLSX_REFUSAL",
+    "available_memory_bytes",
+    "child_memory_limit",
+    "run_limited_job",
+]

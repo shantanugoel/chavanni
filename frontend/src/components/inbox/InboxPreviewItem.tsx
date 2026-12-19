@@ -164,8 +164,8 @@ export const InboxPreviewItem: React.FC<{
                                   <ul className="list-disc pl-5 space-y-0.5">
                                     {prev.reread.undo_decisions.map((d, idx) => (
                                       <li key={`${d.import_file_id}-${idx}`}>
-                                        {d.what_was_done}{" "}
-                                        <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                                        {maskPanText(d.what_was_done)}{" "}
+                                        <span className="text-[var(--cv-ink-muted)]">{maskPanText(d.if_wrong)}</span>
                                       </li>
                                     ))}
                                   </ul>

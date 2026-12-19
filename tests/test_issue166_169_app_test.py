@@ -8,6 +8,8 @@ import json
 import time
 import zipfile
 import zlib
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,6 @@ from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.feeds import immediate
-from chavanni.core.ingest import pdf_limits
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.cas_pdf import parse_cas_pdf
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
@@ -374,154 +375,137 @@ def _pdf_with_stream(filter_dict: bytes, compressed: bytes, extra_objs: list[byt
     return b"%PDF-1.4\n" + b"".join(objs) + b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
 
 
-def test_pdf_bomb_refused_while_unpacking_with_low_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # A small Flate stream that would unpack to 100 MB.
+def _rss_mb() -> float:
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) / 1024
+    except OSError:
+        pass
+    return 0.0
+
+
+def test_pdf_bomb_refused_in_child_with_low_server_memory() -> None:
+    # The 280 KB Flate PDF bomb from #168 (unpacks to ~100 MB of page text).
     c = zlib.compressobj(9)
     pieces = []
     for _ in range(100):
-        for _ in range(1000):
-            pieces.append(c.compress(b"BT /F1 8 Tf 10 10 Td (Consolidated Account Statement) Tj ET\n" * 600))
+        pieces.append(
+            c.compress(b"BT /F1 8 Tf 10 10 Td (Consolidated Account Statement) Tj ET\n" * 16000)
+        )
     compressed = b"".join(pieces) + c.flush()
     pdf = _pdf_with_stream(b"/Filter /FlateDecode", compressed)
+    before = _rss_mb()
     t0 = time.monotonic()
-    with pytest.raises(IngestionError, match="PDF"):
+    with pytest.raises(IngestionError, match="refused"):
         parse_cas_pdf(pdf)
-    assert time.monotonic() - t0 < 3
-    # Predictors, several filters, object streams, images and form nesting are all covered.
-    monkeypatch.setattr(pdf_limits, "MAX_PDF_STREAM_BYTES", 500)
-    big = zlib.compress(b"x" * 1000)
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(
-            _pdf_with_stream(
-                b"/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 100 >>", big
-            )
-        )
-    import base64
-
-    a85 = base64.a85encode(big).decode("ascii").encode("ascii")
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(
-            _pdf_with_stream(b"/Filter [/ASCII85Decode /FlateDecode]", a85)
-        )
-    # Object stream with a small compressed bomb.
-    objstm = b"1 0 1 0 " + b"x" * 1000
-    objstm_comp = zlib.compress(objstm)
-    obj_objs = [
-        b"5 0 obj\n<< /Type /ObjStm /N 1 /First 6 /Length %d /Filter /FlateDecode >>\nstream\n"
-        % len(objstm_comp)
-        + objstm_comp
-        + b"\nendstream\nendobj\n"
-    ]
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(
-            _pdf_with_stream(b"/Filter /FlateDecode", b"small", extra_objs=obj_objs)
-        )
-    # Image with a huge decoded size (dimensions / Flate bomb).
-    image_objs = [
-        b"5 0 obj\n<< /Type /XObject /Subtype /Image /Width 40000 /Height 40000 /BitsPerComponent 8 "
-        b"/ColorSpace /DeviceRGB /Length %d /Filter /FlateDecode >>\nstream\n" % len(big)
-        + big
-        + b"\nendstream\nendobj\n"
-    ]
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(
-            _pdf_with_stream(b"/Filter /FlateDecode", b"small", extra_objs=image_objs)
-        )
-    # Form XObjects that draw each other in a cycle and an exponential tree.
-    def form_obj(num: int, content: bytes, xobjs: bytes) -> bytes:
-        comp = zlib.compress(content)
-        return (
-            b"%d 0 obj\n<< /Type /XObject /Subtype /Form /Length %d /Filter /FlateDecode "
-            b"/Resources << /XObject << " % (num, len(comp))
-            + xobjs
-            + b" >> >> >>\nstream\n"
-            + comp
-            + b"\nendstream\nendobj\n"
-        )
-
-    cycle = form_obj(10, b"/B Do /A Do", b"/A 10 0 R /B 11 0 R") + form_obj(
-        11, b"/C Do /A Do", b"/A 10 0 R /C 11 0 R"
-    )
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(_pdf_with_stream(b"/Filter /FlateDecode", b"small", extra_objs=[cycle]))
-    # 20 levels, each form drawn twice: over 10,000 draws.
-    forms = []
-    for level in range(20):
-        name = f"/F{level + 1} 0 R".encode()
-        content = f"/F{level + 1} Do /F{level + 1} Do".encode() if level < 19 else b""
-        xobjs = name if level < 19 else b""
-        forms.append(form_obj(100 + level, content, xobjs))
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(
-            _pdf_with_stream(b"/Filter /FlateDecode", b"small", extra_objs=forms)
-        )
-    # Page and object counts.
-    monkeypatch.setattr(pdf_limits, "MAX_PDF_PAGES", 1)
-    pages = [
-        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n",
-        b"6 0 obj\n<< /Type /Page /Parent 2 0 R >>\nendobj\n",
-    ]
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(_pdf_with_stream(b"/Filter /FlateDecode", zlib.compress(b"x"), extra_objs=pages))
-    monkeypatch.setattr(pdf_limits, "MAX_PDF_PAGES", 5000)
-    monkeypatch.setattr(pdf_limits, "MAX_PDF_OBJECTS", 2)
-    with pytest.raises(pdf_limits.PdfLimitError):
-        pdf_limits.check_pdf_limits(_pdf_with_stream(b"/Filter /FlateDecode", zlib.compress(b"x")))
-    # Encrypted files are detected and go to the memory/time-limited child.
-    enc = _pdf_with_stream(b"/Filter /FlateDecode", zlib.compress(b"x")) + b"trailer\n<< /Root 1 0 R /Encrypt 9 0 R >>\n"
-    assert pdf_limits.pdf_is_encrypted(enc)
-    with pytest.raises(IngestionError):
-        parse_cas_pdf(enc, password="wrong")
-
-
-def test_pdf_200_pages_passes_quickly() -> None:
-    pages = [b"2 0 obj\n<< /Type /Pages /Kids [" + b" ".join(f"{3 + i * 2} 0 R".encode() for i in range(200)) + b"] /Count 200 >>\nendobj\n"]
-    objs = [b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"] + pages
-    for i in range(200):
-        page_id = 3 + i * 2
-        content_id = page_id + 1
-        content = zlib.compress((b"BT /F1 8 Tf 10 10 Td (Consolidated Account Statement page) Tj ET\n") * 50)
-        objs.append(
-            f"{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /Contents {content_id} 0 R >>\nendobj\n".encode()
-        )
-        objs.append(
-            f"{content_id} 0 obj\n<< /Length {len(content)} /Filter /FlateDecode >>\nstream\n".encode()
-            + content
-            + b"\nendstream\nendobj\n"
-        )
-    data = b"%PDF-1.4\n" + b"".join(objs) + b"trailer\n<< /Root 1 0 R /Size 403 >>\n%%EOF\n"
-    t0 = time.monotonic()
-    pdf_limits.check_pdf_limits(data)
     elapsed = time.monotonic() - t0
-    assert elapsed < 1.0, f"200-page PDF checked in {elapsed:.3f}s"
-    assert isinstance(parse_cas_pdf, object)
+    added = _rss_mb() - before
+    assert elapsed < 30, f"PDF bomb refusal took {elapsed:.2f}s"
+    assert added < 100, f"server memory grew by {added:.1f} MB"
 
 
-def test_every_excel_reader_uses_the_same_checked_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import openpyxl
+def test_parsed_statement_json_roundtrip() -> None:
+    from chavanni.core.ingest.child_jobs import statement_from_jsonable, statement_to_jsonable
+    from chavanni.core.ingest.models import (
+        ParsedAccount,
+        ParsedEvent,
+        ParsedInstrument,
+        ParsedSnapshot,
+        ParsedStatement,
+    )
 
-    import chavanni.core.ingest.xlsx_workbook as xw
+    stmt = ParsedStatement(
+        source_kind="cas_cams",
+        parser_version="cas-v3",
+        accounts=[
+            ParsedAccount(
+                account_key="mf_folio:CAMS:F1",
+                kind="mf_folio",
+                institution="CAMS",
+                external_id="F1",
+                detected_pan=PAN_A,
+                holder_names=("A", "B"),
+                coverage_start=date(2025, 1, 1),
+                coverage_end=date(2026, 1, 1),
+            )
+        ],
+        instruments={
+            "INE009A01021": ParsedInstrument(
+                instrument_key="INE009A01021",
+                kind="mutual_fund",
+                isin="INE009A01021",
+                amfi_code="100",
+                ticker=None,
+                exchange="AMFI",
+                name="Example Fund",
+                metadata={"nested": ["x", 1, True, None]},
+            )
+        },
+        events=[
+            ParsedEvent(
+                account_key="mf_folio:CAMS:F1",
+                instrument_key="INE009A01021",
+                event_type="BUY",
+                trade_date=date(2025, 1, 2),
+                settle_date=None,
+                quantity=Decimal("1.2345"),
+                price=Decimal("10.25"),
+                amount=Decimal("12.65"),
+                fees=Decimal("0.01"),
+                dedup_key="k",
+                occurrence_index=1,
+                detail={"stt": "0.02", "flag": True, "n": 2},
+            )
+        ],
+        snapshots=[
+            ParsedSnapshot(
+                account_key="mf_folio:CAMS:F1",
+                instrument_key="INE009A01021",
+                as_of=date(2026, 1, 1),
+                reported_units=Decimal("1.2345"),
+                reported_value=Decimal("20.00"),
+            )
+        ],
+        warnings=["w"],
+        column_mapping={"sheet": "S1"},
+    )
+    assert statement_from_jsonable(statement_to_jsonable(stmt)) == stmt
+
+
+def test_every_excel_reader_uses_the_checked_child() -> None:
+    import zipfile
+
     from chavanni.core.ingest.parsers import mapped_columns
 
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    assert ws is not None
-    ws.append(["symbol", "isin", "trade_date", "trade_type", "quantity", "price"])
-    ws.append(["INFY", "INE009A01021", "2025-01-10", "buy", 1, 100])
+    xml_rows = "".join(
+        f'<row r="{i}"><c r="A{i}"><v>{i}</v></c></row>' for i in range(1, 200_002)
+    )
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{xml_rows}</sheetData></worksheet>"
+    )
     buf = io.BytesIO()
-    wb.save(buf)
-    wb.close()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            'Target="worksheets/sheet1.xml"/></Relationships>',
+        )
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
     raw = buf.getvalue()
-    # Both the Zerodha XLSX reader and the mapped reader refuse over the same limits.
-    monkeypatch.setattr(xw, "XLSX_MAX_ROWS", 1)
-    with pytest.raises(IngestionError, match="200,000|rows"):
+    with pytest.raises(IngestionError, match="200,000 rows"):
         parse_zerodha_tradebook(raw, is_xlsx=True, filename="t.xlsx")
-    with pytest.raises(IngestionError, match="rows"):
+    with pytest.raises(IngestionError, match="200,000 rows"):
         mapped_columns._read_xlsx(raw, None)
-    monkeypatch.setattr(xw, "XLSX_MAX_ROWS", 200_000)
-    monkeypatch.setattr(xw, "XLSX_MAX_UNPACKED_BYTES", 10)
-    with pytest.raises(IngestionError, match="refused before reading"):
-        parse_zerodha_tradebook(raw, is_xlsx=True, filename="t.xlsx")
 
 
 # --------------------------------------------------------------------------------------

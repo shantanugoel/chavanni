@@ -268,7 +268,7 @@ def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict
     return out, detected_client_id, found_header, sample_rows, seen_norm_tokens
 
 
-def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+def _rows_from_xlsx_local(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
     sheet_names: list[str] = []
     checked = open_xlsx_checked(data, all_sheets=True, read_only=True)
     wb = checked.workbook
@@ -279,6 +279,8 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(wb, read_only=True)
     except IngestionError:
         raise
+    except MemoryError:
+        raise
     except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain read refusal
         raise IngestionError(f"Could not read the Excel file: {exc}") from exc
     finally:
@@ -288,6 +290,8 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         # Fallback to standard workbook mode in case sparse/custom Console XLSX XML breaks read_only streaming.
         try:
             wb_full = open_xlsx_checked(data, all_sheets=True, read_only=False).workbook
+        except MemoryError:
+            raise
         except Exception:  # noqa: BLE001 - fallback workbook also unreadable
             wb_full = None
         if wb_full is not None:
@@ -299,6 +303,8 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
                 sample_rows = samples2 or sample_rows
                 seen_tokens |= tokens2
             except IngestionError:
+                raise
+            except MemoryError:
                 raise
             except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain refusal
                 raise IngestionError(f"Could not read the Excel file: {exc}") from exc
@@ -326,6 +332,22 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         return out, detected_client_id, False, diag_parts
 
     return out, detected_client_id, found_header, sample_rows
+
+
+def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
+    """Scan an Excel workbook in the limited child process (both tries use the checked opener)."""
+    from chavanni.core.ingest.child_jobs import decode_scalar
+    from chavanni.core.ingest.limited_child import XLSX_REFUSAL, run_limited_job
+
+    raw = run_limited_job(
+        "xlsx_zerodha",
+        data,
+        refusal_message=XLSX_REFUSAL,
+    )
+    value = decode_scalar(raw)
+    if not isinstance(value, tuple) or len(value) != 4:
+        raise IngestionError(XLSX_REFUSAL)
+    return value  # type: ignore[return-value]
 
 
 def parse_zerodha_tradebook(

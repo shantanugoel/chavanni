@@ -9,10 +9,20 @@ describe("apiJson network errors", () => {
     await expect(apiJson("/api/overview")).rejects.toThrow("Chavanni can't be reached.");
   });
 
-  it("says a failed save may already be saved and retrying is safe", async () => {
+  it("says a failed save with a save key may already be saved and retrying is safe", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
     await expect(
-      apiJson("/api/manual-events", { method: "POST", body: "{}" })
+      apiJson("/api/manual-events", {
+        method: "POST",
+        body: JSON.stringify({ save_key: "k-1", amount: "100" }),
+      })
     ).rejects.toThrow(/may already be saved.*Save again is safe/);
+  });
+
+  it("does not say a save may be safe for writes without a save key", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
+    await expect(
+      apiJson("/api/settings/mcp-tokens", { method: "POST", body: JSON.stringify({ label: "x" }) })
+    ).rejects.toThrow(/^Chavanni can't be reached\.$/);
   });
 });

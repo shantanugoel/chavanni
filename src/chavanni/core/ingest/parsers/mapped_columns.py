@@ -245,7 +245,7 @@ def _cell_text(value: object) -> str:
     return str(value).strip()
 
 
-def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
+def _read_xlsx_local(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
     checked = open_xlsx_checked(raw_bytes, sheet=sheet)
     public_sheets = [
         {"name": s["name"], "hidden": bool(s["hidden"])} for s in checked.sheets
@@ -280,6 +280,8 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
             raw_rows.append(RawRow(row_number=row_number, cells=cells, cell_types=kinds))
     except IngestionError:
         raise
+    except MemoryError:
+        raise
     except Exception as exc:  # noqa: BLE001 - damaged sheet gets a plain refusal
         raise IngestionError(f"Could not read the Excel file: {exc}") from exc
     finally:
@@ -295,6 +297,25 @@ def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
             "those cells were read as blank."
         )
     return table
+
+
+def _read_xlsx(raw_bytes: bytes, sheet: str | None) -> LoadedTable:
+    """Read an Excel workbook in the limited child process (every open goes through the checks)."""
+    from chavanni.core.ingest.child_jobs import table_from_jsonable
+    from chavanni.core.ingest.limited_child import XLSX_REFUSAL, run_limited_job
+
+    encoded = run_limited_job(
+        "xlsx_mapped",
+        raw_bytes,
+        options={"sheet": sheet},
+        refusal_message=XLSX_REFUSAL,
+    )
+    if not isinstance(encoded, dict):
+        raise IngestionError(XLSX_REFUSAL)
+    try:
+        return table_from_jsonable(encoded, LoadedTable, RawRow)
+    except Exception as exc:  # noqa: BLE001 - damaged child reply is one plain refusal
+        raise IngestionError(XLSX_REFUSAL) from exc
 
 
 def _unique_columns(header: RawRow, width: int) -> list[str]:

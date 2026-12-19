@@ -20,7 +20,7 @@ from chavanni.core.ledger.save_keys import (
     SaveKeyConflict,
     clean_save_key,
     find_event_rows,
-    save_fingerprint,
+    fingerprint_request_body,
     with_save_meta,
 )
 from chavanni.core.nps import (
@@ -205,7 +205,7 @@ def _save_key_and_fp(body, request: Request, conn) -> tuple[str | None, str | No
         key = clean_save_key(body.save_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    fp = save_fingerprint(body.model_dump(exclude={"save_key"})) if key else None
+    fp = fingerprint_request_body(body) if key else None
     return key, fp
 
 

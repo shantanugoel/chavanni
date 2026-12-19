@@ -81,8 +81,8 @@ export const InboxHistoryTab: React.FC<{
               <ul className="space-y-2">
                 {undoResult.decisions.map((d, i) => (
                   <li key={`${d.import_file_id}-${i}`} className="break-words">
-                    <span>{d.what_was_done}</span>{" "}
-                    <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                    <span>{maskPanText(d.what_was_done)}</span>{" "}
+                    <span className="text-[var(--cv-ink-muted)]">{maskPanText(d.if_wrong)}</span>
                   </li>
                 ))}
               </ul>

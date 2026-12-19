@@ -2,10 +2,11 @@
 
 This is one pure ASGI middleware in front of the web app (and the standalone HTTP MCP app).
 Authentication is checked from the session cookie against the real database before the body is
-touched. Sign-in routes may be called without a session, but their bodies are capped at a few KB.
-Every other route has a limit chosen by kind, counted from Content-Length when present and from the
-bytes that actually arrive (including chunked bodies with no Content-Length). MCP over HTTP does
-its own Bearer check inside this middleware; its body is still limited by the counting receive.
+touched for every method. The short open list is the health check, the sign-in routes and the
+public app shell/assets on GET/HEAD; `/mcp` authenticates with its Bearer token before its body is
+read. Every other route has a limit chosen by kind, counted from Content-Length when present and
+from the bytes that actually arrive (including chunked bodies with no Content-Length). Bodies of
+GET, HEAD, DELETE and OPTIONS are limited to a few KB.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import json
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from http.cookies import CookieError, SimpleCookie
 from typing import Any
 
 from chavanni.core.config import Config
@@ -21,26 +23,25 @@ from chavanni.core.db.connect import connect_ro
 from chavanni.web.auth import hash_session_id, session_cookie_name
 
 SIGNIN_REQUEST_LIMIT = 16 * 1024
+FEW_KB_REQUEST_LIMIT = 16 * 1024
 JSON_REQUEST_LIMIT = 4 * 1024 * 1024
 # A 50 MiB statement file plus multipart overhead (existing endpoint cap is 50 * 1024 * 1024).
 IMPORT_REQUEST_LIMIT = 54_000_000
-# The encrypted full backup allows up to 2 GiB of payload; a restore upload needs room for its
-# container header and chunk framing too.
-RESTORE_REQUEST_LIMIT = 2 * 1024 * 1024 * 1024 + 16 * 1024 * 1024
 _REREAD_RE = re.compile(r"^/api/imports/[^/]+/reread$")
+_SMALL_BODY_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
+_IMPORT_PATHS = frozenset({"/api/imports/preview", "/api/imports/mapping/plan"})
 
 
 def request_limit(method: str, path: str) -> int:
-    """The body limit for one route kind, in bytes."""
+    """The body limit for one method and route kind, in bytes."""
+    verb = method.upper()
     if path.startswith("/api/auth/"):
         return SIGNIN_REQUEST_LIMIT
-    if path in ("/api/imports/preview", "/api/imports/mapping/plan") or _REREAD_RE.match(path):
+    if verb in _SMALL_BODY_METHODS:
+        return FEW_KB_REQUEST_LIMIT
+    if path in _IMPORT_PATHS or _REREAD_RE.match(path):
         return IMPORT_REQUEST_LIMIT
-    if path.startswith("/api/backup/restore") or path.startswith("/api/restore"):
-        return RESTORE_REQUEST_LIMIT
     if path == "/mcp" or path.startswith("/mcp/"):
-        return JSON_REQUEST_LIMIT
-    if path.startswith("/api/"):
         return JSON_REQUEST_LIMIT
     return JSON_REQUEST_LIMIT
 
@@ -54,20 +55,32 @@ def _headers_dict(scope: dict[str, Any]) -> dict[bytes, bytes]:
     return out
 
 
-def _session_cookie(headers: dict[bytes, bytes], name: str) -> str | None:
-    raw = headers.get(b"cookie")
+def _cookie_header(scope: dict[str, Any]) -> str:
+    parts = [
+        bytes(value).decode("latin1")
+        for key, value in scope.get("headers", [])
+        if bytes(key).lower() == b"cookie"
+    ]
+    return "; ".join(parts)
+
+
+def _session_cookie(scope: dict[str, Any], name: str) -> str | None:
+    """Read cookies the way Starlette/FastAPI does: last duplicate wins and quotes are stripped."""
+    raw = _cookie_header(scope)
     if not raw:
         return None
-    for part in raw.decode("latin1").split(";"):
-        key, sep, value = part.strip().partition("=")
-        if sep and key == name:
-            return value.strip()
-    return None
+    jar: SimpleCookie[str] = SimpleCookie()
+    try:
+        jar.load(raw)
+    except CookieError:
+        return None
+    morsel = jar.get(name)
+    return morsel.value if morsel is not None else None
 
 
-def _session_status(config: Config, headers: dict[bytes, bytes]) -> tuple[int, str | None] | None:
+def _session_status(config: Config, scope: dict[str, Any]) -> tuple[int, str | None] | None:
     """(error_status, error_message) when the request has no valid full session, else None."""
-    token = _session_cookie(headers, session_cookie_name(config))
+    token = _session_cookie(scope, session_cookie_name(config))
     if not token:
         return 401, "Authentication required."
     try:
@@ -90,14 +103,16 @@ def _session_status(config: Config, headers: dict[bytes, bytes]) -> tuple[int, s
     return None
 
 
-def _needs_session(path: str) -> bool:
+def _needs_session(method: str, path: str) -> bool:
+    """Whether this method/path needs a full session before its body is read."""
+    if path == "/api/health" or path.startswith("/api/auth/"):
+        return False
+    if path == "/mcp" or path.startswith("/mcp/"):
+        return False  # Bearer-authenticated; checked separately before reading
     if path == "/api" or path.startswith("/api/"):
-        if path == "/api/health" or path.startswith("/api/auth/"):
-            return False
-        if path == "/mcp" or path.startswith("/mcp/"):
-            return False
         return True
-    return False
+    # The sign-in shell, hashed assets and page routes are public only to GET/HEAD.
+    return method.upper() not in ("GET", "HEAD")
 
 
 async def _send_json(
@@ -155,16 +170,25 @@ class RequestLimitsMiddleware:
         method = str(scope.get("method", "GET")).upper()
         headers = _headers_dict(scope)
 
-        if self.require_session and method != "HEAD" and _needs_session(path):
-            refused = _session_status(self.config, headers)
+        if self.require_session and _needs_session(method, path):
+            refused = _session_status(self.config, scope)
             if refused is not None:
                 status, detail = refused
                 await _send_json(send, status, detail or "Authentication required.", close=True)
                 return
 
+        is_mcp = path == "/mcp" or path.startswith("/mcp/")
+        if is_mcp:
+            # The inner Bearer middleware checks the token before reading the body; only read the
+            # body here once the token is known to be valid, so an unauthenticated MCP request is
+            # still refused without touching its body.
+            if not _mcp_token_valid(self.config, headers):
+                await self.app(scope, receive, send)
+                return
+
         limit = request_limit(method, path)
         raw_cl = headers.get(b"content-length")
-        if raw_cl is not None and path != "/mcp" and not path.startswith("/mcp/"):
+        if raw_cl is not None:
             try:
                 declared = int(raw_cl.decode("ascii").strip())
             except (ValueError, UnicodeDecodeError):
@@ -175,14 +199,6 @@ class RequestLimitsMiddleware:
                 return
             if declared > limit:
                 await _send_json(send, 413, "Request body is too large.", close=True)
-                return
-
-        if path == "/mcp" or path.startswith("/mcp/"):
-            # The inner Bearer middleware checks the token before reading the body; only read the
-            # body here once the token is known to be valid, so an unauthenticated MCP request is
-            # still refused without touching its body.
-            if not _mcp_token_valid(self.config, headers):
-                await self.app(scope, receive, send)
                 return
 
         # Read the body while counting the bytes that actually arrive, up to the route's limit.

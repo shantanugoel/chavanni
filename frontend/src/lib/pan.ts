@@ -5,7 +5,20 @@
  * strings never carry a PAN: they use the opaque `pan_id` from `/api/meta`.
  */
 
-const PAN_SHAPED = /(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])/g;
+const PAN_ANYWHERE = /[A-Za-z]{5}[0-9]{4}[A-Za-z]/g;
+const PAN_EXACT = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+let knownPans: string[] = [];
+
+/** Remember the family's PANs so file names mask them however they are spelled. */
+export function setKnownPans(pans: Array<string | null | undefined>): void {
+  knownPans = Array.from(
+    new Set(
+      pans
+        .map((p) => (p || "").trim().toUpperCase())
+        .filter((p) => PAN_EXACT.test(p))
+    )
+  );
+}
 
 /** `ABCDE1234F` → `••••••234F`. */
 export function maskPan(pan: string | null | undefined): string {
@@ -14,9 +27,14 @@ export function maskPan(pan: string | null | undefined): string {
   return `••••••${clean.slice(-4)}`;
 }
 
-/** Mask any PAN-shaped text inside free text, such as a label someone set to a PAN. */
+/** Mask any PAN-shaped text inside free text, including a PAN glued inside a longer file name. */
 export function maskPanText(text: string | null | undefined): string {
-  return (text || "").replace(PAN_SHAPED, (m) => maskPan(m.toUpperCase()));
+  let out = text || "";
+  for (const pan of knownPans) {
+    const spelled = pan.split("").join("[^A-Za-z0-9]{0,3}");
+    out = out.replace(new RegExp(spelled, "gi"), maskPan(pan));
+  }
+  return out.replace(PAN_ANYWHERE, (m) => maskPan(m.toUpperCase()));
 }
 
 export interface PanLike {

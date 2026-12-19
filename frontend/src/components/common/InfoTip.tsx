@@ -1,6 +1,7 @@
 import { HelpCircle } from "lucide-react";
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { getTopFocusTrapRoot } from "../../hooks/useFocusTrap";
 
 export const GLOSSARY = {
   TWR: {
@@ -78,16 +79,30 @@ const FOCUSABLE_SELECTOR =
 
 /** The next focusable control after `trigger` in page order, never anything inside `tip`. */
 function focusAfter(trigger: HTMLButtonElement, tip: HTMLElement | null): void {
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+  // Inside a modal panel the popover is a portal outside the trap, so stay within the panel and
+  // wrap there instead of handing focus to an element the trap would reject.
+  const trapRoot = getTopFocusTrapRoot();
+  const scope: ParentNode = trapRoot && trapRoot.contains(trigger) ? trapRoot : document;
+  const candidates = Array.from(scope.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (el) => {
       if (tip?.contains(el)) return false;
       const rect = el.getBoundingClientRect();
       const style = window.getComputedStyle(el);
-      return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
+      return (
+        el.tabIndex >= 0 &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        style.display !== "none" &&
+        style.visibility !== "hidden"
+      );
     }
   );
   const index = candidates.indexOf(trigger);
-  const next = index >= 0 ? candidates[index + 1] : undefined;
+  if (index < 0) {
+    (document.activeElement as HTMLElement | null)?.blur();
+    return;
+  }
+  const next = candidates[index + 1] ?? candidates[0];
   if (next) next.focus();
   else (document.activeElement as HTMLElement | null)?.blur();
 }

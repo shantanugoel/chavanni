@@ -21,6 +21,7 @@ from chavanni.core.ingest.file_guidance import (
     xlsx_sheet_scan,
     xlsx_unpacked_size,
 )
+from chavanni.core.ingest.limited_child import XLSX_REFUSAL
 from chavanni.core.ingest.models import IngestionError
 
 
@@ -37,6 +38,8 @@ class CheckedWorkbook:
 def _check_sheet(raw_bytes: bytes, path: str) -> tuple[int, int, int]:
     try:
         max_row, max_col, formula_count = xlsx_sheet_scan(raw_bytes, path)
+    except MemoryError as exc:
+        raise IngestionError(XLSX_REFUSAL) from exc
     except Exception as exc:  # noqa: BLE001
         raise IngestionError(
             "Could not read the Excel file: the sheet is damaged or not valid XML."
@@ -101,6 +104,8 @@ def open_xlsx_checked(
             total_formulas += formulas
     try:
         wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=read_only, data_only=True)
+    except MemoryError as exc:
+        raise IngestionError(XLSX_REFUSAL) from exc
     except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
         raise IngestionError(f"Could not read the Excel file: {exc}") from exc
     chosen_found = None
