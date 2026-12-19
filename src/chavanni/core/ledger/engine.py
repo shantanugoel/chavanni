@@ -414,7 +414,10 @@ MARKET_PRICE_EVENTS = frozenset(
         "RSU_VEST",
     }
 )
-CASH_LEDGER_KINDS = frozenset({"epf", "ppf", "custom"})
+CASH_LEDGER_KINDS = frozenset({"epf", "ppf"})
+# A custom asset is counted in units and valued from the newest price the person or a statement
+# gave (a buy or sale price, a stated value or a statement price), never from money left over.
+_CUSTOM_PRICE_EVENTS = frozenset({"BUY", "SELL", "REDEMPTION", "OPENING_LOT", "VALUATION"})
 FY_RE = re.compile(r"^(\d{4})-(\d{2})$")
 
 
@@ -1023,13 +1026,13 @@ def load_ledger(
         new_events: list[LedgerEvent] = []
         for ev in ledger.events:
             if ev.id in adjustments:
-                added, _explained = adjustments[ev.id]
+                added, explained = adjustments[ev.id]
                 original_q = abs(ev.quantity)
                 new_ev = replace(
                     ev,
                     quantity=added,
                     statement_units=original_q,
-                    statement_explained=max(ZERO, original_q - added),
+                    statement_explained=explained,
                 )
                 adjusted_by_id[ev.id] = new_ev
                 new_events.append(new_ev)
@@ -3256,6 +3259,11 @@ def _solve_demat_balances(
             continue
         if _account_role(ledger.accounts[ev.account_id]) != "demat":
             continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is not None and inst.kind == "custom":
+            # A custom asset from a depository statement is a balance on that date, handled in
+            # the replay itself (it can go down or to zero), never a lot added on top.
+            continue
         by_account[ev.account_id].append(ev)
     if not by_account:
         return decisions
@@ -4185,6 +4193,25 @@ def _split_opening_bonus_lots(
     return rebuilt_lots
 
 
+def _trim_lots_to_units(lots: deque[OpenLot], target_units: Decimal) -> None:
+    """Take custom statement lots down to the stated balance, oldest lots first, no sale row."""
+    excess = _units_in_lots(lots) - target_units
+    while excess > ZERO and lots:
+        lot = lots[0]
+        take = min(excess, lot.remaining_units)
+        if take >= lot.remaining_units:
+            lots.popleft()
+        else:
+            left = lot.remaining_units - take
+            frac = left / lot.remaining_units
+            lot.remaining_units = left
+            lot.remaining_cost = lot.remaining_cost * frac
+            lot.remaining_fees = lot.remaining_fees * frac
+            lot.bonus_stripping_adjustment = lot.bonus_stripping_adjustment * frac
+            lot.unit_cost = lot.remaining_cost / left if left > ZERO else ZERO
+        excess -= take
+
+
 def _replay_core(
     ledger: Ledger,
     cutoff: date,
@@ -4293,6 +4320,10 @@ def _replay_core(
             continue
         acc = ledger.accounts[account_id]
         if (
+            inst.kind == "custom"
+            and acc.status == "active"
+            and acc.owner_pan
+        ) or (
             acc.kind in DEPOSITORY_ACCOUNT_KINDS
             and acc.status == "active"
             and acc.owner_pan
@@ -5051,7 +5082,49 @@ def _replay_core(
                 opening_added: Decimal | None = None
                 opening_q: Decimal | None = None
                 opening_explained: Decimal | None = None
-                if _is_statement_opening(ev):
+                if inst.kind == "custom" and _is_statement_opening(ev):
+                    # A bond or other custom asset in a depository statement is a balance on that
+                    # date, not an addition on top of earlier statements: the newest statement
+                    # counts and its units can go down or to zero without inventing a sale. Units
+                    # already bought by hand or a CSV in this person's other (non-demat) account
+                    # for this asset explain the statement first, carrying their cost and date.
+                    target_q = _opening_q(ev)
+                    donors = {
+                        oid: _units_in_lots(lots_by_acc[oid])
+                        for oid in all_account_ids
+                        if oid != aid
+                        and ledger.accounts[oid].kind not in ("demat", "broker")
+                        and _units_in_lots(lots_by_acc[oid]) > ZERO
+                    }
+                    if donors:
+                        moved_units = sum(donors.values(), ZERO)
+                        _move_oldest_lots(
+                            ledger,
+                            lots_by_acc,
+                            donors,
+                            aid,
+                            moved_units,
+                            account_rank,
+                            next_lot_id,
+                        )
+                    own = _units_in_lots(lots_by_acc[aid])
+                    delta = target_q - own
+                    lots = lots_by_acc[aid]
+                    if delta < ZERO:
+                        _trim_lots_to_units(lots, target_q)
+                        added = ZERO
+                        explained = own
+                    else:
+                        added = delta
+                        explained = max(ZERO, target_q - added)
+                    if opening_adjustments is not None and ev.id > 0:
+                        opening_adjustments[ev.id] = (added, explained)
+                    if added <= ZERO:
+                        continue
+                    opening_added = added
+                    opening_q = target_q
+                    opening_explained = explained
+                elif _is_statement_opening(ev):
                     if ev.printed_date is not None and ev.id not in day_opening_decisions:
                         day_opening_decisions.update(
                             _solve_demat_balances(
@@ -6953,23 +7026,42 @@ def latest_price(
     on_date: date | None = None,
     *,
     max_step_back_days: int | None = 30,
+    pan: str | None = None,
 ) -> PricePoint | None:
     """Deterministic step-back price lookup. Returns None if no price within window (None = any age).
 
     A price from before a split, consolidation or bonus is given per unit as they are on the date asked for.
+    For a custom asset the newest price from its own rows (buy, sale, stated value or statement
+    price) is used, however old it is; its date is shown with it.
     """
     target = on_date or ledger.as_of
+    inst = ledger.instruments.get(instrument_id)
     series = ledger.prices_by_inst.get(instrument_id)
-    if not series:
-        return None
-    dates = _price_dates(ledger, instrument_id, series)
-    idx = bisect_right(dates, target) - 1
-    if idx < 0:
-        return None
-    pt = series[idx]
-    if max_step_back_days is not None and target - pt.as_of > timedelta(days=max_step_back_days):
-        return None
-    return _per_unit_on(ledger, pt, target)
+    stored: PricePoint | None = None
+    if series:
+        dates = _price_dates(ledger, instrument_id, series)
+        idx = bisect_right(dates, target) - 1
+        if idx >= 0:
+            pt = series[idx]
+            if (
+                (inst is not None and inst.kind == "custom")
+                or max_step_back_days is None
+                or target - pt.as_of <= timedelta(days=max_step_back_days)
+            ):
+                stored = _per_unit_on(ledger, pt, target)
+    if inst is not None and inst.kind == "custom":
+        trade = _trade_price_on(ledger, instrument_id, target, pan)
+        if trade is not None and (stored is None or trade[0] >= stored.as_of):
+            return PricePoint(
+                instrument_id=instrument_id,
+                as_of=trade[0],
+                source="custom",
+                price=trade[1],
+                prev_close=None,
+                currency="INR",
+            )
+        return stored
+    return stored
 
 
 def per_unit_factor(ledger: Ledger, instrument_id: int, start: date, target: date) -> Decimal:
@@ -7006,28 +7098,35 @@ def _trade_price_pairs(
     key = ("trade_price_series", instrument_id, pan)
     pairs = ledger.memo.get(key)
     if pairs is None:
+        inst = ledger.instruments.get(instrument_id)
+        custom = inst is not None and inst.kind == "custom"
+        allowed = _CUSTOM_PRICE_EVENTS if custom else MARKET_PRICE_EVENTS
         totals: dict[date, tuple[Decimal, Decimal]] = {}
         for ev in ledger.events:
-            if (
-                ev.instrument_id != instrument_id
-                or ev.event_type not in MARKET_PRICE_EVENTS
-                or ev.price <= ZERO
-            ):
+            if ev.instrument_id != instrument_id or ev.event_type not in allowed:
                 continue
             acc = ledger.accounts.get(ev.account_id)
             if acc is None or acc.status == "superseded":
                 continue
             if pan and acc.owner_pan != pan:
                 continue
-            weight = abs(ev.quantity)
-            if weight <= ZERO:
+            units = abs(ev.quantity)
+            if custom and ev.statement_units is not None:
+                units = abs(ev.statement_units)
+            price = ev.price
+            if custom and price <= ZERO and ev.event_type == "VALUATION":
+                price = ev.amount / units if units > ZERO else ZERO
+            if price <= ZERO:
                 continue
+            weight = units
+            if weight <= ZERO:
+                weight = ONE
             prev = totals.get(ev.trade_date)
             if prev is None:
-                totals[ev.trade_date] = (ev.price * weight, weight)
+                totals[ev.trade_date] = (price * weight, weight)
             else:
                 totals[ev.trade_date] = (
-                    prev[0] + ev.price * weight,
+                    prev[0] + price * weight,
                     prev[1] + weight,
                 )
         by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
@@ -7089,10 +7188,11 @@ def price_on(
     if stored is not None and (trade is None or stored.as_of >= trade[0]):
         chosen = stored
     elif trade is not None:
+        inst = ledger.instruments.get(instrument_id)
         chosen = PricePoint(
             instrument_id=instrument_id,
             as_of=trade[0],
-            source="trade",
+            source="custom" if inst is not None and inst.kind == "custom" else "trade",
             price=trade[1],
             prev_close=None,
             currency="INR",
@@ -7129,10 +7229,11 @@ def price_after(
     if stored is not None and (trade is None or stored.as_of <= trade[0]):
         return stored
     if trade is not None:
+        inst = ledger.instruments.get(instrument_id)
         return PricePoint(
             instrument_id=instrument_id,
             as_of=trade[0],
-            source="trade",
+            source="custom" if inst is not None and inst.kind == "custom" else "trade",
             price=trade[1],
             prev_close=None,
             currency="INR",
@@ -7242,6 +7343,9 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
+    if inst.effective_kind == "custom":
+        # The app has no tax rule for custom assets or bonds; no term or rate is shown for them.
+        return None, None, cls
     mv = lot.remaining_units * price if price is not None else None
     cost = lot.cost_with_fees if lot.cost_known else None
     decision = (
@@ -7584,7 +7688,7 @@ def compute_holdings(
             )
         )
 
-        pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None)
+        pt = latest_price(ledger, inst_id, ledger.as_of, max_step_back_days=None, pan=pan)
         basis_now = scheme_class_on(ledger, inst_id, ledger.as_of)
         price_val = pt.price if pt else None
         market_val = (valued_units * price_val) if price_val is not None else None

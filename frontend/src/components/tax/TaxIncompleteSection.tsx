@@ -29,7 +29,8 @@ export const TaxIncompleteSection: React.FC<{
   return (
         <section className="space-y-2" aria-labelledby="needs-cost-heading">
           <h3 id="needs-cost-heading" className="text-[14px] font-semibold">
-            Sales that need a cost, date, price or earlier purchase ({incompleteRows.length})
+            Sales that need a cost, date, price or earlier purchase, or working out by hand (
+            {incompleteRows.length})
           </h3>
           <ul className="cv-card divide-y divide-[var(--cv-rule)]">
             {incompleteRows.map((r: IncompleteGainRowDto, index) => {
@@ -57,16 +58,34 @@ export const TaxIncompleteSection: React.FC<{
                       <div className="text-[var(--cv-ink-muted)]">
                         Proceeds{" "}
                         {r.sale_consideration == null ? (
-                          <span title="The depository statement lists no price">unknown</span>
+                          <span title="No sale price is known">unknown</span>
                         ) : (
                           <Money value={r.sale_consideration} privacy={privacy} decimals={2} />
                         )}
                       </div>
+                      {r.status === "work_this_out_by_hand" && (
+                        <div className="text-[var(--cv-ink-muted)]">
+                          Cost{" "}
+                          {r.actual_cost == null ? (
+                            <span>unknown</span>
+                          ) : (
+                            <Money value={r.actual_cost} privacy={privacy} decimals={2} />
+                          )}
+                          {" · "}Gain{" "}
+                          {r.gain == null ? (
+                            <span>unknown</span>
+                          ) : (
+                            <Money value={r.gain} privacy={privacy} decimals={2} signed />
+                          )}
+                        </div>
+                      )}
                     </div>
                     {r.unsupported && (
                       <span className="px-1.5 py-0.5 rounded-[4px] text-[10px] font-semibold border border-[var(--cv-warning)]/60 bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] whitespace-nowrap">
                         {r.status === "nps_tax_unsupported"
                           ? r.unsupported_note || "NPS tax isn't supported yet"
+                          : r.status === "work_this_out_by_hand"
+                          ? "Work this out by hand"
                           : `Unsupported${r.upper_limit ? " · upper limit" : ""}`}
                       </span>
                     )}
@@ -103,12 +122,22 @@ export const TaxIncompleteSection: React.FC<{
                             Enter cost &amp; date
                           </button>
                         )}
-                        {!sgbProblem && !needsCost && r.lot_event && (
+                        {!sgbProblem && r.status === "work_this_out_by_hand" && (
+                          <span className="text-[11.5px] text-[var(--cv-ink-muted)] max-w-[14rem]">
+                            The app has no tax rule for custom assets or bonds; work it out by hand
+                          </span>
+                        )}
+                        {!sgbProblem && !needsCost && r.status !== "work_this_out_by_hand" && r.lot_event && (
                           <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Check this row</span>
                         )}
-                        {!sgbProblem && !r.lot_event && r.status !== "needs_earlier_purchase" && (
-                          <span className="text-[11.5px] text-[var(--cv-ink-muted)]">Enter it in Holdings</span>
-                        )}
+                        {!sgbProblem &&
+                          !r.lot_event &&
+                          r.status !== "needs_earlier_purchase" &&
+                          r.status !== "work_this_out_by_hand" && (
+                            <span className="text-[11.5px] text-[var(--cv-ink-muted)]">
+                              Enter it in Holdings
+                            </span>
+                          )}
                       </div>
                     )}
                   </div>

@@ -133,6 +133,7 @@ _WHAT_TO_ENTER = {
     ),
     "needs_fmv_2018": "Enter the 31-Jan-2018 value for this holding in Holdings.",
     "nps_tax_unsupported": "NPS tax is not supported by Chavanni; work this entry out by hand.",
+    "work_this_out_by_hand": "Work this sale out by hand; the app has no tax rule for custom assets or bonds.",
 }
 
 _STATUS_LABELS = {
@@ -145,6 +146,7 @@ _STATUS_LABELS = {
     "needs_sgb_details": "Needs SGB details",
     "needs_sgb_details_and_cost": "Needs cost and SGB details",
     "nps_tax_unsupported": "NPS tax not supported",
+    "work_this_out_by_hand": "Work this out by hand",
 }
 
 
@@ -1416,7 +1418,7 @@ def _build_sales_left_out_csv(gains: GainsReport, complete: bool, missing_count:
                 _money(r.transfer_expenses),
                 _money(r.stt),
                 _money(r.actual_cost),
-                "unknown",
+                _money(getattr(r, "gain", None)),
                 _date(r.acq_date),
                 _text(r.term or "unknown"),
                 _text(r.section or "unknown"),

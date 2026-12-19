@@ -420,7 +420,7 @@ def _event_scope_reason_codes(
         facts = event_facts(ledger, ev)
         if twr:
             if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
-                # The balance of an EPF, PPF or custom asset is its value; it has no price.
+                # The balance of an EPF or PPF account is its value; it has no price.
                 if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS and (
                     price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
                     and price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None

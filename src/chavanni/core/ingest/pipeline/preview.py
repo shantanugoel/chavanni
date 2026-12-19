@@ -1486,6 +1486,15 @@ def _preview_depository_groups(
                                 )
                                 lines.append((None, line, "raised", -removed))
                     else:
+                        if added <= ZERO_DEC and explained > q:
+                            removed = explained - q
+                            line = (
+                                f"Opening balance in {label} for {name} on {ev.trade_date.isoformat()}: "
+                                f"{_statement_note(q, explained)} Removes {qty_text(removed)} units "
+                                "from the balance counted."
+                            )
+                            lines.append((row_index, line, "lowered", removed))
+                            continue
                         if added <= ZERO_DEC:
                             if explained > 0:
                                 line = (

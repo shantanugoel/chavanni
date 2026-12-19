@@ -38,6 +38,7 @@ from chavanni.core.ledger.models import (
 )
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    CUSTOM_ASSET_TAX_UNSUPPORTED,
     NPS_TAX_UNSUPPORTED,
     OPENING_BONUS_UNVERIFIED_NOTE,
     PURCHASE_DATE_UNKNOWN,
@@ -287,13 +288,17 @@ class IncompleteGainRow:
     # Unknown-date units in the pool may have been sold first (issue #129).
     order_uncertain: bool = False
     order_source_event_id: int | None = None
+    # Gain when both the cost and the sale amount are known (a custom asset sale left out for tax).
+    gain: Decimal | None = None
 
     @property
     def status(self) -> str:
         """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
-        `needs_cost_and_purchase_date` or `nps_tax_unsupported`."""
+        `needs_cost_and_purchase_date`, `nps_tax_unsupported` or `work_this_out_by_hand`."""
         if NPS_TAX_UNSUPPORTED in self.reasons:
             return "nps_tax_unsupported"
+        if CUSTOM_ASSET_TAX_UNSUPPORTED in self.reasons:
+            return "work_this_out_by_hand"
         if UNMATCHED_DISPOSAL in self.reasons:
             return "needs_earlier_purchase"
         if SALE_PRICE_UNKNOWN in self.reasons:
@@ -1494,6 +1499,64 @@ def realized_gains(
             continue
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
+        if inst.kind == "custom":
+            # The app has no tax rule for custom assets or bonds: list the sale with what is
+            # known, leave it out of every total and ask the person to work it out by hand.
+            custom_cost = (
+                to_paisa(m.cost_amount + m.allocated_acq_fees) if m.cost_known else None
+            )
+            custom_sale = to_paisa(m.sale_amount) if m.sale_price_known else None
+            custom_fees = to_paisa(m.allocated_sell_fees)
+            custom_gain = (
+                to_paisa(m.sale_amount) - custom_fees - custom_cost
+                if custom_cost is not None and custom_sale is not None
+                else None
+            )
+            custom_note = (
+                "The app has no tax rule for custom assets or bonds; work this sale out by hand."
+            )
+            acc = ledger.accounts[m.account_id]
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=m.account_id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=m.instrument_id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=scheme_class_on(ledger, m.instrument_id, m.sell_date).basis,
+                    basis_source=scheme_class_on(ledger, m.instrument_id, m.sell_date).source,
+                    split_date=m.split_date,
+                    acq_date=m.acq_date if m.acquired_known else None,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=custom_cost,
+                    sale_consideration=custom_sale,
+                    transfer_expenses=custom_fees,
+                    stt=to_paisa(m.stt),
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(CUSTOM_ASSET_TAX_UNSUPPORTED,),
+                    note=custom_note,
+                    rule_ids=("custom_asset_tax_by_hand",),
+                    cost_source=_cost_source_for_match(
+                        m, event=_origin_event(m, events_by_id)
+                    ),
+                    assumptions=(
+                        custom_note,
+                        "The sale is left out of every total, the estimated tax and Schedule 112A.",
+                    ),
+                    rule_evidence="unverified",
+                    unsupported=True,
+                    unsupported_note=custom_note,
+                    gain=custom_gain,
+                )
+            )
+            continue
 
         acc = ledger.accounts[m.account_id]
         in_demat = account_holds_in_demat(acc, ledger, m.instrument_id)
@@ -1977,6 +2040,50 @@ def realized_gains(
             continue
         inst = ledger.instruments[ud.instrument_id]
         if inst.kind == NPS_KIND or inst.effective_kind == NPS_KIND:
+            continue
+        if inst.kind == "custom":
+            custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
+            custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
+            custom_stt = to_paisa(ud.stt) if ud.sale_price_known else ZERO
+            custom_note = (
+                "The app has no tax rule for custom assets or bonds; work this sale out by hand."
+            )
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=ud.event_id,
+                    lot_id=None,
+                    account_id=ud.account_id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=ud.instrument_id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=scheme_class_on(ledger, ud.instrument_id, ud.date).basis,
+                    basis_source=scheme_class_on(ledger, ud.instrument_id, ud.date).source,
+                    acq_date=None,
+                    sell_date=ud.date,
+                    holding_days=None,
+                    units=ud.units,
+                    actual_cost=None,
+                    sale_consideration=custom_sale,
+                    transfer_expenses=custom_fees,
+                    stt=custom_stt,
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(CUSTOM_ASSET_TAX_UNSUPPORTED,),
+                    note=custom_note,
+                    rule_ids=("custom_asset_tax_by_hand",),
+                    cost_source="unknown",
+                    assumptions=(
+                        custom_note,
+                        "The sale is left out of every total, the estimated tax and Schedule 112A.",
+                    ),
+                    rule_evidence="unverified",
+                    unsupported=True,
+                    unsupported_note=custom_note,
+                )
+            )
             continue
         ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
         basis = ud_class.basis
@@ -3790,6 +3897,14 @@ def tax_harvesting(
                 "nps_tax_unsupported",
                 NPS_TAX_NOTE
                 + (" (Tier I is locked until retirement)" if (acc.institution or "").endswith("Tier I") else ""),
+            )
+            continue
+        if inst.kind == "custom":
+            acc_total[key] = total_units
+            add_reason(
+                key,
+                "custom_asset_tax_unsupported",
+                "The app has no tax rule for custom assets or bonds; work out any sale by hand.",
             )
             continue
         acc_total[key] = total_units

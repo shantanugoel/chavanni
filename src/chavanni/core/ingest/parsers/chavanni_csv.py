@@ -31,8 +31,10 @@ from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.mutations import (
     QUANTITY_REQUIRED_EVENT_TYPES,
     check_event_decimal_bounds,
+    custom_valuation_price,
     parse_event_date,
     parse_event_decimal,
+    validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
     validate_event_values,
@@ -314,7 +316,24 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
         try:
             t_date = parse_event_date(row.get("trade_date", ""))
             qty_raw = row.get("quantity", "").strip()
-            if not qty_raw and ev_type in QUANTITY_REQUIRED_EVENT_TYPES:
+            if inst_kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
+                validate_custom_event(
+                    event_type=ev_type, instrument_kind=inst_kind, quantity=Decimal("0")
+                )
+            if not qty_raw and (
+                ev_type in QUANTITY_REQUIRED_EVENT_TYPES
+                or (inst_kind == "custom" and ev_type == "VALUATION")
+            ):
+                if inst_kind == "custom":
+                    if ev_type == "VALUATION":
+                        raise ValueError(
+                            "Enter the number of units this stated value is for. A custom asset is "
+                            "counted in units; for a one-off asset such as a plot, enter 1."
+                        )
+                    raise ValueError(
+                        "Enter the number of units for this custom asset. For a one-off asset such "
+                        "as a plot, enter 1."
+                    )
                 raise ValueError("Fill in the quantity: it is missing or blank.")
             qty = parse_event_decimal("quantity", qty_raw or "0")
             nps_transfer_like = inst_kind == "nps" and ev_type in ("TRANSFER_OUT", "TRANSFER_IN")
@@ -350,6 +369,15 @@ def parse_chavanni_csv(data: bytes) -> ParsedStatement:
                         ) from exc
                     amount = check_event_decimal_bounds("amount", amount)
                 fees = parse_event_decimal("fees", row.get("fees", "").strip() or "0")
+            if inst_kind == "custom":
+                validate_custom_event(
+                    event_type=ev_type,
+                    instrument_kind=inst_kind,
+                    quantity=qty,
+                    amount=amount,
+                )
+                if ev_type == "VALUATION":
+                    price = custom_valuation_price(amount, qty)
             validate_event_values(
                 ev_type,
                 qty,

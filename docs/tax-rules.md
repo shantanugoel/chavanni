@@ -748,6 +748,22 @@ then the **loss on the original ones is ignored**, and the ignored loss becomes 
 
 ---
 
+<a id="custom-assets-and-bonds"></a>
+## Custom assets and bonds
+
+**Rule.** Chavanni has no checked rule for the income-tax treatment of sales of a custom asset (gold coins, a plot or another asset entered by hand) or of a bond that comes only from an NSDL or CDSL statement and is not an SGB. No rate, holding period, exemption or indexation is applied from memory. Each sale is listed as left out with its cost, sale amount and gain where known; the financial year's estimated tax, the realized-gains totals and the year-end tax pack are not Complete. Work this out by hand. Interest on a bond that is not an SGB keeps the general treatment of interest: taxable at slab rates and not verified (see [Dividends, SGB interest and PPF interest](#dividends-and-interest)).
+
+**Dates.** No change by year; the app refuses to invent a rule for any year.
+
+**Evidence.**
+- **Unverified:** no checked rule is applied to these sales. The app lists each sale with what is known and says to work this out by hand; it never shows a made-up term, rate or gain tax.
+
+**Checked.** 2026-12-19.
+
+**App behaviour (issues #174, #176).** Custom assets are counted in units and replayed as ordinary lots: BUY and OPENING_LOT open lots, SELL closes the oldest units, own-account transfers and gifts carry cost and date, and VALUATION states a price as value / units. A bond in a depository CAS statement is a balance on its statement date: the newest statement counts, units can go down or to zero, cost and purchase date stay unknown, and Reconcile compares the statement's units with the ledger. The price shown is the newest price the person or a statement gave, with its date, and a price not from today is not marked Exact. No price at all leaves the value unknown; money left over never values a holding. Each custom-asset or bond sale appears in `sales_left_out.csv` with its cost, sale amount and gain where known and the reason code `custom_asset_tax_unsupported`, and in `/api/gains` and MCP with the rule id `custom_asset_tax_by_hand`. The app does not suggest tax-harvesting sales of custom assets or bonds.
+
+---
+
 <a id="differences-with-the-code"></a>
 ## Differences with the code
 

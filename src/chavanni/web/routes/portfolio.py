@@ -52,8 +52,10 @@ from chavanni.core.ledger.models import (
     is_etf_instrument,
 )
 from chavanni.core.ledger.mutations import (
+    QUANTITY_REQUIRED_EVENT_TYPES,
     ShortfallRequiredError,
     check_new_shortfalls,
+    custom_valuation_price,
     delete_events_info,
     edit_event,
     format_event_decimal,
@@ -62,6 +64,7 @@ from chavanni.core.ledger.mutations import (
     parse_event_decimal,
     remove_instrument_events,
     unmatched_units_by_key,
+    validate_custom_event,
     validate_epf_amounts,
     validate_epf_opening_balance,
     validate_event_values,
@@ -183,6 +186,7 @@ _ALLOWED_MANUAL_EVENTS = frozenset(
         "RSU_VEST",
         "SWITCH_IN_MERGER",
         "SEGREGATION",
+        "VALUATION",
     }
 )
 
@@ -1096,6 +1100,27 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "NPS TRANSFER_IN/TRANSFER_OUT is a scheme change with two legs. "
                 "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
             )
+        if kind == "custom" and ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
+            validate_custom_event(
+                event_type=ev_type, instrument_kind=kind, quantity=ZERO, amount=ZERO
+            )
+        if (
+            kind == "custom"
+            and (ev_type in QUANTITY_REQUIRED_EVENT_TYPES or ev_type == "VALUATION")
+            and (
+                "quantity" not in body.model_fields_set
+                or not str(body.quantity or "").strip()
+            )
+        ):
+            if ev_type == "VALUATION":
+                raise ValueError(
+                    "Enter the number of units this stated value is for. A custom asset is counted "
+                    "in units; for a one-off asset such as a plot, enter 1."
+                )
+            raise ValueError(
+                "Enter the number of units for this custom asset. For a one-off asset such as a "
+                "plot, enter 1."
+            )
         qty_d = parse_event_decimal("quantity", body.quantity)
         costly_acq = ev_type in {
             "OPENING_LOT",
@@ -1112,6 +1137,10 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
         else:
             amt_d = parse_event_decimal("amount", body.amount)
         amount_missing_or_zero = amt_d == ZERO
+        if kind == "custom":
+            validate_custom_event(
+                event_type=ev_type, instrument_kind=kind, quantity=qty_d, amount=amt_d
+            )
         if kind == "nps" and ev_type == "BUY":
             from chavanni.core.nps import parse_nps_nav
 
@@ -1122,6 +1151,8 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             # A zero or missing amount means cost unknown; an omitted/blank price is not a
             # positive price to refuse against it (#165).
             px_d = ZERO
+        elif kind == "custom" and ev_type == "VALUATION":
+            px_d = custom_valuation_price(amt_d, qty_d)
         else:
             px_d = parse_event_decimal("price", body.price)
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")

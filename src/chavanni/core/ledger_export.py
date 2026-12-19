@@ -643,6 +643,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
             ) from exc
     _validate_archive_references(tables)
     _validate_archive_nps(tables)
+    _validate_archive_custom(tables)
     return ExportArchive(
         format_version=version,
         exported_at=exported_at,
@@ -1125,6 +1126,44 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
             raise IngestionError(f"{file} line {index}: a REVERSAL row needs related_event_id.")
         out.append(rec)
     return out
+
+
+def _validate_archive_custom(tables: dict[str, list[dict[str, Any]]]) -> None:
+    """Custom assets are counted in units: refuse an archive row that is only an amount."""
+    from chavanni.core.ledger.mutations import validate_custom_event
+
+    inst_kind = {int(r["id"]): str(r["kind"]) for r in tables["instruments"]}
+    active_accounts = {
+        int(r["id"])
+        for r in tables["accounts"]
+        if str(r.get("status") or "active") == "active"
+        and r.get("superseded_by") in (None, "")
+    }
+    reversed_ids = {
+        int(row["related_event_id"])
+        for row in tables["ledger_events"]
+        if str(row.get("event_type") or "") == "REVERSAL"
+        and row.get("related_event_id") is not None
+    }
+    for row in tables["ledger_events"]:
+        event_type = str(row.get("event_type") or "")
+        if event_type == "REVERSAL" or int(row["id"]) in reversed_ids:
+            continue
+        if int(row["account_id"]) not in active_accounts:
+            continue
+        if inst_kind.get(int(row["instrument_id"])) != "custom":
+            continue
+        try:
+            validate_custom_event(
+                event_type=event_type,
+                instrument_kind="custom",
+                quantity=Decimal(row["quantity"]),
+                amount=Decimal(row["amount"]),
+            )
+        except ValueError as exc:
+            raise IngestionError(
+                f"ledger_events.csv: custom asset row #{row['id']} ({event_type}): {exc}"
+            ) from exc
 
 
 def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:

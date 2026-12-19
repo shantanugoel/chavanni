@@ -67,6 +67,7 @@ ALLOWED_EDIT_EVENT_TYPES = frozenset(
         "SGB_ISSUE",
         "RSU_VEST",
         "SEGREGATION",
+        "VALUATION",
     }
 )
 
@@ -587,6 +588,47 @@ def _require_positive_quantity(event_type: str, quantity: Decimal) -> None:
         raise ValueError(f"The quantity must be greater than zero for {event_type}.")
 
 
+def validate_custom_event(
+    *,
+    event_type: str,
+    instrument_kind: str,
+    quantity: Decimal,
+    amount: Decimal = ZERO,
+) -> None:
+    """Custom assets are counted in units; refuse amount-only or cash-ledger rows plainly."""
+    if str(instrument_kind or "").strip().lower() != "custom":
+        return
+    ev_type = str(event_type or "").strip().upper()
+    if ev_type in ("CONTRIBUTION", "WITHDRAWAL"):
+        raise ValueError(
+            "Custom assets are counted in units, so CONTRIBUTION and WITHDRAWAL aren't supported. "
+            "Record a BUY or OPENING_LOT to add units, a SELL to take them out, or a VALUATION "
+            "to state their value."
+        )
+    if (ev_type in QUANTITY_REQUIRED_EVENT_TYPES or ev_type == "VALUATION") and quantity <= ZERO:
+        if ev_type == "VALUATION":
+            raise ValueError(
+                "Enter the number of units this stated value is for. A custom asset is counted in "
+                "units; for a one-off asset such as a plot, enter 1."
+            )
+        raise ValueError(
+            "Enter the number of units for this custom asset. For a one-off asset such as a plot, "
+            "enter 1."
+        )
+
+
+def custom_valuation_price(amount: Decimal, quantity: Decimal) -> Decimal:
+    """A custom asset's stated value on its day is its price: value divided by units."""
+    if quantity <= ZERO:
+        raise ValueError(
+            "Enter the number of units this stated value is for. A custom asset is counted in "
+            "units; for a one-off asset such as a plot, enter 1."
+        )
+    if amount <= ZERO:
+        return ZERO
+    return _derive_price(amount, quantity)
+
+
 def validate_event_values(
     event_type: str,
     quantity: Decimal,
@@ -1078,6 +1120,7 @@ def edit_event(
     amt_d, amt_changed = _effective("amount", amount, stored_amt_d)
     fees_d, fees_changed = _effective("fees", fees, stored_fees_d)
     px_d, px_changed = _effective("price", price, stored_px_d)
+    instrument_kind = str(row["instrument_kind"] or "").lower()
 
     _require_positive_quantity(ev_type, qty_d)
 
@@ -1115,6 +1158,12 @@ def edit_event(
     amt_changed = amt_d != stored_amt_d
     fees_changed = fees_d != stored_fees_d
     px_changed = px_d != stored_px_d
+    if instrument_kind == "custom" and (
+        type_changed or date_changed or qty_changed or amt_changed or fees_changed or px_changed
+    ):
+        validate_custom_event(
+            event_type=ev_type, instrument_kind=instrument_kind, quantity=qty_d, amount=amt_d
+        )
 
     price_derived = False
     amount_derived = False
@@ -1174,6 +1223,14 @@ def edit_event(
             "The numbers are too large to calculate. Check the quantity, price and amount."
         ) from exc
 
+    if (
+        instrument_kind == "custom"
+        and ev_type == "VALUATION"
+        and (type_changed or qty_changed or amt_changed or px_changed or date_changed)
+    ):
+        px_d = custom_valuation_price(amt_d, qty_d)
+        px_changed = px_d != stored_px_d
+
     values_changed = qty_changed or px_changed or amt_changed
     # Sending back the stored values is a no-op, even for a stored row that breaks these rules.
     if values_changed or fees_changed or date_changed or type_changed:
@@ -1201,7 +1258,6 @@ def edit_event(
             "recorded as a zero-rupee SELL."
         )
 
-    instrument_kind = str(row["instrument_kind"] or "").lower()
     if (
         instrument_kind == "nps"
         and ev_type == "BUY"
