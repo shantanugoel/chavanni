@@ -2761,3 +2761,64 @@ def test_zero_unused_buy_sell_column_negative_net_sale_and_number_and_time_edges
     assert plan_time["questions"]["date_order"]["value"] == "dmy"
     assert plan_time["columns"][0]["field"] == "date"
     conn.close()
+
+
+@pytest.mark.parametrize(
+    ("row", "status", "units"),
+    [("Buy,10,100", "conflict", "10"), ("Sell,4,120", "new", "6")],
+)
+def test_a_share_held_by_ticker_without_an_isin_is_the_same_share(
+    tmp_path: Path, row: str, status: str, units: str
+) -> None:
+    """Only a different, known ISIN makes a ticker another share."""
+    cfg, conn = setup(tmp_path)
+    csv = (
+        b"account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
+        b"ACC1,ABCDE1234F,equity,,TCSX,Made Up Ltd,BUY,2026-04-10,10,100,1000,0\n"
+    )
+    first = preview_import(conn, csv, "chavanni.csv")
+    commit_import(
+        conn, cfg, first, csv,
+        pan_confirmations={u.account_key: PAN for u in first.unconfirmed_accounts},
+    )
+    raw = (
+        "Date,Name,ISIN,Ticker,Folio,Type,Qty,Price\n"
+        f"2026-04-10,Made Up Ltd,INE860A01027,TCSX,ACC1,{row}\n"
+    ).encode()
+    mapping = unique_mapping(
+        plan_file(conn, raw, "mapped.csv"), kind="shares_etf", account_name="Broker"
+    )
+    prev = preview_mapped(conn, raw, "mapped.csv", mapping)
+    assert [d.status for d in prev.diff_events] == [status]
+    commit_import(
+        conn, cfg, prev, raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        conflict_resolutions={0: "skip"} if status == "conflict" else {},
+    )
+    ledger = load_ledger(conn)
+    held = [h.units for h in compute_holdings(ledger, replay_lots(ledger), pan=PAN)]
+    assert held == [Decimal(units)]
+    conn.close()
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_signed_amounts_are_read_by_their_size(tmp_path: Path, sign: int) -> None:
+    """Purchases shown as negative amounts (cash out), or sales as negative ones (cost)."""
+    cfg, conn = setup(tmp_path)
+    add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
+    raw = (
+        "Date,Type,Name,ISIN,Qty,Amount,Fees\n"
+        f"10-Apr-2026,Buy,Made Up Ltd,INE002A01018,10,{sign * 25010},10\n"
+        f"11-Apr-2026,Sell,Made Up Ltd,INE002A01018,4,{-sign * 10390},10\n"
+    ).encode()
+    plan = plan_file(conn, raw, "signed.csv")
+    for basis, amounts in (
+        ("after_charges", ["25000", "10400"]),
+        ("before_charges", ["25010", "10390"]),
+    ):
+        mapping = unique_mapping(
+            plan, kind="shares_etf", account_name="Broker", amount_basis=basis
+        )
+        prev = preview_mapped(conn, raw, "signed.csv", mapping)
+        assert [d.event.amount for d in prev.diff_events] == [Decimal(a) for a in amounts]
+    conn.close()

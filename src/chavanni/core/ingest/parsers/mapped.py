@@ -511,11 +511,12 @@ def _evaluate(
     index = _catalogue_index(conn, requested_kind)
     effective_instruments: dict[str, dict[str, Any]] = {}
 
+    # Only a share known under a different ISIN conflicts; one held without an ISIN is the same one.
     def _ticker_conflicts(ticker: str, clean_isin: str) -> bool:
         if not ticker or not clean_isin:
             return False
         return any(
-            (entry.isin or None) != clean_isin
+            entry.isin and entry.isin != clean_isin
             for entry in index.by_ticker.get(_norm_key(ticker), [])
         )
 
@@ -523,7 +524,7 @@ def _evaluate(
         if not name or not clean_isin:
             return False
         return any(
-            (entry.isin or None) != clean_isin
+            entry.isin and entry.isin != clean_isin
             for entry in index.by_name.get(_norm_key(name), [])
         )
     supplied_instruments_raw = (
@@ -639,9 +640,14 @@ def _evaluate(
     def _trade_for_basis(
         event_type: str, amount_v: Decimal, charges_v: Decimal, basis: str
     ) -> Decimal:
-        if basis == "after_charges":
-            return amount_v - charges_v if event_type == "BUY" else amount_v + charges_v
-        return amount_v
+        """The trade value. Many files show purchases (or sales) as negative amounts, so the sign
+        only counts for a sale whose charges were more than its value.
+        """
+        if basis != "after_charges":
+            return abs(amount_v)
+        if event_type == "BUY":
+            return abs(amount_v) - charges_v
+        return amount_v + charges_v if amount_v + charges_v > 0 else abs(amount_v) + charges_v
 
     def _fits_basis_row(
         event_type: str,
@@ -800,7 +806,7 @@ def _evaluate(
                     )
 
                 bad_row = max(pool, key=_misfit)
-                before_v = bad_row["amount"]
+                before_v = abs(bad_row["amount"])
                 after_v = _trade_for_basis(
                     bad_row["event_type"],
                     bad_row["amount"],
@@ -1317,14 +1323,12 @@ def _evaluate(
             amount_final: Decimal
             stamp_accepted = False
             if amount_value is not None:
-                if basis_needed and amount_basis == "after_charges":
-                    trade_amount = (
-                        amount_value - charges
-                        if event_type == "BUY"
-                        else amount_value + charges
-                    )
-                else:
-                    trade_amount = amount_value
+                trade_amount = _trade_for_basis(
+                    event_type,
+                    amount_value,
+                    charges,
+                    "after_charges" if basis_needed and amount_basis == "after_charges" else "",
+                )
                 if trade_amount < 0:
                     errors.add(
                         f"Row {row_number}, {amount_heading}: "
@@ -1342,17 +1346,9 @@ def _evaluate(
                         and trade_amount <= expected + (expected * Decimal("0.00005")) + tol
                     )
                     if not stamp_ok and abs(trade_amount - expected) > tol:
-                        before_v = (
-                            amount_value
-                            if not (basis_needed and amount_basis == "after_charges")
-                            else (
-                                amount_value
-                            )
-                        )
-                        after_v = (
-                            amount_value - charges
-                            if event_type == "BUY"
-                            else amount_value + charges
+                        before_v = abs(amount_value)
+                        after_v = _trade_for_basis(
+                            event_type, amount_value, charges, "after_charges"
                         )
                         raw_amount = _cell(row, rec["amount_heading_idx"])
                         extra = (
@@ -1362,7 +1358,7 @@ def _evaluate(
                             else " Change the Quantity, Price or Amount column so they agree."
                         )
                         results = (
-                            f" Before charges it reads {_money_text(before_v if basis_needed else amount_value)};"
+                            f" Before charges it reads {_money_text(before_v)};"
                             f" after charges it reads {_money_text(after_v)}."
                             if basis_needed
                             else ""

@@ -349,5 +349,60 @@ describe("column mapping previews keep the choices shown on screen", () => {
     expect(hook.result.current.accountOverrides["demat:Manual:TWO"]).toBe(9);
     expect(hook.result.current.panMap["demat:Manual:TWO"]).toBe(RAVI);
   });
+
+  // Both ways showed a remembered PAN that the preview hadn't used, so a duplicate trade looked
+  // new and was counted twice.
+  function mappedHook(accountOf: (form: FormData) => string) {
+    const onPreview = vi.fn(async (form: FormData) => {
+      const preview = previewKeys([accountOf(form)]);
+      const confs = JSON.parse(String(form.get("pan_confirmations") ?? "{}"));
+      // The server finds the same trade only when it knows whose account this is.
+      preview.conflict_count = confs[accountOf(form)] === RAVI ? 1 : 0;
+      return preview;
+    });
+    return renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit: vi.fn(),
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+  }
+  const accountIn = (form: FormData) =>
+    `demat:Manual:${JSON.parse(String(form.get("mapping") ?? '{"account_name":"?"}')).account_name}`;
+
+  it("uses the PAN chosen for another file with the same account in the preview", async () => {
+    const hook = mappedHook(accountIn);
+    act(() =>
+      hook.result.current.addFiles([new File(["a"], "one.csv"), new File(["b"], "two.csv")])
+    );
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const [one, two] = hook.result.current.batchItems.map((it) => it.id);
+    await act(async () => hook.result.current.previewWithMapping(one, { account_name: "New" }));
+    act(() => void hook.result.current.choosePan("demat:Manual:New", RAVI));
+    await act(async () => hook.result.current.previewWithMapping(two, { account_name: "New" }));
+    const shown = hook.result.current.batchItems.find((it) => it.id === two);
+    expect(shown?.preview?.conflict_count).toBe(1);
+  });
+
+  it("uses the remembered PAN in the preview when an account name is changed back", async () => {
+    const hook = mappedHook(accountIn);
+    act(() => hook.result.current.addFiles([new File(["a"], "one.csv")]));
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    const id = hook.result.current.batchItems[0].id;
+    await act(async () => hook.result.current.previewWithMapping(id, { account_name: "New" }));
+    act(() => void hook.result.current.choosePan("demat:Manual:New", RAVI));
+    await act(async () => hook.result.current.previewWithMapping(id, { account_name: "Other" }));
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(0);
+    await act(async () => hook.result.current.previewWithMapping(id, { account_name: "New" }));
+    expect(hook.result.current.panMap["demat:Manual:New"]).toBe(RAVI);
+    expect(hook.result.current.batchItems[0].preview?.conflict_count).toBe(1);
+  });
 });
 

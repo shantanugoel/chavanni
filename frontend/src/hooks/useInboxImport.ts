@@ -48,6 +48,21 @@ function initialConflictResolutions(res: ImportPreviewResponse): Record<number, 
   return out;
 }
 
+/** The PANs and account links a file's preview or commit sends, in a fixed order. */
+function choicesToSend(
+  preview: ImportPreviewResponse,
+  panMap: Record<string, string>,
+  overrides: Record<string, number>
+): { confs: Record<string, string>; links: Record<string, number> } {
+  const sorted = <T,>(choices: Record<string, T>) =>
+    Object.fromEntries(Object.entries(choices).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const confs: Record<string, string> = {};
+  for (const [key, pan] of Object.entries(sorted(choicesForFile(preview, panMap)))) {
+    if (pan.trim()) confs[key] = pan.trim().toUpperCase();
+  }
+  return { confs, links: sorted(choicesForFile(preview, overrides)) };
+}
+
 export function useInboxImport({
   onPreview,
   onCommit,
@@ -113,11 +128,7 @@ export function useInboxImport({
         if (item.mapping && item.rereadImportId == null) {
           fd.append("mapping", JSON.stringify(item.mapping));
         }
-        const confs: Record<string, string> = {};
-        for (const [key, pan] of Object.entries(choicesForFile(current, nextPanMap))) {
-          if (pan.trim()) confs[key] = pan.trim().toUpperCase();
-        }
-        const links = choicesForFile(current, nextOverrides);
+        const { confs, links } = choicesToSend(current, nextPanMap, nextOverrides);
         if (Object.keys(confs).length > 0) {
           fd.append("pan_confirmations", JSON.stringify(confs));
         }
@@ -334,6 +345,36 @@ export function useInboxImport({
     setStepText(null);
   };
 
+  const previewOnce = async (
+    target: BatchItem,
+    mapping: Record<string, unknown>,
+    choices: ReturnType<typeof choicesToSend>
+  ) => {
+    const fd = new FormData();
+    fd.append("file", target.file);
+    if (sourceKind) fd.append("source_kind", sourceKind);
+    fd.append("mapping", JSON.stringify(mapping));
+    if (Object.keys(choices.confs).length > 0) {
+      fd.append("pan_confirmations", JSON.stringify(choices.confs));
+    }
+    if (Object.keys(choices.links).length > 0) {
+      fd.append("account_overrides", JSON.stringify(choices.links));
+    }
+    const res = await onPreview(fd);
+    const filled = { panMap: {} as Record<string, string>, customPan: {} as Record<string, boolean> };
+    for (const acc of res.unconfirmed_accounts) {
+      const key = cardKey(acc);
+      // Another person's account: the owner must be picked, never filled in (#150).
+      const pan = acc.owner_conflict
+        ? ""
+        : panMap[key] ??
+          (acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : ""));
+      filled.panMap[key] = pan;
+      if (pan && !(key in panMap) && !pans.some((p) => p.pan === pan)) filled.customPan[key] = true;
+    }
+    return { res, filled };
+  };
+
   const previewWithMapping = async (
     itemId: string,
     mapping: Record<string, unknown>
@@ -345,25 +386,32 @@ export function useInboxImport({
     setCommitResult(null);
     setStepText(`Reading ${target.fileName ?? target.file.name} & matching folios…`);
     try {
-      const fd = new FormData();
-      fd.append("file", target.file);
-      if (sourceKind) fd.append("source_kind", sourceKind);
-      fd.append("mapping", JSON.stringify(mapping));
-      const currentPreview = target.preview;
-      if (currentPreview) {
-        const confs: Record<string, string> = {};
-        for (const [key, pan] of Object.entries(choicesForFile(currentPreview, panMap))) {
-          if (pan.trim()) confs[key] = pan.trim().toUpperCase();
-        }
-        if (Object.keys(confs).length > 0) {
-          fd.append("pan_confirmations", JSON.stringify(confs));
-        }
-        const links = choicesForFile(currentPreview, accountOverrides);
-        if (Object.keys(links).length > 0) {
-          fd.append("account_overrides", JSON.stringify(links));
+      // The preview must be made with the PANs and links the commit will use: a changed account
+      // name can bring back a choice from earlier or from another file, so ask again with those.
+      let choices = target.preview
+        ? choicesToSend(target.preview, panMap, accountOverrides)
+        : { confs: {}, links: {} };
+      let { res, filled } = await previewOnce(target, mapping, choices);
+      for (let turn = 0; turn < 3; turn += 1) {
+        const wanted = choicesToSend(res, filled.panMap, accountOverrides);
+        const notSent =
+          Object.entries(wanted.confs).some(([key, pan]) => choices.confs[key] !== pan) ||
+          Object.entries(wanted.links).some(([key, id]) => choices.links[key] !== id);
+        if (!notSent) break;
+        choices = wanted;
+        try {
+          ({ res, filled } = await previewOnce(target, mapping, choices));
+        } catch (err) {
+          // The remembered PAN isn't possible for this account: keep the preview and ask there.
+          const conflict = ownerConflictFromError(err);
+          const account = res.unconfirmed_accounts.find(
+            (acc) => acc.account_key === conflict?.accountKey
+          );
+          if (!conflict || !account) throw err;
+          setAccountErrors((prev) => ({ ...prev, [cardKey(account)]: conflict.message }));
+          break;
         }
       }
-      const res = await onPreview(fd);
       setBatchItems((cur) =>
         cur.map((it) =>
           it.id === itemId
@@ -382,27 +430,8 @@ export function useInboxImport({
         )
       );
       setExpandedIds((prev) => ({ ...prev, [itemId]: true }));
-      const nextPanMap: Record<string, string> = {};
-      const nextCustomPan: Record<string, boolean> = {};
-      const conflictKeys: string[] = [];
-      for (const acc of res.unconfirmed_accounts) {
-        const key = cardKey(acc);
-        // Another person's account: the owner must be picked, never filled in (#150).
-        const candidate = acc.owner_conflict
-          ? ""
-          : acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
-        nextPanMap[key] = candidate;
-        if (candidate && !pans.some((p) => p.pan === candidate)) {
-          nextCustomPan[key] = true;
-        }
-        if (acc.owner_conflict) conflictKeys.push(key);
-      }
-      setPanMap((prev) => {
-        const merged = { ...nextPanMap, ...prev };
-        for (const key of conflictKeys) merged[key] = "";
-        return merged;
-      });
-      setCustomPanAccounts((prev) => ({ ...nextCustomPan, ...prev }));
+      setPanMap((prev) => ({ ...prev, ...filled.panMap }));
+      setCustomPanAccounts((prev) => ({ ...filled.customPan, ...prev }));
       setConfirmLostEdits(false);
       setStepText("Ready to review (1 file)");
       return res;
