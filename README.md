@@ -241,15 +241,26 @@ If you changed a timer's `OnCalendar`, set the same time in Settings. The Docker
 
 ## Development & Verification
 
-Run the full check suite (ruff lint, a privacy scan of tracked files, pytest suite, OpenAPI TypeScript schema drift check, TypeScript typecheck, and Vite production build):
+Run the full check suite (ruff lint, a privacy scan of tracked files, pytest suite, OpenAPI TypeScript schema drift check, TypeScript typecheck, Vitest component tests, Vite production build, first-page JavaScript size check and Playwright browser tests):
 
 ```bash
 ./scripts/check.sh
 ```
 
+The frontend checks are also available on their own:
+
+```bash
+pnpm --dir frontend test            # Vitest component and helper tests
+pnpm --dir frontend test:e2e        # build, then Playwright browser tests
+pnpm --dir frontend test:e2e:install  # install Chromium into the normal Playwright cache if missing
+pnpm --dir frontend build && node scripts/check_frontend_size.mjs  # 250 KB first-page limit
+```
+
+The browser tests start their own server on a free port (chosen just before it starts, retried if the port is taken, and confirmed with a CLI session so another process answering on that port is not mistaken for it) with a temporary database made by `chavanni migrate`, `chavanni seed-demo` and a small deterministic made-up dataset, under temporary `CHAVANNI_DATA_DIR`, `CHAVANNI_CONFIG_DIR`, `HOME` and XDG folders that the test setup creates itself and checks before it starts a process. Child Python processes get a test-only `sitecustomize` hook that blocks and records outside network calls, and a local proxy watcher checks the server made none; they never touch your real data folder or call AMFI, NSE or Yahoo. If Playwright Chromium is missing they stop with the install command above; no system packages are needed. The size check counts both first-page route chunks (`AuthScreen` and `OverviewPage`) and all their static imports and preloads, not dynamically loaded pages or ECharts.
+
 The privacy scan (`scripts/check_private_data.py`) fails if any file tracked by git contains PAN-shaped text (in any case, also glued to other letters or digits, such as a PAN+date-of-birth CAS password) other than the made-up sample PANs, a home-folder path (`/home/<user>/`, `/Users/<user>/`), or a private hostname or address (`.lan`, `.local`, `.internal`, `.home.arpa`, `.ts.net`, RFC 1918 and Tailscale IPs). Findings are printed masked. Sample PANs, public hosts and skipped files go in `scripts/privacy-allowlist.txt`, and a single line can carry `privacy-scan: allow`. A personal domain that the scan cannot recognise can be listed as a regular expression in the untracked file `.git/info/private-patterns` (in a `git worktree`, the main checkout's). Binary files (a NUL byte in the first 8 KB: PDF, XLSX, images, UTF-16 text) are not scanned, so do not rely on it for committed statements.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, and runs the pytest suite again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
+GitHub Actions (`.github/workflows/ci.yml`) runs the same script on every pull request and push to `main`, installing Python 3.12 dependencies with `uv sync --locked` and frontend dependencies with `pnpm install --frozen-lockfile`, caching the Playwright browser, and runs the pytest suite again beside it with `TZ=Asia/Kolkata` (the main run uses `TZ=UTC`).
 
 ## Documentation & Roadmap
 

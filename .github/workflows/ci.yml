@@ -49,7 +49,20 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
 
-      # Lint, tests (TZ=UTC), OpenAPI type drift, frontend typecheck and build.
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+          restore-keys: ${{ runner.os }}-playwright-
+
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir frontend exec playwright install chromium
+
+      # Lint, tests (TZ=UTC), OpenAPI type drift, frontend typecheck, component tests,
+      # size check, build and browser tests.
       - name: Run checks
         run: ./scripts/check.sh
         env:

@@ -8,6 +8,7 @@ export default defineConfig({
   build: {
     outDir: path.resolve(__dirname, "../src/chavanni/web/static"),
     emptyOutDir: true,
+    manifest: true,
     chunkSizeWarningLimit: 1200,
   },
   server: {
