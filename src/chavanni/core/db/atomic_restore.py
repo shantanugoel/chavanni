@@ -34,6 +34,7 @@ from chavanni.core.db.backup import BackupError, fsync_dir, integrity_problems, 
 from chavanni.core.db.connect import SCHEMA_VERSION
 from chavanni.core.db.migrate import MigrationError, migrate
 from chavanni.core.db.restore import (
+    LOCK_FILENAME,
     REQUIRED_TABLES,
     RESTORE_JOURNAL_FILENAME,
     DatabaseInUseError,
@@ -438,6 +439,11 @@ def _cleanup_committed(config: Config, journal: dict[str, Any]) -> None:
 def _read_journal(config: Config) -> dict[str, Any] | None:
     """The journal on disk, or None when there is none."""
     path = config.data_dir / RESTORE_JOURNAL_FILENAME
+    if path.is_symlink():
+        raise RestoreError(
+            f"An interrupted restore journal at {path} is a symbolic link and will not be followed. "
+            "Nothing was opened."
+        )
     try:
         journal = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -463,6 +469,39 @@ def _read_journal(config: Config) -> dict[str, Any] | None:
     return journal
 
 
+def _refuse_recovery_links(config: Config, journal: dict[str, Any]) -> None:
+    """Refuse links in anything the undo would read, rename or delete."""
+    _refuse_links(config)
+    rid = str(journal["id"])
+    stage = config.data_dir / str(journal["stage_dir"])
+    old_dir = stage / "old"
+    paths = [stage, old_dir, stage / "new", old_dir / "imports"]
+    for kind in ("old", "new"):
+        for name in MANAGED_CONFIG_FILES:
+            paths.append(config.config_dir / f".restore-{rid}.{kind}.{name}")
+    for suffix in _DB_SUFFIXES:
+        paths.append(old_dir / ("chavanni.db" + suffix))
+    for key in ("bundle_tmp", "bundle_final"):
+        name = journal.get(key)
+        if name:
+            paths.append(config.backups_dir / "pre-restore" / str(name))
+    old_imports = old_dir / "imports"
+    if old_imports.is_dir() and not old_imports.is_symlink():
+        for dirpath, dirnames, filenames in os.walk(old_imports, followlinks=False):
+            base = Path(dirpath)
+            for name in (*dirnames, *filenames):
+                candidate = base / name
+                if candidate.is_symlink():
+                    paths.append(candidate)
+    for path in paths:
+        if path.is_symlink():
+            raise RestoreError(
+                f"{path} is a symbolic link, and an interrupted restore recovery will not follow "
+                "or replace linked files. Put the real file or folder there, then try again. "
+                "Nothing was opened."
+            )
+
+
 def recover_restore_journal(config: Config) -> bool:
     """Finish or undo an interrupted restore before anything opens the database.
 
@@ -470,33 +509,55 @@ def recover_restore_journal(config: Config) -> bool:
     that was starting too), so `config.toml` may have changed; False when there was none.
 
     The journal may also belong to a restore that is still running. Only the database lock tells the
-    two apart, so nothing is touched without holding it exclusively.
+    two apart, so nothing is touched without holding it exclusively. A process that finds no journal
+    still waits, bounded, while another process holds the exclusive lock (for example one that has
+    just removed the journal and is finishing the undo).
     """
     path = config.data_dir / RESTORE_JOURNAL_FILENAME
-    if not path.exists():
+    lock_path = config.locks_dir / LOCK_FILENAME
+    had_journal = os.path.lexists(path)
+    if not had_journal and not os.path.lexists(lock_path):
         return False
     deadline = time.monotonic() + RECOVERY_WAIT_SECONDS
+    changed = had_journal
     while True:
-        try:
-            with database_access_lock(config, exclusive=True, recovering=True):
-                _recover_locked(config)
-            return True
-        except DatabaseInUseError as exc:
-            if not path.exists():
+        if os.path.lexists(path):
+            changed = True
+            try:
+                with database_access_lock(config, exclusive=True, recovering=True):
+                    _recover_locked(config)
                 return True
+            except DatabaseInUseError as exc:
+                if time.monotonic() >= deadline:
+                    raise RestoreError(
+                        "A restore is running, or an interrupted one has to be undone while another "
+                        "Chavanni process has the database open. Wait for the restore to finish or stop "
+                        "the other process, then try again. Nothing was opened."
+                    ) from exc
+                time.sleep(0.05)
+                continue
+        if not os.path.lexists(lock_path):
+            return changed
+        try:
+            with database_access_lock(config, exclusive=False):
+                return changed
+        except DatabaseInUseError as exc:
+            changed = True
             if time.monotonic() >= deadline:
                 raise RestoreError(
-                    "A restore is running, or an interrupted one has to be undone while another "
-                    "Chavanni process has the database open. Wait for the restore to finish or stop "
-                    "the other process, then try again. Nothing was opened."
+                    "A restore is running, or another Chavanni process is finishing an interrupted "
+                    "restore. Wait for it to finish, then try again. Nothing was opened."
                 ) from exc
             time.sleep(0.05)
+        except OSError:
+            return changed
 
 
 def _recover_locked(config: Config) -> None:
     journal = _read_journal(config)
     if journal is None:
         return
+    _refuse_recovery_links(config, journal)
     if journal.get("state") == "committed":
         try:
             _cleanup_committed(config, journal)

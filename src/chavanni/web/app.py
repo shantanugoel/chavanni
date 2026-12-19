@@ -1119,11 +1119,15 @@ def create_app(config: Config | None = None, *, tighten_permissions: bool = True
     access on Chavanni's own files is removed, so this holds also when the app is served by
     something other than `chavanni web`. A failure only logs a warning (issue #73).
     """
-    cfg = config or Config.load()
+    if config is None:
+        cfg = Config.load_paths() if tighten_permissions else Config.load()
+    else:
+        cfg = config
     if tighten_permissions:
         from chavanni.core.db.atomic_restore import recover_restore_journal
 
-        if recover_restore_journal(cfg):
+        recovered = recover_restore_journal(cfg)
+        if recovered or config is None:
             cfg = Config.load(data_dir=cfg.data_dir, config_dir=cfg.config_dir)
         _tighten_data_permissions(cfg)
     ledger_cache = LedgerCache(cfg.db_path)
