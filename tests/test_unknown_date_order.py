@@ -729,3 +729,42 @@ def test_account_history_starting_at_first_purchase_is_known_proof():
     ]
     assert sum(r.units for r in report.incomplete_rows) == D("20")
     assert all(r.acquired_known is False for r in rep.closed_matches if r.units == D("20"))
+
+
+def test_partial_uncertain_split_conserves_units_and_paise():
+    b = Book()
+    acc = b.account("A1", kind="demat")
+    other = b.account("A2", kind="demat")
+    inst = b.instrument()
+    b.event(
+        "BUY", "2024-01-10", "30", "300.00", acc=acc, inst=inst, price="10", fees="0.30"
+    )
+    b.event(
+        "OPENING_LOT",
+        "2025-03-31",
+        "10",
+        "80",
+        acc=other,
+        inst=inst,
+        price="8",
+        detail=OPEN_UNKNOWN,
+        statement_units="10",
+    )
+    b.event(
+        "SELL", "2025-06-01", "25", "626.25", acc=acc, inst=inst, price="25.05", fees="0.25"
+    )
+    rep = replay_lots(b.ledger())
+    sell_matches = [m for m in rep.closed_matches if m.sell_event_type == "SELL"]
+    assert sum(m.units for m in sell_matches) == D("25")
+    # The 25 units taken from the 30-unit lot cost 25/30 of its 300.00 and 0.30 fees; the
+    # 15 known + 10 uncertain split must keep every paise: 250.00, 0.25 fees, 626.25 proceeds.
+    assert sum(m.cost_amount for m in sell_matches) == D("250")
+    assert sum(m.allocated_acq_fees for m in sell_matches) == D("0.25")
+    assert sum(m.sale_amount for m in sell_matches) == D("626.25")
+    assert sum(m.allocated_sell_fees for m in sell_matches) == D("0.25")
+    known = [m for m in sell_matches if m.acquired_known]
+    uncertain = [m for m in sell_matches if not m.acquired_known]
+    assert sum(m.units for m in known) == D("15")
+    assert sum(m.units for m in uncertain) == D("10")
+    assert sum(m.cost_amount for m in known) == D("150")
+    assert sum(m.cost_amount for m in uncertain) == D("100")
