@@ -91,6 +91,9 @@ class RereadContext:
     state_fingerprint: str
     confirmations: dict[str, str] = field(default_factory=dict)
     account_overrides: dict[str, int] = field(default_factory=dict)
+    account_pins: dict[str, int] = field(default_factory=dict)
+    pin_saved_confirmations: dict[str, str] = field(default_factory=dict)
+    pin_detected_pans: dict[str, str] = field(default_factory=dict)
     conflict_resolutions: dict[int, str] = field(default_factory=dict)
     depository_answers: dict[str, str] = field(default_factory=dict)
     undo_decisions: tuple[UndoDecision, ...] = ()
@@ -529,10 +532,19 @@ def reread_import_preview(
         ]
         saved_confirmations: dict[str, str] = {}
         saved_overrides: dict[str, int] = {}
+        saved_account_ids: dict[str, int] = {}
+        saved_detected_pans: dict[str, str] = {}
         saved_conflicts: dict[tuple[str, str], tuple[str, str | None]] = {}
         saved_answers: dict[str, str] = {}
         saved_event_keys: set[tuple[str, str]] = set()
         for commit in saved_commits:
+            for key, pack in commit.account_ids.items():
+                # A second holder's copy of a joint statement added no rows: match it afresh.
+                if str(key) not in commit.joint_copies:
+                    saved_account_ids[str(key)] = int(pack)
+            for acc in commit.statement.accounts:
+                if acc.detected_pan:
+                    saved_detected_pans[str(acc.account_key)] = acc.detected_pan.strip().upper()
             for key, pan in commit.confirmations.items():
                 saved_confirmations[str(key)] = str(pan).strip().upper()
             active_ids = {
@@ -563,14 +575,64 @@ def reread_import_preview(
         for commit in saved_commits:
             if commit.mapping:
                 saved_mapping = dict(commit.mapping)
+
+        active_rows = {
+            int(r["id"]): r
+            for r in conn.execute(
+                "SELECT id, owner_pan, status, kind, institution, external_id "
+                "FROM accounts WHERE status = 'active'"
+            )
+        }
+        user_confirmations = {
+            str(k): str(v).strip().upper()
+            for k, v in (pan_confirmations or {}).items()
+            if str(v).strip()
+        }
+        user_overrides = {
+            str(k): int(v) for k, v in (account_overrides or {}).items() if v is not None
+        }
+        account_pins: dict[str, int] = {}
+        for key, target in saved_account_ids.items():
+            pin_row = active_rows.get(int(target))
+            if pin_row is None:
+                continue
+            owner = str(pin_row["owner_pan"]).strip().upper() if pin_row["owner_pan"] else None
+            saved_choice = saved_confirmations.get(key)
+            detected = saved_detected_pans.get(key)
+            explicit_choice = user_confirmations.get(key)
+            explicit_override = user_overrides.get(key)
+            new_choice = False
+            if explicit_override is not None and int(explicit_override) != int(target):
+                new_choice = True
+            if explicit_choice:
+                if owner:
+                    if explicit_choice != owner:
+                        new_choice = True
+                else:
+                    allowed = {
+                        x
+                        for x in (
+                            (saved_choice or "").upper(),
+                            (detected or "").upper(),
+                        )
+                        if x
+                    }
+                    if allowed and explicit_choice not in allowed:
+                        new_choice = True
+            if new_choice:
+                continue
+            account_pins[key] = int(target)
+
         merged_confirmations = dict(saved_confirmations) if use_saved_choices else {}
-        for key, value in (pan_confirmations or {}).items():
-            if str(value).strip():
-                merged_confirmations[str(key)] = str(value).strip().upper()
+        for key, value in user_confirmations.items():
+            merged_confirmations[key] = value
+        for key in account_pins:
+            owner = str(active_rows[account_pins[key]]["owner_pan"] or "").strip().upper()
+            if owner:
+                merged_confirmations[key] = owner
         merged_overrides = dict(saved_overrides) if use_saved_choices else {}
-        for key, value in (account_overrides or {}).items():
-            if value is not None:
-                merged_overrides[str(key)] = int(value)
+        for key, value in user_overrides.items():
+            merged_overrides[key] = value
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
@@ -587,13 +649,16 @@ def reread_import_preview(
             pan_confirmations=merged_confirmations or None,
             account_overrides=merged_overrides or None,
             mapping=saved_mapping,
+            account_pins=account_pins or None,
         )
         account_keys = {acc.account_key for acc in preview.accounts}
         matched_confirmations = {
             k: v for k, v in merged_confirmations.items() if k in account_keys
         }
         matched_overrides = {k: v for k, v in merged_overrides.items() if k in account_keys}
+        matched_pins = {k: v for k, v in account_pins.items() if k in account_keys}
         preview.account_overrides = dict(matched_overrides)
+        preview.account_pins = dict(matched_pins)
         starting_resolutions, starting_answers = _match_saved_choices(
             conn, preview, saved_conflicts, saved_answers, saved_event_keys
         )
@@ -628,6 +693,7 @@ def reread_import_preview(
                     resolutions=dict(starting_resolutions),
                     group_answers=sim_answers,
                     account_overrides=matched_overrides,
+                    account_pins=matched_pins,
                     force_reparse=False,
                     record=True,
                 )
@@ -650,6 +716,13 @@ def reread_import_preview(
             state_fingerprint=fingerprint,
             confirmations=matched_confirmations,
             account_overrides=matched_overrides,
+            account_pins=matched_pins,
+            pin_saved_confirmations={
+                k: saved_confirmations.get(k, "") for k in matched_pins
+            },
+            pin_detected_pans={
+                k: saved_detected_pans.get(k, "") for k in matched_pins
+            },
             conflict_resolutions=starting_resolutions,
             depository_answers=starting_answers,
             undo_decisions=tuple(undo_result.decisions),
@@ -701,6 +774,42 @@ def commit_reread_import(
         effective_overrides = dict(account_overrides)
     else:
         effective_overrides = dict(context.account_overrides)
+    body_confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    body_overrides = {
+        str(k): int(v) for k, v in (account_overrides or {}).items() if v is not None
+    }
+    effective_pins: dict[str, int] = {}
+    for key, target in context.account_pins.items():
+        if key in body_overrides and int(body_overrides[key]) != int(target):
+            continue
+        row = conn.execute(
+            "SELECT owner_pan, status FROM accounts WHERE id = ?", (int(target),)
+        ).fetchone()
+        if row is None or row["status"] != "active":
+            continue
+        owner = str(row["owner_pan"]).strip().upper() if row["owner_pan"] else None
+        explicit = body_confirmations.get(key)
+        if explicit:
+            if owner:
+                if explicit != owner:
+                    continue
+            else:
+                allowed = {
+                    x
+                    for x in (
+                        (context.confirmations.get(key) or "").upper(),
+                        (context.pin_saved_confirmations.get(key) or "").upper(),
+                        (context.pin_detected_pans.get(key) or "").upper(),
+                    )
+                    if x
+                }
+                if allowed and explicit not in allowed:
+                    continue
+        effective_pins[key] = int(target)
 
     resolutions, group_answers, overrides, confirmations = prepare_commit(
         conn,
@@ -730,6 +839,7 @@ def commit_reread_import(
             resolutions=resolutions,
             group_answers=group_answers,
             account_overrides=overrides,
+            account_pins=effective_pins,
             force_reparse=False,
         )
         after_view = _ledger_view(conn)

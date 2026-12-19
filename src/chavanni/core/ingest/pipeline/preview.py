@@ -56,6 +56,8 @@ from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )
 from chavanni.core.ingest.pipeline.common import (
+    CHAVANNI_CSV_SOURCE,
+    MAPPED_SOURCE,
     MAX_UPLOAD_BYTES,
     ZERO_DEC,
     _active_events_for_dedup_all_sources,
@@ -67,6 +69,7 @@ from chavanni.core.ingest.pipeline.common import (
     _same_day_conflicts,
     _same_dedup_conflict_from_other_source,
     _user_suppressed_count_for_dedup,
+    number_repeated_rows,
 )
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
@@ -279,6 +282,7 @@ def preview_import(
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
     mapping: Mapping[str, object] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = clean_confirmations(pan_confirmations)
@@ -308,6 +312,7 @@ def preview_import(
         force_reparse=force_reparse,
         pan_confirmations=confirmations,
         account_overrides=account_overrides,
+        account_pins=account_pins,
     )
 
 
@@ -321,6 +326,7 @@ def preview_statement(
     pan_confirmations: Mapping[str, str] | None = None,
     ask_depository: bool = True,
     account_overrides: Mapping[str, int] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
@@ -342,8 +348,11 @@ def preview_statement(
     )
 
     overrides = clean_account_overrides(conn, account_overrides)
+    pins = clean_account_overrides(conn, account_pins)
     acc_by_key = {a.account_key: a for a in parsed.accounts}
-    matching = parser_registry.match_accounts(conn, parsed, confirmations, overrides)
+    matching = parser_registry.match_accounts(
+        conn, parsed, confirmations, overrides, account_pins=pins
+    )
     assumed_pan = matching.assumed_pan
     unconfirmed = matching.unconfirmed
     existing_acc_ids = matching.existing_acc_ids
@@ -351,6 +360,12 @@ def preview_statement(
     effective_pan_by_key = matching.effective_pan_by_key
     account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
+    warnings.extend(redact_text(w) for w in matching.account_warnings)
+    if parsed.source_kind in (CHAVANNI_CSV_SOURCE, MAPPED_SOURCE):
+        parsed = dataclasses.replace(
+            parsed,
+            events=number_repeated_rows(parsed.events, {**account_identities, **existing_acc_ids}),
+        )
 
     if parsed.source_kind == "zerodha_tradebook" and parsed.instruments:
         demat_overlap_names: list[str] = []
@@ -406,7 +421,11 @@ def preview_statement(
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
         inst = parsed.instruments[ev.instrument_key]
-        acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
+        target = account_identities.get(ev.account_key)
+        if target and target != (acc.kind, acc.institution, acc.external_id):
+            acc_label = format_account_label(target[1], target[2], target[0])
+        else:
+            acc_label = format_account_label(acc.institution, acc.external_id, acc.kind)
 
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
@@ -699,6 +718,7 @@ def preview_statement(
         ask_depository=ask_depository,
         account_overrides=overrides,
         confirmations=confirmations,
+        account_pins=pins,
     )
 
     safe_diff_events = [
@@ -747,6 +767,7 @@ def preview_statement(
             isinstance(parsed.column_mapping, dict)
             and parsed.column_mapping.get("used_saved_mapping")
         ),
+        account_pins=dict(pins),
     )
 
 def _dry_run_import(
@@ -760,6 +781,7 @@ def _dry_run_import(
     snapshot_as_of: date | None = None,
     inspect: Callable[[_RunOutcome], None] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> _RunOutcome:
     sp = f"chavanni_preview_{answer}"
     conn.execute(f"SAVEPOINT {sp}")
@@ -773,6 +795,7 @@ def _dry_run_import(
             resolutions={},
             group_answers={},
             account_overrides=account_overrides or {},
+            account_pins=account_pins or {},
             force_reparse=force_reparse,
             dry_run=True,
             dry_run_answer=answer,
@@ -853,6 +876,7 @@ def _preview_depository_groups(
     ask_depository: bool = True,
     account_overrides: Mapping[str, int] | None = None,
     confirmations: Mapping[str, str] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview], list[DiffEvent]]:
     """Run the real import transaction (add, then skip) inside savepoints and roll back."""
     if not ask_depository and not any(_is_depository_event(r.event) for r in incoming_rows):
@@ -873,6 +897,7 @@ def _preview_depository_groups(
         settled_depository=[],
         depository_groups=[],
         account_overrides=dict(account_overrides or {}),
+        account_pins=dict(account_pins or {}),
     )
     as_of = today_ist()
     potential: dict[str, tuple[str, int | None]] = {}
@@ -895,9 +920,10 @@ def _preview_depository_groups(
     } | {int(iid) for _pan, iid in potential.values() if iid is not None}
     dry_confirmations: dict[str, str] = {}
     overrides = account_overrides or {}
+    pins = account_pins or {}
     requested = confirmations or {}
     for acc in parsed.accounts:
-        if acc.account_key in overrides:
+        if acc.account_key in overrides or acc.account_key in pins:
             pan = requested.get(acc.account_key) or acc.detected_pan
         else:
             pan = effective_pan_by_key.get(acc.account_key) or assumed_pan
@@ -965,6 +991,7 @@ def _preview_depository_groups(
             snapshot_as_of=as_of,
             inspect=_capture_after("add"),
             account_overrides=overrides,
+            account_pins=pins,
         )
         if potential or add_out.groups:
             skip_out = _dry_run_import(
@@ -977,6 +1004,7 @@ def _preview_depository_groups(
                 snapshot_as_of=as_of,
                 inspect=_capture_after("skip"),
                 account_overrides=overrides,
+                account_pins=pins,
             )
         else:
             skip_out = add_out
@@ -1353,6 +1381,7 @@ def preview_import_with_auto_unlock(
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
     mapping: Mapping[str, object] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     try:
@@ -1366,6 +1395,7 @@ def preview_import_with_auto_unlock(
             pan_confirmations=pan_confirmations,
             account_overrides=account_overrides,
             mapping=mapping,
+            account_pins=account_pins,
         )
     except PasswordRequiredError as first_exc:
         if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
@@ -1389,6 +1419,7 @@ def preview_import_with_auto_unlock(
                     pan_confirmations=pan_confirmations,
                     account_overrides=account_overrides,
                     mapping=mapping,
+                    account_pins=account_pins,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
                 return prev_unlocked

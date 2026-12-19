@@ -2341,3 +2341,38 @@ def test_random_layouts_match_their_trades(tmp_path: Path) -> None:
         ensure_random_instruments(conn)
         _check_random_case(seed, conn, cfg)
         conn.close()
+
+
+def test_mapped_file_equal_rows_of_two_folio_blocks_stay_two_in_one_account(tmp_path: Path) -> None:
+    """Two folio spellings that resolve to one account keep equal rows, as in a Chavanni CSV."""
+    cfg, conn = setup(tmp_path)
+    add_instrument(
+        conn,
+        kind="mutual_fund",
+        isin=MF_REGULAR,
+        ticker=None,
+        name="Made Up Fund Regular Growth",
+    )
+    raw = (
+        "Date,Folio,Name,ISIN,Type,Units,NAV,Amount\n"
+        f"2026-04-10,12345/67,Made Up Fund Regular Growth,{MF_REGULAR},Buy,5,100,500\n"
+        f"2026-04-10,12345 / 67,Made Up Fund Regular Growth,{MF_REGULAR},Buy,5,100,500\n"
+    ).encode()
+    plan = plan_file(conn, raw, "blocks.csv")
+    mapping = unique_mapping(plan, kind="mutual_fund", account_name="HDFC Mutual Fund")
+    prev = preview_mapped(conn, raw, "blocks.csv", mapping)
+    assert [d.status for d in prev.diff_events] == ["new", "new"]
+    assert [d.event.occurrence_index for d in prev.diff_events] == [0, 1]
+    assert len(prev.unconfirmed_accounts) == 2
+    res = commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    assert (res.inserted_events, res.skipped_duplicates) == (2, 0)
+    assert holdings_units(conn, MF_REGULAR) == Decimal("10")
+    preview, saved, context = reread_import_preview(conn, cfg, res.import_file_id)
+    assert context.nothing_changes is True
+    conn.close()

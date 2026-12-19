@@ -1,6 +1,6 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-react";
 import React from "react";
-import { maskPan, panOptionLabel } from "../../lib/pan";
+import { accountNameWithOwner, maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
 import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
@@ -140,10 +140,13 @@ export const InboxPreview: React.FC<{
                           key={key}
                           className="p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                             <div className="min-w-0">
-                              <div className="text-[13px] font-semibold truncate">
-                                {acc.institution} · {acc.external_id}
+                              <div className="text-[13px] font-semibold break-words">
+                                {accountNameWithOwner(
+                                  `${acc.institution} · ${acc.external_id}`,
+                                  panMap[key] || acc.existing_pan || acc.detected_pan || acc.confirmed_pan
+                                )}
                               </div>
                               <div className="text-[11px] text-[var(--cv-ink-muted)]">
                                 {acc.is_secondary_joint_copy

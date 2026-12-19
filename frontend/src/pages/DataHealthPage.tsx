@@ -21,6 +21,7 @@ import {
 } from "../lib/dataHealth";
 import { formatDayMonth, formatIst } from "../lib/istDate";
 import { maskQualityText } from "../lib/quality";
+import { accountNameWithOwner } from "../lib/pan";
 
 type DataHealthResponse = components["schemas"]["DataHealthResponse"];
 type DataHealthItemDto = components["schemas"]["DataHealthItemDto"];
@@ -29,6 +30,8 @@ type DataHealthSourceDto = components["schemas"]["DataHealthSourceDto"];
 export interface DataHealthPageProps {
   data: DataHealthResponse;
   privacy: boolean;
+  /** Accounts from /api/meta, to show the owner's masked PAN beside an account name. */
+  accounts?: Array<{ id: number; owner_pan: string | null }>;
   /** In-app navigation: keeps the person filter and privacy mode. */
   onNavigate: (path: string) => void;
 }
@@ -90,8 +93,9 @@ function LinkButton({
 const ItemRow: React.FC<{
   item: DataHealthItemDto;
   privacy: boolean;
+  ownerPan?: string | null;
   onNavigate: (path: string) => void;
-}> = ({ item, privacy, onNavigate }) => (
+}> = ({ item, privacy, ownerPan, onNavigate }) => (
   <li className="p-3.5 sm:px-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
     <div className="min-w-0 space-y-1">
       <div className="flex flex-wrap items-center gap-2">
@@ -106,7 +110,7 @@ const ItemRow: React.FC<{
       </div>
       {item.account_label && (
         <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
-          {maskText(item.account_label, privacy)}
+          {accountNameWithOwner(maskText(item.account_label, privacy), ownerPan)}
         </div>
       )}
       {item.detail && (
@@ -140,8 +144,13 @@ const ItemRow: React.FC<{
 const HealthFacts: React.FC<{
   data: DataHealthResponse;
   privacy: boolean;
+  accounts: Array<{ id: number; owner_pan: string | null }>;
   onNavigate: (path: string) => void;
-}> = ({ data, privacy, onNavigate }) => {
+}> = ({ data, privacy, accounts, onNavigate }) => {
+  const ownerByAccount = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
+    [accounts]
+  );
   const backupLink = data.pan_id
     ? `/settings?tab=system&pan_id=${data.pan_id}`
     : "/settings?tab=system";
@@ -173,7 +182,10 @@ const HealthFacts: React.FC<{
                       {source.source_label}
                     </div>
                     <div className="text-[11.5px] text-[var(--cv-ink-muted)] break-words">
-                      {source.account_label}
+                      {accountNameWithOwner(
+                        source.account_label,
+                        ownerByAccount.get(source.account_id)
+                      )}
                     </div>
                   </div>
                   {source.due ? (
@@ -316,10 +328,15 @@ const HealthFacts: React.FC<{
 export const DataHealthPage: React.FC<DataHealthPageProps> = ({
   data,
   privacy,
+  accounts = [],
   onNavigate,
 }) => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const groups = useMemo(() => groupHealthItems(data.items as HealthItemLike[]), [data.items]);
+  const ownerByAccount = useMemo(
+    () => new Map(accounts.map((a) => [a.id, a.owner_pan])),
+    [accounts]
+  );
   const typedGroups = useMemo(
     () =>
       groups.map((g) => ({
@@ -367,7 +384,12 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             </a>
           </div>
         </div>
-        <HealthFacts data={data} privacy={privacy} onNavigate={onNavigate} />
+        <HealthFacts
+          data={data}
+          privacy={privacy}
+          accounts={accounts}
+          onNavigate={onNavigate}
+        />
       </div>
     );
   }
@@ -505,6 +527,11 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         key={item.key}
                         item={item}
                         privacy={privacy}
+                        ownerPan={
+                          item.account_id != null
+                            ? ownerByAccount.get(item.account_id)
+                            : undefined
+                        }
                         onNavigate={onNavigate}
                       />
                     ))}
@@ -542,7 +569,12 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
         </section>
       )}
 
-      <HealthFacts data={data} privacy={privacy} onNavigate={onNavigate} />
+      <HealthFacts
+        data={data}
+        privacy={privacy}
+        accounts={accounts}
+        onNavigate={onNavigate}
+      />
     </div>
   );
 };

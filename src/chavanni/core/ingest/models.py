@@ -160,6 +160,9 @@ class UnconfirmedAccount:
     is_secondary_joint_copy: bool
     confirmed_pan: str | None = None
     linked_account_without_pan: bool = False
+    # Why the account can't be filed yet: it belongs to another person than the file names, and
+    # the person has not chosen its present owner.
+    owner_conflict: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,6 +281,8 @@ class ImportPreview:
     # The column mapping used for this file, saved with the import (issue #40).
     column_mapping: dict[str, Any] | None = None
     used_saved_mapping: bool = False
+    # Re-read: the account ids saved with the commit, pinned while no new choice is made.
+    account_pins: dict[str, int] = field(default_factory=dict)
 
     @property
     def new_count(self) -> int:

@@ -231,6 +231,7 @@ class _StoredCommit:
     force_reparse: bool
     account_overrides: dict[str, int] = dataclasses.field(default_factory=dict)
     mapping: dict[str, Any] | None = None
+    joint_copies: frozenset[str] = frozenset()  # accounts whose rows another holder's file gives
 
 
 def _parse_states(saved: dict[str, Any]) -> dict[int, tuple[str | None, str, int | None]]:
@@ -346,6 +347,7 @@ def _load_commit(conn: sqlite3.Connection, row: sqlite3.Row) -> _StoredCommit:
                 if isinstance(content.get("mapping"), dict)
                 else None
             ),
+            joint_copies=frozenset(str(k) for k in content["joint_copies"]),
         )
     except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError):
         raise _damaged_commit(file_id) from None
@@ -584,6 +586,9 @@ class _Replay:
                         "Nothing was changed."
                     )
         self._restore_accounts(c.account_states)
+        active = {
+            int(r[0]) for r in self.db.execute("SELECT id FROM accounts WHERE status = 'active'")
+        }
         preview = preview_statement(
             self.db,
             parsed,
@@ -592,6 +597,13 @@ class _Replay:
             force_reparse=c.force_reparse,
             pan_confirmations=c.confirmations,
             ask_depository=False,
+            # The accounts it was filed to, whoever owns them now; a second holder's copy of a
+            # joint statement is matched afresh, so that it stays one.
+            account_pins={
+                key: target
+                for key, target in c.account_ids.items()
+                if key not in c.joint_copies and int(target) in active
+            },
         )
         resolutions: dict[int, str] = {}
         # (row or group, what was done given the units still added, its preview rows, other rows of
