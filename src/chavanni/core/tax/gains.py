@@ -13,6 +13,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
+    connected_shares,
     fy_bounds,
     indian_fy,
     isin_for_sale,
@@ -2025,7 +2026,11 @@ def _bonus_action_can_apply(
     inst = ledger.instruments.get(instrument_id)
     if inst is None or not bonus_stripping_applies(inst.effective_kind, eval_date):
         return False
-    for ca in ledger.corporate_actions.get(instrument_id, ()):
+    for ca in (
+        ca
+        for iid in connected_shares(ledger, {instrument_id})
+        for ca in ledger.corporate_actions.get(iid, ())
+    ):
         if ca.action_kind != "BONUS" or ca.ex_date > eval_date:
             continue
         rec, _used_ex = effective_record_date(ca)
@@ -2238,29 +2243,25 @@ class _TrialEvaluator:
         pan_accounts = {
             aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan
         }
+        # Shares from a merger or demerger have their purchases in the other company's rows.
+        shares = connected_shares(ledger, {position.instrument_id})
         self.mini_events = [
             ev
             for ev in ledger.events
-            if ev.account_id in pan_accounts
-            and ev.instrument_id == position.instrument_id
+            if ev.account_id in pan_accounts and ev.instrument_id in shares
         ]
         if extra_events:
             extra = [
                 ev
                 for ev in extra_events
-                if ev.instrument_id == position.instrument_id
-                and ev.account_id in pan_accounts
+                if ev.instrument_id in shares and ev.account_id in pan_accounts
             ]
             accepted_ids = {ev.id for ev in extra}
             deduped = [
                 ev for ev in self.mini_events if ev.id not in accepted_ids
             ]
             self.mini_events = [*deduped, *extra]
-        self.actions = {
-            position.instrument_id: list(
-                ledger.corporate_actions.get(position.instrument_id, ())
-            )
-        }
+        self.actions = {iid: list(ledger.corporate_actions.get(iid, ())) for iid in shares}
 
     def _note(self, m: _TrialMetrics) -> None:
         pos = self.pos
@@ -2286,6 +2287,27 @@ class _TrialEvaluator:
         elif m.sale_long_gain > ZERO:
             pos.saw_long_non112a_gain = True
 
+    def _draft(self, *trial: LedgerEvent) -> Ledger:
+        return replace(
+            self.ledger,
+            events=[*self.mini_events, *trial],
+            corporate_actions=self.actions,
+            memo=dict(self.ledger.memo),
+        )
+
+    def lots(self) -> dict[int, object]:
+        """The position's lots by id, with the ids that the rows of a trial sale have.
+
+        Lots that a move, merger or demerger made get running numbers, which can mean another
+        lot in a replay of the whole ledger.
+        """
+        pos = self.pos
+        return {
+            lot.lot_id: lot
+            for lot in replay_lots(self._draft(), as_of=self.eval_date).open_lots
+            if (lot.account_id, lot.instrument_id) == (pos.account_id, pos.instrument_id)
+        }
+
     def run(self, qty: Decimal) -> tuple[_TrialMetrics, tuple[RealizedGainRow, ...]]:
         if qty in self.result_cache:
             return self.result_cache[qty]
@@ -2293,12 +2315,7 @@ class _TrialEvaluator:
             return self.state_metrics, ()
         pos = self.pos
         event = _trial_sale_event(pos, self.eval_date, qty, self.trial_event_id)
-        draft = replace(
-            self.ledger,
-            events=[*self.mini_events, event],
-            corporate_actions=self.actions,
-            memo=dict(self.ledger.memo),
-        )
+        draft = self._draft(event)
         rep = replay_lots(draft, as_of=self.eval_date)
         if any(
             m.sell_event_id == event.id and m.units > ZERO
@@ -2986,21 +3003,21 @@ def _actual_sequence(
     if not chosen:
         return [], [], []
     def replayed_rows(
-        instrument_id: int, trials: list[LedgerEvent]
+        shares: frozenset[int], trials: list[LedgerEvent]
     ) -> tuple[RealizedGainRow, ...]:
-        """This instrument's sales in the year with the trial sales added, for one person."""
+        """These shares' sales in the year with the trial sales added, for one person."""
         draft = replace(
             ledger,
             events=[
                 *(
                     ev
                     for ev in ledger.events
-                    if ev.account_id in pan_accounts and ev.instrument_id == instrument_id
+                    if ev.account_id in pan_accounts and ev.instrument_id in shares
                 ),
                 *trials,
             ],
             corporate_actions={
-                instrument_id: list(ledger.corporate_actions.get(instrument_id, ()))
+                iid: list(ledger.corporate_actions.get(iid, ())) for iid in shares
             },
             memo={},
         )
@@ -3008,16 +3025,21 @@ def _actual_sequence(
         return tuple(realized_gains(draft, fy, pan, replay=rep, _rows_only=True).rows)
 
     # Only a holding with a bonus in its nine-month window can change an earlier sale, and only of
-    # the same instrument. Those instruments are replayed; every other sale keeps its own rows.
+    # the same share or of one joined to it by a merger or demerger. Those are replayed together;
+    # every other sale keeps its own rows.
     pan_accounts = {aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan}
+    group_of = {
+        iid: frozenset(connected_shares(ledger, {iid}))
+        for iid in {opt.position.instrument_id for opt in chosen}
+    }
     replayed = {
-        opt.position.instrument_id
+        group_of[opt.position.instrument_id]
         for opt in chosen
         if opt.position.needs_exact or opt.position.full_invalid is not None
     }
-    trials: dict[int, list[LedgerEvent]] = {iid: [] for iid in replayed}
+    trials: dict[frozenset[int], list[LedgerEvent]] = {shares: [] for shares in replayed}
     raw = defaultdict(Decimal, base_raw)
-    counted = {iid: _raw_groups(list(replayed_rows(iid, []))) for iid in replayed}
+    counted = {shares: _raw_groups(list(replayed_rows(shares, []))) for shares in replayed}
     event_ids: list[int | None] = []
     next_id = max((ev.id for ev in ledger.events), default=0) + 1
     gains: list[tuple[Decimal, Decimal, Decimal]] = []
@@ -3025,28 +3047,28 @@ def _actual_sequence(
     prefix_gains: list[list[tuple[Decimal, Decimal, Decimal]]] = []
     before = base_metrics
     for opt in chosen:
-        iid = opt.position.instrument_id
-        if iid not in replayed:
+        shares = group_of[opt.position.instrument_id]
+        if shares not in replayed:
             for group, value in _raw_groups(list(opt.rows)).items():
                 raw[group] += value
             event_ids.append(None)
             gains.append(_sum_sale_gains(opt.rows))
         else:
             event_ids.append(next_id)
-            trials[iid].append(_trial_sale_event(opt.position, eval_date, opt.qty, next_id))
+            trials[shares].append(_trial_sale_event(opt.position, eval_date, opt.qty, next_id))
             next_id += 1
-            rows = replayed_rows(iid, trials[iid])
-            for group, value in counted[iid].items():
+            rows = replayed_rows(shares, trials[shares])
+            for group, value in counted[shares].items():
                 raw[group] -= value
-            counted[iid] = _raw_groups(list(rows))
-            for group, value in counted[iid].items():
+            counted[shares] = _raw_groups(list(rows))
+            for group, value in counted[shares].items():
                 raw[group] += value
             gains.append((ZERO, ZERO, ZERO))
             by_event: dict[int, list[RealizedGainRow]] = defaultdict(list)
             for row in rows:
                 by_event[row.sell_event_id].append(row)
             for k, (other, event_id) in enumerate(zip(chosen, event_ids, strict=False)):
-                if event_id is not None and other.position.instrument_id == iid:
+                if event_id is not None and other.position.instrument_id in shares:
                     gains[k] = _sum_sale_gains(tuple(by_event.get(event_id, ())))
         total, slab = _metrics_from_raw(raw, limit)
         after = _TrialMetrics(total_tax=total, slab_gain=slab)
@@ -3133,7 +3155,10 @@ def _ensure_fast_data(
         return
     pos.full_rows = rows
     _classify_position(pos, rows)
-    lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
+    if any(row.lot_id < 0 for row in rows):
+        lots_by_id = evaluator.lots()
+    else:
+        lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
     pos.fast_slices = _SliceData(
         rows,
         pos.step,
@@ -3409,7 +3434,6 @@ def tax_harvesting(
             acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
 
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
-    split_by_lot = {lot.lot_id: lot.split_date for lot in rep.open_lots}
     rate_pct = ltcg_112a_rate(fy)
 
     def fallback_exact(
@@ -3719,7 +3743,7 @@ def tax_harvesting(
             sold_lots=tuple(
                 (
                     r.acq_date,
-                    r.split_date if r.split_date is not None else split_by_lot.get(r.lot_id),
+                    r.split_date,
                     r.fmv_2018_per_unit,
                     r.fmv_2018_carried,
                     r.fmv_2018_source_instrument_id,

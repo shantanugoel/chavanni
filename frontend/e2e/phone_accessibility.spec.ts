@@ -503,6 +503,8 @@ test("saved column mappings card fits and passes axe in phone and desktop widths
   await page.getByRole("button", { name: "Continue to preview" }).click();
   await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
   const panSelect = page.getByLabel(/PAN for Phone Mapping Broker/);
+  // The list of people is loaded separately.
+  await expect(panSelect.locator('option:not([value=""])').first()).toBeAttached();
   const panValue = await panSelect
     .locator("option")
     .evaluateAll((opts) => {

@@ -53,7 +53,7 @@ _OTHER_WORDS_RE = re.compile(
     re.IGNORECASE,
 )
 
-Mismatch = tuple[int, str, Decimal, Decimal]
+Mismatch = tuple[int, int, str, Decimal, Decimal]
 # (ledger, instrument, day) -> units of every account at the end of the day, and which are brokers.
 HeldBefore = Callable[[Ledger, int, date], tuple[dict[int, Decimal], set[int]]]
 
@@ -124,7 +124,8 @@ def settle_replaced_share_rows(
     mismatches: list[Mismatch] = []
     for replaced in _replaced_shares(ledger):
         _settle_one(ledger, replaced, held_before, mismatches)
-    ledger.events_as_printed = printed
+    now = {ev.id: ev for ev in ledger.events}
+    ledger.moved_rows = {ev.id: ev for ev in printed if now.get(ev.id) is not ev}
     ledger.statement_action_records = tuple(mismatches)
 
 
@@ -393,6 +394,7 @@ def _action_records(
             if not fits:
                 mismatches.append(
                     (
+                        ev.account_id,
                         replaced.new_id,
                         action.action_kind.lower(),
                         abs(credit.quantity),
