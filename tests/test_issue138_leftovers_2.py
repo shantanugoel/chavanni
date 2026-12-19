@@ -169,18 +169,32 @@ def test_reread_sees_a_swap_of_many_units_with_nearly_the_same_price(tmp_path: P
     conn.close()
 
 
-def test_equal_parts_are_added_up_whatever_their_order() -> None:
-    from itertools import permutations
-
-    from chavanni.core.ingest.pipeline.reread import _sum_equal_prices
-
-    third = D("100") / 3
-    parts = [(D("3"), (D("100"),)), (D("1"), (third,)), (D("1"), (third + D("0.004"),)), (D("3"), (D("100.01"),))]
-    results = {
-        tuple((units, *(a.quantize(D("0.01")) for a in amounts)) for units, amounts in _sum_equal_prices(list(p)))
-        for p in permutations(parts)
-    }
-    assert results == {((D("5"), D("166.68")), (D("3"), D("100.00")))}
+def test_reread_sees_a_swap_of_many_small_sales(tmp_path: Path) -> None:
+    """Every pair differs by less than half a paisa; 400 of them change the gain by ₹2."""
+    cfg, conn = ig.setup(tmp_path)
+    buys = [
+        ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", units, price, f"B{units}{price}"))
+        for units, price in (("1", "50.00"), ("20", "50.03"), ("20", "50.07"))
+    ]
+    sales = ig.zerodha(
+        ("HDFCBANK", ig.HDFC, "2025-06-09", "sell", "10", "6.00", "S0"),
+        *(("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "1", "5.003", f"S1-{n}") for n in range(200)),
+        *(("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "1", "5.007", f"S2-{n}") for n in range(200)),
+    )
+    ids = [_import_tradebook(cfg, conn, raw, f"buy{n}.csv") for n, raw in enumerate(buys)]
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES ((SELECT id FROM instruments WHERE isin = ?), "
+            "'SPLIT', '2025-03-03', '10', '1', 'manual', '2026-01-01')",
+            (ig.HDFC,),
+        )
+    _import_tradebook(cfg, conn, sales, "sales.csv")
+    with ig.client_for(cfg, conn) as client:
+        prev = _reread(client, ids[1])
+        assert prev.status_code == 200, prev.text
+        assert prev.json()["reread"]["nothing_changes"] is False
+    conn.close()
 
 
 def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
@@ -207,37 +221,32 @@ def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
     conn.close()
 
 
-# 2. Costs are compared rounded to the paisa, summing parts first, only in this comparison.
-def test_reread_view_rounds_costs_only_for_comparison(tmp_path: Path) -> None:
+# 2. A difference in the last digits of a cost isn't a change; a real one, however small, is.
+@pytest.mark.parametrize(("change", "same"), [("1E-25", True), ("0.001", False)])
+def test_reread_view_ignores_only_noise_in_the_last_digits(
+    tmp_path: Path, change: str, same: bool
+) -> None:
     from chavanni.core.ingest.pipeline import reread
 
     cfg, conn = ig.setup(tmp_path)
-    raw = ig.zerodha(("HDFCBANK", ig.HDFC, "2026-04-10", "buy", "2", "100.00", ""))
+    raw = ig.zerodha(("HDFCBANK", ig.HDFC, "2026-04-10", "buy", "3", "33.00", ""))
     _import_tradebook(cfg, conn, raw, "cost.csv")
-    ledger = load_ledger(conn)
-    rep = replay_lots(ledger)
-    base = rep.open_lots[0]
-    before_lot_a = dataclasses.replace(base, lot_id=-1, remaining_units=D("1"), original_units=D("1"), remaining_cost=D("100.004"), unit_cost=D("100.004"))
-    before_lot_b = dataclasses.replace(base, lot_id=-2, remaining_units=D("1"), original_units=D("1"), remaining_cost=D("100.006"), unit_cost=D("100.006"))
-    after_lot = dataclasses.replace(base, lot_id=-3, remaining_units=D("2"), original_units=D("2"), remaining_cost=D("200.010"), unit_cost=D("100.005"))
-    before_rep = ReplayResult(
-        open_lots=[before_lot_a, before_lot_b],
-        closed_matches=[],
-        cash_balances={},
-        units_by_acc_inst=rep.units_by_acc_inst,
-    )
-    after_rep = ReplayResult(
-        open_lots=[after_lot],
-        closed_matches=[],
-        cash_balances={},
-        units_by_acc_inst=rep.units_by_acc_inst,
-    )
-    with patch.object(reread, "replay_lots", return_value=before_rep):
-        before = reread._ledger_view(conn)
-    with patch.object(reread, "replay_lots", return_value=after_rep):
-        after = reread._ledger_view(conn)
-    assert before.semantic() == after.semantic()
-    assert reread._holding_changes(before, after) == ()
+    rep = replay_lots(load_ledger(conn))
+    (lot,) = rep.open_lots
+
+    def view(cost: Decimal) -> object:
+        changed = ReplayResult(
+            open_lots=[dataclasses.replace(lot, remaining_cost=cost)],
+            closed_matches=[],
+            cash_balances={},
+            units_by_acc_inst=rep.units_by_acc_inst,
+        )
+        with patch.object(reread, "replay_lots", return_value=changed):
+            return reread._ledger_view(conn)
+
+    before, after = view(D("100") / 3), view(D("100") / 3 + D(change))
+    assert (before.semantic() == after.semantic()) is same
+    assert (reread._holding_changes(before, after) == ()) is same
     conn.close()
 
 

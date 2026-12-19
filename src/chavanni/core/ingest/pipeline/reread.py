@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Context, Decimal
 
 from chavanni.core.account_labels import account_label
 from chavanni.core.config import Config
@@ -228,37 +228,12 @@ def _change_id(row: sqlite3.Row) -> str:
         return ""
 
 
-def _paisa(value: Decimal) -> Decimal:
-    return value.quantize(Decimal("0.01"))
+# Sums are worked out to 28 digits; the last ones depend on the order of the rows.
+_COMPARED = Context(prec=20)
 
 
-# Units, and the amounts for them (cost and fees; for a sale also the sale's).
-_Part = tuple[Decimal, tuple[Decimal, ...]]
-
-
-def _sum_equal_prices(parts: list[_Part]) -> list[_Part]:
-    """Add up the parts of one purchase day (and sale day) that have the same amounts per unit.
-
-    A re-read may split one day's cost by a sub-paisa amount differently, which changes no figure
-    shown, so equal parts are added up before rounding. Parts with other prices stay apart: which
-    purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split, bonus
-    stripping) while the day's totals stay the same. "The same" means that the whole part, not each
-    unit, is less than half a paisa off at the group's price. The largest part comes first, so the
-    result doesn't depend on the order of the parts.
-    """
-    groups: list[tuple[tuple[Decimal, ...], _Part]] = []
-    for units, amounts in sorted(parts, reverse=True):
-        for n, (group_prices, (group_units, group_amounts)) in enumerate(groups):
-            if all(
-                abs(a - price * units) < Decimal("0.005")
-                for a, price in zip(amounts, group_prices, strict=True)
-            ):
-                total = tuple(a + b for a, b in zip(group_amounts, amounts, strict=True))
-                groups[n] = (group_prices, (group_units + units, total))
-                break
-        else:
-            groups.append((tuple(a / units if units else a for a in amounts), (units, amounts)))
-    return [part for _prices, part in groups]
+def _exact(value: Decimal) -> str:
+    return plain_units(_COMPARED.plus(value))
 
 
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
@@ -326,50 +301,39 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
     # Two equal rows can be paired with different partners, which no comparison of rows shows, so
-    # compare the cost and dates of the replay too.
+    # compare the replay too: every lot and every sale with the purchase it used, one by one. Which
+    # purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split,
+    # bonus stripping) while the totals of the day stay the same, so nothing is added up here.
     lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
-    parts: dict[tuple[object, ...], list[_Part]] = defaultdict(list)
     for lot in rep.open_lots:
-        parts[
+        lots[(lot.account_id, lot.instrument_id)].append(
             (
-                lot.account_id,
-                lot.instrument_id,
                 "held",
                 str(lot.acq_date),
                 "",
+                plain_units(lot.remaining_units),
+                _exact(lot.remaining_cost),
+                _exact(lot.remaining_fees),
                 lot.cost_known,
                 lot.acquired_known,
-                True,
             )
-        ].append((lot.remaining_units, (lot.remaining_cost, lot.remaining_fees)))
+        )
     for sold in rep.closed_matches:
-        parts[
+        lots[(sold.account_id, sold.instrument_id)].append(
             (
-                sold.account_id,
-                sold.instrument_id,
                 "sold",
                 str(sold.acq_date),
                 str(sold.sell_date),
+                plain_units(sold.units),
+                _exact(sold.cost_amount),
+                _exact(sold.allocated_acq_fees),
+                _exact(sold.sale_amount),
+                _exact(sold.allocated_sell_fees),
+                _exact(sold.stt),
                 sold.cost_known,
                 sold.acquired_known,
                 sold.sale_price_known,
             )
-        ].append(
-            (
-                sold.units,
-                (
-                    sold.cost_amount,
-                    sold.allocated_acq_fees,
-                    sold.sale_amount,
-                    sold.allocated_sell_fees,
-                    sold.stt,
-                ),
-            )
-        )
-    for (account_id, instrument_id, *what), group in parts.items():
-        lots[(account_id, instrument_id)].extend(
-            (*what, plain_units(units), *(plain_units(_paisa(a)) for a in amounts))
-            for units, amounts in _sum_equal_prices(group)
         )
     for spec in rep.speculative_matches:
         lots[(spec.account_id, spec.instrument_id)].append(
@@ -378,12 +342,12 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 str(spec.trade_date),
                 "",
                 plain_units(spec.units),
-                plain_units(_paisa(spec.buy_amount)),
-                plain_units(_paisa(spec.buy_fees)),
-                plain_units(_paisa(spec.buy_stt)),
-                plain_units(_paisa(spec.sale_amount)),
-                plain_units(_paisa(spec.sale_fees)),
-                plain_units(_paisa(spec.sale_stt)),
+                _exact(spec.buy_amount),
+                _exact(spec.buy_fees),
+                _exact(spec.buy_stt),
+                _exact(spec.sale_amount),
+                _exact(spec.sale_fees),
+                _exact(spec.sale_stt),
             )
         )
     return _LedgerView(
