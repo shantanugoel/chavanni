@@ -28,6 +28,9 @@ export default defineConfig({
   use: {
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Without this, axe can measure a colour halfway through a fade and report a false contrast
+    // problem on a busy computer.
+    contextOptions: { reducedMotion: "reduce" },
   },
   projects: [{ name: "chromium", use: { browserName: "chromium" } }],
 });
