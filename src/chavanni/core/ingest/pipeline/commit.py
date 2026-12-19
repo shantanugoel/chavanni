@@ -514,6 +514,7 @@ def _import_transaction(
     asked: frozenset[str] | None = None,
     capture_live: bool = True,
     origin_of: Callable[[int], str] | None = None,
+    expected_snapshots: Mapping[str, GroupSnapshot] | None = None,
 ) -> _RunOutcome:
     """Write one import inside the caller's transaction and run group snapshot validation.
 
@@ -526,6 +527,42 @@ def _import_transaction(
     origin from `origin_of(row_index)`: a real commit's rows are `c<number of the commit it saves>:<row>`;
     an undo gives the origin each row had in the commit it replays.
     """
+    if not dry_run and expected_snapshots is None:
+        question_answers = {
+            g.group_key: group_answers.get(g.group_key, "add")
+            for g in preview.depository_groups
+            if g.question_kind is not None
+        }
+        if len(set(question_answers.values())) > 1:
+            # Linked ISINs share one surviving instrument while each ISIN row group can have its
+            # own answer (skip one, add the other). The preview's all-add and all-skip snapshots
+            # are both aggregate states of that survivor, so work out the exact mixed state by
+            # running the same transaction once more in a rolled-back savepoint.
+            sp = "chavanni_mixed_answers_probe"
+            conn.execute(f"SAVEPOINT {sp}")
+            try:
+                probe = _import_transaction(
+                    conn,
+                    preview,
+                    now=now,
+                    pan_confirmations=pan_confirmations,
+                    include_conflicts=include_conflicts,
+                    resolutions=resolutions,
+                    group_answers=group_answers,
+                    account_overrides=account_overrides,
+                    account_pins=account_pins,
+                    force_reparse=force_reparse,
+                    dry_run=True,
+                    pre_live_override=pre_live_override,
+                    snapshot_as_of=snapshot_as_of,
+                    asked=asked,
+                    capture_live=capture_live,
+                    origin_of=origin_of,
+                )
+                expected_snapshots = dict(probe.snapshots)
+            finally:
+                conn.execute(f"ROLLBACK TO {sp}")
+                conn.execute(f"RELEASE {sp}")
     commit_seq = next_seq(conn, "import_commits")
     if origin_of is None and record:
         origin_of = partial("c{}:{}".format, commit_seq)
@@ -1040,6 +1077,26 @@ def _import_transaction(
         if dry_run:
             answer = dry_run_answer or "add"
             use_skip = answer == "skip" and ginfo.has_broker_trades
+            if group_answers:
+                pg = next(
+                    (g for g in preview.depository_groups if g.group_key == gkey),
+                    None,
+                )
+                if pg is None:
+                    candidates = [
+                        g
+                        for g in preview.depository_groups
+                        if g.instrument_key == ginfo.instrument_key
+                    ]
+                    if len(candidates) == 1:
+                        pg = candidates[0]
+                if pg is not None:
+                    ans = group_answers.get(gkey)
+                    if ans is None:
+                        ans = group_answers.get(pg.group_key)
+                    if ans is not None:
+                        answer = ans
+                        use_skip = ans == "skip" and pg.question_kind is not None
         else:
             pg = expected_by_current[gkey]
             answer = chosen_answers.get(gkey, "add")
@@ -1203,7 +1260,10 @@ def _import_transaction(
         for gkey, ginfo in current_groups.items():
             pg = expected_by_current[gkey]
             chosen = chosen_answers.get(gkey, "add")
-            expected_snap = pg.add_snapshot if chosen == "add" else pg.skip_snapshot
+            if expected_snapshots is not None:
+                expected_snap = expected_snapshots.get(gkey)
+            else:
+                expected_snap = pg.add_snapshot if chosen == "add" else pg.skip_snapshot
             actual_snap = post_state.snapshots.get(gkey, GroupSnapshot())
             group_label = (
                 f"{ginfo.instrument_name} ({mask_pan(ginfo.pan)})"

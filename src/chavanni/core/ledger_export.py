@@ -53,7 +53,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
 from chavanni.core.ledger.corporate_actions import SUPPORTED_KINDS as SUPPORTED_ACTION_KINDS
-from chavanni.core.ledger.corporate_actions import instruments_can_join
+from chavanni.core.ledger.corporate_actions import instruments_same_stored_kind
 from chavanni.core.ledger.user_actions import (
     ACTION_KINDS,
     action_checksum,
@@ -1306,7 +1306,9 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             src_row = instrument_by_id.get(row["instrument_id"])
             tgt_row = instrument_by_id.get(new_id) if new_id is not None else None
             if src_row is not None and tgt_row is not None:
-                if not instruments_can_join(src_row, tgt_row):
+                # Only the stored kind is checked here: names and AMFI categories can change
+                # after the action was accepted and saved, so the archive must not refuse it.
+                if not instruments_same_stored_kind(src_row, tgt_row):
                     raise IngestionError(
                         "The ledger archive is damaged: a corporate action joins different kinds of instrument."
                     )
@@ -1331,7 +1333,9 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link date is in the future."
             )
-        if not instruments_can_join(instrument_by_id[old_id], instrument_by_id[new_id]):
+        if row["undone_at"] is None and not instruments_same_stored_kind(
+            instrument_by_id[old_id], instrument_by_id[new_id]
+        ):
             raise IngestionError(
                 "The ledger archive is damaged: an instrument link joins different kinds of instrument."
             )
