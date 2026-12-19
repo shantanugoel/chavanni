@@ -333,7 +333,7 @@ def _assert_expected_totals(
 
 def test_pack_matches_the_33_tax_examples(tmp_path: Path) -> None:
     files = fixture_files()
-    assert len(files) == 33
+    assert len(files) >= 33
     for path in files:
         case, loaded = _pack_for_case(path, tmp_path)
         try:

@@ -31,11 +31,14 @@ from chavanni.core.analytics.income import (
 )
 from chavanni.core.clock import IST, now_ist
 from chavanni.core.ledger.models import ZERO, Ledger
+from chavanni.core.rounding import to_paisa
 from chavanni.core.secrets import mask_pan
 from chavanni.core.tax.gains import (
+    SPECULATIVE_NOTE,
     GainsReport,
     RealizedGainRow,
     _csv_safe,
+    _row_status,
     export_schedule_112a_csv,
     loss_set_off_note,
 )
@@ -213,7 +216,8 @@ def missing_items(gains: GainsReport, income: IncomeReport) -> tuple[TaxPackMiss
 
 
 def _money(value: Decimal | None) -> str:
-    return "unknown" if value is None else f"{value:.2f}"
+    """Money on every pack file uses the same paisa rounding as the screens (`to_paisa`)."""
+    return "unknown" if value is None else f"{to_paisa(value):.2f}"
 
 
 def _units(value: Decimal | None) -> str:
@@ -683,10 +687,7 @@ def _build_same_day_trades_csv(gains: GainsReport, complete: bool, missing_count
                 _text(r.cost_source),
                 _text(" | ".join(r.assumptions)),
                 _text(_rule_explanation(r.rule_ids, gains.fy)),
-                _text(
-                    "Same-day buy and sell matched before FIFO; not verified; speculation income is "
-                    "taxed at slab rates and is not in the capital-gains estimate."
-                ),
+                _text(SPECULATIVE_NOTE),
             ]
         )
     return _csv_text(
@@ -1381,6 +1382,14 @@ def _build_tax_totals_csv(ledger: Ledger, gains: GainsReport, income: IncomeRepo
                 _text(""),
             ]
         )
+    comments = [
+        f"Loss set-off order: {loss_set_off_note(gains.fy)}",
+        f"Dividend quarter basis: {income.dividend_quarter_basis}",
+    ]
+    if gains.estimate_note:
+        comments.append(f"Estimate note: {gains.estimate_note}")
+    if gains.exemption_order_note:
+        comments.append(f"Exemption-order reading: {gains.exemption_order_note}")
     return _csv_text(
         header,
         rows,
@@ -1388,11 +1397,12 @@ def _build_tax_totals_csv(ledger: Ledger, gains: GainsReport, income: IncomeRepo
         complete=complete,
         missing_count=missing_count,
         rule_ids=_unique_ids([*gain_ids, *income_ids]),
+        extra_comments=comments,
     )
 
 
 def _html_money(value: Decimal | None) -> str:
-    return "unknown" if value is None else f"{value:.2f}"
+    return _money(value)
 
 
 def _html_esc(value: object) -> str:
@@ -1571,7 +1581,11 @@ def _summary_html(
             r.section_label or r.section,
             r.term,
             r.cost_source,
-            r.rule_evidence or "",
+            {
+                "verified": "Verified",
+                "supported": "Based on secondary sources",
+                "unverified": "Not verified",
+            }.get(r.rule_evidence or "", r.rule_evidence or ""),
         ]
         for r in gains.rows
     ]
@@ -1688,8 +1702,7 @@ def _summary_html(
         section(
             "Same-day trades",
             f"<p>Net same-day speculative gain: {esc(_money(gains.speculative_gain))}. "
-            f"Matches: {gains.speculative_rows_count}. "
-            "Speculation income is taxed at slab rates and is not in the capital-gains estimate.</p>"
+            f"Matches: {gains.speculative_rows_count}. {esc(SPECULATIVE_NOTE)}</p>"
             + _html_table(
                 ["Date", "Instrument", "Units", "Buy amount", "Sale amount", "Gain", "Evidence"],
                 spec_rows,
@@ -1958,8 +1971,8 @@ def _summary_html(
     p { margin: 6px 0; }
     .subtitle, .muted, .note { color: #5f625d; }
     .note { font-size: 10pt; }
-    code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; }
-    .sheet { margin: 0 0 26px; padding: 16px 18px 20px; border: 1px solid #cbc4b6; background: #fff; }
+    code, .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.92em; overflow-wrap: anywhere; }
+    .sheet { margin: 0 0 26px; padding: 16px 18px 20px; border: 1px solid #cbc4b6; background: #fff; overflow-x: auto; }
     .cover { border-width: 2px; }
     .cover-top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px; }
     .status-box { border: 1px solid #cbc4b6; padding: 10px 12px; min-width: 190px; }
@@ -1973,7 +1986,7 @@ def _summary_html(
     dl.facts dt { font-weight: 700; }
     dl.facts dd { margin: 0; }
     table { width: 100%; border-collapse: collapse; margin: 8px 0 14px; font-size: 9.5pt; }
-    th, td { border-bottom: 1px solid #e4dfd4; padding: 4px 6px; text-align: left; vertical-align: top; }
+    th, td { border-bottom: 1px solid #e4dfd4; padding: 4px 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
     th { background: #f1eee7; font-weight: 700; }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
     ul { margin: 5px 0 10px 18px; padding: 0; }
@@ -1985,7 +1998,7 @@ def _summary_html(
     @media print {
       body { font-size: 10pt; }
       main { max-width: none; padding: 0; }
-      .sheet { border: 0; margin: 0; padding: 0; }
+      .sheet { border: 0; margin: 0; padding: 0; overflow: visible; }
       .sheet + .sheet { break-before: page; }
       .running-status {
         display: block; position: fixed; top: -10mm; left: 0; right: 0;
@@ -2185,19 +2198,7 @@ def _build_capital_gains_csv_with_status(
                 _yes_no(r.loss_not_set_off),
                 _yes_no(r.unsupported),
                 _yes_no(r.upper_limit),
-                _text(
-                    "Unsupported"
-                    if r.unsupported
-                    else (
-                        "Not verified"
-                        if r.rule_evidence == "unverified"
-                        else (
-                            "Based on secondary sources"
-                            if r.rule_evidence == "supported"
-                            else "Complete"
-                        )
-                    )
-                ),
+                _text(_row_status(r)),
             ]
         )
     return _csv_text(

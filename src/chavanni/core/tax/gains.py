@@ -1920,6 +1920,10 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
         return " ".join(item["sentence"] for item in rules_payload(rule_ids, report.fy))
 
     unknown_cell = "unknown" if for_pack else ""
+
+    def _money_cell(value: Decimal) -> str:
+        return f"{to_paisa(value):.2f}" if for_pack else f"{value:.2f}"
+
     for r in report.rows:
         if r.section != "112A":
             continue
@@ -1938,19 +1942,19 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
                 _csv_safe(r.instrument_name),
                 f"{r.units:.4f}",
                 f"{sale_per_unit:.4f}",
-                f"{r.sale_consideration:.2f}",
-                f"{r.cost_of_acquisition:.2f}",
-                f"{r.actual_cost:.2f}",
-                f"{r.fmv_2018_total:.2f}" if r.fmv_2018_total is not None else unknown_cell,
+                _money_cell(r.sale_consideration),
+                _money_cell(r.cost_of_acquisition),
+                _money_cell(r.actual_cost),
+                _money_cell(r.fmv_2018_total) if r.fmv_2018_total is not None else unknown_cell,
                 "YES" if r.grandfathered else "NO",
                 r.holding_from.isoformat(),
                 r.sell_date.isoformat(),
-                f"{r.transfer_expenses:.2f}",
-                f"{total_deductions:.2f}",
-                f"{r.gain:.2f}",
-                f"{r.bonus_stripping_cost_adjustment:.2f}",
-                f"{r.bonus_stripping_loss_ignored:.2f}",
-                f"{r.bonus_stripping_unallocated_loss:.2f}",
+                _money_cell(r.transfer_expenses),
+                _money_cell(total_deductions),
+                _money_cell(r.gain),
+                _money_cell(r.bonus_stripping_cost_adjustment),
+                _money_cell(r.bonus_stripping_loss_ignored),
+                _money_cell(r.bonus_stripping_unallocated_loss),
                 r.lot_id,
                 r.sell_event_id,
                 _csv_safe("; ".join(r.rule_ids)),
@@ -1989,14 +1993,14 @@ def export_schedule_112a_csv(report: GainsReport, *, for_pack: bool = False) -> 
                 _csv_safe(ir.instrument_name),
                 f"{ir.units:.4f}",
                 f"{sale_per_unit:.4f}" if sale_per_unit is not None else unknown,
-                f"{ir.sale_consideration:.2f}" if ir.sale_consideration is not None else unknown,
+                _money_cell(ir.sale_consideration) if ir.sale_consideration is not None else unknown,
                 unknown,
-                f"{ir.actual_cost:.2f}" if ir.actual_cost is not None else unknown,
+                _money_cell(ir.actual_cost) if ir.actual_cost is not None else unknown,
                 unknown,
                 unknown,
                 ir.acq_date.isoformat() if ir.acq_date else ("unknown" if for_pack else ""),
                 ir.sell_date.isoformat(),
-                f"{ir.transfer_expenses:.2f}",
+                _money_cell(ir.transfer_expenses),
                 unknown,
                 unknown,
                 unknown,
