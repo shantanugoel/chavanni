@@ -368,15 +368,30 @@ def resolve_manual_account(
     if account_id is not None:
         chosen = _chosen_manual_account(conn, account_id, clean_pan, inst_kind)
         institution, external_id = str(chosen["institution"]), str(chosen["external_id"])
-    acc, chosen = resolve_typed_account(
-        conn,
-        pan=clean_pan,
-        inst_kind=inst_kind,
-        institution=institution,
-        external_id=external_id,
-        nps_tier=nps_tier,
-        file_isins=file_isins,
-    )
+    if chosen is not None:
+        acc = manual_entry_account(
+            pan=clean_pan,
+            inst_kind=inst_kind,
+            institution=institution,
+            external_id=external_id,
+            nps_tier=nps_tier,
+        )
+        acc = replace(
+            acc,
+            kind=str(chosen["kind"]),
+            institution=str(chosen["institution"]),
+            external_id=str(chosen["external_id"]),
+        )
+    else:
+        acc, chosen = resolve_typed_account(
+            conn,
+            pan=clean_pan,
+            inst_kind=inst_kind,
+            institution=institution,
+            external_id=external_id,
+            nps_tier=nps_tier,
+            file_isins=file_isins,
+        )
     if acc.kind == "nps":
         from chavanni.core.log_redaction import register_known_pran
 

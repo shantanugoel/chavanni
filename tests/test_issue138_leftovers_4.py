@@ -16,7 +16,6 @@ import test_nps_review143c as nps
 from chavanni.core import clock
 from chavanni.core.analytics.returns import (
     portfolio_cashflows,
-    portfolio_totals,
     twr_and_series,
     xirr,
 )

@@ -1007,7 +1007,7 @@ def test_typed_account_rule_table(tmp_path: Path) -> None:
             lambda name_exists, owner: name_exists == "same" or name_exists == "none",
         ),
     ]
-    for label, typed, existing_kind, existing_inst, inst_by_given, match_rule in kinds:
+    for label, typed, existing_kind, existing_inst, _inst_by_given, match_rule in kinds:
         for given in ("same", "another", "none"):
             for existing_owner in ("same", "other"):
                 expected = existing_owner == "same" and match_rule(given, existing_owner)
