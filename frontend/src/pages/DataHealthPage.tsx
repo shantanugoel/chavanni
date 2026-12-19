@@ -466,9 +466,10 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
             Nothing to check yet
           </h2>
           <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-xl">
-            There are no holdings or sales in this scope yet. Import a statement or add your first
-            holding; once there is portfolio data, this page shows what can be trusted, what needs
-            attention, and what to fix first.
+            There are no holdings or sales in this scope yet. Once you import a statement or add
+            your first holding, this page will show what can be trusted, what needs attention and
+            what to fix first, with prices, costs, statements, feeds and backups checked together.
+            Start with Inbox &amp; Sync or Holdings; until then there is nothing to check.
           </p>
           <div className="pt-1">
             <a

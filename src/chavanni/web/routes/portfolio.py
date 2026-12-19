@@ -244,12 +244,14 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
     if first:
         first_yr = min(first_yr, int(indian_fy(date.fromisoformat(first)).split("-")[0]))
     fys = [f"{y}-{(y + 1) % 100:02d}" for y in range(cur_yr, first_yr - 1, -1)]
+    controller = request.app.state.data_mode
     return MetaResponse(
         pans=pans,
         accounts=accounts,
         available_fys=fys,
         current_fy=cur_fy,
         as_of=today.isoformat(),
+        data_mode=controller.current_mode(),
         corporate_action_allotment_lead_days=corp_actions.MAX_ALLOTMENT_LEAD_DAYS,
     )
 

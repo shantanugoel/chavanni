@@ -395,10 +395,20 @@ def compute_risk_notes(
         )
 
     # 7. Stale statement imports
+    source_labels = {
+        "cas_cams": "CAMS mutual fund statement",
+        "cas_kfintech": "KFintech mutual fund statement",
+        "cas_nsdl": "NSDL demat statement",
+        "cas_cdsl": "CDSL demat statement",
+        "zerodha_tradebook": "Zerodha tradebook",
+        "cdsl_dpc9": "CDSL transaction file",
+        "chavanni_csv": "Chavanni CSV",
+    }
     for src_kind, imp_date in sorted(ledger.import_latest_dates.items()):
         threshold = config.staleness_days.get(src_kind, 35)
         age = (today - imp_date).days
         if age > threshold:
+            label = source_labels.get(src_kind, src_kind.replace("_", " "))
             notes.append(
                 RiskNote(
                     # Key: digest of source, last import date and threshold. Passing days do not
@@ -406,8 +416,8 @@ def compute_risk_notes(
                     # does, and a typed source kind never appears raw in the key.
                     note_key=f"stale:{_fingerprint([f'{src_kind}:{imp_date.isoformat()}:{threshold}'])}",
                     severity="warning",
-                    title=f"Stale statement: {src_kind}",
-                    body=f"Last {src_kind} import was {age} days ago (threshold {threshold} d).",
+                    title=f"Stale statement: {label}",
+                    body=f"Last {label.lower()} import was {age} days ago (threshold {threshold} d).",
                     link_path="/inbox",
                     link_label="Upload update",
                 )

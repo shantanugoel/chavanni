@@ -52,7 +52,7 @@ export const JOB_LIST: Array<{ name: string; label: string; onDemand?: boolean }
   },
   { name: "sync-mf-portfolios", label: "MF Monthly Holdings (Look-through)" },
   { name: "sync-benchmark", label: "Nifty 50 Benchmark Index" },
-  { name: "backup", label: "SQLite WAL Backup & Integrity Check" },
+  { name: "backup", label: "Daily database backup & check" },
 ];
 
 export type DiffFilter =
@@ -74,6 +74,7 @@ export interface InboxPageProps {
   activeSubTab?: InboxSubTab;
   onChangeSubTab?: (tab: InboxSubTab) => void;
   privacy: boolean;
+  sampleMode?: boolean;
   onNavigateSettings?: () => void;
   onPreview: (formData: FormData) => Promise<ImportPreviewResponse>;
   onCommit: (

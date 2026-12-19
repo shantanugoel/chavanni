@@ -87,7 +87,7 @@ export const SettingsSecurityTab: React.FC<{
             recoveryKey={issuedPasskeyRecoveryKey}
             title="Passkey registered. Save your recovery key."
             titleLevel="h2"
-            description="This 128-bit key is shown once and stored only as a scrypt hash. Store it somewhere safe, away from this computer, to regain access if you lose your device. It will not be shown again."
+            description="This recovery key is shown once and stored only as a one-way hash. Store it somewhere safe, away from this computer, to regain access if you lose your device. It will not be shown again."
             onDismiss={() => setIssuedPasskeyRecoveryKey(null)}
           />
         </div>

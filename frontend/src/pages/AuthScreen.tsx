@@ -18,6 +18,7 @@ export interface AuthScreenProps {
   hasPasskeys: boolean;
   rpId: string;
   scope?: string | null;
+  dataMode?: "real" | "sample";
   themeMode?: ThemeMode;
   onCycleTheme?: () => void;
   onAuthenticated: () => void;
@@ -58,6 +59,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   hasPasskeys,
   rpId,
   scope,
+  dataMode = "real",
   themeMode = "system",
   onCycleTheme,
   onAuthenticated,
@@ -291,8 +293,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <li className="flex items-start gap-2.5">
               <Database className="w-4 h-4 text-[#dfa74b] shrink-0 mt-0.5" />
               <span>
-                <strong className="font-semibold text-white">Append-only SQLite WAL:</strong>{" "}
-                immutable transaction ledger with exact statement reconciliation.
+                <strong className="font-semibold text-white">Private ledger on your computer:</strong>{" "}
+                every transaction is kept in a dated history you can review, edit or reverse, with
+                exact statement reconciliation.
               </span>
             </li>
             <li className="flex items-start gap-2.5">
@@ -333,6 +336,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         )}
 
         <div className="w-full max-w-md cv-card p-6 sm:p-8 space-y-5">
+          {dataMode === "sample" && (
+            <div
+              role="status"
+              className="p-3 rounded-[6px] border border-[var(--cv-gold)]/60 bg-[var(--cv-gold-soft)] text-[12.5px] leading-relaxed"
+            >
+              <strong>Sample data is active.</strong> Sign in to explore the made-up sample
+              portfolio or leave sample data from the banner inside the app.
+            </div>
+          )}
           {webauthnError && (
             <div
               role="alert"
@@ -348,7 +360,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <span>Passkey registered. Save your recovery key.</span>
               </div>
               <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed">
-                This 128-bit key is shown once and stored only as a scrypt hash. Keep it in your
+                This recovery key is shown once and stored only as a one-way hash. Keep it in your
                 password manager to regain access if you lose your device.
               </p>
 
@@ -589,7 +601,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     Back to passkey sign in
                   </button>
                 ) : (
-                  <span>WebAuthn relying party: {rpId}</span>
+                  <span>Sign-in address: {rpId}</span>
                 )}
               </div>
               )}

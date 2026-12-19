@@ -1,4 +1,5 @@
 import { ChevronRight } from "lucide-react";
+import { EmptyState } from "../common/EmptyState";
 import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
@@ -261,6 +262,22 @@ export const HoldingsPositionsTab: React.FC<{
     [privacy, totalValue]
   );
 
+  if (holdings.length === 0 && soldOutSales.length === 0) {
+    return (
+      <EmptyState title="No holdings yet">
+        <p>
+          Holdings you import or add will appear here with units, average cost, latest price,
+          market value, unrealized gain and XIRR.
+        </p>
+        <p className="mt-2">
+          Use <strong>Import CAS / Excel</strong> for a statement, or{" "}
+          <strong>Add transaction / asset</strong> for your first holding. You can also explore the
+          app with sample data from the Overview first screen.
+        </p>
+      </EmptyState>
+    );
+  }
+
   return (
     <>
       {holdings.length > 0 && (
@@ -340,6 +357,11 @@ export const HoldingsPositionsTab: React.FC<{
         <LedgerTable
           data={filteredHoldings}
           columns={posColumns}
+          emptyMessage={
+            holdings.length === 0
+              ? "No holdings yet. Import a statement or add a transaction to see positions here, with units, cost, value and returns."
+              : "No holdings match this filter."
+          }
           getRowId={(r) => r.instrument_id}
           selectedRowId={selectedInstrumentId}
           numericColumnIds={[
