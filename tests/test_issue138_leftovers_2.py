@@ -197,15 +197,21 @@ def test_reread_sees_a_swap_of_many_small_sales(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_reread_never_moves_a_gain_whose_cost_is_exactly_half_a_paisa(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("day", "count", "price"),
+    [("2026-03-10", 5, "60.00"), ("2026-01-12", 9, "50.01")],  # the second: a gain of ₹0.01 or none
+)
+def test_reread_never_moves_a_gain_whose_cost_is_exactly_half_a_paisa(
+    tmp_path: Path, day: str, count: int, price: str
+) -> None:
     """One share costs ₹50.005: the order of the sales must not decide how that is rounded."""
     from chavanni.core.tax.gains import realized_gains
 
     cfg, conn = ig.setup(tmp_path)
     buy = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", "401", "100.01", "B1"))
-    sale = ig.zerodha(("HDFCBANK", ig.HDFC, "2026-03-10", "sell", "3", "61.00", "S0"))
+    sale = ig.zerodha(("HDFCBANK", ig.HDFC, day, "sell", "3", "61.00", "S0"))
     sales = ig.zerodha(
-        *(("HDFCBANK", ig.HDFC, "2026-03-10", "sell", "1", "60.00", f"S{n}") for n in range(1, 6))
+        *(("HDFCBANK", ig.HDFC, day, "sell", "1", price, f"S{n}") for n in range(1, count + 1))
     )
     _import_tradebook(cfg, conn, buy, "buy.csv")
     with write_tx(conn):
@@ -218,11 +224,11 @@ def test_reread_never_moves_a_gain_whose_cost_is_exactly_half_a_paisa(tmp_path: 
     first_id = _import_tradebook(cfg, conn, sale, "sale.csv")
     _import_tradebook(cfg, conn, sales, "sales.csv")
 
-    def gains() -> list[Decimal]:
-        return sorted(r.gain for r in realized_gains(load_ledger(conn), "2025-26", PAN).rows)
+    def gains() -> list[tuple[str, Decimal]]:
+        return sorted((str(r.section), r.gain) for r in realized_gains(load_ledger(conn), "2025-26", PAN).rows)
 
     before = gains()
-    assert len(before) == 6
+    assert len(before) == count + 1
     with ig.client_for(cfg, conn) as client:
         prev = _reread(client, first_id)
         assert prev.status_code == 200, prev.text

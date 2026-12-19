@@ -21,7 +21,7 @@ import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import date
-from decimal import Context, Decimal
+from decimal import Decimal
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.fmv_2018 import unverified_rule_note
@@ -124,18 +124,6 @@ _DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")
 def normalize_demat_id(value: str) -> str:
     """Compare demat/depository account numbers without dashes, spaces or letter case."""
     return _DEMAT_ID_JUNK_RE.sub("", str(value or "")).upper()
-
-
-_NOISE_CONTEXT = Context(prec=60)
-
-
-def without_noise(value: Decimal) -> Decimal:
-    """An amount without the noise that dividing costs into parts leaves in its last digits.
-
-    That noise depends on the order of the rows, and it must not decide which way an exact half
-    paisa is rounded, or the same trades could show two different gains.
-    """
-    return value.quantize(Decimal("1E-12"), context=_NOISE_CONTEXT)
 
 
 def plain_units(value: Decimal) -> str:

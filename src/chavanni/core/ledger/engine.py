@@ -97,6 +97,7 @@ from chavanni.core.ledger.settlement import (
     is_depository_row,
     is_market_sale,
 )
+from chavanni.core.rounding import to_paisa
 from chavanni.core.sgb import EXCHANGE_PRICE_SOURCES, clean_sgb_exchange_prices
 from chavanni.core.tax.bonus_stripping import (
     BonusTransferTracker,
@@ -3512,9 +3513,9 @@ def _replay_core(
                                     # partial slice to paise and subtracting that exact amount
                                     # keeps source + destination cost equal to what was paid,
                                     # with no sub-paise dust left on the source lot.
-                                    cost_amt = cost_amt.quantize(PAISE)
-                                    acq_fee = acq_fee.quantize(PAISE)
-                                    adj_amt = adj_amt.quantize(PAISE)
+                                    cost_amt = to_paisa(cost_amt)
+                                    acq_fee = to_paisa(acq_fee)
+                                    adj_amt = to_paisa(adj_amt)
                                     if cost_amt > lot.remaining_cost:
                                         cost_amt = lot.remaining_cost
                                     if acq_fee > lot.remaining_fees:

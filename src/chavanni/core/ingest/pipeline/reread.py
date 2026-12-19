@@ -44,8 +44,9 @@ from chavanni.core.ingest.pipeline.undo import (
     reverse_import_in_transaction,
 )
 from chavanni.core.ledger.engine import load_ledger, replay_lots
-from chavanni.core.ledger.quality import plain_units, without_noise
+from chavanni.core.ledger.quality import plain_units
 from chavanni.core.nps import nps_change_id
+from chavanni.core.rounding import without_noise
 from chavanni.core.secrets import mask_pan
 
 _FINGERPRINT_TABLES = (
