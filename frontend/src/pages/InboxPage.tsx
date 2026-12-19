@@ -215,7 +215,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
               nextResolutions[rowIdx] =
                 old && ["skip", "keep_both", "replace_existing"].includes(old)
                   ? old
-                  : d.default_resolution || "skip";
+                  : "skip";
             }
           }
           const nextDepositoryAnswers: Record<string, string> = {};
@@ -329,7 +329,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
           const initConflicts: Record<number, string> = {};
           for (const d of res.diff_events) {
             if (d.status === "conflict") {
-              initConflicts[d.row_index ?? 0] = d.default_resolution || "skip";
+              initConflicts[d.row_index ?? 0] = "skip";
             }
           }
           results.push({
@@ -516,8 +516,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
     const conflictCount = item.preview.diff_events.filter(
       (d) =>
         d.status === "conflict" &&
-        (item.conflictResolutions[d.row_index ?? 0] || d.default_resolution || "skip") !==
-          "skip"
+        (item.conflictResolutions[d.row_index ?? 0] || "skip") !== "skip"
     ).length;
     const addedQuestions = (item.preview.depository_groups ?? [])
       .filter((g) => g.needs_answer && item.depositoryAnswers[g.group_key] === "add")
@@ -1473,11 +1472,7 @@ export const InboxPage: React.FC<InboxPageProps> = ({
                                             {d.status === "conflict" && (
                                               <select
                                                 aria-label={`Conflict resolution for row ${rowIdx}`}
-                                                value={
-                                                  item.conflictResolutions[rowIdx] ||
-                                                  d.default_resolution ||
-                                                  "skip"
-                                                }
+                                                value={item.conflictResolutions[rowIdx] || "skip"}
                                                 onChange={(e) => {
                                                   const val = e.target.value;
                                                   setBatchItems((cur) =>

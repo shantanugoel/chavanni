@@ -174,7 +174,6 @@ def api_import_preview(
             DiffEventDto(
                 row_index=d.row_index,
                 conflicting_event_id=d.conflicting_event_id,
-                default_resolution=d.default_resolution,
                 status=d.status,
                 reason=d.reason,
                 account_key=d.account_key,

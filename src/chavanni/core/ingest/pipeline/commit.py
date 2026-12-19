@@ -612,17 +612,11 @@ def _import_transaction(
                 )
 
     incoming_rows: list[IncomingRow] = []
-    conflict_actions = {}
-    for diff in preview.diff_events:
-        if diff.status != "conflict":
-            continue
-        if diff.row_index in resolutions:
-            action = resolutions[diff.row_index]
-        elif diff.default_resolution:
-            action = diff.default_resolution
-        else:
-            action = "keep_both" if include_conflicts else "skip"
-        conflict_actions[diff.row_index] = action
+    conflict_actions = {
+        diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
+        for diff in preview.diff_events
+        if diff.status == "conflict"
+    }
     replaced_ids = frozenset(
         diff.conflicting_event_id
         for diff in preview.diff_events

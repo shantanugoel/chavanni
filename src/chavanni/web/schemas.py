@@ -1664,10 +1664,6 @@ class UnconfirmedAccountDto(BaseModel):
 class DiffEventDto(BaseModel):
     row_index: int = 0
     conflicting_event_id: int | None = None
-    default_resolution: str | None = Field(
-        default=None,
-        description="The conflict answer the app pre-selects when the user does not choose one.",
-    )
     status: str
     reason: str
     account_key: str

@@ -6,7 +6,6 @@ All PANs, names and statements here are made up.
 from __future__ import annotations
 
 import contextlib
-import json
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -21,13 +20,12 @@ from casparser.types import (
     InvestorInfo,
     StatementPeriod,
 )
-from fastapi.testclient import TestClient
 
 import test_data_health as dh
 from ca_world import PAN_A, World
 from chavanni.core.analytics.data_health import build_data_health
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ingest.pipeline import commit_import, preview_import, reverse_import
+from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.engine import (
     compute_holdings,
     compute_reconcile,
@@ -38,8 +36,6 @@ from chavanni.core.ledger.mutations import edit_event
 from chavanni.core.ledger.quality import is_bonus_credit
 from chavanni.core.tax.bonus_stripping import statement_bonus_difference_notes
 from chavanni.core.tax.gains import realized_gains
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
 from fix122c_helpers import (
     HDFC,
     PAN,
@@ -72,7 +68,7 @@ def _app_import(conn, cfg, spec: dict):
     return prev, res
 
 
-# 1. Detailed CAS first, then a tradebook with the same purchase and a later sale.
+# Statement and tradebook builders.
 def _tradebook(rows: list[tuple[str, str, str, str, str, str]]) -> dict:
     return {"raw": zerodha_file(rows), "name": "tradebook.csv"}
 
@@ -107,353 +103,6 @@ def _fund_summary(conn) -> tuple[Decimal, Decimal | None, list, list]:
         else None
     )
     return units, cost, rep.unmatched_disposals, rep.open_lots
-
-
-def _assert_tradebook_kept(conn) -> None:
-    ledger = load_ledger(conn)
-    rep = replay_lots(ledger)
-    lots = [
-        lot
-        for lot in rep.open_lots
-        if ledger.instruments[lot.instrument_id].isin == SUMMARY_ISIN
-    ]
-    assert lots
-    assert all(ledger.accounts[lot.account_id].kind != "mf_folio" for lot in lots)
-
-
-def test_detailed_cas_then_tradebook_sale_is_applied_in_both_orders(tmp_path: Path) -> None:
-    specs = [
-        _tradebook(
-            [
-                ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-                ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-            ]
-        ),
-        _detailed_purchase([("2025-02-05", 100, 1000)], close=100),
-    ]
-    for idx, order in enumerate([(0, 1), (1, 0)]):
-        cfg, conn = setup(tmp_path / f"order{idx}")
-        for j in order:
-            _app_import(conn, cfg, specs[j])
-        assert _fund_summary(conn)[0] == D("70"), order
-        assert _fund_summary(conn)[1] == D("700"), order
-        assert not _fund_summary(conn)[2], order
-        gains = realized_gains(load_ledger(conn), "2025-26", PAN)
-        assert sum((r.units for r in gains.rows), D(0)) == D("30"), order
-        assert sum((r.gain for r in gains.rows), D("0.00")) == D("60.00"), order
-        if order == (1, 0):  # CAS first: the tradebook row replaces the CAS row
-            _assert_tradebook_kept(conn)
-        conn.close()
-
-
-def test_yearly_tradebooks_in_separate_files_match_tradebook_first(tmp_path: Path) -> None:
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    buy = _tradebook([("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1")])
-    sale = _tradebook([("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2")])
-    for idx, specs in enumerate(([cas, buy, sale], [buy, sale, cas], [buy, cas, sale])):
-        cfg, conn = setup(tmp_path / f"yearly{idx}")
-        for spec in specs:
-            _app_import(conn, cfg, spec)
-        assert _fund_summary(conn)[0] == D("70"), specs
-        assert not _fund_summary(conn)[2]
-        gains = realized_gains(load_ledger(conn), "2025-26", PAN)
-        assert sum((r.gain for r in gains.rows), D("0.00")) == D("60.00")
-        conn.close()
-
-
-def test_two_brokers_with_the_same_purchase_and_sales_match_tradebook_first(tmp_path: Path) -> None:
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    broker_one = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-        ]
-    )
-    broker_two = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-01-05", "buy", "40", "10.00", "B1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-12", "sell", "40", "12.00", "B2"),
-        ]
-    )
-    for idx, specs in enumerate(
-        ([cas, broker_one, broker_two], [broker_one, broker_two, cas], [broker_two, broker_one, cas])
-    ):
-        cfg, conn = setup(tmp_path / f"brokers{idx}")
-        for spec in specs:
-            _app_import(conn, cfg, spec)
-        assert _fund_summary(conn)[0] == D("70"), specs
-        assert not _fund_summary(conn)[2]
-        gains = realized_gains(load_ledger(conn), "2025-26", PAN)
-        assert sum((r.gain for r in gains.rows), D("0.00")) == D("140.00"), specs
-        conn.close()
-
-
-def test_sale_uses_the_broker_purchase_fifo_and_original_date(tmp_path: Path) -> None:
-    # February lot first; a later May lot must not be sold before it.
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-01", "buy", "20", "11.00", "T2"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T3"),
-        ]
-    )
-    cfg, conn = setup(tmp_path / "fifo")
-    _app_import(conn, cfg, cas)
-    _app_import(conn, cfg, trade)
-    assert _fund_summary(conn)[0] == D("90")
-    assert _fund_summary(conn)[1] == D("920")
-    gains = realized_gains(load_ledger(conn), "2025-26", PAN)
-    assert sum((r.gain for r in gains.rows), D("0.00")) == D("60.00")
-    conn.close()
-
-    # The sale keeps the old purchase date and long-term term, not the May purchase date.
-    cas2 = _detailed_purchase(
-        [("2024-02-05", 100, 1000)], close=100, statement="2025-04-30"
-    )
-    trade2 = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2024-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-12", "buy", "30", "11.00", "T2"),
-            ("PPFAS", SUMMARY_ISIN, "2025-06-10", "sell", "30", "12.00", "T3"),
-        ]
-    )
-    cfg2, conn2 = setup(tmp_path / "date")
-    _app_import(conn2, cfg2, cas2)
-    _app_import(conn2, cfg2, trade2)
-    gains2 = realized_gains(load_ledger(conn2), "2025-26", PAN)
-    (row,) = gains2.rows
-    assert row.acq_date == date(2024, 2, 5)
-    assert row.gain == D("60.00")
-    conn2.close()
-
-
-def test_sale_of_120_uses_older_broker_lots_in_fifo(tmp_path: Path) -> None:
-    cas = _detailed_purchase(
-        [("2023-02-06", 100, 1000)], close=100, statement="2025-04-30"
-    )
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2023-02-06", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-02", "buy", "50", "20.00", "T2"),
-            ("PPFAS", SUMMARY_ISIN, "2025-08-11", "sell", "120", "15.00", "T3"),
-        ]
-    )
-    for idx, order in enumerate(((0, 1), (1, 0))):
-        cfg, conn = setup(tmp_path / f"fifo120_{idx}")
-        for j in order:
-            _app_import(conn, cfg, [cas, trade][j])
-        ledger = load_ledger(conn)
-        gains = realized_gains(ledger, "2025-26", PAN)
-        old = next(r for r in gains.rows if r.acq_date == date(2023, 2, 6))
-        new = next(r for r in gains.rows if r.acq_date == date(2025, 5, 2))
-        assert (old.units, old.gain) == (D("100"), D("500.00")), order
-        assert (new.units, new.gain) == (D("20"), D("-100.00")), order
-        assert _fund_summary(conn)[0] == D("30")
-        assert _fund_summary(conn)[1] == D("600")
-        conn.close()
-
-
-def test_equal_purchases_on_one_day_count_the_tradebook_copies(tmp_path: Path) -> None:
-    cas_two = cas_spec(
-        "detailed-two",
-        _detailed_cas(
-            "2025-04-30",
-            "12345678/90",
-            [
-                ("2025-02-05", TransactionType.PURCHASE, 100, 1000, 10),
-                ("2025-02-05", TransactionType.PURCHASE, 100, 1000, 10),
-            ],
-            close=200,
-            nav=20,
-            cost=2000,
-        ),
-    )
-    two_buys = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T2"),
-        ]
-    )
-    cas_one = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    one_buy = _tradebook([("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1")])
-    for label, specs, expected in (
-        ("two-two", [cas_two, two_buys], D("200")),
-        ("two-two-reverse", [two_buys, cas_two], D("200")),
-        ("one-two", [cas_one, two_buys], D("200")),
-        ("one-two-reverse", [two_buys, cas_one], D("200")),
-    ):
-        cfg, conn = setup(tmp_path / label)
-        for spec in specs:
-            _app_import(conn, cfg, spec)
-        assert _fund_summary(conn)[0] == expected, label
-        assert not _fund_summary(conn)[2], label
-        conn.close()
-    # One tradebook purchase against two equal CAS purchases is also the same in both orders.
-    cfg, conn = setup(tmp_path / "two-one-cas")
-    _app_import(conn, cfg, cas_two)
-    _app_import(conn, cfg, one_buy)
-    assert _fund_summary(conn)[0] == D("200")
-    conn.close()
-
-
-def test_part_of_the_purchases_in_the_tradebook_keeps_the_other_cas_lot(tmp_path: Path) -> None:
-    cas = _detailed_purchase(
-        [("2025-02-05", 100, 1000), ("2025-03-01", 50, 500)], close=150
-    )
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-        ]
-    )
-    for idx, order in enumerate(((0, 1), (1, 0))):
-        cfg, conn = setup(tmp_path / f"part{idx}")
-        for j in order:
-            _app_import(conn, cfg, [cas, trade][j])
-        assert _fund_summary(conn)[0] == D("120"), order
-        assert _fund_summary(conn)[1] == D("1200"), order
-        gains = realized_gains(load_ledger(conn), "2025-26", PAN)
-        assert sum((r.gain for r in gains.rows), D("0.00")) == D("60.00")
-        conn.close()
-
-
-def test_undo_and_reimport_either_detail_cas_or_tradebook(tmp_path: Path) -> None:
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-        ]
-    )
-    cfg, conn = setup(tmp_path)
-    _, cas_res = _app_import(conn, cfg, cas)
-    _, trade_res = _app_import(conn, cfg, trade)
-    assert _fund_summary(conn)[0] == D("70")
-
-    # Undoing the tradebook brings the CAS copy back.
-    reverse_import(conn, trade_res.import_file_id)
-    assert _fund_summary(conn)[0] == D("100")
-    assert not _fund_summary(conn)[2]
-    ledger = load_ledger(conn)
-    rep = replay_lots(ledger)
-    (lot,) = [x for x in rep.open_lots if ledger.instruments[x.instrument_id].isin == SUMMARY_ISIN]
-    assert ledger.accounts[lot.account_id].kind == "mf_folio"
-
-    # Importing the tradebook again replaces it again.
-    _app_import(conn, cfg, trade)
-    assert _fund_summary(conn)[0] == D("70")
-    _assert_tradebook_kept(conn)
-
-    # Undoing the CAS leaves the tradebook purchase and sale in place.
-    reverse_import(conn, cas_res.import_file_id)
-    assert _fund_summary(conn)[0] == D("70")
-    assert not _fund_summary(conn)[2]
-    _assert_tradebook_kept(conn)
-
-    # Importing the CAS again skips its copy beside the broker's purchase.
-    _app_import(conn, cfg, cas)
-    assert _fund_summary(conn)[0] == D("70")
-    conn.close()
-
-
-def test_explicit_skip_of_the_tradebook_conflict_is_respected(tmp_path: Path) -> None:
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-        ]
-    )
-    cfg, conn = setup(tmp_path)
-    _app_import(conn, cfg, cas)
-    raw = trade["raw"]
-    asked = preview_import(conn, raw, "tradebook.csv").unconfirmed_accounts
-    pans = {u.account_key: PAN for u in asked}
-    prev = preview_import(conn, raw, "tradebook.csv", pan_confirmations=pans)
-    (conflict,) = [d for d in prev.diff_events if d.status == "conflict"]
-    assert conflict.default_resolution == "replace_existing"
-    commit_import(
-        conn,
-        cfg,
-        prev,
-        raw,
-        pan_confirmations=pans,
-        conflict_resolutions={conflict.row_index: "skip"},
-    )
-    assert _fund_summary(conn)[0] == D("100")
-    assert [u.units for u in _fund_summary(conn)[2]] == [D("30")]
-    ledger = load_ledger(conn)
-    rep = replay_lots(ledger)
-    (lot,) = [x for x in rep.open_lots if ledger.instruments[x.instrument_id].isin == SUMMARY_ISIN]
-    assert ledger.accounts[lot.account_id].kind == "mf_folio"
-    conn.close()
-
-
-def test_default_replace_in_api_cli_and_inbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cas = _detailed_purchase([("2025-02-05", 100, 1000)], close=100)
-    trade = _tradebook(
-        [
-            ("PPFAS", SUMMARY_ISIN, "2025-02-05", "buy", "100", "10.00", "T1"),
-            ("PPFAS", SUMMARY_ISIN, "2025-05-10", "sell", "30", "12.00", "T2"),
-        ]
-    )
-    # API: preview exposes default_resolution and commits it without conflict_resolutions.
-    cfg, conn = setup(tmp_path / "api")
-    with patch(
-        "chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf", return_value=cas["cas"]
-    ):
-        prev_cas = preview_import(conn, cas["raw"], "cas.pdf")
-        commit_import(conn, cfg, prev_cas, cas["raw"], pan_confirmations={prev_cas.accounts[0].account_key: PAN})
-    sess = create_session(conn, scope="full")
-    with TestClient(create_app(cfg), base_url="https://localhost") as client:
-        client.cookies.set(session_cookie_name(cfg), sess.session_id)
-        headers = {"Origin": "https://localhost"}
-        first = client.post(
-            "/api/imports/preview",
-            files={"file": ("tradebook.csv", trade["raw"], "text/csv")},
-            headers=headers,
-        ).json()
-        assert first["unconfirmed_accounts"]
-        key = first["unconfirmed_accounts"][0]["account_key"]
-        prev = client.post(
-            "/api/imports/preview",
-            files={"file": ("tradebook.csv", trade["raw"], "text/csv")},
-            data={"pan_confirmations": json.dumps({key: PAN})},
-            headers=headers,
-        ).json()
-        (conflict,) = [d for d in prev["diff_events"] if d["status"] == "conflict"]
-        assert conflict["default_resolution"] == "replace_existing"
-        committed = client.post(
-            "/api/imports/commit",
-            json={
-                "preview_token": prev["preview_token"],
-                "pan_confirmations": {key: PAN},
-            },
-            headers=headers,
-        )
-        assert committed.status_code == 200, committed.text
-        assert _fund_summary(conn)[0] == D("70")
-    conn.close()
-
-    # CLI: --commit uses the same default.
-    cfg2, conn2 = setup(tmp_path / "cli")
-    _app_import(conn2, cfg2, cas)
-    conn2.close()
-    monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg2.data_dir))
-    monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg2.config_dir))
-    from chavanni.cli.main import main as cli_main
-
-    csv_path = tmp_path / "cli_tradebook.csv"
-    csv_path.write_bytes(trade["raw"])
-    cli_main(["import", str(csv_path), "--pan", PAN, "--commit"])
-    conn3 = __import__("chavanni.core.db.connect", fromlist=["connect_rw"]).connect_rw(cfg2.db_path)
-    assert _fund_summary(conn3)[0] == D("70")
-    conn3.close()
-
-    # Inbox pre-selects the preview's default resolution, not always skip.
-    inbox = Path("frontend/src/pages/InboxPage.tsx").read_text(encoding="utf-8")
-    assert 'd.default_resolution || "skip"' in inbox
 
 
 # 2. A statement balance does not squeeze out units held in another account; Reconcile warns.

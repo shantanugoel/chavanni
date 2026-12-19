@@ -37,7 +37,6 @@ from chavanni.core.ingest.models import (
     GroupSnapshot,
     ImportPreview,
     IngestionError,
-    ParsedEvent,
     ParsedSnapshot,
     ParsedStatement,
     PasswordRequiredError,
@@ -136,50 +135,6 @@ def preview_import(
     )
 
 
-def _tradebook_replaces_detailed_cas_folio_purchase(
-    conn: sqlite3.Connection,
-    *,
-    source_kind: str,
-    ev: ParsedEvent,
-    existing_event_id: int,
-) -> bool:
-    """A tradebook purchase that is the same purchase as a detailed CAS folio row.
-
-    The two import orders must keep one copy of the purchase: the broker's row (which later sales
-    can use). Replacing the CAS copy with the tradebook row gives that result in either order.
-    """
-    if source_kind != "zerodha_tradebook" or ev.event_type != "BUY":
-        return False
-    row = conn.execute(
-        """
-        SELECT le.event_type, le.trade_date, le.quantity, le.amount, le.source_kind,
-               json_extract(le.detail, '$.opening_balance_only') AS opening,
-               json_extract(le.detail, '$.demat_opening_balance') AS demat_open,
-               a.kind AS account_kind
-        FROM ledger_events le
-        JOIN accounts a ON a.id = le.account_id
-        WHERE le.id = ? AND le.event_type != 'REVERSAL'
-        """,
-        (existing_event_id,),
-    ).fetchone()
-    if row is None:
-        return False
-    if (
-        row["event_type"] != "BUY"
-        or row["account_kind"] != "mf_folio"
-        or row["source_kind"] not in ("cas_cams", "cas_kfintech")
-        or row["opening"]
-        or row["demat_open"]
-    ):
-        return False
-    if date.fromisoformat(str(row["trade_date"])) != ev.trade_date:
-        return False
-    if abs(Decimal(str(row["quantity"]))) != abs(ev.quantity):
-        return False
-    camt = abs(Decimal(str(row["amount"])))
-    return abs(camt - abs(ev.amount)) <= Decimal("1.00") or camt == 0 or ev.amount == 0
-
-
 def preview_statement(
     conn: sqlite3.Connection,
     parsed: ParsedStatement,
@@ -248,7 +203,6 @@ def preview_statement(
 
     diff_events: list[DiffEvent] = []
     incoming_rows: list[IncomingRow] = []
-    claimed_detailed_cas_purchases: set[int] = set()
     # With one PAN in the database a file whose owner is not yet confirmed is matched as that PAN's;
     # the commit repeats the matching with the PAN the user confirms.
     dedup_cache: dict[tuple[str, int, str], list[sqlite3.Row]] = {}
@@ -378,7 +332,6 @@ def preview_statement(
                     f"{crow['external_id']} (#{crow['id']})"
                 )
         clashing: list[int] = []
-        crows: list[sqlite3.Row] = []
         if (
             status == "new"
             and acc_id is not None
@@ -418,43 +371,6 @@ def preview_statement(
                     f"{crow['quantity']} units, ₹{crow['amount']})"
                 )
 
-        default_resolution = None
-        if (
-            status == "conflict"
-            and conflicting_id is not None
-            and parsed.source_kind == "zerodha_tradebook"
-            and ev.event_type == "BUY"
-        ):
-            crows_by_id = {int(r["id"]): r for r in crows}
-            matching = [
-                int(r["id"])
-                for r in crows
-                if _tradebook_replaces_detailed_cas_folio_purchase(
-                    conn,
-                    source_kind=parsed.source_kind,
-                    ev=ev,
-                    existing_event_id=int(r["id"]),
-                )
-            ]
-            unclaimed = [
-                cid for cid in matching if cid not in claimed_detailed_cas_purchases
-            ]
-            if unclaimed:
-                chosen = unclaimed[0]
-                if chosen != conflicting_id and chosen in crows_by_id:
-                    crow = crows_by_id[chosen]
-                    conflicting_id = chosen
-                    other_lbl = f"{crow['institution']} · {crow['external_id']}"
-                    reason = (
-                        f"Cross-source match in {other_lbl} (#{crow['id']} on "
-                        f"{crow['trade_date']}: {crow['quantity']} units, ₹{crow['amount']})"
-                    )
-                default_resolution = "replace_existing"
-                claimed_detailed_cas_purchases.add(chosen)
-            elif matching:
-                # More equal tradebook purchases than CAS copies: keep this extra row beside them.
-                default_resolution = "keep_both"
-
         diff_events.append(
             DiffEvent(
                 status=status,
@@ -478,7 +394,6 @@ def preview_statement(
                 clashing_event_ids=tuple(clashing),
                 held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
-                default_resolution=default_resolution,
             )
         )
         if status == "new":
