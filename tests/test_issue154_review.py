@@ -2,24 +2,39 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
-from chavanni.core.ledger.account_links import link_replay_plan
+from ca_world import PAN_A, PAN_B, World
+from chavanni.core import clock
+from chavanni.core.analytics.returns import twr_and_series
+from chavanni.core.db.connect import connect_rw
+from chavanni.core.ledger.account_links import (
+    account_links,
+    account_role,
+    link_replay_plan,
+)
 from chavanni.core.ledger.engine import (
     _sale_signatures,
     compute_holdings,
+    load_ledger,
     replay_checkpoints,
     replay_lots,
 )
 from chavanni.core.ledger.models import ClosedLotMatch
 from chavanni.core.ledger.quality import DEMAT_LINK_UNVERIFIED, holding_quality, lot_quality
-from chavanni.core.analytics.returns import twr_and_series
-from chavanni.core.tax.gains import realized_gains
+from chavanni.core.settings import create_mcp_token
+from chavanni.core.tax.class_override import with_override
+from chavanni.core.tax.gains import realized_gains, tax_harvesting
+from chavanni.mcp.server import create_mcp_server
+from chavanni.web.app import create_app
+from chavanni.web.auth import create_session, session_cookie_name
 from test_unknown_date_order import PAN, Book
 
 D = Decimal
@@ -65,7 +80,7 @@ def test_known_link_sale_uses_own_demat_queue_not_another_demat(old_first: bool)
 def test_unknown_link_marks_sale_when_another_broker_holds_shares_but_never_sold():
     b = Book()
     d1 = b.account("D001", kind="demat", institution="CDSL")
-    d2 = b.account("D002", kind="demat", institution="CDSL")
+    b.account("D002", kind="demat", institution="CDSL")
     groww = b.account("G001", kind="broker", institution="Groww")
     zerodha = b.account("Z001", kind="broker", institution="Zerodha")
     inst = b.instrument()
@@ -186,6 +201,7 @@ def test_held_lot_cost_unknown_link_is_marked_with_same_reason():
     b.event("BUY", "2020-01-01", "10", "200", acc=c, inst=inst, price="20")
     b.event("BUY", "2025-01-10", "10", "300", acc=z, inst=inst, price="30")
     b.event("SELL", "2025-06-02", "10", "500", acc=z, inst=inst, price="50")
+    b.price(inst, "2026-01-01", "50")
     ledger = b.ledger()
     rep = replay_lots(ledger)
     h = compute_holdings(ledger, rep, pan=PAN)[0]
@@ -201,6 +217,11 @@ def test_held_lot_cost_unknown_link_is_marked_with_same_reason():
         lq = lot_quality(ledger, lot, price=None)
         assert DEMAT_LINK_UNVERIFIED in {r.code for r in lq.reasons}
         assert lot.link_note and lot.link_account_id == z
+    # Holdings' ribbon also stops saying Exact for invested and unrealized gain.
+    from chavanni.core.ledger.quality import figure_quality
+
+    assert figure_quality("invested", [q], figure_known=True).state == "estimated"
+    assert figure_quality("unrealized_gain", [q], figure_known=True).state == "estimated"
 
 
 def test_sale_signature_compares_rounded_cost_and_gain_and_dates():
@@ -241,7 +262,7 @@ def test_proven_link_keeps_the_same_answer_after_clearing_the_memo():
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
     demat = b.account("1208160022222222", kind="demat", institution="CDSL")
-    other = b.account("1208160011111111", kind="demat", institution="CDSL")
+    b.account("1208160011111111", kind="demat", institution="CDSL")
     inst = b.instrument()
     b.event("BUY", "2020-01-01", "70", "700", acc=demat, inst=inst, price="10")
     b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
@@ -261,26 +282,6 @@ def test_proven_link_keeps_the_same_answer_after_clearing_the_memo():
 # --------------------------------------------------------------------------------------
 # Proof through every copy path: Tax page, MCP stdio, MCP HTTP (full/limited), class change
 # --------------------------------------------------------------------------------------
-
-import asyncio
-from datetime import UTC, datetime
-
-from fastapi.testclient import TestClient
-
-from ca_world import PAN_A, PAN_B, World
-from chavanni.core import clock
-from chavanni.core.config import Config  # noqa: F401
-from chavanni.core.db.connect import connect_rw
-from chavanni.core.ingest.pipeline import commit_import, preview_import
-from chavanni.core.ledger.account_links import account_links, account_role
-from chavanni.core.ledger.engine import load_ledger
-from chavanni.core.settings import create_mcp_token
-from chavanni.core.tax.class_override import with_override
-from chavanni.core.tax.gains import tax_harvesting
-from chavanni.mcp.server import create_mcp_server
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
-
 
 @pytest.fixture(autouse=True)
 def _pinned_issue154_clock(monkeypatch: pytest.MonkeyPatch):
@@ -306,7 +307,7 @@ def _tradebook_raw(rows: list[tuple[str, str, str, str, str, str]]) -> bytes:
         "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,"
         "trade_id,order_id,order_execution_time"
     ]
-    for idx, (isin, day, side, qty, price, amount) in enumerate(rows, start=1):
+    for idx, (isin, day, side, qty, price, _amount) in enumerate(rows, start=1):
         lines.append(
             f"EX,{isin},{day},NSE,EQ,EQ,{side},false,{qty},{price},T{idx},{idx},{day}T10:00:00"
         )
@@ -427,7 +428,6 @@ def test_proven_link_same_answer_tax_page_mcp_stdio_http_and_after_class_change(
         # Tax page API.
         conn = connect_rw(w.cfg.db_path)
         sess = create_session(conn, scope="full")
-        pan_ids_map = {str(r["pan"]): str(r["pan_id"]) for r in conn.execute("SELECT pan, pan_id FROM pans")}
         _, _, full_token = create_mcp_token(conn, "full")
         _, _, one_token = create_mcp_token(conn, "one", allowed_pan_ids=[pid])
         conn.close()
@@ -565,7 +565,11 @@ def test_proven_link_survives_harvesting_trial_replay_with_bonus(tmp_path):
         # The same explicit choice gives the same harvesting suggestions.
         chosen = replace(ledger, account_links={broker: demat2}, memo={})
         chosen_rep = tax_harvesting(chosen, "2026-27", PAN_A)
-        key = lambda r: sorted((s.account_id, s.instrument_id, str(s.units)) for s in r.gain_suggestions)
+        def key(r):
+            return sorted(
+                (s.account_id, s.instrument_id, str(s.units)) for s in r.gain_suggestions
+            )
+
         assert key(proven) == key(chosen_rep)
         assert len(proven.gain_suggestions) >= 2
         assert not any(
@@ -575,3 +579,75 @@ def test_proven_link_survives_harvesting_trial_replay_with_bonus(tmp_path):
         )
     finally:
         w.conn.close()
+
+
+def test_tax_pack_names_unknown_demat_sale_under_figures_not_verified():
+    import io
+    import zipfile
+
+    from chavanni.core.analytics.income import compute_income
+    from chavanni.core.tax.pack import SUMMARY_HTML, build_tax_pack
+
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    a = b.account("D001", kind="demat", institution="CDSL")
+    b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument(name="Example Ltd")
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event("BUY", "2020-01-01", "70", "700", acc=a, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+    ledger = b.ledger()
+    gains = realized_gains(ledger, FY, PAN, replay=replay_lots(ledger))
+    income = compute_income(ledger, FY, pan=PAN, replay=replay_lots(ledger))
+    pack = build_tax_pack(ledger=ledger, gains=gains, income=income)
+    with zipfile.ZipFile(io.BytesIO(pack.zip_bytes)) as zf:
+        summary = zf.read(SUMMARY_HTML).decode("utf-8")
+    assert "Figures not verified" in summary
+    assert "Demat link not known" in summary
+    assert "Sale of Example Ltd on 2025-06-02" in summary
+
+
+def test_known_link_keeps_statements_and_opening_balances_reconciled():
+    b = Book()
+    d = b.account("D001", kind="demat", institution="CDSL")
+    z = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2020-01-01", "70", "700", acc=d, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "30", "300", acc=z, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=z, inst=inst, price="25")
+    # The demat statement after both trades (70 old + 30 bought - 50 sold = 50).
+    b.snapshot(d, inst, "2025-06-05", "50")
+    ledger = b.ledger()
+    rep = replay_lots(ledger)
+    rows = realized_gains(ledger, FY, PAN, replay=rep).rows
+    assert [(r.units, r.gain, r.term) for r in rows] == [(D("50"), D("750"), "LTCG")]
+    from chavanni.core.ledger.engine import compute_reconcile
+
+    recon = compute_reconcile(ledger)
+    assert [r.status for r in recon] == ["match"]
+    assert recon[0].computed_units == D("50")
+
+
+def test_unknown_link_combinations_are_counted_per_holding_not_person():
+    b = Book()
+    d0 = b.account("D0", kind="demat", institution="CDSL")
+    d1 = b.account("D1", kind="demat", institution="CDSL")
+    z = [b.account(f"Z{i}", kind="broker", institution="Zerodha") for i in range(4)]
+    x = b.instrument(name="X Ltd")
+    y = b.instrument(name="Y Ltd")
+    # X: brokers Z0,Z1 (2*2=4 combinations, not 16 across all four brokers). Same date/cost
+    # purchases make every link give the same figures, so there is no question.
+    for aid in (d0, z[0], z[1]):
+        b.event("BUY", "2020-01-01", "10", "100", acc=aid, inst=x, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=d0, inst=x, price="25")
+    for aid in (d1, z[2], z[3]):
+        b.event("BUY", "2020-01-01", "10", "100", acc=aid, inst=y, price="10")
+    b.event("SELL", "2025-06-02", "10", "250", acc=d1, inst=y, price="25")
+    ledger = b.ledger()
+    plan = link_replay_plan(ledger, ledger.as_of)
+    assert plan is not None
+    assert len(plan.groups) == 2
+    assert sorted(len(g.combos) for g in plan.groups) == [4, 4]
+    report = realized_gains(ledger, FY, PAN, replay=replay_lots(ledger))
+    assert len(report.rows) == 2
+    assert all(r.rule_note is None for r in report.rows)

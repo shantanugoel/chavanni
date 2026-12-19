@@ -134,7 +134,7 @@ BACKUP_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
 BACKUP_MAX_AGE_DAYS = 7
 # Reasons that are about the sale itself: a held lot never adds to them.
 _DISPOSAL_REASONS = frozenset(
-    {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN, DEMAT_LINK_UNVERIFIED}
+    {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN}
 )
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
@@ -1255,6 +1255,9 @@ def build_data_health(
             h.instrument_id
             for h in holdings
             if h.instrument_id not in with_lots and not h.acquired_known
+        },
+        DEMAT_LINK_UNVERIFIED: {
+            lot.instrument_id for lot in open_lots if getattr(lot, "link_note", None)
         },
     }
 

@@ -741,13 +741,14 @@ def reason_spec(code: str) -> ReasonSpec:
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
-_COST_CODES = frozenset({COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN})
+_COST_CODES = frozenset({COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED})
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
     {
         COST_UNKNOWN,
         PROVIDENT_INVESTED_UNKNOWN,
+        DEMAT_LINK_UNVERIFIED,
         PRICE_MISSING,
         PRICE_STALE,
         UNITS_MISMATCH,
@@ -825,8 +826,8 @@ _FIGURE_LEFTOUT_SENTENCE = {
     "unrealized_gain": "Unrealized gain covers priced units with a known cost; the affected units are left out.",
     "xirr": "XIRR leaves out the affected instruments and their cashflows.",
     "twr": "TWR leaves out the affected instruments and their value history.",
-    "realized_gains": "Realized gains leave out sales whose cost, date or price is unknown.",
-    "tax_totals": "These tax totals leave out sales whose cost, date or price is unknown; the tax shown is an estimate until they are resolved.",
+    "realized_gains": "Realized gains leave out the affected sales.",
+    "tax_totals": "These tax totals leave out the affected sales or units; the tax shown is an estimate until they are resolved.",
     "harvesting": "Harvesting and the 112A room leave out the affected sales or units.",
     "ltcg_112a_room": "The 112A room leaves out the affected sales or units.",
     "look_through": "Look-through coverage leaves the affected holdings out of covered value; they remain in the total base as uncovered.",

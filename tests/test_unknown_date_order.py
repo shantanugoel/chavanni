@@ -916,8 +916,10 @@ def test_bonus_example_after_entered_date_takes_old_and_bonus_units():
     ]
     assert sum(r.units for r in report.incomplete_rows) == D("4")
     open_lots = [lot for lot in rep.open_lots if lot.remaining_units > 0]
+    # Known link (only demat): FIFO sold the demat's old+bonus units, so the broker's lot stays
+    # in the broker account (units really left the demat).
     assert sorted((lot.account_id, lot.remaining_units, lot.remaining_cost) for lot in open_lots) == [
-        (demat, D("5"), D("50"))
+        (broker, D("5"), D("50"))
     ]
 
 

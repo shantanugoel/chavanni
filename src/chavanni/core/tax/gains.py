@@ -1304,17 +1304,20 @@ def realized_gains(
     links = account_links(ledger)
     parent: dict[tuple[str, int], tuple[str, int]] = {}
 
-    def node(aid: int) -> tuple[str, int]:
+    def nodes(aid: int) -> tuple[tuple[str, int], ...]:
         acc = ledger.accounts.get(aid)
         if acc is not None:
             role = account_role(acc)
             if role == "demat":
-                return ("demat", aid)
+                return (("demat", aid),)
             if role == "broker":
                 demat = links.demat_of(aid)
                 if demat is not None:
-                    return ("demat", demat)
-        return ("account", aid)
+                    return (("demat", demat),)
+                possible = links.possible_demats(aid)
+                if possible:
+                    return tuple(("demat", d) for d in possible)
+        return (("account", aid),)
 
     def root(key: tuple[str, int]) -> tuple[str, int]:
         while parent.setdefault(key, key) != key:
@@ -1327,18 +1330,22 @@ def realized_gains(
         in_ev = events_by_id.get(mv.in_event_id)
         if out_ev is None or in_ev is None:
             continue
-        a, b = root(node(out_ev.account_id)), root(node(in_ev.account_id))
-        if a != b:
-            parent[b] = a
+        out_nodes = [root(node) for node in nodes(out_ev.account_id)]
+        in_nodes = [root(node) for node in nodes(in_ev.account_id)]
+        for a in out_nodes:
+            for b in in_nodes:
+                if a != b:
+                    parent[b] = a
 
     first_speculative_day: dict[tuple[str, int, tuple[str, int]], date] = {}
     for sm in rep.speculative_matches:
         if sm.owner_pan != pan:
             continue
-        key = (pan, sm.instrument_id, root(node(sm.account_id)))
-        earlier = first_speculative_day.get(key)
-        if earlier is None or sm.trade_date < earlier:
-            first_speculative_day[key] = sm.trade_date
+        for node in nodes(sm.account_id):
+            key = (pan, sm.instrument_id, root(node))
+            earlier = first_speculative_day.get(key)
+            if earlier is None or sm.trade_date < earlier:
+                first_speculative_day[key] = sm.trade_date
     chained_speculative_day = dict(first_speculative_day)
     actions: list[tuple[date, int, int, int]] = []
     seen_actions: set[int] = set()
@@ -1373,9 +1380,12 @@ def realized_gains(
     def _same_day_matching_before(
         instrument_id: int, sell_date: date, account_id: int
     ) -> bool:
-        key = (pan, instrument_id, root(node(account_id)))
-        first = chained_speculative_day.get(key)
-        return first is not None and first <= sell_date
+        for node in nodes(account_id):
+            key = (pan, instrument_id, root(node))
+            first = chained_speculative_day.get(key)
+            if first is not None and first <= sell_date:
+                return True
+        return False
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
     # reported in their own section and never enter any capital-gains row or total below.

@@ -6,7 +6,6 @@ All PANs, names and statements are made up. Expected figures are worked out by h
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
 from decimal import Decimal
 
 import pytest

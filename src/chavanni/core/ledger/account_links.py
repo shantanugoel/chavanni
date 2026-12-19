@@ -310,6 +310,51 @@ class AccountLinks:
         d2 = second.id if account_role(second) == "demat" else self.demat_of(second.id)
         return d1 is not None and d1 == d2
 
+    def possibly_same_demat(
+        self,
+        one: int,
+        two: int,
+        *,
+        instrument_kind: str | None = None,
+    ) -> bool:
+        """Whether two accounts may be one demat queue when a broker link is still unknown.
+
+        Used only for conservative "could have used those units" marks (undated units): an
+        unknown broker could settle into either of its possible demats, while two known separate
+        demats are never merged.
+        """
+        if self.same_demat(one, two, instrument_kind=instrument_kind):
+            return True
+        first = self.ledger.accounts.get(one)
+        second = self.ledger.accounts.get(two)
+        if first is None or second is None:
+            return False
+        roles = {account_role(first), account_role(second)}
+        if roles <= {"numbered_folio", "unnumbered_folio"}:
+            return False
+        if instrument_kind is not None and instrument_kind not in POOLED_INSTRUMENT_KINDS:
+            return False
+        if (
+            not first.owner_pan
+            or first.owner_pan != second.owner_pan
+            or not _live(first)
+            or not _live(second)
+            or not roles <= {"broker", "demat"}
+            or first.kind not in DEPOSITORY_ACCOUNT_KINDS
+            or second.kind not in DEPOSITORY_ACCOUNT_KINDS
+        ):
+            return False
+
+        def possible(account: Account) -> set[int]:
+            if account_role(account) == "demat":
+                return {account.id}
+            info = self.info(account.id)
+            if info.demat_id is not None:
+                return {info.demat_id}
+            return set(info.possible_demats)
+
+        return bool(possible(first) & possible(second))
+
     def broker_for_unverified_sale(self, account_id: int) -> int | None:
         """The unlinked broker whose demat choice can affect a sale in `account_id`."""
         acc = self.ledger.accounts.get(account_id)

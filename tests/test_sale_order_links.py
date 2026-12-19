@@ -13,7 +13,7 @@ import os
 import random
 from collections import defaultdict, deque
 from datetime import date, timedelta
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
 
@@ -314,7 +314,6 @@ def test_rich_random_unknown_links_mark_only_rounded_differences():
         for assignment in itertools.product(range(len(demats)), repeat=len(brokers)):
             mapping = {}
             ledger = b.ledger()
-            ids = sorted(ledger.accounts, key=lambda aid: ledger.accounts[aid].external_id)
             # Find account ids by external id: D0,D1,Z0,Z1
             by_ext = {a.external_id: aid for aid, a in ledger.accounts.items()}
             for idx, broker_name in enumerate(["Z0", "Z1"]):
@@ -327,7 +326,7 @@ def test_rich_random_unknown_links_mark_only_rounded_differences():
                     for h in compute_holdings(ledger, replay_lots(ledger), pan=PAN)
                 }
             )
-        for sid, shown in base_outcome.items():
+        for sid, _shown in base_outcome.items():
             differing = len({repr(o.get(sid)) for o in outcomes}) > 1
             assert marked.get(sid, False) == differing, (
                 seed,
@@ -347,3 +346,101 @@ def test_rich_random_unknown_links_mark_only_rounded_differences():
             held_outcomes,
             q,
         )
+
+
+def test_known_group_queue_is_emptied_before_other_demats_for_every_id_order():
+    for variant in range(4):
+        b = Book()
+        # Creation order and external numbers vary; the FIFO answer must not.
+        specs = [("D0", "demat", "CDSL"), ("D1", "demat", "CDSL"), ("Z0", "broker", "Zerodha")]
+        order = list(specs)
+        random.Random(f"underflow-order-{variant}").shuffle(order)
+        numbers = [s[0] for s in specs]
+        random.Random(f"underflow-numbers-{variant}").shuffle(numbers)
+        ext = {orig: num for orig, num in zip([s[0] for s in specs], numbers, strict=True)}
+        ids = {}
+        for orig, kind, inst_name in order:
+            ids[orig] = b.account(ext[orig], kind=kind, institution=inst_name)
+        inst = b.instrument()
+        d0_buy = b.event("BUY", "2020-01-01", "10", "50", acc=ids["D0"], inst=inst, price="5")
+        d1_buy = b.event("BUY", "2020-01-01", "10", "100", acc=ids["D1"], inst=inst, price="10")
+        sell = b.event("SELL", "2025-06-02", "15", "300", acc=ids["Z0"], inst=inst, price="20")
+        ledger = b.ledger()
+        ledger.account_links = {ids["Z0"]: ids["D0"]}
+        rep = replay_lots(ledger)
+        origin_of = {}
+        for m in rep.closed_matches:
+            origin_of[m.origin_event_id] = m.units
+        # The own demat+broker queue (D0) is used up completely before D1 is touched.
+        assert origin_of == {d0_buy: D("10"), d1_buy: D("5")}, (variant, origin_of)
+        assert sum(m.units for m in rep.closed_matches if m.sell_event_id == sell) == D("15")
+        assert not rep.unmatched_disposals
+        units_by_acc = defaultdict(Decimal)
+        for lot in rep.open_lots:
+            units_by_acc[lot.account_id] += lot.remaining_units
+        assert {ids["D0"]: units_by_acc[ids["D0"]], ids["D1"]: units_by_acc[ids["D1"]]} == {
+            ids["D0"]: D("0"),
+            ids["D1"]: D("5"),
+        }
+
+
+def test_random_fee_and_stt_ledgers_mark_only_real_differences():
+    for seed in range(60):
+        rng = random.Random(f"fees{seed}")
+        b = Book()
+        d0 = b.account("D0", kind="demat", institution="CDSL")
+        d1 = b.account("D1", kind="demat", institution="CDSL")
+        z0 = b.account("Z0", kind="broker", institution="Zerodha")
+        z1 = b.account("Z1", kind="broker", institution="Groww")
+        accounts = [d0, d1, z0, z1]
+        inst = b.instrument(name="Fee Ltd")
+        day = date(2020, 1, 1)
+        for idx in range(8):
+            acc = rng.choice(accounts)
+            qty = rng.randint(1, 15)
+            price = D(rng.choice(["10.00", "33.33", "12.34", "7.77", "18.50"]))
+            b.event(
+                "BUY",
+                (day + timedelta(days=idx * 5)).isoformat(),
+                str(qty),
+                str(qty * price),
+                acc=acc,
+                inst=inst,
+                price=str(price),
+                fees=rng.choice(["0", "7.50", "12.34"]),
+            )
+        for idx in range(4):
+            acc = rng.choice(accounts)
+            qty = rng.randint(1, 3)
+            b.event(
+                "SELL",
+                (day + timedelta(days=50 + idx * 5)).isoformat(),
+                str(qty),
+                str(qty * D("25.00")),
+                acc=acc,
+                inst=inst,
+                price="25.00",
+                fees="5.25",
+                detail={"stt": "1.75"},
+            )
+        ledger0 = b.ledger()
+        report0 = realized_gains(ledger0, FY, PAN, replay=replay_lots(ledger0))
+        outcome0 = _outcome(ledger0)
+        marked = {r.sell_event_id: bool(r.rule_note) for r in report0.rows}
+        outcomes = [outcome0]
+        for assignment in itertools.product(range(2), repeat=2):
+            ledger = b.ledger()
+            by_ext = {a.external_id: aid for aid, a in ledger.accounts.items()}
+            ledger.account_links = {
+                by_ext["Z0"]: by_ext[f"D{assignment[0]}"],
+                by_ext["Z1"]: by_ext[f"D{assignment[1]}"],
+            }
+            outcomes.append(_outcome(ledger))
+        for sid, _shown in outcome0.items():
+            differing = len({repr(o.get(sid)) for o in outcomes}) > 1
+            assert marked.get(sid, False) == differing, (
+                seed,
+                sid,
+                report0.rows,
+                outcomes,
+            )

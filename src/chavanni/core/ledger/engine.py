@@ -4552,8 +4552,8 @@ def _replay_core(
             )
 
         def _same_demat(one: int, two: int, _kind=inst.kind) -> bool:
-            """Whether two accounts are one demat queue (or covering folios of one fund holding)."""
-            return links.same_demat(one, two, instrument_kind=_kind)
+            """Whether two accounts may be one demat queue (conservative for undated units)."""
+            return links.possibly_same_demat(one, two, instrument_kind=_kind)
 
         capture_dates = cut_meta.needed_dates if cut_meta is not None else set()
 
@@ -5655,60 +5655,53 @@ def _closed_match_sig_key(
 
 
 def _sale_signatures(rep: ReplayResult) -> dict[int, tuple[object, ...]]:
-    """Each sale's dates/flags and cost, proceeds, fees, tax and gain rounded to the paisa."""
-    grouped: dict[int, dict[str, object]] = {}
+    """Each sale's lot dates/flags, units and cost per date, and totals rounded to the paisa."""
+    grouped: dict[int, dict[tuple[object, ...], list[Decimal]]] = defaultdict(dict)
+    totals: dict[int, list[Decimal]] = defaultdict(lambda: [ZERO, ZERO, ZERO])
     for m in rep.closed_matches:
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
-        slot = grouped.setdefault(
-            m.sell_event_id,
-            {
-                "keys": set(),
-                "cost": ZERO,
-                "sale": ZERO,
-                "sell_fees": ZERO,
-                "stt": ZERO,
-            },
+        key = _closed_match_sig_key(
+            m.acq_date,
+            m.acquired_known,
+            m.cost_known,
+            m.split_date,
+            m.lot_event_type,
+            m.bonus_action_id,
+            m.fmv_2018_per_unit,
+            m.fmv_2018_carried,
+            m.fmv_2018_source_instrument_id,
+            m.is_sgb_primary,
+            m.sale_price_known,
+            tuple(m.transfer_rule_ids),
+            m.statement_bonus_credit_id,
+            m.quality_note,
+            m.order_uncertain,
+            m.order_source_event_id,
         )
-        keys: set[tuple[object, ...]] = slot["keys"]  # type: ignore[assignment]
-        keys.add(
-            _closed_match_sig_key(
-                m.acq_date,
-                m.acquired_known,
-                m.cost_known,
-                m.split_date,
-                m.lot_event_type,
-                m.bonus_action_id,
-                m.fmv_2018_per_unit,
-                m.fmv_2018_carried,
-                m.fmv_2018_source_instrument_id,
-                m.is_sgb_primary,
-                m.sale_price_known,
-                tuple(m.transfer_rule_ids),
-                m.statement_bonus_credit_id,
-                m.quality_note,
-                m.order_uncertain,
-                m.order_source_event_id,
+        bucket = grouped[m.sell_event_id].setdefault(key, [ZERO, ZERO])
+        bucket[0] += m.units
+        bucket[1] += m.cost_amount + m.allocated_acq_fees
+        total = totals[m.sell_event_id]
+        total[0] += m.sale_amount
+        total[1] += m.allocated_sell_fees
+        total[2] += m.stt
+    out: dict[int, tuple[object, ...]] = {}
+    for sale, buckets in grouped.items():
+        total = totals[sale]
+        total_cost = sum((values[1] for values in buckets.values()), ZERO)
+        bucket_sig = tuple(
+            sorted(
+                (key, str(values[0]), _sig_paisa(values[1]))
+                for key, values in buckets.items()
             )
         )
-        slot["cost"] = Decimal(slot["cost"]) + m.cost_amount + m.allocated_acq_fees  # type: ignore[arg-type]
-        slot["sale"] = Decimal(slot["sale"]) + m.sale_amount  # type: ignore[arg-type]
-        slot["sell_fees"] = Decimal(slot["sell_fees"]) + m.allocated_sell_fees  # type: ignore[arg-type]
-        slot["stt"] = Decimal(slot["stt"]) + m.stt  # type: ignore[arg-type]
-    out: dict[int, tuple[object, ...]] = {}
-    for sale, slot in grouped.items():
-        cost = _sig_paisa(Decimal(slot["cost"]))  # type: ignore[arg-type]
-        sale_amt = _sig_paisa(Decimal(slot["sale"]))  # type: ignore[arg-type]
-        sell_fees = _sig_paisa(Decimal(slot["sell_fees"]))  # type: ignore[arg-type]
-        stt = _sig_paisa(Decimal(slot["stt"]))  # type: ignore[arg-type]
-        keys_out = tuple(sorted(slot["keys"]))  # type: ignore[arg-type]
         out[sale] = (
-            keys_out,
-            cost,
-            sale_amt,
-            sell_fees,
-            stt,
-            sale_amt - sell_fees - cost,
+            bucket_sig,
+            _sig_paisa(total[0]),
+            _sig_paisa(total[1]),
+            _sig_paisa(total[2]),
+            _sig_paisa(total[0] - total[1] - total_cost),
         )
     return out
 
@@ -5789,11 +5782,16 @@ def _prepare_simple_group(
             continue
         if ev.event_type not in ("BUY", "SELL"):
             return None
-        if ev.fees != ZERO or ev.quantity <= ZERO:
+        if ev.quantity <= ZERO:
             return None
         detail = ev.detail if isinstance(ev.detail, dict) else {}
-        if detail.get("stt") not in (None, "", "0", "0.0"):
-            return None
+        stt_raw = detail.get("stt")
+        if stt_raw not in (None, ""):
+            try:
+                if Decimal(str(stt_raw)) < ZERO:
+                    return None
+            except (ArithmeticError, ValueError):
+                return None
         if detail.get(DEPOSITORY_TXN_KEY):
             return None
         if ev.event_type == "BUY":
@@ -5849,29 +5847,41 @@ def _simple_link_outcomes(
             aid = ev.account_id
             qty = abs(ev.quantity)
             if ev.event_type == "BUY":
-                queues[aid].append([ev.trade_date, qty, ev.amount, ev.id])
+                queues[aid].append([ev.trade_date, qty, ev.amount, ev.fees, ev.id])
                 continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            stt = Decimal(str(detail.get("stt") or "0"))
             left = qty
-            slices: list[tuple[date, Decimal]] = []
-            gk = group_of.get(aid)
-            fallback = [aid, *[x for x in account_ids if x != aid]]
+            slices: list[tuple[date, Decimal, Decimal]] = []
 
-            def take_account(source_aid: int) -> None:
+            def take_lot(
+                source_aid: int, _slices: list[tuple[date, Decimal, Decimal]] = slices
+            ) -> None:
                 nonlocal left
                 queue = queues[source_aid]
                 while left > ZERO and queue:
-                    lot_day, lot_units, lot_cost, ev_id = queue[0]
+                    lot_day, lot_units, lot_cost, lot_fees, ev_id = queue[0]
                     piece = min(left, lot_units)
                     if piece >= lot_units:
                         queue.popleft()
                         cost_piece = lot_cost
+                        fee_piece = lot_fees
                     else:
                         frac = piece / lot_units
                         cost_piece = lot_cost * frac
-                        queue[0] = [lot_day, lot_units - piece, lot_cost - cost_piece, ev_id]
-                    slices.append((lot_day, cost_piece))
+                        fee_piece = lot_fees * frac
+                        queue[0] = [
+                            lot_day,
+                            lot_units - piece,
+                            lot_cost - cost_piece,
+                            lot_fees - fee_piece,
+                            ev_id,
+                        ]
+                    _slices.append((lot_day, piece, cost_piece + fee_piece))
                     left -= piece
 
+            gk = group_of.get(aid)
+            fallback = [aid, *[x for x in account_ids if x != aid]]
             if gk is not None:
                 group_aids = group_accounts.get(gk, [aid])
                 while left > ZERO:
@@ -5882,63 +5892,85 @@ def _simple_link_outcomes(
                         candidates,
                         key=lambda a: (
                             queues[a][0][0],
-                            queues[a][0][3],
+                            queues[a][0][4],
                             0 if a == aid else 1,
                         ),
                     )
                     queue = queues[best]
-                    lot_day, lot_units, lot_cost, ev_id = queue[0]
+                    lot_day, lot_units, lot_cost, lot_fees, ev_id = queue[0]
                     piece = min(left, lot_units)
                     if piece >= lot_units:
                         queue.popleft()
                         cost_piece = lot_cost
+                        fee_piece = lot_fees
                     else:
                         frac = piece / lot_units
                         cost_piece = lot_cost * frac
-                        queue[0] = [lot_day, lot_units - piece, lot_cost - cost_piece, ev_id]
-                    slices.append((lot_day, cost_piece))
+                        fee_piece = lot_fees * frac
+                        queue[0] = [
+                            lot_day,
+                            lot_units - piece,
+                            lot_cost - cost_piece,
+                            lot_fees - fee_piece,
+                            ev_id,
+                        ]
+                    slices.append((lot_day, piece, cost_piece + fee_piece))
                     left -= piece
             if left > ZERO:
                 # Other accounts as today: source account first, then account order.
                 for source_aid in fallback:
                     if left <= ZERO:
                         break
-                    take_account(source_aid)
-            cost_total = sum((cost for _day, cost in slices), ZERO)
-            keys_out = tuple(
+                    take_lot(source_aid)
+            buckets: dict[tuple[object, ...], list[Decimal]] = {}
+            cost_total = ZERO
+            for lot_day, piece, cost in slices:
+                key = _closed_match_sig_key(
+                    lot_day,
+                    True,
+                    True,
+                    None,
+                    "BUY",
+                    None,
+                    None,
+                    False,
+                    None,
+                    False,
+                    True,
+                    (),
+                    None,
+                    None,
+                    False,
+                    None,
+                )
+                bucket = buckets.setdefault(key, [ZERO, ZERO])
+                bucket[0] += piece
+                bucket[1] += cost
+                cost_total += cost
+            bucket_sig = tuple(
                 sorted(
-                    _closed_match_sig_key(
-                        lot_day,
-                        True,
-                        True,
-                        None,
-                        "BUY",
-                        None,
-                        None,
-                        False,
-                        None,
-                        False,
-                        True,
-                        (),
-                        None,
-                        None,
-                        False,
-                        None,
-                    )
-                    for lot_day, _cost in slices
+                    (key, str(values[0]), _sig_paisa(values[1]))
+                    for key, values in buckets.items()
                 )
             )
-            cost_q = _sig_paisa(cost_total)
             sale_q = _sig_paisa(ev.amount)
-            sales_sig[ev.id] = (keys_out, cost_q, sale_q, ZERO, ZERO, sale_q - cost_q)
+            fees_q = _sig_paisa(ev.fees)
+            stt_q = _sig_paisa(stt)
+            sales_sig[ev.id] = (
+                bucket_sig,
+                sale_q,
+                fees_q,
+                stt_q,
+                _sig_paisa(ev.amount - ev.fees - cost_total),
+            )
         held_units = ZERO
         held_cost = ZERO
         for aid in account_ids:
-            for _lot_day, lot_units, lot_cost, _ev_id in queues[aid]:
+            for _lot_day, lot_units, lot_cost, lot_fees, _ev_id in queues[aid]:
                 if lot_units <= ZERO:
                     continue
                 held_units += lot_units
-                held_cost += lot_cost
+                held_cost += lot_cost + lot_fees
         held_key = (owner_pan, next(iter(instruments)))
         held_sig = {
             held_key: (
