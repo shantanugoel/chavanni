@@ -20,7 +20,6 @@ from chavanni.core.export_format import (
     looks_like_exported_ledger_csv,
 )
 from chavanni.core.ingest import parsers as parser_registry
-from chavanni.core.ingest.parsers import mapped
 from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirmations
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
@@ -52,6 +51,7 @@ from chavanni.core.ingest.models import (
     SettledDepositoryRow,
     UnconfirmedAccount,
 )
+from chavanni.core.ingest.parsers import mapped
 from chavanni.core.ingest.pipeline.commit import (
     _import_transaction,
 )

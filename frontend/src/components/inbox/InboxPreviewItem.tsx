@@ -36,33 +36,44 @@ export const InboxPreviewItem: React.FC<{
   return (
                         <div className="p-3.5 pt-3 border-t border-[var(--cv-rule)] space-y-3 bg-[var(--cv-surface-raised)]">
                           {item.unknownFile ? (
-                            <>
-                              <UnknownFileGuidance
-                                info={item.unknownFile}
-                                onMatchColumns={
-                                  previewWithMapping
-                                    ? () => setMappingOpen((v) => !v)
-                                    : undefined
-                                }
-                              />
-                              {mappingOpen && previewWithMapping && (
-                                <ColumnMappingPanel
-                                  file={item.file}
-                                  fileName={item.fileName ?? item.file.name}
-                                  onClose={() => setMappingOpen(false)}
-                                  onContinue={async (mapping) => {
-                                    await previewWithMapping(item.id, mapping);
-                                    setMappingOpen(false);
-                                  }}
-                                />
-                              )}
-                            </>
+                            <UnknownFileGuidance
+                              info={item.unknownFile}
+                              onMatchColumns={
+                                previewWithMapping
+                                  ? () => setMappingOpen((v) => !v)
+                                  : undefined
+                              }
+                            />
                           ) : (
                             item.error && (
                               <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
                                 {item.error}
                               </div>
                             )
+                          )}
+                          {prev?.source_kind === "column_mapping" &&
+                            previewWithMapping &&
+                            !mappingOpen && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => setMappingOpen(true)}
+                                  className="px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px]"
+                                >
+                                  Change the column matching
+                                </button>
+                              </div>
+                            )}
+                          {mappingOpen && previewWithMapping && (
+                            <ColumnMappingPanel
+                              file={item.file}
+                              fileName={item.fileName ?? item.file.name}
+                              onClose={() => setMappingOpen(false)}
+                              onContinue={async (mapping) => {
+                                await previewWithMapping(item.id, mapping);
+                                setMappingOpen(false);
+                              }}
+                            />
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">

@@ -20,8 +20,8 @@ from fastapi import (
     UploadFile,
 )
 
-from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
 from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
 from chavanni.core.ingest.models import CommitBlockedError, ImportPreview, IngestionError
 from chavanni.core.ingest.parsers.mapped import (
     MappingQuestionsError,
@@ -71,7 +71,6 @@ from chavanni.web.schemas import (
     ImportFileDto,
     ImportPreviewErrorResponse,
     ImportPreviewResponse,
-    MappingQuestionsDto,
     LostEditDto,
     RereadPreviewDto,
     ReverseImportDto,

@@ -17,15 +17,15 @@ import re
 import sqlite3
 import zipfile
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP, localcontext
-from typing import Any, Mapping
+from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, localcontext
+from typing import Any
 from xml.etree import ElementTree as ET
 
 import openpyxl
 
-from chavanni.core.clock import today_ist
 from chavanni.core.ingest.accounts import account_key, normalize_reported_account
 from chavanni.core.ingest.file_guidance import mask_column_name
 from chavanni.core.ingest.models import (
@@ -836,7 +836,7 @@ def _suggest_field(name: str) -> str:
     if "isin" in tokens or joined.startswith("isin"):
         return "isin"
     if (
-        ("stt" in tokens or "securitiestransactiontax" in joined)
+        "stt" in tokens or "securitiestransactiontax" in joined
     ):
         return "stt"
     if any(t in _ID_WORDS for t in tokens) and any(
@@ -2136,11 +2136,7 @@ def _evaluate(
                         spec = cand_spec
                         matched_key = candidate_key
                         break
-            catalogue_exact: list[_CatalogueEntry] = []
-            used_source: str | None = None
             used_key: str | None = None
-            used_label: str | None = None
-            used_exact: list[_CatalogueEntry] = []
             if spec is None:
                 # Try exact catalogue matches: ticker first, then name. Before the user picks
                 # the file's kind, only offer candidates; never guess the kind from a name.
@@ -2155,19 +2151,14 @@ def _evaluate(
                 chosen_exact: list[_CatalogueEntry] = []
                 if len(ticker_matches) >= 1:
                     chosen_exact = ticker_matches
-                    used_source = "ticker"
-                    used_label = row_ticker
                     used_key = ticker_key
                 elif len(name_matches) >= 1:
                     chosen_exact = name_matches
-                    used_source = "name"
-                    used_label = row_name
                     used_key = name_key
                 if len(chosen_exact) == 1:
                     entry = chosen_exact[0]
                     spec = _entry_dict(entry)
                     matched_key = used_key or (ticker_key or name_key)
-                    catalogue_exact = chosen_exact
                 else:
                     # Ask with candidates (or all exact matches when more than one).
                     if not row_ticker and not row_name:
@@ -2317,11 +2308,6 @@ def _evaluate(
     # Ensure instruments dict includes only those actually used plus those answered? Effective
     # mapping output keeps keys resolved; keep only keys that are relevant to this file's rows or
     # were already there; avoid storing old row-specific junk from a changed column layout.
-    relevant_keys = set(instrument_questions.keys())
-    # Include resolved catalogue/saved keys used by rows: gather from mapping used per row.
-    # We added every resolved matched key to effective_instruments in the row loop.
-    # Keep all entries that look like canonical keys from file rows; easiest: prune keys not in
-    # effective_instruments values used? We track used_keys below.
     # Build left_out summaries in insertion order.
     left_out: list[dict[str, Any]] = [
         {"reason": reason, "count": count}

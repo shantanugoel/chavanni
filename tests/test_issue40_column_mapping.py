@@ -19,11 +19,10 @@ from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers.mapped import (
-    MappingParseContext,
     analyze_mapping,
-    parse_mapped_number,
     delete_saved_mapping,
     list_saved_mappings,
+    parse_mapped_number,
 )
 from chavanni.core.ingest.pipeline import (
     commit_import,
@@ -490,10 +489,10 @@ def test_quantity_sign_and_all_purchases_only_when_user_says_so(tmp_path: Path) 
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Qty,Price\n"
-        "2026-04-10,MADEUP,10,100\n"
-        "2026-04-12,MADEUP,-4,120\n"
-    ).encode()
+        b"Date,Ticker,Qty,Price\n"
+        b"2026-04-10,MADEUP,10,100\n"
+        b"2026-04-12,MADEUP,-4,120\n"
+    )
     plan = plan_file(conn, raw, "sign.csv")
     assert plan["questions"]["type_source"]["needed"] is True
     mapping = unique_mapping(
@@ -527,9 +526,9 @@ def test_ambiguous_date_order_is_asked_and_never_guessed(tmp_path: Path) -> None
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "05/06/2026,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"05/06/2026,MADEUP,Buy,10,100\n"
+    )
     plan = plan_file(conn, raw, "dates.csv")
     assert plan["questions"]["date_order"]["needed"] is True
     assert plan["questions"]["date_order"]["value"] is None
@@ -553,10 +552,10 @@ def test_contradicting_dates_refuse_and_name_both_rows(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "13/05/2026,MADEUP,Buy,10,100\n"
-        "05/13/2026,MADEUP,Buy,5,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"13/05/2026,MADEUP,Buy,10,100\n"
+        b"05/13/2026,MADEUP,Buy,5,100\n"
+    )
     plan = plan_file(conn, raw, "bad-dates.csv")
     text = " ".join(plan["errors"])
     assert "Row 2" in text and "13/05/2026" in text
@@ -577,17 +576,17 @@ def test_saved_date_order_contradicted_by_new_file_is_asked_again(tmp_path: Path
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     first = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "13/05/2026,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"13/05/2026,MADEUP,Buy,10,100\n"
+    )
     plan1 = plan_file(conn, first, "one.csv")
     mapping1 = unique_mapping(plan1, kind="shares_etf", account_name="Made Up Broker")
     mapping1["instruments"] = dict(plan1["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, first, "one.csv", mapping1)
     second = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "05/13/2026,MADEUP,Buy,5,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"05/13/2026,MADEUP,Buy,5,100\n"
+    )
     plan2 = plan_file(conn, second, "two.csv")
     # The saved mapping would say day/month/year, but this file clearly says month/day/year.
     assert plan2["questions"]["date_order"]["needed"] is True
@@ -680,9 +679,9 @@ def test_mismatching_amount_and_amount_includes_fees(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price,Amount,Fees\n"
-        "2026-04-10,MADEUP,Buy,10,100,1200,20\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price,Amount,Fees\n"
+        b"2026-04-10,MADEUP,Buy,10,100,1200,20\n"
+    )
     plan = plan_file(conn, raw, "mismatch.csv")
     assert any("Row 2" in e and "Amount" in e for e in plan["errors"])
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
@@ -692,9 +691,9 @@ def test_mismatching_amount_and_amount_includes_fees(tmp_path: Path) -> None:
     assert "Row 2" in str(exc.value) and "Amount" in str(exc.value)
 
     with_fees = (
-        "Date,Ticker,Type,Qty,Price,Amount,Fees\n"
-        "2026-04-10,MADEUP,Buy,10,100,1020,20\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price,Amount,Fees\n"
+        b"2026-04-10,MADEUP,Buy,10,100,1020,20\n"
+    )
     plan2 = plan_file(conn, with_fees, "fees.csv")
     good = unique_mapping(
         plan2,
@@ -714,11 +713,11 @@ def test_type_words_unknown_blocks_and_restricted_can_only_be_left_out(tmp_path:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Purchase,10,100\n"
-        "2026-04-11,MADEUP,Magic Trade,5,100\n"
-        "2026-04-12,MADEUP,Dividend,1,10\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Purchase,10,100\n"
+        b"2026-04-11,MADEUP,Magic Trade,5,100\n"
+        b"2026-04-12,MADEUP,Dividend,1,10\n"
+    )
     plan = plan_file(conn, raw, "words.csv")
     words = {w["word"]: w for w in plan["questions"]["words"]}
     assert words["Purchase"]["value"] == "buy"
@@ -766,10 +765,10 @@ def test_instruments_near_names_are_asked_with_candidates_and_new_entered_by_isi
         name="Made Up Flexi Cap Direct Growth",
     )
     raw = (
-        "Date,Scheme Name,Type,Units,Amount,Folio\n"
-        "10-Apr-2026,Made Up Flexi Cap Growth,Purchase,10,1000,123\n"
-        "11-Apr-2026,Made Up Brand New Fund,Purchase,5,500,123\n"
-    ).encode()
+        b"Date,Scheme Name,Type,Units,Amount,Folio\n"
+        b"10-Apr-2026,Made Up Flexi Cap Growth,Purchase,10,1000,123\n"
+        b"11-Apr-2026,Made Up Brand New Fund,Purchase,5,500,123\n"
+    )
     plan = plan_file(conn, raw, "funds.csv")
     qs = {q["label"]: q for q in plan["questions"]["instruments"]}
     near = qs["Made Up Flexi Cap Growth"]
@@ -815,10 +814,10 @@ def test_identical_trades_stay_two_and_transaction_id_dedups(tmp_path: Path) -> 
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     plan = plan_file(conn, raw, "same.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
     mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
@@ -1005,13 +1004,13 @@ def test_saved_mapping_matches_columns_in_order_and_file_kind_and_is_archived(tm
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     plan = plan_file(conn, raw, "a.csv")
     mapping = unique_mapping(plan, kind="shares_etf", account_name="Made Up Broker")
     mapping["instruments"] = dict(plan["mapping"].get("instruments") or {})
-    res = commit_mapped(conn, cfg, raw, "a.csv", mapping)
+    commit_mapped(conn, cfg, raw, "a.csv", mapping)
     saved = list_saved_mappings(conn)
     assert len(saved) == 1
     assert saved[0]["columns"] == ["Date", "Ticker", "Type", "Qty", "Price"]
@@ -1040,9 +1039,9 @@ def test_api_unknown_file_plan_preview_commit_and_saved_mapping(tmp_path: Path) 
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     with client_for(cfg, conn) as client:
         unknown = client.post(
             "/api/imports/preview",
@@ -1113,9 +1112,9 @@ def test_cli_unknown_says_match_yourself_and_uses_saved_mapping(
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     path = tmp_path / "unknown.csv"
     path.write_bytes(raw)
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
@@ -1145,9 +1144,9 @@ def test_cli_saved_mapping_with_a_new_word_is_refused_with_the_same_list(
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     path = tmp_path / "unknown.csv"
     path.write_bytes(raw)
     plan = plan_file(conn, raw, "unknown.csv")
@@ -1156,10 +1155,10 @@ def test_cli_saved_mapping_with_a_new_word_is_refused_with_the_same_list(
     commit_mapped(conn, cfg, raw, "unknown.csv", mapping)
     conn.close()
     new_raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-        "2026-04-11,MADEUP,Mystery,5,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+        b"2026-04-11,MADEUP,Mystery,5,100\n"
+    )
     path.write_bytes(new_raw)
     monkeypatch.setenv("CHAVANNI_DATA_DIR", str(cfg.data_dir))
     monkeypatch.setenv("CHAVANNI_CONFIG_DIR", str(cfg.config_dir))
@@ -1181,18 +1180,18 @@ def test_saved_mapping_asks_a_new_instrument_name_and_lists_candidates(tmp_path:
     other_isin = "INE123A01010"
     add_instrument(conn, kind="equity", isin=other_isin, ticker="NEWT", name="New Thing Ltd")
     first = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+    )
     plan1 = plan_file(conn, first, "one.csv")
     mapping1 = unique_mapping(plan1, kind="shares_etf", account_name="Made Up Broker")
     mapping1["instruments"] = dict(plan1["mapping"].get("instruments") or {})
     commit_mapped(conn, cfg, first, "one.csv", mapping1)
     second = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,10,100\n"
-        "2026-04-11,NEWT,Buy,5,200\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,10,100\n"
+        b"2026-04-11,NEWT,Buy,5,200\n"
+    )
     plan2 = plan_file(conn, second, "two.csv")
     assert plan2["saved_mapping"] is not None
     qs = [q for q in plan2["questions"]["instruments"] if q["label"] == "NEWT"]
@@ -1228,9 +1227,9 @@ def test_pan_in_file_value_is_masked_in_mapping_errors(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,1,ABCDE1234F\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,1,ABCDE1234F\n"
+    )
     plan = plan_file(conn, raw, "pan.csv")
     text = " ".join(plan["errors"])
     assert "ABCDE1234F" not in text
@@ -1243,13 +1242,13 @@ def test_empty_rows_and_subtotal_rows_are_shown_as_left_out(tmp_path: Path) -> N
     cfg, conn = setup(tmp_path)
     add_instrument(conn, kind="equity", isin=REL, ticker="MADEUP", name="Made Up Ltd")
     raw = (
-        "Date,Ticker,Type,Qty,Price\n"
-        "2026-04-10,MADEUP,Buy,1,100\n"
-        "\n"
-        "Subtotal,,,,100\n"
-        "2026-04-11,MADEUP,Buy,1,100\n"
-        "Total,,,,200\n"
-    ).encode()
+        b"Date,Ticker,Type,Qty,Price\n"
+        b"2026-04-10,MADEUP,Buy,1,100\n"
+        b"\n"
+        b"Subtotal,,,,100\n"
+        b"2026-04-11,MADEUP,Buy,1,100\n"
+        b"Total,,,,200\n"
+    )
     plan = plan_file(conn, raw, "rows.csv")
     reasons = {r["reason"]: r["count"] for r in plan["left_out"]}
     assert reasons["Empty row"] == 1
