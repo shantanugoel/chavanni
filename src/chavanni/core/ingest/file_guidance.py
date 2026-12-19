@@ -492,6 +492,8 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
         parts.append("It is locked with a password.")
     elif inspection.kind == "pdf":
         parts.append("It does not look like a CAMS/KFintech or NSDL/CDSL CAS statement.")
+    if inspection.kind in ("csv", "excel"):
+        parts.append('You can import this file in the Inbox with "Match the columns yourself".')
     parts.append(
         "Supported formats: "
         + "; ".join(f"{f.name} ({f.format}) — {f.download}" for f in supported)
@@ -526,6 +528,7 @@ class UnknownFileError(IngestionError):
             "brand": info.brand,
             "columns": list(info.columns),
             "other_columns": info.other_columns,
+            "can_match_columns": info.kind in ("csv", "excel"),
             "supported_formats": [f.as_dict() for f in info.supported],
             "recommended_downloads": [f.as_dict() for f in info.recommended],
         }

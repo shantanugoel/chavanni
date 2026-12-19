@@ -8,6 +8,8 @@ export type PanDto = components["schemas"]["PanDto"];
 export type AccountDto = components["schemas"]["AccountDto"];
 export type FreshnessChipDto = components["schemas"]["FreshnessChipDto"];
 export type ScheduledJobDto = components["schemas"]["ScheduledJobDto"];
+export type ColumnMappingPlan = components["schemas"]["ColumnMappingPlanDto"];
+export type SavedColumnMapping = components["schemas"]["SavedColumnMappingDto"];
 
 export type InboxSubTab = "upload" | "history" | "jobs";
 
@@ -27,6 +29,8 @@ export interface UnknownFileDetail {
   other_columns?: number;
   supported_formats: SupportedFormatDetail[];
   recommended_downloads: SupportedFormatDetail[];
+  can_match_columns?: boolean;
+  mapping_missing?: string[];
 }
 
 export interface LostEditDetail {
@@ -88,6 +92,8 @@ export interface BatchItem {
   rereadImportId?: number;
   rereadPassword?: string;
   unknownFile?: UnknownFileDetail | null;
+  /** The column mapping used for this file, so a PAN change previews it again (issue #40). */
+  mapping?: Record<string, unknown> | null;
 }
 
 export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;

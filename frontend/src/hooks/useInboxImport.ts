@@ -96,6 +96,9 @@ export function useInboxImport({
         const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
         if (pw) fd.append("password", pw);
         if (sourceKind && item.rereadImportId == null) fd.append("source_kind", sourceKind);
+        if (item.mapping && item.rereadImportId == null) {
+          fd.append("mapping", JSON.stringify(item.mapping));
+        }
         const confs: Record<string, string> = {};
         for (const [key, pan] of Object.entries(choicesForFile(current, nextPanMap))) {
           if (pan.trim()) confs[key] = pan.trim().toUpperCase();
@@ -275,6 +278,80 @@ export function useInboxImport({
     setError(null);
     setCommitResult(null);
     setStepText(null);
+  };
+
+  const previewWithMapping = async (
+    itemId: string,
+    mapping: Record<string, unknown>
+  ): Promise<ImportPreviewResponse> => {
+    const target = batchItems.find((it) => it.id === itemId);
+    if (!target) throw new Error("This file is no longer in the list.");
+    setPreviewing(true);
+    setError(null);
+    setCommitResult(null);
+    setStepText(`Reading ${target.fileName ?? target.file.name} & matching folios…`);
+    try {
+      const fd = new FormData();
+      fd.append("file", target.file);
+      if (sourceKind) fd.append("source_kind", sourceKind);
+      fd.append("mapping", JSON.stringify(mapping));
+      const res = await onPreview(fd);
+      setBatchItems((cur) =>
+        cur.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                preview: res,
+                error: null,
+                unknownFile: null,
+                commitError: null,
+                commitResult: null,
+                conflictResolutions: initialConflictResolutions(res),
+                depositoryAnswers: {},
+                mapping,
+              }
+            : it
+        )
+      );
+      setExpandedIds((prev) => ({ ...prev, [itemId]: true }));
+      const nextPanMap: Record<string, string> = {};
+      const nextCustomPan: Record<string, boolean> = {};
+      for (const acc of res.unconfirmed_accounts) {
+        const key = cardKey(acc);
+        const candidate =
+          acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
+        nextPanMap[key] = candidate;
+        if (candidate && !pans.some((p) => p.pan === candidate)) {
+          nextCustomPan[key] = true;
+        }
+      }
+      setPanMap((prev) => ({ ...nextPanMap, ...prev }));
+      setCustomPanAccounts((prev) => ({ ...nextCustomPan, ...prev }));
+      setAccountOverrides({});
+      setPanBeforeLink({});
+      setConfirmLostEdits(false);
+      setStepText("Ready to review (1 file)");
+      return res;
+    } catch (err) {
+      setBatchItems((cur) =>
+        cur.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                preview: null,
+                error: err instanceof Error ? err.message : "Failed to parse file",
+                unknownFile: unknownFileFromError(err) ?? it.unknownFile,
+                commitError: null,
+                commitResult: null,
+              }
+            : it
+        )
+      );
+      setStepText(null);
+      throw err;
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const handlePreview = async (e: React.FormEvent) => {
@@ -653,6 +730,7 @@ export function useInboxImport({
     removeFile,
     clearAllFiles,
     handlePreview,
+    previewWithMapping,
     startReread,
     handleCommit,
     downloadCsvTemplate,

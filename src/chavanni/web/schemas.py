@@ -1809,6 +1809,10 @@ class ImportPreviewResponse(BaseModel):
         description="Stored depository rows that this file's broker trades settle when it is committed.",
     )
     warnings: list[str]
+    used_saved_mapping: bool = Field(
+        default=False,
+        description="True when a saved column mapping was used automatically for this file.",
+    )
     reread: RereadPreviewDto | None = Field(
         default=None,
         description="Set by Read this file again: what undo+import shows and the saved starting choices.",
@@ -1836,6 +1840,136 @@ class UnknownFileDto(BaseModel):
     )
     supported_formats: list[SupportedFormatDto]
     recommended_downloads: list[SupportedFormatDto]
+    can_match_columns: bool = Field(
+        default=False,
+        description="True for CSV and Excel files that can be imported with Match the columns yourself.",
+    )
+    mapping_missing: list[str] = Field(
+        default_factory=list,
+        description="Open questions of a saved column mapping that fits this file.",
+    )
+
+
+class ColumnMappingColumnDto(BaseModel):
+    index: int
+    name: str
+    field: str
+    suggested_field: str
+
+
+class ColumnMappingSheetDto(BaseModel):
+    name: str
+    hidden: bool = False
+
+
+class ColumnMappingWordQuestionDto(BaseModel):
+    word: str
+    count: int
+    value: str | None = None
+    suggested: str | None = None
+    restricted: bool = False
+    allowed: list[str]
+    note: str | None = None
+
+
+class ColumnMappingInstrumentCandidateDto(BaseModel):
+    isin: str | None = None
+    ticker: str | None = None
+    name: str
+    kind: str
+
+
+class ColumnMappingInstrumentQuestionDto(BaseModel):
+    key: str
+    label: str
+    source: str
+    count: int
+    candidates: list[ColumnMappingInstrumentCandidateDto]
+    value: dict[str, Any] | None = None
+
+
+class ColumnMappingKindQuestionDto(BaseModel):
+    needed: bool
+    value: str | None = None
+
+
+class ColumnMappingDateOrderQuestionDto(BaseModel):
+    needed: bool
+    value: str | None = None
+    reason: str | None = None
+
+
+class ColumnMappingTypeSourceQuestionDto(BaseModel):
+    needed: bool
+    value: str | None = None
+    options: list[str] = Field(default_factory=list)
+
+
+class ColumnMappingQuestionsDto(BaseModel):
+    kind: ColumnMappingKindQuestionDto
+    date_order: ColumnMappingDateOrderQuestionDto
+    type_source: ColumnMappingTypeSourceQuestionDto
+    words: list[ColumnMappingWordQuestionDto]
+    instruments: list[ColumnMappingInstrumentQuestionDto]
+
+
+class ColumnMappingSampleRowDto(BaseModel):
+    date: str
+    event_type: str
+    name: str
+    quantity: str
+    price: str
+    amount: str
+    fees: str
+    stt: str | None = None
+
+
+class ColumnMappingLeftOutDto(BaseModel):
+    reason: str
+    count: int
+
+
+class SavedColumnMappingDto(BaseModel):
+    id: int
+    file_kind: str
+    columns: list[str]
+    kind: str | None = None
+    created_at: str
+
+
+class ColumnMappingSavedInfoDto(BaseModel):
+    id: int
+    created_at: str
+    file_kind: str
+    columns: list[str]
+    kind: str | None = None
+
+
+class ColumnMappingPlanDto(BaseModel):
+    file_kind: str
+    file_kind_label: str
+    columns: list[ColumnMappingColumnDto]
+    sheets: list[ColumnMappingSheetDto]
+    selected_sheet: str | None = None
+    sheet_question: bool = False
+    hidden_sheet_notice: str | None = None
+    formula_notice: str | None = None
+    mapping: dict[str, Any]
+    questions: ColumnMappingQuestionsDto
+    sample_rows: list[ColumnMappingSampleRowDto]
+    left_out: list[ColumnMappingLeftOutDto]
+    errors: list[str]
+    error_count: int
+    missing: list[str]
+    can_preview: bool
+    warnings: list[str] = Field(default_factory=list)
+    saved_mapping: ColumnMappingSavedInfoDto | None = None
+
+
+class MappingQuestionsDto(BaseModel):
+    code: str = "mapping_questions"
+    message: str
+    missing: list[str]
 
 
 class CommitBlockedDto(BaseModel):
@@ -1846,7 +1980,7 @@ class CommitBlockedDto(BaseModel):
 
 
 class ImportPreviewErrorResponse(BaseModel):
-    detail: str | UnknownFileDto | CommitBlockedDto
+    detail: str | UnknownFileDto | CommitBlockedDto | MappingQuestionsDto
 
 
 class LostEditDto(BaseModel):

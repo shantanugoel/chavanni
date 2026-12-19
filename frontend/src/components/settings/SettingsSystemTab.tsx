@@ -3,6 +3,7 @@ import React from "react";
 import type { components } from "../../api/schema";
 import { ToggleSwitch } from "../common/ToggleSwitch";
 import { DatabaseBackupCard } from "./DatabaseBackupCard";
+import { SavedColumnMappingsCard } from "./SavedColumnMappingsCard";
 import { FullBackupCard } from "./FullBackupCard";
 import { SecondBackupCard } from "./SecondBackupCard";
 import { CRON_PRESETS } from "../../lib/cron";
@@ -379,6 +380,7 @@ export const SettingsSystemTab: React.FC<{
             <SecondBackupCard summary={summary} onUpdatePreferences={onUpdatePreferences} />
           )}
           <FullBackupCard summary={summary} />
+          <SavedColumnMappingsCard onMessage={(m) => setStatusMsg(m)} />
 
           <div className="cv-card p-5 space-y-3">
             <div>

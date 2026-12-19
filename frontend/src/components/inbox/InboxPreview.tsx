@@ -352,6 +352,7 @@ export const InboxPreview: React.FC<{
                           setAnswers={setAnswers}
                           setDiffFilter={setDiffFilter}
                           diffFilter={diffFilter}
+                          previewWithMapping={s.previewWithMapping}
                         />
                       )}
                     </div>

@@ -1066,6 +1066,10 @@ def _import_transaction(
             },
             force_reparse=force_reparse,
         )
+        if preview.column_mapping:
+            from chavanni.core.ingest.parsers.mapped import save_mapping
+
+            save_mapping(conn, import_file_id, preview.column_mapping)
 
     return _RunOutcome(
         result=ImportResult(
@@ -1252,6 +1256,7 @@ def _store_commit(
         "statement": statement_to_json(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
+        "mapping": preview.column_mapping,
         "account_ids": dict(account_ids),
         "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),

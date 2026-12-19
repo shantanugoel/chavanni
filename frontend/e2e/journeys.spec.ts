@@ -267,6 +267,101 @@ test("reading a file again shows the new units as soon as an answer changes", as
   );
 });
 
+test("matches the columns of an unknown CSV by keyboard and imports it", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  const nav = primaryNav(page);
+  await nav.getByRole("button", { name: "Inbox & Sync" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+
+  const name = "mapped-e2e.csv";
+  const csv = [
+    "Made Up Broker Export",
+    "Trade Date,Type,Stock Name,Ticker,Qty,Rate,Amount,Fees,STT",
+    `05/06/2026,Purchase,${HOLDING.name},${HOLDING.ticker},1,100.00,100.00,1.00,0.10`,
+    `07/06/2026,Redemption,${HOLDING.name},${HOLDING.ticker},1,110.00,110.00,0.50,0.11`,
+    "Total,,,,,,210.00,1.50,0.21",
+    "",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles({
+    name,
+    mimeType: "text/csv",
+    buffer: Buffer.from(csv),
+  });
+  await expect(page.getByText(name)).toBeVisible();
+  await page.getByRole("button", { name: "Preview diff" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Match the columns yourself").first()).toBeVisible();
+  await page.getByRole("button", { name: "Match the columns yourself" }).focus();
+  await page.keyboard.press("Enter");
+
+  const panel = page.getByRole("region", { name: "Match the columns yourself" });
+  await expect(panel).toBeVisible();
+  await page.getByLabel("Account name").focus();
+  await page.keyboard.type("Made Up Broker");
+  const kind = page.getByLabel("What kind of holdings are in this file?");
+  await kind.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(kind).toHaveValue("shares_etf");
+  const dateOrder = page.getByLabel("Date order");
+  await dateOrder.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(dateOrder).toHaveValue("dmy");
+
+  await expect(page.getByText("First rows as Chavanni reads them")).toBeVisible();
+  await expect(panel).toContainText("5 Jun 2026");
+  await expect(panel).toContainText("Buy");
+  await expect(panel).toContainText("Sell");
+  await expect(panel).toContainText(HOLDING.name);
+  await expect(panel).toContainText("Total row (1 row)");
+
+  await page.getByRole("button", { name: "Continue to preview" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: `Diff preview: ${name}` })).toBeVisible();
+  await expect(page.getByText("+2 new").first()).toBeVisible();
+  // Choose a PAN by keyboard; the mapping is kept when the preview refreshes.
+  const panSelect = page.getByLabel(/PAN for Made Up Broker/);
+  await panSelect.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(panSelect).not.toHaveValue("");
+  await expect(page.getByText("Before you can commit:")).toHaveCount(0);
+
+  const commit = page.getByRole("button", { name: /Commit 2 transactions/ });
+  await expect(commit).toBeEnabled();
+  await commit.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByText(/Committed 1 file: 2 transactions inserted/)).toBeVisible();
+
+  await nav.getByRole("button", { name: "Holdings" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /Ledger events \(/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("row", { name: /2026-06-07/ })).toBeVisible();
+
+  // Undo the mapped import from Import history, by keyboard.
+  await nav.getByRole("button", { name: "Inbox & Sync" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /Import history/ }).focus();
+  await page.keyboard.press("Enter");
+  const importRow = page.getByRole("row", { name: new RegExp(name) });
+  await expect(importRow).toContainText("committed");
+  await importRow.getByRole("button", { name: "Reverse" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(importRow.getByRole("button", { name: "Reverse import" })).toBeVisible();
+  await importRow.getByRole("button", { name: "Reverse import" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(importRow).toContainText("reversed");
+  await nav.getByRole("button", { name: "Holdings" }).focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: /Ledger events \(/ }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("row", { name: /2026-06-07/ })).toHaveCount(0);
+});
+
 test("shows the tax worksheet for one PAN and switches to another", async ({
   page,
   appServer,

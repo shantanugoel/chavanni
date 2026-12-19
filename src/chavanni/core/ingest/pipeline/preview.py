@@ -19,6 +19,7 @@ from chavanni.core.export_format import (
     looks_like_exported_ledger_csv,
 )
 from chavanni.core.ingest import parsers as parser_registry
+from chavanni.core.ingest.parsers import mapped
 from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirmations
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
@@ -116,6 +117,9 @@ def detect_and_parse(
     *,
     password: str | None = None,
     source_kind: str | None = None,
+    mapping: Mapping[str, object] | None = None,
+    conn: sqlite3.Connection | None = None,
+    from_saved_mapping: bool = False,
 ) -> ParsedStatement:
     """Detect statement format from explicit override or extension/content and parse."""
     if len(raw_bytes) > MAX_UPLOAD_BYTES:
@@ -124,26 +128,51 @@ def detect_and_parse(
         raise IngestionError("Uploaded file is empty.")
     if looks_like_exported_ledger_csv(raw_bytes):
         raise IngestionError(LEDGER_CSV_SPREADSHEET_MESSAGE)
-    try:
-        detection = parser_registry.detect(raw_bytes, filename, source_kind)
-    except IngestionError as exc:
-        if str(exc).startswith("Unsupported source_kind"):
-            raise
-        raise unknown_file_error(raw_bytes, filename) from exc
-    try:
+    if mapping is not None:
+        detection = parser_registry.Detection(mapped.NAME, "column mapping supplied", 1.0)
+        context = mapped.MappingParseContext(
+            conn=conn,
+            mapping=mapping,
+            saved_mapping=from_saved_mapping,
+        )
         return parser_registry.parse(
             detection,
             raw_bytes,
             filename,
             password=password,
             source_kind=source_kind,
+            context=context,
         )
-    except PasswordRequiredError:
-        raise
+    unknown_exc: IngestionError | None = None
+    try:
+        detection = parser_registry.detect(raw_bytes, filename, source_kind)
     except IngestionError as exc:
-        if _format_mismatch_error(detection.parser, exc):
-            raise unknown_file_error(raw_bytes, filename) from exc
-        raise
+        if str(exc).startswith("Unsupported source_kind"):
+            raise
+        unknown_exc = unknown_file_error(raw_bytes, filename)
+        detection = None
+    if detection is not None:
+        try:
+            return parser_registry.parse(
+                detection,
+                raw_bytes,
+                filename,
+                password=password,
+                source_kind=source_kind,
+            )
+        except PasswordRequiredError:
+            raise
+        except IngestionError as exc:
+            if _format_mismatch_error(detection.parser, exc):
+                unknown_exc = unknown_file_error(raw_bytes, filename)
+            else:
+                raise
+    assert unknown_exc is not None
+    if conn is not None and source_kind is None:
+        saved = mapped.parse_with_saved_mapping(conn, raw_bytes, filename)
+        if saved is not None:
+            return saved
+    raise unknown_exc
 
 
 def _same_decimal(a: object, b: object) -> bool:
@@ -247,6 +276,7 @@ def preview_import(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    mapping: Mapping[str, object] | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = clean_confirmations(pan_confirmations)
@@ -260,7 +290,14 @@ def preview_import(
     ):
         archive = parse_ledger_export(raw_bytes)
         return build_export_preview(conn, archive, raw_bytes, filename)
-    parsed = detect_and_parse(raw_bytes, filename, password=password, source_kind=source_kind)
+    parsed = detect_and_parse(
+        raw_bytes,
+        filename,
+        password=password,
+        source_kind=source_kind,
+        mapping=mapping,
+        conn=conn,
+    )
     return preview_statement(
         conn,
         parsed,
@@ -350,6 +387,19 @@ def preview_statement(
     ignored_list = list_ignored_instruments(conn)
     ignored_ev_counts: dict[str, int] = {}
     ignored_inst_keys: set[str] = set()
+    inst_row_cache: dict[tuple[object, ...], sqlite3.Row | None] = {}
+
+    def _cached_inst_row(inst: object) -> sqlite3.Row | None:
+        key = (
+            getattr(inst, "isin", None),
+            getattr(inst, "amfi_code", None),
+            getattr(inst, "ticker", None),
+            getattr(inst, "kind", None),
+            getattr(inst, "name", None),
+        )
+        if key not in inst_row_cache:
+            inst_row_cache[key] = _find_existing_instrument(conn, inst)
+        return inst_row_cache[key]
 
     for row_idx, ev in enumerate(parsed.events):
         acc = acc_by_key[ev.account_key]
@@ -388,7 +438,7 @@ def preview_statement(
         conflicting_id: int | None = None
         held_id: int | None = None
         skipped_before_flag = False
-        inst_row = _find_existing_instrument(conn, inst)
+        inst_row = _cached_inst_row(inst)
 
         ignored_hit = match_ignored_instrument(
             ignored_list,
@@ -666,6 +716,11 @@ def preview_statement(
         settled_depository=safe_settled,
         depository_groups=safe_groups,
         account_overrides=dict(overrides),
+        column_mapping=parsed.column_mapping,
+        used_saved_mapping=bool(
+            isinstance(parsed.column_mapping, dict)
+            and parsed.column_mapping.get("used_saved_mapping")
+        ),
     )
 
 def _dry_run_import(
@@ -1271,6 +1326,7 @@ def preview_import_with_auto_unlock(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    mapping: Mapping[str, object] | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     try:
@@ -1283,6 +1339,7 @@ def preview_import_with_auto_unlock(
             force_reparse=force_reparse,
             pan_confirmations=pan_confirmations,
             account_overrides=account_overrides,
+            mapping=mapping,
         )
     except PasswordRequiredError as first_exc:
         if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
@@ -1305,6 +1362,7 @@ def preview_import_with_auto_unlock(
                     force_reparse=force_reparse,
                     pan_confirmations=pan_confirmations,
                     account_overrides=account_overrides,
+                    mapping=mapping,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
                 return prev_unlocked

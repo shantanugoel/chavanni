@@ -816,6 +816,8 @@ def _run_command(
                     force_reparse=args.force_reparse,
                     pan_confirmations={u.account_key: args.pan for u in prev.unconfirmed_accounts},
                 )
+            if prev.used_saved_mapping:
+                print("Using saved column mapping.")
             print(
                 f"Preview {prev.source_kind} ({prev.parser_version}): +{prev.new_count} new, "
                 f"={prev.duplicate_count} duplicate, !{prev.conflict_count} conflict, "

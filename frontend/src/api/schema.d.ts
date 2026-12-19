@@ -627,6 +627,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/imports/mapping/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Api Mapping Plan */
+        post: operations["api_mapping_plan_api_imports_mapping_plan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports/mapping/saved": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Api Saved Column Mappings */
+        get: operations["api_saved_column_mappings_api_imports_mapping_saved_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports/mapping/saved/{mapping_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Api Delete Saved Column Mapping */
+        delete: operations["api_delete_saved_column_mapping_api_imports_mapping_saved__mapping_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/imports/{import_file_id}/reread": {
         parameters: {
             query?: never;
@@ -1400,6 +1451,20 @@ export interface components {
             pan_confirmations?: string | null;
             /** Account Overrides */
             account_overrides?: string | null;
+            /** Mapping */
+            mapping?: string | null;
+        };
+        /** Body_api_mapping_plan_api_imports_mapping_plan_post */
+        Body_api_mapping_plan_api_imports_mapping_plan_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /** Sheet */
+            sheet?: string | null;
+            /** Mapping */
+            mapping?: string | null;
         };
         /** Body_api_reread_import_api_imports__import_file_id__reread_post */
         Body_api_reread_import_api_imports__import_file_id__reread_post: {
@@ -1582,6 +1647,191 @@ export interface components {
              * @default 0
              */
             other_changed_sales: number;
+        };
+        /** ColumnMappingColumnDto */
+        ColumnMappingColumnDto: {
+            /** Index */
+            index: number;
+            /** Name */
+            name: string;
+            /** Field */
+            field: string;
+            /** Suggested Field */
+            suggested_field: string;
+        };
+        /** ColumnMappingDateOrderQuestionDto */
+        ColumnMappingDateOrderQuestionDto: {
+            /** Needed */
+            needed: boolean;
+            /** Value */
+            value?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** ColumnMappingInstrumentCandidateDto */
+        ColumnMappingInstrumentCandidateDto: {
+            /** Isin */
+            isin?: string | null;
+            /** Ticker */
+            ticker?: string | null;
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+        };
+        /** ColumnMappingInstrumentQuestionDto */
+        ColumnMappingInstrumentQuestionDto: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Count */
+            count: number;
+            /** Candidates */
+            candidates: components["schemas"]["ColumnMappingInstrumentCandidateDto"][];
+            /** Value */
+            value?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** ColumnMappingKindQuestionDto */
+        ColumnMappingKindQuestionDto: {
+            /** Needed */
+            needed: boolean;
+            /** Value */
+            value?: string | null;
+        };
+        /** ColumnMappingLeftOutDto */
+        ColumnMappingLeftOutDto: {
+            /** Reason */
+            reason: string;
+            /** Count */
+            count: number;
+        };
+        /** ColumnMappingPlanDto */
+        ColumnMappingPlanDto: {
+            /** File Kind */
+            file_kind: string;
+            /** File Kind Label */
+            file_kind_label: string;
+            /** Columns */
+            columns: components["schemas"]["ColumnMappingColumnDto"][];
+            /** Sheets */
+            sheets: components["schemas"]["ColumnMappingSheetDto"][];
+            /** Selected Sheet */
+            selected_sheet?: string | null;
+            /**
+             * Sheet Question
+             * @default false
+             */
+            sheet_question: boolean;
+            /** Hidden Sheet Notice */
+            hidden_sheet_notice?: string | null;
+            /** Formula Notice */
+            formula_notice?: string | null;
+            /** Mapping */
+            mapping: {
+                [key: string]: unknown;
+            };
+            questions: components["schemas"]["ColumnMappingQuestionsDto"];
+            /** Sample Rows */
+            sample_rows: components["schemas"]["ColumnMappingSampleRowDto"][];
+            /** Left Out */
+            left_out: components["schemas"]["ColumnMappingLeftOutDto"][];
+            /** Errors */
+            errors: string[];
+            /** Error Count */
+            error_count: number;
+            /** Missing */
+            missing: string[];
+            /** Can Preview */
+            can_preview: boolean;
+            /** Warnings */
+            warnings?: string[];
+            saved_mapping?: components["schemas"]["ColumnMappingSavedInfoDto"] | null;
+        };
+        /** ColumnMappingQuestionsDto */
+        ColumnMappingQuestionsDto: {
+            kind: components["schemas"]["ColumnMappingKindQuestionDto"];
+            date_order: components["schemas"]["ColumnMappingDateOrderQuestionDto"];
+            type_source: components["schemas"]["ColumnMappingTypeSourceQuestionDto"];
+            /** Words */
+            words: components["schemas"]["ColumnMappingWordQuestionDto"][];
+            /** Instruments */
+            instruments: components["schemas"]["ColumnMappingInstrumentQuestionDto"][];
+        };
+        /** ColumnMappingSampleRowDto */
+        ColumnMappingSampleRowDto: {
+            /** Date */
+            date: string;
+            /** Event Type */
+            event_type: string;
+            /** Name */
+            name: string;
+            /** Quantity */
+            quantity: string;
+            /** Price */
+            price: string;
+            /** Amount */
+            amount: string;
+            /** Fees */
+            fees: string;
+            /** Stt */
+            stt?: string | null;
+        };
+        /** ColumnMappingSavedInfoDto */
+        ColumnMappingSavedInfoDto: {
+            /** Id */
+            id: number;
+            /** Created At */
+            created_at: string;
+            /** File Kind */
+            file_kind: string;
+            /** Columns */
+            columns: string[];
+            /** Kind */
+            kind?: string | null;
+        };
+        /** ColumnMappingSheetDto */
+        ColumnMappingSheetDto: {
+            /** Name */
+            name: string;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden: boolean;
+        };
+        /** ColumnMappingTypeSourceQuestionDto */
+        ColumnMappingTypeSourceQuestionDto: {
+            /** Needed */
+            needed: boolean;
+            /** Value */
+            value?: string | null;
+            /** Options */
+            options?: string[];
+        };
+        /** ColumnMappingWordQuestionDto */
+        ColumnMappingWordQuestionDto: {
+            /** Word */
+            word: string;
+            /** Count */
+            count: number;
+            /** Value */
+            value?: string | null;
+            /** Suggested */
+            suggested?: string | null;
+            /**
+             * Restricted
+             * @default false
+             */
+            restricted: boolean;
+            /** Allowed */
+            allowed: string[];
+            /** Note */
+            note?: string | null;
         };
         /**
          * CommitBlockedDto
@@ -3109,7 +3359,7 @@ export interface components {
         /** ImportPreviewErrorResponse */
         ImportPreviewErrorResponse: {
             /** Detail */
-            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"];
+            detail: string | components["schemas"]["UnknownFileDto"] | components["schemas"]["CommitBlockedDto"] | components["schemas"]["MappingQuestionsDto"];
         };
         /** ImportPreviewResponse */
         ImportPreviewResponse: {
@@ -3169,6 +3419,12 @@ export interface components {
             settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
             /** Warnings */
             warnings: string[];
+            /**
+             * Used Saved Mapping
+             * @description True when a saved column mapping was used automatically for this file.
+             * @default false
+             */
+            used_saved_mapping: boolean;
             /** @description Set by Read this file again: what undo+import shows and the saved starting choices. */
             reread?: components["schemas"]["RereadPreviewDto"] | null;
         };
@@ -3728,6 +3984,18 @@ export interface components {
              * @default false
              */
             confirm_shortfall: boolean;
+        };
+        /** MappingQuestionsDto */
+        MappingQuestionsDto: {
+            /**
+             * Code
+             * @default mapping_questions
+             */
+            code: string;
+            /** Message */
+            message: string;
+            /** Missing */
+            missing: string[];
         };
         /** McpTokenCreateRequest */
         McpTokenCreateRequest: {
@@ -4756,6 +5024,19 @@ export interface components {
             /** Link Label */
             link_label: string;
         };
+        /** SavedColumnMappingDto */
+        SavedColumnMappingDto: {
+            /** Id */
+            id: number;
+            /** File Kind */
+            file_kind: string;
+            /** Columns */
+            columns: string[];
+            /** Kind */
+            kind?: string | null;
+            /** Created At */
+            created_at: string;
+        };
         /** ScheduleUpdateRequest */
         ScheduleUpdateRequest: {
             /** Enabled */
@@ -5453,6 +5734,17 @@ export interface components {
             supported_formats: components["schemas"]["SupportedFormatDto"][];
             /** Recommended Downloads */
             recommended_downloads: components["schemas"]["SupportedFormatDto"][];
+            /**
+             * Can Match Columns
+             * @description True for CSV and Excel files that can be imported with Match the columns yourself.
+             * @default false
+             */
+            can_match_columns: boolean;
+            /**
+             * Mapping Missing
+             * @description Open questions of a saved column mapping that fits this file.
+             */
+            mapping_missing?: string[];
         };
         /**
          * UnmatchedSaleDto
@@ -6736,6 +7028,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImportPreviewErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_mapping_plan_api_imports_mapping_plan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_api_mapping_plan_api_imports_mapping_plan_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ColumnMappingPlanDto"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPreviewErrorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    api_saved_column_mappings_api_imports_mapping_saved_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavedColumnMappingDto"][];
+                };
+            };
+        };
+    };
+    api_delete_saved_column_mapping_api_imports_mapping_saved__mapping_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                mapping_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
                 };
             };
             /** @description Validation Error */
