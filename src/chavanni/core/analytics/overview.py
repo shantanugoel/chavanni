@@ -396,6 +396,8 @@ def compute_overview(
         if total_gain_pct is not None:
             gain_word = "up" if total_gain_pct >= ZERO else "down"
             cost_txt = f"{gain_word} {abs(total_gain_pct):.1f}% on cost"
+        elif total_gain is not None:
+            cost_txt = f"gain is {format_inr_lead(total_gain)}"
         else:
             cost_txt = "gain unknown until costs are entered"
         lead = (
@@ -417,17 +419,21 @@ def compute_overview(
             f"{'are' if n_unpriced != 1 else 'is'} left out of invested and gain."
         )
     # Holdings whose open lots have a known cost but whose history does not (issue #84 review).
+    # Count what the family/person return actually leaves out, not a holding's own return: a linked
+    # merger's single-fund return is left out, while the portfolio return includes it.
+    portfolio_left = ov_left_out.reasons
     n_date_only = sum(
         1
         for h in holdings_list
-        if h.cost_basis is not None and PURCHASE_DATE_UNKNOWN in h.xirr_left_out_reasons
+        if h.cost_basis is not None
+        and PURCHASE_DATE_UNKNOWN in portfolio_left.get(h.instrument_id, ())
     )
     n_sold_cost = sum(
         1
         for h in holdings_list
         if h.cost_basis is not None
-        and COST_UNKNOWN in h.xirr_left_out_reasons
-        and PURCHASE_DATE_UNKNOWN not in h.xirr_left_out_reasons
+        and COST_UNKNOWN in portfolio_left.get(h.instrument_id, ())
+        and PURCHASE_DATE_UNKNOWN not in portfolio_left.get(h.instrument_id, ())
     )
     if n_date_only > 0:
         lead += (

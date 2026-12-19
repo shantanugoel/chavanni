@@ -1,6 +1,7 @@
 import { Lock } from "lucide-react";
 import React from "react";
 import { maskPan } from "../../lib/pan";
+import { showsEventAmount } from "../../lib/holdingsPanel";
 import { Money, ReturnBadge } from "../money/Money";
 import { ToggleSwitch } from "../common/ToggleSwitch";
 import type { NpsAccount, NpsEvent, NpsHolding } from "./npsShared";
@@ -210,7 +211,11 @@ export const NpsSummary: React.FC<NpsSummaryProps> = ({
           <span key={ev.id} className="inline-block mr-3">
             {ev.trade_date} · {ev.event_type} · {ev.instrument_name} ·{" "}
             {Number(ev.quantity).toLocaleString("en-IN", { maximumFractionDigits: 3 })} units ·{" "}
-            <Money value={ev.amount} privacy={privacy} decimals={2} />
+            {showsEventAmount(ev) ? (
+              <Money value={ev.amount} privacy={privacy} decimals={2} />
+            ) : (
+              <span>—</span>
+            )}
             {ev.voluntary_amount ? (
               <>
                 {" "}

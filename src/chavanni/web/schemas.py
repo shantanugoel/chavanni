@@ -722,6 +722,10 @@ class LotDto(BaseModel):
     event_id: int | None = Field(
         default=None, description="Ledger event that opened the lot (None for a bonus lot from a corporate action)."
     )
+    cost_unknown_from_charge: bool = Field(
+        default=False,
+        description="True when a charge carried unknown cost onto this lot; its own event has cost and date.",
+    )
     cost_known: bool = True
     acquired_known: bool = True
     quality_reasons: list[str] = Field(default_factory=list, description=QUALITY_REASONS_DESC)

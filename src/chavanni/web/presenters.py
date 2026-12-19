@@ -424,6 +424,7 @@ def _lot_figures(
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
         "event_id": lot.lot_id if lot.lot_id > 0 else None,
+        "cost_unknown_from_charge": bool(getattr(lot, "cost_unknown_from_charge", False)),
         "cost_known": lot.cost_known,
         "acquired_known": lot.acquired_known,
         "quality_reasons": list(lot.quality_reasons),

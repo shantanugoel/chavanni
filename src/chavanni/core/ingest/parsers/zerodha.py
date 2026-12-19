@@ -46,24 +46,32 @@ def _clean_ref_id(val: object) -> str:
 
 def _parse_date(val: object) -> date:
     if isinstance(val, datetime):
-        return val.date()
-    if isinstance(val, date):
-        return val
-    s = str(val or "").strip()
-    if not s:
-        raise ValueError("Empty trade date")
-    if len(s) >= 10 and s[4] in ("-", "/") and s[7] in ("-", "/"):
-        date_part = s[:10].replace("/", "-")
-        try:
-            return date.fromisoformat(date_part)
-        except ValueError:
-            pass
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
-        try:
-            return datetime.strptime(s[:11].strip(), fmt).date()
-        except ValueError:
-            continue
-    return date.fromisoformat(s[:10])
+        parsed = val.date()
+    elif isinstance(val, date):
+        parsed = val
+    else:
+        s = str(val or "").strip()
+        if not s:
+            raise ValueError("Empty trade date")
+        parsed = None
+        if len(s) >= 10 and s[4] in ("-", "/") and s[7] in ("-", "/"):
+            date_part = s[:10].replace("/", "-")
+            try:
+                parsed = date.fromisoformat(date_part)
+            except ValueError:
+                parsed = None
+        if parsed is None:
+            for fmt in ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y", "%Y/%m/%d", "%d-%b-%Y"):
+                try:
+                    parsed = datetime.strptime(s[:11].strip(), fmt).date()
+                    break
+                except ValueError:
+                    continue
+            if parsed is None:
+                parsed = date.fromisoformat(s[:10])
+    if parsed < date(1900, 1, 1):
+        raise ValueError("Trade date is before 1900")
+    return parsed
 
 
 def _clean_decimal(val: object) -> Decimal | None:
@@ -391,7 +399,12 @@ def parse_zerodha_tradebook(
 
         try:
             t_date = _parse_date(row.get("trade_date") or row.get("order_execution_time"))
-        except ValueError:
+        except ValueError as exc:
+            if "before 1900" in str(exc):
+                raise IngestionError(
+                    f"Zerodha tradebook row {idx} ({symbol}): trade_date must be on or after "
+                    "1900-01-01."
+                ) from exc
             malformed_rows += 1
             warnings.append(f"Row {idx} ({symbol}): skipped invalid trade_date.")
             continue

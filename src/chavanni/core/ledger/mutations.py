@@ -356,6 +356,7 @@ _PLAIN_DECIMAL_RE = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$", re.AS
 _EXPONENT_INPUT_RE = re.compile(r"^[+-]?[0-9_.]+[eE][+-]?[0-9_]+$", re.ASCII)
 _NON_FINITE_RE = re.compile(r"^[+-]?(?:s?nan[0-9]*|inf(?:inity)?)$", re.IGNORECASE | re.ASCII)
 _STRICT_DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", re.ASCII)
+MIN_EVENT_DATE = date(1900, 1, 1)
 
 
 def _plain_decimal(value: Decimal) -> str:
@@ -829,9 +830,12 @@ def _parse_strict_date(value: object, field: str) -> date:
     if not _STRICT_DATE_RE.match(text):
         raise ValueError(f"{field} must be YYYY-MM-DD.")
     try:
-        return date.fromisoformat(text)
+        parsed = date.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(f"{field} must be YYYY-MM-DD.") from exc
+    if parsed < MIN_EVENT_DATE:
+        raise ValueError(f"{field} must be on or after {MIN_EVENT_DATE.isoformat()}.")
+    return parsed
 
 
 def _event_result(

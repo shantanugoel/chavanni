@@ -64,8 +64,10 @@ JSON described below.
   with zero amount. Units are cancelled without a taxable sale or an unvalued transfer, but
   the holding's cost stays on the remaining units, so the gain/loss shows the value lost.
   If cancelled units had an unknown cost, that unknown cost is carried on to the remaining
-  holding as well, so a charge can never make an unknown cost look known. A charge that creates
-  a shortfall uses the ordinary 409 confirmation (`confirm_shortfall`).
+  holding as well, so a charge can never make an unknown cost look known. When a charge cancels
+  every unit, its cost is carried to the next contribution in that scheme and tier (so nothing
+  paid in disappears from the total). A charge that creates a shortfall uses the ordinary 409
+  confirmation (`confirm_shortfall`).
 - **NAV.** NPS scheme NAVs are stored in `prices` (source `protean_nps_nav` from the official
   bulk file, or `manual` when entered by hand). One validator is used by the feed, manual
   entry, CSV and archive: plain ASCII decimal digits, above zero, at most 15 digits before
@@ -84,10 +86,11 @@ JSON described below.
   purchase dates through a scheme change, its two rows show no "Cost unknown", "Purchase date
   unknown" or "Transfer value unknown" label and Data Health adds no such item. If part of a
   change really is unknown (typically too few units in the old scheme), Data Health shows one
-  item naming the old scheme and the missing contribution, with an action that opens the old
-  scheme to add it; it never offers an edit of a scheme-change row (which is refused). The same
-  replay-aware event-quality rule fixes matched own-account transfers, whose carried cost and
-  date were previously called unknown.
+  item naming the original old scheme and the missing contribution, with an action that opens
+  that scheme to add it (not a second item for a later change in the chain); it never offers an
+  edit of a scheme-change row (which is refused) or of a known contribution whose cost was made
+  unknown by a charge. The same replay-aware event-quality rule fixes matched own-account
+  transfers and linked fund mergers, whose carried cost and date were previously called unknown.
 - **PRAN masking.** Masking follows the account kind, never a number's shape: fund folios
   stay exactly as stored. Logs mask PRANs the app knows from the database or that follow the
   word PRAN (including forms such as `PRAN is <12 digits>` and `pran=...`, with spaces or
