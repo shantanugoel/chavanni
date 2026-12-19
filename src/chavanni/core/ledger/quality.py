@@ -245,8 +245,8 @@ def is_opening_balance(detail: Mapping[str, object]) -> bool:
 
 # Words that say the units moved in another way, so "bonus" next to them is part of a name.
 _OTHER_MOVEMENT_RE = re.compile(
-    r"\b(?:off market|market (?:purchase|sale|buy|sell|trade)|inter depository|transfer|gift|pledge"
-    r"|transmission|clearing|pay ?in|pay ?out)\b"
+    r"\b(?:off\s*market|off\s*mk?t|market (?:purchase|sale|buy|sell|trade)|inter depository"
+    r"|\bidt\b|transfer|gift|pledge|transmission|clearing|pay ?in|pay ?out)\b"
 )
 _CORPORATE_ACTION_RE = re.compile(r"\b(?:corporate action|ca)\b")
 # "Bonus Ltd" is a company, "Bonus Issue" or "Bonus (1:1)" is not.
@@ -1518,8 +1518,6 @@ def event_reason_breakdowns(
                 date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
     unmatched_ids: dict[int, set[int]] = {}
     for ud in rep.unmatched_disposals:
-        if not ud.taxable:
-            continue
         acc = ledger.accounts.get(ud.account_id)
         if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
             continue

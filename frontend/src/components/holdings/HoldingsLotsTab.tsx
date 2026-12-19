@@ -1,0 +1,109 @@
+import React, { useMemo } from "react";
+import type { ColumnDef } from "@tanstack/react-table";
+import type { components } from "../../api/schema";
+import { LedgerTable } from "../common/LedgerTable";
+import { QualityBadge } from "../common/QualityBadge";
+import { Money } from "../money/Money";
+
+type LotDto = components["schemas"]["LotDto"];
+
+export const HoldingsLotsTab: React.FC<{
+  lots: LotDto[];
+  privacy: boolean;
+  onSelectInstrument: (id: number | null) => void;
+}> = ({ lots, privacy, onSelectInstrument }) => {
+  const lotColumns = useMemo<ColumnDef<LotDto, unknown>[]>(
+    () => [
+      {
+        id: "acq_date",
+        accessorFn: (r) => r.acq_date ?? r.recorded_on ?? "",
+        header: "Acq date",
+        cell: ({ row }) =>
+          row.original.acq_date ?? (
+            <span>
+              <span className="text-[var(--cv-ink-muted)]">Unknown</span>
+              {row.original.recorded_on && (
+                <span className="block text-[10.5px] text-[var(--cv-ink-muted)]">
+                  held by {row.original.recorded_on}
+                </span>
+              )}
+            </span>
+          ),
+      },
+      {
+        accessorKey: "instrument_name",
+        header: "Instrument",
+        cell: ({ row }) => (
+          <span className="font-semibold flex flex-wrap items-center gap-1.5 max-w-[240px]">
+            <span className="truncate">{row.original.instrument_name}</span>
+            <QualityBadge
+              quality={row.original.quality}
+              subject={`${row.original.instrument_name} lot`}
+              compact
+            />
+          </span>
+        ),
+      },
+      { accessorKey: "account_label", header: "Account" },
+      {
+        id: "remaining_units",
+        accessorFn: (r) => Number(r.remaining_units),
+        header: "Open units",
+        cell: ({ row }) => Number(row.original.remaining_units).toFixed(3),
+      },
+      {
+        id: "remaining_cost",
+        accessorFn: (r) => (r.remaining_cost !== null ? Number(r.remaining_cost) : -1),
+        header: "Cost basis",
+        cell: ({ row }) =>
+          row.original.remaining_cost === null ? (
+            <span className="text-[var(--cv-ink-muted)]">—</span>
+          ) : (
+            <Money value={row.original.remaining_cost} privacy={privacy} />
+          ),
+      },
+      {
+        id: "market_value",
+        accessorFn: (r) => (r.market_value !== null ? Number(r.market_value) : -1),
+        header: "Market value",
+        cell: ({ row }) => <Money value={row.original.market_value} privacy={privacy} />,
+      },
+      {
+        id: "holding_days",
+        accessorFn: (r) => r.holding_days ?? -1,
+        header: "Term",
+        cell: ({ row }) =>
+          row.original.term_status === null ? (
+            <span
+              className="text-[11px] text-[var(--cv-ink-muted)]"
+              title={row.original.rule_note ? "Needs a price and a known cost" : "Needs the purchase date"}
+            >
+              Unknown
+            </span>
+          ) : (
+            <span
+              className={`px-1.5 py-0.5 text-[11px] font-semibold rounded-[4px] border whitespace-nowrap ${
+                row.original.term_status === "LTCG"
+                  ? "border-[var(--cv-gain)]/40 bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
+                  : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
+              }`}
+            >
+              {row.original.term_status} · {row.original.holding_days}d
+            </span>
+          ),
+      },
+    ],
+    [privacy]
+  );
+
+  return (
+    <LedgerTable
+      data={lots}
+      columns={lotColumns}
+      getRowId={(r) => r.lot_id}
+      selectedRowId={null}
+      numericColumnIds={["remaining_units", "remaining_cost", "market_value", "holding_days"]}
+      onRowClick={(l) => onSelectInstrument(l.instrument_id)}
+    />
+  );
+};

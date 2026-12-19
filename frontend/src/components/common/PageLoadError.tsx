@@ -1,8 +1,11 @@
 import React from "react";
+import { RightPanel } from "../shell/RightPanel";
 
 interface PageLoadErrorBoundaryProps {
   /** Changing this value clears a previous load error (for example when the user switches tabs). */
   resetKey?: string;
+  /** Show the error in the slide-over panel on phones instead of beside the page. */
+  panel?: { title: string; onClose: () => void };
   children: React.ReactNode;
 }
 
@@ -36,10 +39,10 @@ export class PageLoadErrorBoundary extends React.Component<
 
   render() {
     if (!this.state.error) return this.props.children;
-    return (
+    const message = (
       <div
         role="alert"
-        className="cv-card p-6 space-y-3 max-w-xl mx-auto text-center"
+        className={`cv-card p-6 space-y-3 text-center ${this.props.panel ? "" : "max-w-xl mx-auto"}`}
       >
         <h2 className="text-[17px] font-semibold text-[var(--cv-ink)]">
           This page could not be loaded
@@ -56,6 +59,12 @@ export class PageLoadErrorBoundary extends React.Component<
           Reload page
         </button>
       </div>
+    );
+    if (!this.props.panel) return message;
+    return (
+      <RightPanel open title={this.props.panel.title} onClose={this.props.panel.onClose}>
+        {message}
+      </RightPanel>
     );
   }
 }

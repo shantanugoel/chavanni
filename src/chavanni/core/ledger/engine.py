@@ -4235,16 +4235,30 @@ def compute_reconcile(
                     if covered_labels
                     else ""
                 )
+                elsewhere = [
+                    (other, units)
+                    for other in live_accounts
+                    if _account_role(other) in ("demat", "broker")
+                    and (units := _computed(other.id, inst_id, sn.as_of)) > ZERO
+                ]
+                if status == "match" and elsewhere:
+                    # A folio balance and a broker/demat holding of the same fund cannot be proved
+                    # to be different units: do not call it a match or change any units.
+                    status = "can't compare"
+                    note = (f"{note}. " if note else "") + (
+                        "This folio's units match its statement, but the same fund is also held in "
+                        + ", ".join(
+                            f"{other.institution} · {other.external_id} "
+                            f"({_plain_decimal_text(units)} units)"
+                            for other, units in elsewhere
+                        )
+                        + ". Those units may be the same ones; the records can't tell them apart."
+                    )
                 if status == "mismatch" and diff_units < ZERO and exact > 0:
                     # An import skips a purchase the broker's tradebook already has, so the units
-                    # can be counted there instead. The records can't prove it is the same purchase.
-                    elsewhere = [
-                        (other, units)
-                        for other in live_accounts
-                        if _account_role(other) in ("demat", "broker")
-                        and (units := _computed(other.id, inst_id, sn.as_of)) > ZERO
-                    ]
-                    if elsewhere:
+                    # can be counted there instead. The records can't prove it is the same purchase,
+                    # and a broker holding smaller than the shortage cannot explain it all.
+                    if elsewhere and sum((units for _other, units in elsewhere), ZERO) >= -diff_units:
                         status = "can't compare"
                         note = (f"{note}. " if note else "") + (
                             f"This folio has {_plain_decimal_text(-diff_units)} units less here than "

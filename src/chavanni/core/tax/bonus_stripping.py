@@ -1205,6 +1205,8 @@ def apply_bonus_stripping_day(
         )
         for idx in day_match_indices:
             m = closed_matches[idx]
+            if not bonus_stripping_applies(inst.effective_kind, m.sell_date):
+                continue
             if m.bonus_stripping_loss_ignored > ZERO:
                 continue
             if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
@@ -1272,6 +1274,8 @@ def apply_bonus_stripping_day(
         same_day_set = set(day_match_indices)
         for idx, m in enumerate(closed_matches):
             if idx in same_day_set or m.sell_date >= day:
+                continue
+            if not bonus_stripping_applies(inst.effective_kind, m.sell_date):
                 continue
             if m.bonus_stripping_loss_ignored > ZERO:
                 continue
@@ -1440,6 +1444,18 @@ def statement_bonus_difference_notes(
         for effect in replay.corporate_action_effects
     }
     out: list[str] = []
+    noted_groups: set[tuple[int, str]] = set()
+    effect_inst_kind: dict[int, str] = {}
+    for aid, account_id in effects:
+        acc = ledger.accounts.get(account_id)
+        if acc is None:
+            continue
+        for actions in ledger.corporate_actions.values():
+            for ca in actions:
+                if ca.id == aid:
+                    inst = ledger.instruments.get(ca.instrument_id)
+                    if inst is not None:
+                        effect_inst_kind[aid] = inst.effective_kind
     for (aid, account_id), statement_units in sorted(
         totals.items(), key=lambda item: (item[0][0], item[0][1])
     ):
@@ -1455,12 +1471,7 @@ def statement_bonus_difference_notes(
             inst = ledger.instruments.get(effect.instrument_id)
             inst_kind = inst.effective_kind if inst is not None else ""
         else:
-            for actions in ledger.corporate_actions.values():
-                for ca in actions:
-                    if ca.id == aid:
-                        inst = ledger.instruments.get(ca.instrument_id)
-                        inst_kind = inst.effective_kind if inst is not None else ""
-                        break
+            inst_kind = effect_inst_kind.get(aid, "")
         bonus_units = effect.credited_units if effect is not None else ZERO
         note = statement_bonus_difference_note(
             format_account_label(acc.institution, acc.external_id, acc.kind),
@@ -1470,6 +1481,62 @@ def statement_bonus_difference_notes(
         )
         if note:
             out.append(note)
+            noted_groups.add((aid, acc.owner_pan or f"account:{acc.id}"))
+
+    # With several accounts, one account can use up the whole credit so the others are never
+    # compared on their own: say how many bonus units the statement does not credit at all.
+    bonus_by_group: dict[tuple[int, str], Decimal] = defaultdict(lambda: ZERO)
+    statement_by_group: dict[tuple[int, str], Decimal] = defaultdict(lambda: ZERO)
+    accounts_by_group: dict[tuple[int, str], list[str]] = defaultdict(list)
+    inst_by_group: dict[tuple[int, str], int] = {}
+    for (aid, account_id), effect in effects.items():
+        if action_id is not None and aid != action_id:
+            continue
+        acc = ledger.accounts.get(account_id)
+        if acc is None or (pan is not None and acc.owner_pan != pan):
+            continue
+        gkey = (aid, acc.owner_pan or f"account:{acc.id}")
+        bonus_by_group[gkey] += effect.credited_units
+        inst_by_group[gkey] = effect.instrument_id
+        label = f"{acc.institution} · {acc.external_id}"
+        if label not in accounts_by_group[gkey]:
+            accounts_by_group[gkey].append(label)
+    for (aid, account_id), statement_units in totals.items():
+        if action_id is not None and aid != action_id:
+            continue
+        acc = ledger.accounts.get(account_id)
+        if acc is None or (pan is not None and acc.owner_pan != pan):
+            continue
+        gkey = (aid, acc.owner_pan or f"account:{acc.id}")
+        statement_by_group[gkey] += statement_units
+    for gkey in sorted(bonus_by_group, key=lambda k: (k[0], k[1])):
+        if gkey in noted_groups:
+            continue
+        bonus_total = bonus_by_group[gkey]
+        statement_total = statement_by_group.get(gkey, ZERO)
+        if statement_total <= ZERO or bonus_total - statement_total < ONE:
+            continue
+        aid = gkey[0]
+        inst = ledger.instruments.get(inst_by_group.get(gkey, -1))
+        inst_name = inst.name if inst is not None else "Bonus"
+        inst_kind = (
+            inst.effective_kind
+            if inst is not None
+            else effect_inst_kind.get(aid, "")
+        )
+        whole = inst_kind in ("equity", "etf")
+        missing = bonus_total - statement_total
+        noun = ("share" if bonus_total == ONE else "shares") if whole else "units"
+        missing_noun = ("share" if missing == ONE else "shares") if whole else "units"
+        labels = ", ".join(sorted(accounts_by_group.get(gkey, [])))
+        if labels:
+            inst_name = f"{inst_name} ({labels})"
+        out.append(
+            f"{inst_name}: this bonus gives {_plain(bonus_total)} {noun} across accounts, while "
+            f"the statement credits {_plain(statement_total)} {noun}. "
+            f"{_plain(missing)} {missing_noun} {'is' if missing == ONE else 'are'} missing from the "
+            "statement; the bonus units are counted."
+        )
     return out
 
 

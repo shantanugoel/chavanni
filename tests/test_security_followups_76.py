@@ -64,8 +64,8 @@ def test_a_second_web_server_on_the_same_data_folder_is_refused(tmp_path: Path) 
 
 def test_each_passkey_remove_button_has_its_own_accessible_name() -> None:
     root = Path(__file__).resolve().parent.parent
-    source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
+    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
+    passkeys = source[source.index("passkeys.map"):]
     label = (
         "aria-label={`Remove passkey ${pk.label}, "
         "created ${formatIst(pk.created_at, { seconds: true })}`}"
@@ -244,8 +244,8 @@ def test_double_encoded_token_prefix_is_not_skipped_by_fast_path(encoded: str) -
 
 def test_passkey_confirmation_row_sticks_to_the_left_edge() -> None:
     root = Path(__file__).resolve().parent.parent
-    source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
+    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
+    passkeys = source[source.index("passkeys.map"):]
     assert "sticky left-3" in passkeys
     assert "<td colSpan={4}" in passkeys
     assert "max-w-[calc(100vw-92px)]" in passkeys

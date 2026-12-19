@@ -100,7 +100,10 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
       </div>
 
       {showTable ? (
-        <div className="overflow-auto max-h-[300px] border border-[var(--cv-rule)] rounded-[6px]">
+        <div
+          key="chart-table"
+          className="overflow-auto max-h-[300px] border border-[var(--cv-rule)] rounded-[6px]"
+        >
           <table className="cv-ledger-table cv-ledger-table-compact">
             <thead>
               <tr>
@@ -137,6 +140,7 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
         </div>
       ) : isEmptyState ? (
         <div
+          key="chart-empty"
           style={{ minHeight: `${height}px` }}
           className="flex items-center justify-center text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
         >
@@ -144,6 +148,7 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
         </div>
       ) : chartError ? (
         <div
+          key="chart-error"
           role="alert"
           style={{ minHeight: `${height}px` }}
           className="flex flex-col items-center justify-center gap-2 text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
@@ -159,6 +164,7 @@ export const LedgerChart: React.FC<LedgerChartProps> = ({
         </div>
       ) : (
         <div
+          key="chart-canvas"
           ref={containerRef}
           role="img"
           aria-label={ariaSummary}
