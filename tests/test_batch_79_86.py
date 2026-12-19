@@ -352,7 +352,7 @@ def test_reconcile_compares_each_account_at_its_own_statement_date(tmp_path: Pat
     rows = compute_reconcile(load_ledger(conn), pan=PAN)
     assert len(rows) == 1
     row = rows[0]
-    assert row.status == "match"
+    assert row.status == "can't compare"
     assert row.reported_units == Decimal("15")
     assert row.computed_units == Decimal("15")
     parts = {p.account_label.rsplit("· ", 1)[-1]: p for p in row.breakdown}

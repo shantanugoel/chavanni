@@ -279,6 +279,8 @@ _VOLATILE_DETAIL_KEYS = frozenset(
         "replaced_by_import_file_id",
         "reversed_event_id",
         "edited_from_event_id",
+        "_row_index",
+        "_order_key",
     }
 )
 
@@ -319,6 +321,125 @@ def event_content_hash(ev: LedgerEvent, acc: Account | None) -> str:
     raw = "\x1f".join(parts)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
+
+_EVENT_CONTENT_RANK = {
+    "OPENING_LOT": 0,
+    "TRANSFER_IN": 1,
+    "BUY": 2,
+    "DIVIDEND_REINVEST": 3,
+    "SWITCH_IN": 4,
+    "SWITCH_IN_MERGER": 5,
+    "SEGREGATION": 6,
+    "SGB_ISSUE": 7,
+    "RSU_VEST": 8,
+    "SELL": 10,
+    "REDEMPTION": 11,
+    "SWITCH_OUT": 12,
+    "SWITCH_OUT_MERGER": 13,
+    "TRANSFER_OUT": 14,
+}
+
+
+def event_order_fields(
+    account_kind: str,
+    institution: str,
+    external_id: str,
+    event_type: str,
+    quantity: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    fees: Decimal,
+    currency: str,
+    detail: Mapping[str, Any] | None,
+) -> tuple[object, ...]:
+    """Fixed content order of one hand-entered or untimed row (issue #138).
+
+    Same rows entered in another order get the same key. Larger amounts come first within one
+    event kind (so a bonus transfer-in of ₹0.01 follows a real purchase or transfer), then units,
+    price, fees and the row's own detail.
+    """
+    detail = dict(detail or {})
+    extra = {
+        str(key): value
+        for key, value in detail.items()
+        if str(key) not in _VOLATILE_DETAIL_KEYS and str(key) != "_order_key"
+    }
+    _ = (account_kind, institution, external_id)
+    acq = str(detail.get("original_acq_date") or detail.get("acquired_on") or "")
+    return (
+        _EVENT_CONTENT_RANK.get(event_type, 9),
+        event_type,
+        acq,
+        abs(amount),
+        abs(quantity),
+        abs(price),
+        abs(fees),
+        currency,
+        json.dumps(extra, sort_keys=True, separators=(",", ":"), default=str) if extra else "",
+    )
+
+
+def event_order_key_text(
+    account_kind: str,
+    institution: str,
+    external_id: str,
+    event_type: str,
+    quantity: Decimal,
+    price: Decimal,
+    amount: Decimal,
+    fees: Decimal,
+    currency: str,
+    detail: Mapping[str, Any] | None,
+) -> str:
+    fields = event_order_fields(
+        account_kind,
+        institution,
+        external_id,
+        event_type,
+        quantity,
+        price,
+        amount,
+        fees,
+        currency,
+        detail,
+    )
+    return json.dumps(
+        [
+            fields[0],
+            str(fields[1]),
+            str(fields[2]),
+            _norm_decimal_text(fields[3]),
+            _norm_decimal_text(fields[4]),
+            _norm_decimal_text(fields[5]),
+            _norm_decimal_text(fields[6]),
+            str(fields[7]),
+            str(fields[8]),
+        ],
+        separators=(",", ":"),
+    )
+
+
+def parse_event_order_key(text: str) -> tuple[object, ...] | None:
+    try:
+        raw = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw, list) or len(raw) != 9:
+        return None
+    try:
+        return (
+            int(raw[0]),
+            str(raw[1]),
+            str(raw[2]),
+            Decimal(str(raw[3])),
+            Decimal(str(raw[4])),
+            Decimal(str(raw[5])),
+            Decimal(str(raw[6])),
+            str(raw[7]),
+            str(raw[8]),
+        )
+    except (ArithmeticError, ValueError, TypeError):
+        return None
 
 def depository_row_hash(ev: LedgerEvent, acc: Account) -> str:
     return event_content_hash(ev, acc)

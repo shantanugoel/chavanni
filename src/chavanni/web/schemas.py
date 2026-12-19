@@ -175,21 +175,35 @@ class AccountDto(BaseModel):
         description="The demat proven by the files for this broker account, or null.",
     )
     proven_link_label: str | None = None
+    folio_choices: list[AccountDematChoiceDto] = Field(default_factory=list)
+    settles_into_folio_account_ids: list[int] = Field(default_factory=list)
+    settles_into_folio_labels: list[str] = Field(default_factory=list)
+    settles_into_folio_source: str | None = Field(
+        default=None,
+        description="user | files for the fund folio links of this broker account, or null.",
+    )
+    stored_folio_link_account_ids: list[int] = Field(default_factory=list)
+    proven_folio_link_account_ids: list[int] = Field(default_factory=list)
 
 
 class AccountLinkUpdateRequest(BaseModel):
     holds_in_account_id: SqliteId | Literal["outside"] | None = Field(
         default=None,
-        description="Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.",
+        description="Demat or fund folio account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.",
     )
     outside_demat: bool = Field(
         default=False,
         description="True to choose 'A demat that isn't in Chavanni' (same as holds_in_account_id='outside').",
     )
+    target_kind: Literal["demat", "folio"] | None = Field(
+        default=None,
+        description="Which link to remove when holds_in_account_id is null; inferred from the target account otherwise.",
+    )
 
 
 class AccountLinkResponse(BaseModel):
     account_id: int
+    target_kind: str | None = None
     holds_in_account_id: int | None
     outside_demat: bool | None = None
     message: str

@@ -501,6 +501,8 @@ UNITS_MISMATCH = "units_mismatch"
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
 # A sale whose purchases may come from another demat while a broker's demat link is unknown (#154).
 DEMAT_LINK_UNVERIFIED = "demat_link_unverified"
+# A broker/demat holding and a fund folio of the same fund may be the same units (#138).
+POSSIBLE_DOUBLE_COUNT = "possible_double_count"
 # An SGB redemption whose maturity/issue date is not recorded, so exemption cannot be decided.
 SGB_MATURITY_UNKNOWN = "sgb_maturity_unknown"
 # A tax rule the app does not compute (for example indexation before 23 July 2024) (#23).
@@ -637,6 +639,17 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         INCOMPLETE,
         "/holdings?fmv=1",
         "Enter 31 Jan 2018 value",
+    ),
+    POSSIBLE_DOUBLE_COUNT: ReasonSpec(
+        POSSIBLE_DOUBLE_COUNT,
+        "May be counted twice",
+        "A broker or demat account and a mutual fund folio of the same person both hold this "
+        "fund, and the records cannot prove they are different units. If they are the same units, "
+        "link the broker to the fund folio in Settings; until then these units may be counted "
+        "twice.",
+        INCOMPLETE,
+        None,
+        None,
     ),
     UNITS_MISMATCH: ReasonSpec(
         UNITS_MISMATCH,
@@ -834,6 +847,7 @@ REASON_ORDER: tuple[str, ...] = (
     CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
+    POSSIBLE_DOUBLE_COUNT,
     UNITS_MISMATCH,
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
@@ -868,7 +882,9 @@ def reason_spec(code: str) -> ReasonSpec:
 # One table: which reason affects which figure (decision 2). Nothing else decides this, including
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
-_NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
+_NET_VALUE_CODES = frozenset(
+    {PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, POSSIBLE_DOUBLE_COUNT, SGB_PRICE_ESTIMATED}
+)
 _COST_CODES = frozenset(
     {COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED, SEGREGATION_COST_UNVERIFIED}
 )
@@ -882,6 +898,7 @@ _GAIN_CODES = frozenset(
         PRICE_MISSING,
         PRICE_STALE,
         UNITS_MISMATCH,
+        POSSIBLE_DOUBLE_COUNT,
         BONUS_STRIPPING,
         SEGREGATION_COST_UNVERIFIED,
         SGB_PRICE_ESTIMATED,
@@ -2132,6 +2149,55 @@ def reconcile_row_quality(
     return exact_quality(note="Statement units match the ledger.")
 
 
+def folio_broker_overlaps(ledger, rep, instrument_id: int) -> list[tuple[int, str]]:
+    """Broker/demat + fund folio holdings of one fund that may be the same units (issue #138)."""
+    from chavanni.core.ledger.account_links import account_links, account_role
+
+    links = account_links(ledger)
+    folios: dict[str, set[int]] = {}
+    depository: dict[str, set[int]] = {}
+    for lot in rep.open_lots:
+        if lot.instrument_id != instrument_id or lot.remaining_units <= _ZERO:
+            continue
+        acc = ledger.accounts.get(lot.account_id)
+        if acc is None or not acc.owner_pan:
+            continue
+        role = account_role(acc)
+        if role in ("numbered_folio", "unnumbered_folio"):
+            folios.setdefault(acc.owner_pan, set()).add(acc.id)
+        elif role in ("broker", "demat") and acc.kind in ("broker", "demat"):
+            depository.setdefault(acc.owner_pan, set()).add(acc.id)
+    out: list[tuple[int, str]] = []
+    from chavanni.core.account_labels import account_label as _label
+
+    for pan in sorted(set(folios) & set(depository)):
+        folio_ids = folios[pan]
+        unlinked = [
+            bid
+            for bid in sorted(depository[pan], key=lambda aid: (ledger.accounts[aid].kind, ledger.accounts[aid].institution, ledger.accounts[aid].external_id, aid))
+            if links.folio_of(bid, instrument_id) not in folio_ids
+        ]
+        if not unlinked:
+            continue
+        folio_labels = ", ".join(
+            _label(ledger.accounts[fid].institution, ledger.accounts[fid].external_id, ledger.accounts[fid].kind)
+            for fid in sorted(folio_ids)
+        )
+        broker_labels = ", ".join(
+            _label(ledger.accounts[bid].institution, ledger.accounts[bid].external_id, ledger.accounts[bid].kind)
+            for bid in unlinked
+        )
+        out.append(
+            (
+                unlinked[0],
+                f"{folio_labels} and {broker_labels} both hold units of this fund; "
+                "they may be counted twice. If they are the same units, link the broker to "
+                "the fund folio in Settings.",
+            )
+        )
+    return out
+
+
 def holding_quality(
     ledger,
     h,
@@ -2331,6 +2397,17 @@ def holding_quality(
             {n for _u, n in bonus_parts},
             count=len(bonus_parts),
             value=units * price if price is not None else None,
+        )
+
+    for broker_id, overlap_note in folio_broker_overlaps(ledger, rep, h.instrument_id):
+        reasons.append(
+            make_reason(
+                POSSIBLE_DOUBLE_COUNT,
+                value=market_value,
+                detail=overlap_note,
+                link_path=f"/settings?tab=family&account={broker_id}",
+                link_label="Choose the fund folio",
+            )
         )
 
     link_note = getattr(h, "demat_link_note", None)

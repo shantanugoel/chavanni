@@ -277,6 +277,27 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
                     if broker and (proven := links.proven_demat(int(r["id"]))) is not None
                     else None
                 ),
+                folio_choices=[
+                    AccountDematChoiceDto(account_id=f_id, label=links.label(f_id))
+                    for f_id in (links.holder_folios(int(r["id"])) if broker else ())
+                ],
+                settles_into_folio_account_ids=(
+                    list(links.folio_targets(int(r["id"]))) if broker else []
+                ),
+                settles_into_folio_labels=(
+                    [links.label(fid) for fid in links.folio_targets(int(r["id"]))]
+                    if broker
+                    else []
+                ),
+                settles_into_folio_source=(
+                    links.folio_source(int(r["id"])) if broker else None
+                ),
+                stored_folio_link_account_ids=(
+                    list(ledger.folio_links.get(int(r["id"]), ())) if broker else []
+                ),
+                proven_folio_link_account_ids=(
+                    list(ledger.proven_folio_links.get(int(r["id"]), ())) if broker else []
+                ),
             )
         )
     today = today_ist()

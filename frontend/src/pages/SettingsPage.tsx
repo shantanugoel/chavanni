@@ -48,7 +48,8 @@ export interface SettingsPageProps {
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onSetAccountLink: (
     accountId: number,
-    dematAccountId: number | "outside" | null
+    dematAccountId: number | "outside" | null,
+    targetKind?: "demat" | "folio"
   ) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;

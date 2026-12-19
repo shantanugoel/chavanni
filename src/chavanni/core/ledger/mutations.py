@@ -39,7 +39,7 @@ from chavanni.core.ledger.quality import (
     is_bonus_credit,
     is_opening_balance,
 )
-from chavanni.core.ledger.settlement import is_market_sale
+from chavanni.core.ledger.settlement import event_order_key_text, is_market_sale
 from chavanni.core.ledger.user_actions import (
     added_origin,
     record_added_row,
@@ -1434,6 +1434,22 @@ def edit_event(
         )
 
     new_detail: dict[str, object] = {**old_detail, "edited_from_event_id": int(row["id"])}
+    if "_order_key" not in new_detail and not any(
+        key in new_detail for key in ("_row_index", "row_index", "order_execution_time", "order_id", "trade_id", "transaction_id")
+    ):
+        # Keep a hand-entered row's place among the same day's rows after this edit.
+        new_detail["_order_key"] = event_order_key_text(
+            str(row["kind"]),
+            str(row["institution"]),
+            str(row["external_id"]),
+            str(row["event_type"]),
+            Decimal(str(row["quantity"])),
+            Decimal(str(row["price"])),
+            Decimal(str(row["amount"])),
+            Decimal(str(row["fees"])),
+            str(row["currency"]),
+            old_detail,
+        )
     if instrument_kind == "nps":
         new_detail.pop("employee_amount", None)
         new_detail.pop("employer_amount", None)

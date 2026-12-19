@@ -204,6 +204,13 @@ def _part(lot: OpenLot, units: Decimal) -> OpenLot:
 def _comes_first(lot: OpenLot, own: OpenLot) -> bool:
     """Whether another account's lot leaves before an own one; on one day `own` goes first."""
     if lot.fifo_key and own.fifo_key:
+        if (
+            lot_queue_date(lot) == lot_queue_date(own)
+            and len(lot.fifo_key) >= 7
+            and len(own.fifo_key) >= 7
+            and lot.fifo_key[:5] == own.fifo_key[:5]
+        ):
+            return False  # same-day rows with nothing to tell them apart: own account first
         return lot_order_key(lot) < lot_order_key(own)  # e.g. both came through one merger
     return lot_queue_date(lot) < lot_queue_date(own)
 

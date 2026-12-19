@@ -1147,11 +1147,14 @@ export const App: React.FC = () => {
                 });
                 await refreshData();
               }}
-              onSetAccountLink={async (accountId, holdsInAccountId) => {
+              onSetAccountLink={async (accountId, holdsInAccountId, targetKind) => {
                 await apiJson(`/api/settings/accounts/${accountId}/link`, {
                   method: "PUT",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ holds_in_account_id: holdsInAccountId }),
+                  body: JSON.stringify({
+                    holds_in_account_id: holdsInAccountId,
+                    ...(targetKind ? { target_kind: targetKind } : {}),
+                  }),
                 });
                 await refreshData();
               }}

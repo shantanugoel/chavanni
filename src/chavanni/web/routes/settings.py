@@ -347,16 +347,26 @@ def put_account_link(
         else int(body.holds_in_account_id)
     )
     try:
-        result = set_account_link(conn, account_id, target, outside=outside)
+        result = set_account_link(
+            conn,
+            account_id,
+            target,
+            outside=outside,
+            target_kind=body.target_kind,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return AccountLinkResponse(
         account_id=int(result["account_id"]),
+        target_kind=result.get("target_kind"),
         holds_in_account_id=result["holds_in_account_id"],
         outside_demat=bool(result.get("outside_demat", False)),
         message=(
             "Broker account set to a demat outside Chavanni."
             if result.get("outside_demat")
+            else "Broker account fund folio link updated."
+            if result.get("target_kind") == "folio"
+            and result["holds_in_account_id"] is not None
             else "Broker account link updated."
             if result["holds_in_account_id"] is not None
             else "Broker account link removed."

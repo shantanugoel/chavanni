@@ -152,18 +152,50 @@ def _calculate(steps, demats, links) -> tuple[dict[int, Decimal], Decimal]:
     queue_of.update({broker: broker if demat is None else demat for broker, demat in links.items()})
     lots: list[list] = []  # [day, account, number, units, cost of one unit]
     sales: dict[int, Decimal] = {}
-    for number, (kind, day, acc, qty, value) in enumerate(steps):
+    # Rows without a trade time or id are ordered on one day by their content (issue #138):
+    # acquisitions before disposals, larger amount first, then units, then price.
+    def step_key(item: tuple) -> tuple:
+        number, (kind, day, acc, qty, value) = item
+        rank = 2 if kind == "BUY" else 10 if kind == "SELL" else -1
+        if kind == "SPLIT":
+            return (day, -1, number)
+        price = D(value) if kind == "BUY" else D(50)
+        amount = D(qty) * price
+        return (
+            day,
+            rank,
+            str(kind),
+            "",
+            abs(amount),
+            abs(D(qty)),
+            abs(price),
+            number,
+        )
+
+    ordered_steps = [step for _i, step in sorted(enumerate(steps), key=step_key)]
+    for number, (kind, day, acc, qty, value) in enumerate(ordered_steps):
         if kind == "SPLIT":
             for lot in lots:
                 lot[3], lot[4] = lot[3] * 2, lot[4] / 2
         elif kind == "BUY":
-            lots.append([day, acc, number, D(qty), D(value)])
+            q, price = D(qty), D(value)
+            lots.append(
+                [day, acc, number, q, price, (2, "BUY", "", q * price, q, price, number)]
+            )
         else:
             left, cost = D(qty), D(0)
             mine = [lot for lot in lots if queue_of[lot[1]] == queue_of[acc] and lot[3] > 0]
-            # Same day: the seller's own units, then brokers before the demat, as main does.
+            # Same day: the seller's own units, then brokers before the demat; within one account
+            # rows with no time/id are ordered by content (larger amount first, issue #138).
             for lot in sorted(
-                mine, key=lambda lot: (lot[0], lot[1] != acc, lot[1] in demats, lot[1], lot[2])
+                mine,
+                key=lambda lot: (
+                    lot[0],
+                    lot[1] != acc,
+                    lot[1] in demats,
+                    lot[1],
+                    lot[5],
+                ),
             ):
                 take = min(left, lot[3])
                 lot[3] -= take

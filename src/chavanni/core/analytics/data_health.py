@@ -127,6 +127,7 @@ _ITEM_RANK.update(
         "backup_failed": len(REASON_ORDER) + 8,
         "backup_second_failed": len(REASON_ORDER) + 9,
         "isin_link_suggestion": len(REASON_ORDER) + 10,
+        "folio_link_unverified": len(REASON_ORDER) + 11,
     }
 )
 
@@ -138,6 +139,13 @@ _DISPOSAL_REASONS = frozenset(
 )
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
+
+
+def _live_account(acc: object) -> bool:
+    return (
+        getattr(acc, "status", None) != "superseded"
+        and getattr(acc, "superseded_by", None) is None
+    )
 
 
 def _s(value: Decimal | None, places: int = 2) -> str | None:
@@ -1595,6 +1603,79 @@ def build_data_health(
                     instrument_id=inst_id,
                     link_path=link_path,
                     link_label=link_label,
+                )
+            )
+
+        # A mutual fund sale in a broker account with no linked fund folio: the sale may really
+        # belong to the folio's units (issue #138), so name it and ask for the link.
+        from chavanni.core.account_labels import account_label as _account_label
+        from chavanni.core.ledger.account_links import account_links, account_role
+
+        links_now = account_links(ledger)
+        sale_events = {ev.id: ev for ev in ledger.events}
+        for ud in rep.unmatched_disposals:
+            acc = ledger.accounts.get(ud.account_id)
+            if acc is None or not _live_account(acc):
+                continue
+            if pan and acc.owner_pan != pan:
+                continue
+            if account_role(acc) != "broker" or not acc.owner_pan:
+                continue
+            inst = ledger.instruments.get(ud.instrument_id)
+            if (
+                inst is None
+                or inst.effective_kind != "mutual_fund"
+                or not inst.matches_bucket(bucket)
+            ):
+                continue
+            if links_now.folio_of(acc.id, ud.instrument_id) is not None:
+                continue
+            folio_accounts = [
+                a
+                for a in ledger.accounts.values()
+                if _live_account(a)
+                and a.owner_pan == acc.owner_pan
+                and account_role(a) in ("numbered_folio", "unnumbered_folio")
+                and any(
+                    ev.instrument_id == ud.instrument_id and ev.account_id == a.id
+                    for ev in ledger.events
+                )
+            ]
+            if not folio_accounts:
+                continue
+            ev = sale_events.get(ud.event_id)
+            sale_day = ud.date.isoformat() if ev is not None else ""
+            broker_label = _account_label(acc.institution, acc.external_id, acc.kind)
+            folio_label = ", ".join(
+                _account_label(a.institution, a.external_id, a.kind) for a in folio_accounts
+            )
+            person_key = _pan_id_for(ledger, acc.owner_pan) or _people_key(
+                ledger, [acc.owner_pan]
+            )
+            items.append(
+                _item(
+                    key=f"folio_link_unverified:{person_key}:{ud.instrument_id}:{acc.id}",
+                    category="tax",
+                    code="folio_link_unverified",
+                    label="Choose the fund folio",
+                    state="incomplete",
+                    subject=inst.name,
+                    subject_kind="instrument",
+                    instrument_id=ud.instrument_id,
+                    count=1,
+                    value=None,
+                    explanation=(
+                        f"The sale of {ud.units.normalize():f} units on {sale_day} in {broker_label} "
+                        f"may be the same sale as units held in {folio_label}. Link the broker to "
+                        "the fund folio in Settings so this sale uses the folio's units."
+                    ),
+                    detail=(
+                        f"{sale_day}: {ud.units.normalize():f} units in {broker_label}; "
+                        f"fund folio: {folio_label}"
+                    ),
+                    account_label=broker_label,
+                    link_path=f"/settings?tab=family&account={acc.id}",
+                    link_label="Choose the fund folio",
                 )
             )
 

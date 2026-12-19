@@ -26,7 +26,8 @@ export const SettingsFamilyTab: React.FC<{
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
   onSetAccountLink: (
     accountId: number,
-    dematAccountId: number | "outside" | null
+    dematAccountId: number | "outside" | null,
+    targetKind?: "demat" | "folio"
   ) => Promise<void>;
   setErrMsg: React.Dispatch<React.SetStateAction<string | null>>;
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
@@ -245,7 +246,7 @@ export const SettingsFamilyTab: React.FC<{
                                       : Number(e.target.value);
                                 setErrMsg(null);
                                 try {
-                                  await onSetAccountLink(a.id, next);
+                                  await onSetAccountLink(a.id, next, "demat");
                                   setStatusMsg(
                                     next === null
                                       ? `Cleared the demat choice for ${a.institution} · ${a.external_id}.`
@@ -279,6 +280,55 @@ export const SettingsFamilyTab: React.FC<{
                               ))}
                               <option value="outside">A demat that isn&apos;t in Chavanni</option>
                             </select>
+                            {(a.folio_choices ?? []).length > 0 && (
+                              <div>
+                                <div>
+                                  Fund folio:{" "}
+                                  {(a.settles_into_folio_labels ?? []).length > 0 ? (
+                                    <>
+                                      <span className="font-semibold">
+                                        {(a.settles_into_folio_labels ?? []).join(", ")}
+                                      </span>{" "}
+                                      ({a.settles_into_folio_source === "user" ? "your choice" : "from your files"})
+                                    </>
+                                  ) : (
+                                    <>not linked</>
+                                  )}
+                                </div>
+                                <select
+                                  aria-label={`Fund folio for ${a.institution} ${a.external_id}`}
+                                  value={
+                                    (a.stored_folio_link_account_ids ?? [])[0] !== undefined
+                                      ? String((a.stored_folio_link_account_ids ?? [])[0])
+                                      : ""
+                                  }
+                                  onChange={async (e) => {
+                                    const next = e.target.value === "" ? null : Number(e.target.value);
+                                    setErrMsg(null);
+                                    try {
+                                      await onSetAccountLink(a.id, next, "folio");
+                                      setStatusMsg(
+                                        next === null
+                                          ? `Cleared the fund folio link for ${a.institution} · ${a.external_id}.`
+                                          : `Set the fund folio for ${a.institution} · ${a.external_id}.`
+                                      );
+                                    } catch (err) {
+                                      setErrMsg(err instanceof Error ? err.message : "Failed to save the link");
+                                    }
+                                  }}
+                                  className="mt-1 px-2 py-1 rounded-[5px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px]"
+                                >
+                                  <option value="">
+                                    {a.settles_into_folio_source === "files" ? "From your files" : "Not linked"}
+                                  </option>
+                                  {(a.folio_choices ?? []).map((c) => (
+                                    <option key={c.account_id} value={c.account_id}>
+                                      {c.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <span className="text-[var(--cv-ink-muted)]">—</span>

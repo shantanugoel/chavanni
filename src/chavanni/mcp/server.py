@@ -169,6 +169,16 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
             for k, v in ledger.account_links.items()
             if k in accounts and (v is None or v in accounts)
         },
+        folio_links={
+            k: tuple(v for v in targets if v in accounts)
+            for k, targets in ledger.folio_links.items()
+            if k in accounts and any(v in accounts for v in targets)
+        },
+        proven_folio_links={
+            k: tuple(v for v in targets if v in accounts)
+            for k, targets in ledger.proven_folio_links.items()
+            if k in accounts and any(v in accounts for v in targets)
+        },
         source_events={
             eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
         },
@@ -825,6 +835,23 @@ def create_mcp_server(
                                         links.label(proven)
                                         if (proven := links.proven_demat(a.id)) is not None
                                         else None
+                                    ),
+                                    "folio_choices": [
+                                        {"account_id": fid, "label": links.label(fid)}
+                                        for fid in links.holder_folios(a.id)
+                                    ],
+                                    "settles_into_folio_account_ids": list(
+                                        links.folio_targets(a.id)
+                                    ),
+                                    "settles_into_folio_labels": [
+                                        links.label(fid) for fid in links.folio_targets(a.id)
+                                    ],
+                                    "settles_into_folio_source": links.folio_source(a.id),
+                                    "stored_folio_link_account_ids": list(
+                                        ledger.folio_links.get(a.id, ())
+                                    ),
+                                    "proven_folio_link_account_ids": list(
+                                        ledger.proven_folio_links.get(a.id, ())
                                     ),
                                 }
                                 if account_role(a) == "broker"

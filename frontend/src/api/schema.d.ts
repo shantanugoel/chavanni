@@ -1540,11 +1540,28 @@ export interface components {
             proven_link_account_id?: number | null;
             /** Proven Link Label */
             proven_link_label?: string | null;
+            /** Folio Choices */
+            folio_choices?: components["schemas"]["AccountDematChoiceDto"][];
+            /** Settles Into Folio Account Ids */
+            settles_into_folio_account_ids?: number[];
+            /** Settles Into Folio Labels */
+            settles_into_folio_labels?: string[];
+            /**
+             * Settles Into Folio Source
+             * @description user | files for the fund folio links of this broker account, or null.
+             */
+            settles_into_folio_source?: string | null;
+            /** Stored Folio Link Account Ids */
+            stored_folio_link_account_ids?: number[];
+            /** Proven Folio Link Account Ids */
+            proven_folio_link_account_ids?: number[];
         };
         /** AccountLinkResponse */
         AccountLinkResponse: {
             /** Account Id */
             account_id: number;
+            /** Target Kind */
+            target_kind?: string | null;
             /** Holds In Account Id */
             holds_in_account_id: number | null;
             /** Outside Demat */
@@ -1556,7 +1573,7 @@ export interface components {
         AccountLinkUpdateRequest: {
             /**
              * Holds In Account Id
-             * @description Demat account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.
+             * @description Demat or fund folio account id, 'outside' for a demat that isn't in Chavanni, or null to remove the stored choice.
              */
             holds_in_account_id?: number | "outside" | null;
             /**
@@ -1565,6 +1582,11 @@ export interface components {
              * @default false
              */
             outside_demat: boolean;
+            /**
+             * Target Kind
+             * @description Which link to remove when holds_in_account_id is null; inferred from the target account otherwise.
+             */
+            target_kind?: ("demat" | "folio") | null;
         };
         /** AllocationRowDto */
         AllocationRowDto: {
