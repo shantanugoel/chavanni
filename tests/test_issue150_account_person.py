@@ -804,13 +804,31 @@ def test_nps_pran_held_by_another_pan_is_refused_and_stays_masked(tmp_path: Path
         )
         return (header + row).encode()
 
+    second = nps_csv(OTHER_PAN, "100", "2025-05-10")
+    # Previewed before anyone owns the PRAN, then Asha's file claims it first: the commit is
+    # refused with the PRAN masked and nothing of Ravi's file is written.
+    early_preview = preview_import(conn, second, "ravi-nps.csv")
     first = nps_csv(PAN, "100", "2025-04-10")
     import_file(conn, cfg, first, "asha-nps.csv", pan=PAN)
     assert active_accounts(conn)[0][1] == "nps"
     assert active_accounts(conn)[0][4] == PAN
     before = counts(conn)
+    with pytest.raises(IngestionError) as commit_exc:
+        commit_import(
+            conn,
+            cfg,
+            early_preview,
+            second,
+            pan_confirmations={
+                early_preview.unconfirmed_accounts[0].account_key: OTHER_PAN
+            },
+        )
+    assert "Account NPS Tier I · ******0041 belongs to PAN ******234F" in str(
+        commit_exc.value
+    )
+    assert pran not in str(commit_exc.value)
+    assert counts(conn) == before
 
-    second = nps_csv(OTHER_PAN, "100", "2025-05-10")
     with pytest.raises(IngestionError) as exc:
         preview_import(conn, second, "ravi-nps.csv")
     msg = str(exc.value)
