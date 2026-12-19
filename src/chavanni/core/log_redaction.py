@@ -18,6 +18,10 @@ import copy
 import logging
 import re
 import string
+import unicodedata
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 # A PAN in any case. The compact form is matched anywhere, also glued to other letters or digits
@@ -421,6 +425,81 @@ def redact_prans(text: str, *, known_prans: object | None = None) -> str:
             need_decode=False,
         )
     return text
+
+
+_PAN_COMPACT_RE = re.compile(r"[A-Za-z]{5}[0-9]{4}[A-Za-z]")
+
+
+def _separator_pan_spans(text: str) -> list[tuple[int, int, str]]:
+    """PAN-shaped runs after removing spaces and separators (NFKC assumes ASCII forms)."""
+    alnum = [(i, ch) for i, ch in enumerate(text) if ch.isascii() and ch.isalnum()]
+    out: list[tuple[int, int, str]] = []
+    i = 0
+    while i <= len(alnum) - 10:
+        window = "".join(ch for _idx, ch in alnum[i : i + 10])
+        if _PAN_COMPACT_RE.fullmatch(window):
+            out.append((alnum[i][0], alnum[i + 9][0] + 1, window))
+            i += 10
+        else:
+            i += 1
+    return out
+
+
+# A PAN that stands on its own. Inside a longer word (some gold bond names) it is not one.
+_PAN_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}[0-9]{4}[A-Za-z](?![A-Za-z0-9])")
+
+_KNOWN_PANS: ContextVar[tuple[str, ...]] = ContextVar("known_pans", default=())
+
+
+@contextmanager
+def masking_known_pans(pans: Iterable[str]) -> Iterator[None]:
+    """Inside this block `mask_pans_in_text` finds these PANs however they are spelled."""
+    token = _KNOWN_PANS.set(tuple(p for p in pans if _PAN_COMPACT_RE.fullmatch(p)))
+    try:
+        yield
+    finally:
+        _KNOWN_PANS.reset(token)
+
+
+def mask_pans_in_text(value: object) -> str:
+    """The PAN masker for texts in a file: names, rule sentences and dates.
+
+    It masks the family's own PANs in any spelling, and any other PAN written as one word.
+    "Before 1 April 2026 a gold bond" and "Kotak Nifty 1000 G" are ordinary words, so nothing
+    else is joined across spaces.
+    """
+    text = unicodedata.normalize("NFKC", "" if value is None else str(value))
+    for pan in _KNOWN_PANS.get():
+        spelled = r"[^A-Za-z0-9]{0,3}".join(pan)
+        text = re.sub(spelled, "******" + pan[-4:].upper(), text, flags=re.IGNORECASE)
+    text = _PAN_WORD.sub(lambda m: "******" + m.group(0)[-4:].upper(), text)
+    return redact_prans(redact_secrets(text))
+
+
+def mask_pans_in_label(value: object) -> str:
+    """The stricter masker for a person's label (part of a file name) and an account number.
+
+    Every run that gives a PAN once spaces and separators are gone is masked. That can hit
+    ordinary words, so it is never used for names of shares or for the app's own texts.
+    """
+    text = mask_pans_in_text(value)
+    parts: list[str] = []
+    last = 0
+    for start, end, compact in _separator_pan_spans(text):
+        parts.append(text[last:start])
+        parts.append("******" + compact[-4:].upper())
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
+
+
+def contains_pan_like(value: object) -> bool:
+    """True when raw, spaced, dashed or separator-joined text still looks like a PAN."""
+    text = unicodedata.normalize("NFKC", "" if value is None else str(value))
+    if _PAN_SHAPED.search(text):
+        return True
+    compact = "".join(ch for ch in text if ch.isascii() and ch.isalnum())
+    return bool(_PAN_COMPACT_RE.search(compact))
 
 
 def redact_text(text: str) -> str:

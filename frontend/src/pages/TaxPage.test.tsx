@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema";
 import { TaxPage } from "./TaxPage";
@@ -45,11 +46,22 @@ function gainsWithExemptionOrder(shown: boolean): GainsResponse {
       : null,
     gains_quality: exact,
     tax_quality: exact,
+    unknown_figures: [],
+    section_totals: [],
     rules_disclaimer: "Estimate, not tax advice.",
   } as unknown as GainsResponse;
 }
 
-function renderPage(shown: boolean) {
+function renderPage(
+  shown: boolean,
+  pack?: { complete: boolean; count: number },
+  changed: Partial<GainsResponse> = {}
+) {
+  const gains = { ...gainsWithExemptionOrder(shown), ...changed };
+  if (pack) {
+    gains.tax_pack_complete = pack.complete;
+    gains.tax_pack_missing_count = pack.count;
+  }
   return render(
     <TaxPage
       pans={[
@@ -60,7 +72,7 @@ function renderPage(shown: boolean) {
       availableFys={[FY]}
       selectedFy={FY}
       onSelectFy={vi.fn()}
-      gains={gainsWithExemptionOrder(shown)}
+      gains={gains}
       harvest={null}
       income={null}
       taxLabels={null}
@@ -90,5 +102,66 @@ describe("TaxPage split-year exemption-order note", () => {
     renderPage(false);
     expect(screen.queryByTestId("exemption-order-exemption")).toBeNull();
     expect(screen.queryByTestId("exemption-order-estimated-tax")).toBeNull();
+  });
+});
+
+describe("TaxPage exemption left", () => {
+  it("stays a figure when only the tax-free room is unknown", () => {
+    renderPage(false, undefined, {
+      ltcg_112a_exemption_left: "31700.00",
+      ltcg_112a_headroom: "31700.00",
+      totals_complete: false,
+      unknown_figures: ["ltcg_112a_headroom"],
+    });
+    expect(screen.getByText(/Exemption left:/).textContent).toContain("31,700");
+    expect(screen.getByText(/Tax-free room left:/).textContent).toContain("—");
+  });
+});
+
+describe("TaxPage tax pack download", () => {
+  it("shows Download tax pack with a Complete line and a safe PAN-id link", () => {
+    renderPage(false, { complete: true, count: 0 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("href")).toBe("/api/tax-pack.zip?fy=2024-25&pan_id=p1");
+    expect(screen.getByTestId("tax-pack-status").textContent).toBe("Complete");
+    expect(link.getAttribute("href")).not.toContain("ABCDE1234F");
+  });
+
+  it("still allows download and shows Incomplete with the count", () => {
+    renderPage(false, { complete: false, count: 2 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("href")).toBe("/api/tax-pack.zip?fy=2024-25&pan_id=p1");
+    expect(screen.getByTestId("tax-pack-status").textContent).toBe(
+      "Incomplete: 2 things missing"
+    );
+  });
+});
+
+describe("TaxPage tax pack error and accessibility", () => {
+  it("ties the status line to the download link with aria-describedby", () => {
+    renderPage(false, { complete: true, count: 0 });
+    const link = screen.getByRole("link", { name: /Download tax pack/ });
+    expect(link.getAttribute("aria-describedby")).toBe("tax-pack-status");
+    expect(screen.getByTestId("tax-pack-status").id).toBe("tax-pack-status");
+  });
+
+  it("stays on the page and shows the app's normal error message when the download fails", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: "Could not build the tax pack." }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      })
+    );
+    try {
+      const user = userEvent.setup();
+      renderPage(false, { complete: true, count: 0 });
+      const link = screen.getByRole("link", { name: /Download tax pack/ });
+      await user.click(link);
+      await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Could not build the tax pack."));
+      expect(screen.getByRole("link", { name: /Download tax pack/ })).toBeTruthy();
+      expect(window.location.pathname).not.toContain("tax-pack");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
