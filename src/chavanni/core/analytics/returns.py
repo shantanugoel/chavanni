@@ -143,6 +143,8 @@ def _uncertain_merged_holdings(
     old fund could be that one, so only the merged holding is left out of XIRR (with a reason);
     no other holding is ever left out and no old fund is guessed by date or amount.
     """
+    from chavanni.core.ledger.moves import FUND_MERGER_MATCH_DAYS
+
     matched_in = {
         mv.in_event_id for mv in moves if mv.kind == "fund_merger" and mv.cost_known
     }
@@ -175,6 +177,8 @@ def _uncertain_merged_holdings(
             if ev.id in matched_in or ev.id in matched_out:
                 continue
             if not _merger_out_event(ev):
+                continue
+            if not 0 <= (in_ev.trade_date - ev.trade_date).days <= FUND_MERGER_MATCH_DAYS:
                 continue
             inst = ledger.instruments.get(ev.instrument_id)
             if inst is None or inst.kind != "mutual_fund":
@@ -665,6 +669,38 @@ def _scope_return_reasons(
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
+    if not twr:
+        from chavanni.core.ledger.moves import _is_merger_out
+
+        def _old_has_acquisition(iid: int) -> bool:
+            return any(
+                ev.instrument_id == iid
+                and ev.trade_date <= cutoff
+                and ev.event_type in INFLOW_TYPES
+                and account_ok(ev)
+                and instrument_ok(iid)
+                and not statement_balance_adds_nothing(ev)
+                for ev in ledger.events
+            )
+
+        # An outgoing merger row is internal only for the part whose credits are all counted
+        # as internal. An unlinked outgoing row with its old purchase counted would otherwise
+        # turn the old fund into a cash withdrawal (or lose it), so leave it out with a reason.
+        for ev in ledger.events:
+            if (
+                ev.trade_date > cutoff
+                or ev.id in internal_ids
+                or not account_ok(ev)
+                or not instrument_ok(ev.instrument_id)
+            ):
+                continue
+            inst = ledger.instruments.get(ev.instrument_id)
+            if inst is None or inst.effective_kind != "mutual_fund":
+                continue
+            if not _is_merger_out(ev, ledger):
+                continue
+            if _old_has_acquisition(ev.instrument_id):
+                total.setdefault(ev.instrument_id, set()).add(CORPORATE_ACTION_SIDE)
     reasons = {
         iid: frozenset(codes)
         for iid, codes in total.items()
@@ -1042,6 +1078,13 @@ def twr_and_series(
                     flows_by_date[ev.trade_date] -= value
                 else:
                     flows_by_date[ev.trade_date] += value
+            continue
+        if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
+            # An outgoing merger row is internal only when its credit is internal too (handled
+            # above); otherwise it is money out at market value that day, not at a zero amount.
+            pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+            value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
+            flows_by_date[ev.trade_date] -= value
             continue
         if ev.event_type in INFLOW_TYPES:
             flows_by_date[ev.trade_date] += _inflow_value(ledger, ev, pan=pan)

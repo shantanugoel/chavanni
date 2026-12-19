@@ -5,6 +5,7 @@ All PANs, accounts and files here are made up.
 
 from __future__ import annotations
 
+import random
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -19,10 +20,13 @@ from casparser.types import (
     Equity,
     Folio,
     InvestorInfo,
+    MutualFund,
     NSDLCASData,
     Scheme,
     SchemeValuation,
     StatementPeriod,
+    TransactionData,
+    TransactionType,
 )
 from fastapi.testclient import TestClient
 
@@ -49,6 +53,7 @@ from chavanni.core.ledger.engine import (
     load_ledger,
     replay_lots,
 )
+from chavanni.core.tax.gains import realized_gains
 
 PAN = t153.PAN
 OTHER_PAN = t153.OTHER_PAN
@@ -649,16 +654,13 @@ def test_twr_merger_outflow_at_market_value_is_flat_zero(case: str) -> None:
     assert twr.twr_pct == D("0.0")
 
 
-def test_twr_merger_outflow_unknown_value_leaves_old_holding_out_with_reason() -> None:
-    ledger, old, _new = _merger_twr_ledger(
+def test_twr_merger_outflow_missing_old_price_is_flat_zero() -> None:
+    ledger, _old, _new = _merger_twr_ledger(
         new_rows=[("2025-06-10", "60", "1200"), ("2025-06-10", "30", "600")],
         old_missing_price=True,
     )
-    left = returns_left_out(ledger, pan=t130.PAN)
-    assert old in left.twr_ids
-    assert "disposal_value_unknown" in left.twr_reasons.get(old, ())
     twr = twr_and_series(ledger, date(2023, 12, 1), date(2026, 12, 19), pan=t130.PAN)
-    assert twr.twr_pct is not None
+    assert twr.twr_pct == D("0.0")
 
 
 # --------------------------------------------------------------------------------------
@@ -831,3 +833,572 @@ def test_new_folio_for_other_fund_house_when_only_similar_folio_exists(tmp_path:
         assert t153.units(conn, HDFC_FUND_ISIN, PAN) == D("4")
         assert t153.units(conn, FUND_ISIN, PAN) == D("10")
     conn.close()
+
+
+# --------------------------------------------------------------------------------------
+# Fix check of batch 4: new findings 1-5.
+# --------------------------------------------------------------------------------------
+
+
+def _fund_csv_bytes(rows: list[tuple[str, ...]]) -> bytes:
+    return FUND_CSV_HEADER.encode() + b"".join(
+        (",".join(str(x) for x in row) + "\n").encode() for row in rows
+    )
+
+
+def _demat_fund_cas(day: str, owners: list[DematOwner], units: int, *, bo_id: str = "1208160012345678") -> NSDLCASData:
+    mf = MutualFund(
+        name="Made Up Fund",
+        isin=FUND_ISIN,
+        amfi="122639",
+        type="Equity Scheme",
+        balance=D(units),
+        nav=D("100"),
+        value=D(units) * D("100"),
+    )
+    return NSDLCASData(
+        statement_period=StatementPeriod(**{"from": "2025-01-01", "to": day}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma", email="a@example.com", address="Bengaluru", mobile="9999999999"
+        ),
+        file_type=FileType.CDSL,
+        accounts=[
+            DematAccount(
+                name="Zerodha Broking",
+                type="CDSL Demat Account",
+                dp_id=bo_id[:8],
+                client_id=bo_id[8:],
+                folios=1,
+                balance=D(units) * D("100"),
+                owners=owners,
+                equities=[],
+                mutual_funds=[mf],
+                bonds=[],
+            )
+        ],
+    )
+
+
+def _fund_holding(conn, isin: str = FUND_ISIN):
+    ledger = load_ledger(conn)
+    return ledger, compute_holdings(ledger, pan=PAN)
+
+
+@pytest.mark.parametrize("entry_kind", ["manual", "csv"])
+@pytest.mark.parametrize("institution", ["", "Zerodha"])
+@pytest.mark.parametrize("cas_first", [False, True])
+def test_depository_number_fund_entry_is_never_a_folio_and_is_not_counted_twice(
+    tmp_path: Path, entry_kind: str, institution: str, cas_first: bool
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    cas = _demat_fund_cas("2025-04-30", [DematOwner(name="Aarav Sharma", PAN=PAN)], 10)
+    entry_day = "2025-04-10"
+    if cas_first:
+        _import_cas(conn, cfg, b"%PDF-1.4 dep-cas-first", cas, "dep-cas.pdf")
+        if entry_kind == "manual":
+            with t153.client_for(cfg, conn) as client:
+                r = _fund_manual(client, account="1208160012345678", institution=institution, qty="10", day=entry_day)
+                assert r.status_code == 200, r.text
+                assert r.json()["account_kind"] == "demat"
+        else:
+            t153.import_file(
+                conn,
+                cfg,
+                _fund_csv("1208160012345678", qty="10", day=entry_day, institution=institution),
+                "dep-buy.csv",
+                pan=PAN,
+            )
+    else:
+        if entry_kind == "manual":
+            with t153.client_for(cfg, conn) as client:
+                r = _fund_manual(client, account="1208160012345678", institution=institution, qty="10", day=entry_day)
+                assert r.status_code == 200, r.text
+                assert r.json()["account_kind"] == "demat"
+        else:
+            t153.import_file(
+                conn,
+                cfg,
+                _fund_csv("1208160012345678", qty="10", day=entry_day, institution=institution),
+                "dep-buy.csv",
+                pan=PAN,
+            )
+        _import_cas(conn, cfg, b"%PDF-1.4 dep-cas-after", cas, "dep-cas.pdf")
+    inst_id = int(conn.execute("SELECT id FROM instruments WHERE isin=?", (FUND_ISIN,)).fetchone()[0])
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-17', 'manual', '100')",
+            (inst_id,),
+        )
+    ledger, holdings = _fund_holding(conn)
+    hs = [h for h in holdings if h.isin == FUND_ISIN]
+    assert len(hs) == 1, hs
+    h = hs[0]
+    assert h.units == D("10")
+    assert h.market_value == D("1000")
+    assert h.cost_basis == D("1000")
+    accounts = t153.active_accounts(conn)
+    assert len(accounts) == 1 and accounts[0][1] != "mf_folio"
+    assert len(ledger.accounts) == 1
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["one_file", "zerodha_first", "groww_first"])
+def test_csv_fund_rows_with_different_institutions_are_two_accounts(tmp_path: Path, mode: str) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    rows = [
+        ("F1", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "BUY", "2025-01-10", "10", "50", "500", "0", "Zerodha"),
+        ("Main", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "BUY", "2025-02-10", "10", "100", "1000", "0", "Groww"),
+        ("Main", PAN, "mutual_fund", FUND_ISIN, "PPFAS", "Made Up Fund", "SELL", "2026-06-10", "10", "120", "1200", "0", "Groww"),
+    ]
+    # Account names must be Main for both rows in the finding.
+    rows[0] = ("Main", *rows[0][1:])
+    if mode == "one_file":
+        t153.import_file(conn, cfg, _fund_csv_bytes(rows), "institutions.csv", pan=PAN)
+    elif mode == "zerodha_first":
+        t153.import_file(conn, cfg, _fund_csv_bytes([rows[0]]), "z.csv", pan=PAN)
+        t153.import_file(conn, cfg, _fund_csv_bytes(rows[1:]), "g.csv", pan=PAN)
+    else:
+        t153.import_file(conn, cfg, _fund_csv_bytes(rows[1:]), "g.csv", pan=PAN)
+        t153.import_file(conn, cfg, _fund_csv_bytes([rows[0]]), "z.csv", pan=PAN)
+    accounts = t153.active_accounts(conn)
+    assert len(accounts) == 2, accounts
+    assert {a[2] for a in accounts} == {"Zerodha", "Groww"}
+    ledger = load_ledger(conn)
+    report = realized_gains(ledger, "2026-27", PAN)
+    rows_out = [r for r in report.rows if r.isin == FUND_ISIN]
+    assert len(rows_out) == 1
+    assert rows_out[0].gain == D("200")
+    cost_left = sum(
+        (h.cost_basis for h in compute_holdings(ledger, pan=PAN) if h.isin == FUND_ISIN and h.units > 0),
+        D("0"),
+    )
+    assert cost_left == D("500")
+    conn.close()
+
+
+def test_typed_account_rule_table(tmp_path: Path) -> None:
+    from chavanni.core.ingest.accounts import resolve_typed_account
+
+    cases: list[tuple[str, str, str, str, str, bool]] = []
+    # (label, typed, existing_kind, existing_institution, existing_owner, expected_match)
+    kinds = [
+        (
+            "depository",
+            "1208160012345678",
+            "demat",
+            "CDSL",
+            {"same": "CDSL", "another": "Zerodha", "none": ""},
+            lambda name_exists, owner: True,
+        ),
+        (
+            "folio",
+            "12345678/90",
+            "mf_folio",
+            "PPFAS Mutual Fund",
+            {"same": "PPFAS Mutual Fund", "another": "HDFC Mutual Fund", "none": ""},
+            lambda name_exists, owner: True,
+        ),
+        (
+            "name",
+            "Groww",
+            "demat",
+            "Zerodha",
+            {"same": "Zerodha", "another": "Groww", "none": ""},
+            lambda name_exists, owner: name_exists == "same" or name_exists == "none",
+        ),
+    ]
+    for label, typed, existing_kind, existing_inst, inst_by_given, match_rule in kinds:
+        for given in ("same", "another", "none"):
+            for existing_owner in ("same", "other"):
+                expected = existing_owner == "same" and match_rule(given, existing_owner)
+                cases.append((label, typed, existing_kind, existing_inst, f"{given}:{existing_owner}", expected))
+    for label, typed, existing_kind, existing_inst, combo, expected in cases:
+        given, existing_owner = combo.split(":")
+        cfg, conn = t153.setup(tmp_path / f"{label}-{given}-{existing_owner}")
+        owner = PAN if existing_owner == "same" else OTHER_PAN
+        inst_key = {"same": existing_inst, "another": {"depository": "Zerodha", "folio": "HDFC Mutual Fund", "name": "Groww"}[label], "none": ""}[given]
+        # Seed the existing account directly; this test is about the one shared rule.
+        with write_tx(conn):
+            for pan in (PAN, OTHER_PAN):
+                conn.execute("INSERT OR IGNORE INTO pans (pan, label, created_at) VALUES (?, 'Test', '2026-01-01T00:00:00+00:00')", (pan,))
+            cur = conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, holding_pattern, owner_confirmed_at, status, created_at) "
+                "VALUES (?, ?, ?, ?, 'single', NULL, 'active', '2026-01-01T00:00:00+00:00')",
+                (existing_kind, existing_inst, typed, owner),
+            )
+            existing_id = int(cur.lastrowid)
+        acc, row = resolve_typed_account(
+            conn,
+            pan=PAN,
+            inst_kind="mutual_fund",
+            institution=inst_key,
+            external_id=typed,
+            file_isins=[FUND_ISIN],
+        )
+        if expected:
+            assert row is not None and int(row["id"]) == existing_id, (label, given, existing_owner)
+        else:
+            assert row is None, (label, given, existing_owner, acc)
+            # A named non-folio account with an institution keeps its own institution; a real
+            # folio or depository number keeps its own kind.
+            if label == "name":
+                assert acc.kind == "demat"
+                assert acc.institution == (inst_key or "Broker")
+            elif label == "folio":
+                assert acc.kind == "mf_folio"
+            else:
+                assert acc.kind == "demat"
+        conn.close()
+
+
+# Findings 3 and 4: review tables.
+def test_twr_after_entering_one_or_both_merger_costs_is_flat_zero(tmp_path: Path) -> None:
+    old_isin = "INF000T09340"
+    new_isin = "INF000T09341"
+    rows = [
+        ("F1", PAN, "mutual_fund", old_isin, "OLD", "Old Fund", "BUY", "2023-12-01", "180", "10", "1800", "0", ""),
+        ("F1", PAN, "mutual_fund", new_isin, "NEW", "New Fund", "BUY", "2024-01-01", "50", "20", "1000", "0", ""),
+        ("F1", PAN, "mutual_fund", old_isin, "OLD", "Old Fund", "SWITCH_OUT_MERGER", "2025-06-10", "180", "10", "1800", "0", ""),
+        ("F1", PAN, "mutual_fund", new_isin, "NEW", "New Fund", "SWITCH_IN_MERGER", "2025-06-10", "60", "20", "1200", "0", ""),
+        ("F1", PAN, "mutual_fund", new_isin, "NEW", "New Fund", "SWITCH_IN_MERGER", "2025-06-10", "30", "20", "600", "0", ""),
+    ]
+    for mode in ("none", "first", "both"):
+        cfg, conn = t153.setup(tmp_path / mode)
+        t153.import_file(conn, cfg, _fund_csv_bytes(rows), "merger.csv", pan=PAN)
+        with write_tx(conn):
+            for isin, price in ((old_isin, "10"), (new_isin, "20")):
+                inst_id = conn.execute("SELECT id FROM instruments WHERE isin=?", (isin,)).fetchone()[0]
+                conn.execute(
+                    "INSERT INTO prices (instrument_id, as_of, source, price) VALUES (?, '2026-12-18', 'manual', ?)",
+                    (int(inst_id), price),
+                )
+        new_ids = [
+            int(r[0])
+            for r in conn.execute(
+                "SELECT le.id FROM ledger_events le JOIN instruments i ON i.id=le.instrument_id "
+                "WHERE i.isin=? AND le.event_type='SWITCH_IN_MERGER' ORDER BY le.id",
+                (new_isin,),
+            ).fetchall()
+        ]
+        with t153.client_for(cfg, conn) as client:
+            patch_ids = new_ids[:2] if mode == "both" else new_ids[:1] if mode == "first" else []
+            for eid in patch_ids:
+                r = client.patch(
+                    f"/api/events/{eid}",
+                    json={"cost_known": True, "amount": "1200" if eid == new_ids[0] else "600", "acquired_on": "2023-12-01"},
+                    headers=t153.ORIGIN,
+                )
+                assert r.status_code == 200, r.text
+        ledger = load_ledger(conn)
+        twr = twr_and_series(ledger, date(2023, 12, 1), date(2026, 12, 19), pan=PAN)
+        assert twr.twr_pct == D("0.0"), (mode, twr.twr_pct, returns_left_out(ledger, pan=PAN))
+        left = returns_left_out(ledger, pan=PAN)
+        assert not left.twr_reasons, (mode, left.twr_reasons)
+        conn.close()
+
+
+def _issue_old_merger_ledger(mode: str):
+    b, folio, _same, _ = _base_issue_merger_book()
+    a = b.instrument("mutual_fund", "Other Old", "INF000T09351")
+    bb = b.instrument("mutual_fund", "Other New", "INF000T09352")
+    b.event("BUY", "2020-01-01", "100", "1000", acc=folio, inst=a, price="10")
+    b.event("TRANSFER_OUT", "2021-06-01", "100", "1000", acc=folio, inst=a, detail={"merger": True})
+    detail = {"cost_known": True, "acquired_known": True, "original_acq_date": "2020-01-01"}
+    if mode == "linked":
+        b.event("SWITCH_IN_MERGER", "2021-06-01", "100", "1000", acc=folio, inst=bb, detail=detail)
+    elif mode == "two_rows":
+        b.event("SWITCH_IN_MERGER", "2021-06-01", "60", "600", acc=folio, inst=bb, detail=detail)
+        b.event("SWITCH_IN_MERGER", "2021-06-01", "40", "400", acc=folio, inst=bb, detail=detail)
+    else:
+        b.event("SWITCH_IN_MERGER", "2021-06-06", "100", "1000", acc=folio, inst=bb, detail=detail)
+    b.price(bb, "2026-12-19", "18")
+    return b.ledger(), bb
+
+
+@pytest.mark.parametrize("mode", ["linked", "two_rows", "five_days"])
+def test_other_merger_xirr_review_cases(mode: str) -> None:
+    ledger, bb = _issue_old_merger_ledger(mode)
+    holdings = compute_holdings(ledger, pan=t130.PAN)
+    totals = portfolio_totals(ledger, holdings, pan=t130.PAN)
+    left = returns_left_out(ledger, pan=t130.PAN)
+    if mode == "linked":
+        assert totals.xirr.rate_pct == D("8.4")
+        assert not left.reasons
+    else:
+        # The app must show the hand figure, or leave the 2021 merger's new holding out with
+        # the reason; never a silently wrong figure.
+        if bb in left.reasons:
+            assert "corporate_action_side" in left.reasons[bb]
+        else:
+            assert totals.xirr.rate_pct == D("8.4"), (mode, totals.xirr.rate_pct, left.reasons)
+
+
+# --------------------------------------------------------------------------------------
+# Finding 5: joint statements and undo, including detailed statements of different periods.
+# --------------------------------------------------------------------------------------
+
+
+def _joint_detailed_folio_cas(
+    period_from: str,
+    period_to: str,
+    folio: str,
+    *,
+    pan: str | None,
+    transactions: list[tuple[str, str, str, str]],
+) -> CASData:
+    txns = []
+    for day, kind, units, amount in transactions:
+        day_d = date.fromisoformat(day)
+        txns.append(
+            TransactionData(
+                date=day_d,
+                description=f"{kind} {units}",
+                amount=D(amount),
+                units=D(units),
+                nav=(D(amount) / D(units)) if D(units) else D("0"),
+                type=TransactionType.PURCHASE if kind == "BUY" else TransactionType.REDEMPTION,
+            )
+        )
+    close = D("0")
+    scheme = Scheme(
+        scheme="Made Up Fund - Direct Plan - Growth",
+        rta_code="PP001",
+        rta="CAMS",
+        isin=FUND_ISIN,
+        amfi="122639",
+        open=close,
+        close=close,
+        close_calculated=close,
+        valuation=SchemeValuation(date=period_to, nav=D("100"), cost=D("0"), value=D("0")),
+        transactions=txns,
+    )
+    folio_kwargs = {"PAN": pan} if pan is not None else {}
+    return CASData(
+        statement_period=StatementPeriod(**{"from": period_from, "to": period_to}),
+        investor_info=InvestorInfo(
+            name="Aarav Sharma", email="a@example.com", address="Bengaluru", mobile="9999999999"
+        ),
+        cas_type=CASFileType.DETAILED,
+        file_type=FileType.CAMS,
+        folios=[
+            Folio(
+                folio=folio,
+                amc="PPFAS Mutual Fund",
+                name="Aarav & Meera Joint",
+                schemes=[scheme],
+                **folio_kwargs,
+            )
+        ],
+    )
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected"),
+    [
+        ([("import", "B1"), ("import", "B2")], D("13")),
+        ([("import", "A"), ("import", "B1"), ("import", "B2"), ("undo", "A")], D("13")),
+        ([("import", "A"), ("import", "B2"), ("import", "B1"), ("undo", "A")], D("13")),
+        (
+            [
+                ("import", "A"),
+                ("import", "B1"),
+                ("import", "B2"),
+                ("import", "B3"),
+                ("undo", "A"),
+            ],
+            D("9"),
+        ),
+    ],
+)
+def test_undo_first_holder_joint_statement_with_detailed_periods(
+    tmp_path: Path, steps: list[tuple[str, str]], expected: Decimal
+) -> None:
+    cfg, conn = t153.setup(tmp_path)
+    misc = "12345678/90"
+    specs = {
+        "A": (
+            _joint_detailed_folio_cas(
+                "2026-01-01",
+                "2026-06-30",
+                misc,
+                pan=PAN,
+                transactions=[
+                    ("2026-01-15", "BUY", "10", "1000"),
+                    ("2026-05-15", "BUY", "3", "300"),
+                ],
+            ),
+            "a.pdf",
+            PAN,
+        ),
+        "B1": (
+            _joint_detailed_folio_cas(
+                "2026-01-01",
+                "2026-03-31",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-01-15", "BUY", "10", "1000")],
+            ),
+            "b1.pdf",
+            None,
+        ),
+        "B2": (
+            _joint_detailed_folio_cas(
+                "2026-04-01",
+                "2026-06-30",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-05-15", "BUY", "3", "300")],
+            ),
+            "b2.pdf",
+            None,
+        ),
+        "B3": (
+            _joint_detailed_folio_cas(
+                "2026-07-01",
+                "2026-09-30",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-07-15", "SELL", "4", "500")],
+            ),
+            "b3.pdf",
+            None,
+        ),
+    }
+    ids: dict[str, int] = {}
+    for n, (action, key) in enumerate(steps):
+        if action == "import":
+            model, name, pan = specs[key]
+            _, res = _import_cas(
+                conn,
+                cfg,
+                f"%PDF-1.4 detailed-{n}-{name}".encode(),
+                model,
+                name,
+                pan=pan,
+            )
+            ids[key] = res.import_file_id
+        else:
+            reverse_import(conn, ids[key])
+    assert t153.units(conn, FUND_ISIN, pan=None) == expected
+    assert _unmatched(conn) == 0
+    conn.close()
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_joint_statements_after_undo_equal_fresh_import_of_remaining(
+    tmp_path: Path, seed: int
+) -> None:
+    misc = "12345678/90"
+    specs = {
+        "A_detailed": (
+            _joint_detailed_folio_cas(
+                "2026-01-01",
+                "2026-06-30",
+                misc,
+                pan=PAN,
+                transactions=[
+                    ("2026-01-15", "BUY", "10", "1000"),
+                    ("2026-05-15", "BUY", "3", "300"),
+                ],
+            ),
+            "a-detailed.pdf",
+            PAN,
+        ),
+        "B1_detailed": (
+            _joint_detailed_folio_cas(
+                "2026-01-01",
+                "2026-03-31",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-01-15", "BUY", "10", "1000")],
+            ),
+            "b1-detailed.pdf",
+            None,
+        ),
+        "B2_detailed": (
+            _joint_detailed_folio_cas(
+                "2026-04-01",
+                "2026-06-30",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-05-15", "BUY", "3", "300")],
+            ),
+            "b2-detailed.pdf",
+            None,
+        ),
+        "B3_detailed": (
+            _joint_detailed_folio_cas(
+                "2026-07-01",
+                "2026-09-30",
+                misc,
+                pan=OTHER_PAN,
+                transactions=[("2026-07-15", "SELL", "4", "500")],
+            ),
+            "b3-detailed.pdf",
+            None,
+        ),
+        "A_summary_jun": (
+            _joint_folio_cas("2026-06-30", misc, 13, pan=PAN),
+            "a-jun.pdf",
+            PAN,
+        ),
+        "B_summary_mar": (
+            _joint_folio_cas("2026-03-31", misc, 10, pan=OTHER_PAN),
+            "b-mar.pdf",
+            None,
+        ),
+        "B_summary_jun": (
+            _joint_folio_cas("2026-06-30", misc, 13, pan=OTHER_PAN),
+            "b-jun.pdf",
+            None,
+        ),
+        "B_summary_sep": (
+            _joint_folio_cas("2026-09-30", misc, 9, pan=OTHER_PAN),
+            "b-sep.pdf",
+            None,
+        ),
+    }
+    rng = random.Random(seed)
+    chosen = rng.sample(list(specs), rng.randint(2, 5))
+    cfg1, conn1 = t153.setup(tmp_path / "undo")
+    imported: list[tuple[str, int]] = []
+    for n, key in enumerate(chosen):
+        model, name, pan = specs[key]
+        _, res = _import_cas(
+            conn1,
+            cfg1,
+            f"%PDF-1.4 seed{seed}-{n}-{name}".encode(),
+            model,
+            name,
+            pan=pan,
+        )
+        imported.append((key, res.import_file_id))
+    undone_pos = rng.randrange(len(imported))
+    reverse_import(conn1, imported[undone_pos][1])
+    state_after_undo = _holdings_state(conn1)
+    conn1.close()
+
+    remaining = [item for i, item in enumerate(imported) if i != undone_pos]
+    cfg2, conn2 = t153.setup(tmp_path / "fresh")
+    for n, (key, _old_id) in enumerate(remaining):
+        model, name, pan = specs[key]
+        _import_cas(
+            conn2,
+            cfg2,
+            f"%PDF-1.4 seed{seed}-{n}-{name}".encode(),
+            model,
+            name,
+            pan=pan,
+        )
+    state_fresh = _holdings_state(conn2)
+    conn2.close()
+    assert state_after_undo == state_fresh, (seed, chosen, undone_pos)
+
+
+def _holdings_state(conn) -> list[tuple[str | None, Decimal, Decimal | None]]:
+    ledger = load_ledger(conn)
+    return sorted(
+        (h.isin, h.units, h.cost_basis)
+        for h in compute_holdings(ledger, pan=None)
+        if h.units > 0
+    )

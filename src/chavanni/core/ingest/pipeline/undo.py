@@ -17,7 +17,7 @@ from chavanni.core.account_labels import account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.db import migrate as migrations
 from chavanni.core.db.connect import write_tx
-from chavanni.core.ingest.accounts import statement_account_date
+from chavanni.core.ingest.accounts import REAL_STATEMENT_SOURCES
 from chavanni.core.ingest.depository import (
     capture_live_state,
     question_kind_for,
@@ -531,57 +531,7 @@ class _Replay:
         self.decisions: list[UndoDecision] = []  # what was done about each, in words
         self._same: dict[str, list[str]] = {}  # origin -> the origins that are the same row
         self._edited_from: dict[int, str | None] = {}  # edit number -> origin of the row it was made on
-        self._joint_forced_secondary: dict[int, set[str]] = defaultdict(set)
-        self._joint_forced_primary: dict[int, set[str]] = defaultdict(set)
-
-    @staticmethod
-    def _joint_statement_key(statement: ParsedStatement, account_key: str) -> str:
-        parts: list[object] = []
-        for ev in statement.events:
-            if ev.account_key == account_key:
-                parts.append(("e", ev.event_type, ev.trade_date, ev.quantity, ev.price, ev.amount, ev.fees, ev.detail))
-        for snap in statement.snapshots:
-            if snap.account_key == account_key:
-                parts.append(("s", snap.as_of, snap.reported_units, snap.reported_value))
-        return hashlib.sha256(
-            json.dumps(parts, sort_keys=True, separators=(",", ":"), default=str).encode()
-        ).hexdigest()
-
-    def _prepare_joint_copies(self, commits: list[_StoredCommit]) -> None:
-        """Choose newest statement per joint account; same-date copies pick one by content.
-
-        The result must not depend on the import order of two copies handed in by the second
-        holder after the first holder's statement is undone.
-        """
-        by_key: dict[str, list[tuple[_StoredCommit, date, bool, str]]] = defaultdict(list)
-        for c in commits:
-            for acc in c.statement.accounts:
-                key = acc.account_key
-                day = statement_account_date(c.statement, key)
-                if day is None:
-                    continue
-                is_copy = key in c.joint_copies
-                by_key[key].append((c, day, is_copy, self._joint_statement_key(c.statement, key)))
-        for key, items in by_key.items():
-            newest_day = max(day for _c, day, _copy, _dig in items)
-            newest = [it for it in items if it[1] == newest_day]
-            for c, _day, is_copy, _dig in items:
-                if is_copy and _day < newest_day:
-                    self._joint_forced_secondary[c.seq].add(key)
-            copies = [it for it in newest if it[2]]
-            primary = [it for it in newest if not it[2]]
-            if primary:
-                for c, _day, _copy, _dig in copies:
-                    self._joint_forced_secondary[c.seq].add(key)
-            elif len(copies) > 1:
-                winner = min(copies, key=lambda it: (it[3], it[0].seq))[0]
-                for c, _day, _copy, _dig in copies:
-                    if c.seq == winner.seq:
-                        self._joint_forced_primary[c.seq].add(key)
-                    else:
-                        self._joint_forced_secondary[c.seq].add(key)
-            elif len(copies) == 1:
-                self._joint_forced_primary[copies[0][0].seq].add(key)
+        self._joint_primary_account_ids: set[int] = set()
 
     def run(self, commits: list[_StoredCommit], actions: list[_StoredAction]) -> None:
         """Replay the commits and user actions in the order they happened.
@@ -607,7 +557,6 @@ class _Replay:
             group[root(origin)].append(origin)
         self._same = {origin: members for members in group.values() for origin in members}
         self._edited_from = {a.seq: a.origin for a in actions if a.kind == "edit"}
-        self._prepare_joint_copies(commits)
         timeline: list[tuple[tuple[int, int, int], _StoredCommit | _StoredAction]] = [
             ((c.seq, 0, 0), c) for c in commits
         ]
@@ -669,8 +618,7 @@ class _Replay:
                 for key, target in c.account_ids.items()
                 if key not in c.joint_copies and int(target) in active
             },
-            forced_joint_secondary=self._joint_forced_secondary.get(c.seq, set()),
-            forced_joint_primary=self._joint_forced_primary.get(c.seq, set()),
+            joint_primary_account_ids=self._joint_primary_account_ids,
         )
         resolutions: dict[int, str] = {}
         promoted_joint = [
@@ -814,6 +762,10 @@ class _Replay:
                 f"Import #{c.import_file_id} would have to be imported again for this undo, and it "
                 f"can no longer be imported the way it was: {_sentence(exc)} Nothing was changed."
             ) from exc
+        if c.statement.source_kind in REAL_STATEMENT_SOURCES:
+            for key, target in c.account_ids.items():
+                if key not in c.joint_copies and int(target) in active:
+                    self._joint_primary_account_ids.add(int(target))
         for key, answer, decision, rows, others in pending:
             made = [outcome.inserted_event_ids[i] for i in rows if i in outcome.inserted_event_ids]
             self._decided.append((c.import_file_id, key, decision, made, others))

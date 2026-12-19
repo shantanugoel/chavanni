@@ -28,9 +28,14 @@ PAN_RE = re.compile(r"^[A-Z]{5}\d{4}[A-Z]$")
 _FOLIO_NUMBER_RE = re.compile(r"^\s*\d+\s*(?:/\s*\d+)?\s*$")
 
 
+def is_depository_number(text: str) -> bool:
+    """Whether typed account text is a depository account number (never a folio)."""
+    return bool(DEPOSITORY_NUMBER_RE.match(normalize_demat_id(str(text or ""))))
+
+
 def is_folio_number(text: str) -> bool:
     """Whether typed account text is a folio number: digits, optionally with a /suffix."""
-    return bool(_FOLIO_NUMBER_RE.match(str(text or "")))
+    return not is_depository_number(text) and bool(_FOLIO_NUMBER_RE.match(str(text or "")))
 
 
 def account_key(kind: str, institution: str, external_id: str) -> str:
@@ -183,6 +188,10 @@ def _chosen_manual_account(
     return row
 
 
+def _institution_key(value: object) -> str:
+    return " ".join(str(value or "").split()).casefold()
+
+
 def _own_manual_account_by_name(
     conn: sqlite3.Connection,
     name: str,
@@ -190,15 +199,22 @@ def _own_manual_account_by_name(
     inst_kind: str,
     isins: object,
     planned_accounts: list[dict[str, object]] | None = None,
+    *,
+    institution: str = "",
 ) -> object | None:
-    """This person's account carrying this typed text, whatever its institution.
+    """This person's account carrying this typed text, respecting a given institution.
 
-    An exact match wins; only when no exact account exists does a match after normalising
-    leading zeros ask the user to pick one. Of several exact accounts, the only one that holds
-    funds of the entry's fund house is meant; a folio is never used for another fund house's
-    ISIN. Used by both hand entries and Chavanni CSV rows.
+    A depository number is never a folio and matches the person's depository account by
+    number whatever institution it was kept under. A real folio number keeps the fund-house
+    matching. Any other account name is looked up by institution when the row names one, and
+    by name alone when it does not. An exact match wins; only when no exact account exists
+    does a match after normalising leading zeros ask the user to pick one. Used by both hand
+    entries and Chavanni CSV rows.
     """
     typed = " ".join(str(name or "").split())
+    typed_depository = is_depository_number(typed)
+    typed_folio = is_folio_number(typed)
+    wanted_institution = _institution_key(institution)
     is_mf = inst_kind.strip().lower() == "mutual_fund"
     prefixes = _fund_prefixes(isins)
     found: list[tuple[object, bool]] = []
@@ -208,7 +224,16 @@ def _own_manual_account_by_name(
                 continue
             own = str(row["external_id"] or "").strip()
             row_kind = str(row["kind"])
+            if row_kind == "mf_folio" and typed_depository:
+                continue
             if _lookup_number_key(row_kind, own) != _lookup_number_key(row_kind, typed):
+                continue
+            if (
+                not typed_depository
+                and not typed_folio
+                and wanted_institution
+                and _institution_key(row["institution"]) != wanted_institution
+            ):
                 continue
             found.append((row, _number_is_exact(row_kind, own, typed)))
     exact_rows = [row for row, exact in found if exact]
@@ -260,6 +285,59 @@ def _own_manual_account_by_name(
     return None
 
 
+def resolve_typed_account(
+    conn: sqlite3.Connection,
+    *,
+    pan: str,
+    inst_kind: str,
+    institution: str = "",
+    external_id: str | None = None,
+    nps_tier: str | None = None,
+    file_isins: object = None,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> tuple[ParsedAccount, object | None]:
+    """The account identity for typed text and the person's matching existing account.
+
+    One rule for hand entries and Chavanni CSV rows: depository numbers are never folios;
+    a folio number keeps fund-house matching; any other name with an institution matches only
+    that institution (a new account otherwise), and without one it is looked up by name alone.
+    """
+    clean_pan = str(pan or "").strip().upper()
+    acc = manual_entry_account(
+        pan=clean_pan,
+        inst_kind=inst_kind,
+        institution=institution,
+        external_id=external_id,
+        nps_tier=nps_tier,
+    )
+    typed = " ".join(str(external_id or "").split())
+    if (
+        typed
+        and acc.kind != "nps"
+        and (not institution.strip() or inst_kind.strip().lower() == "mutual_fund")
+    ):
+        own = _own_manual_account_by_name(
+            conn,
+            typed,
+            clean_pan,
+            inst_kind,
+            file_isins,
+            planned_accounts,
+            institution=institution,
+        )
+        if own is not None:
+            return (
+                replace(
+                    acc,
+                    kind=str(own["kind"]),
+                    institution=str(own["institution"]),
+                    external_id=str(own["external_id"]),
+                ),
+                own,
+            )
+    return acc, None
+
+
 def resolve_manual_account(
     conn: sqlite3.Connection,
     *,
@@ -290,46 +368,21 @@ def resolve_manual_account(
     if account_id is not None:
         chosen = _chosen_manual_account(conn, account_id, clean_pan, inst_kind)
         institution, external_id = str(chosen["institution"]), str(chosen["external_id"])
-    acc = manual_entry_account(
+    acc, chosen = resolve_typed_account(
+        conn,
         pan=clean_pan,
         inst_kind=inst_kind,
         institution=institution,
         external_id=external_id,
         nps_tier=nps_tier,
+        file_isins=file_isins,
     )
     if acc.kind == "nps":
         from chavanni.core.log_redaction import register_known_pran
 
         register_known_pran(acc.external_id)
-    if (
-        chosen is None
-        and acc.kind != "nps"
-        and (external_id or "").strip()
-        and (not institution.strip() or inst_kind.strip().lower() == "mutual_fund")
-    ):
-        chosen = _own_manual_account_by_name(
-            conn, " ".join(str(external_id).split()), clean_pan, inst_kind, file_isins
-        )
     if chosen is not None:
-        return (
-            replace(
-                acc,
-                kind=str(chosen["kind"]),
-                institution=str(chosen["institution"]),
-                external_id=str(chosen["external_id"]),
-            ),
-            chosen,
-        )
-    if acc.kind == "demat" and acc.institution not in ("CDSL", "NSDL"):
-        by_number = replace(acc, institution="CDSL")
-        if DEPOSITORY_NUMBER_RE.match(normalize_demat_id(acc.external_id)):
-            known = find_existing_account(conn, by_number, person_pan=clean_pan)
-            if known is not None:
-                acc = replace(
-                    acc,
-                    institution=str(known["institution"]),
-                    external_id=str(known["external_id"]),
-                )
+        return acc, chosen
     resolved, row = resolve_account(
         conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
     )
@@ -931,24 +984,17 @@ def resolve_account(
         and person_pan
         and str(acc.external_id or "").strip()
     ):
-        own = _own_manual_account_by_name(
+        typed_theirs, own = resolve_typed_account(
             conn,
-            acc.external_id,
-            person_pan,
-            "mutual_fund",
-            file_isins,
-            planned_accounts,
+            pan=person_pan,
+            inst_kind="mutual_fund",
+            institution="" if acc.institution == "Broker" else acc.institution,
+            external_id=acc.external_id,
+            file_isins=file_isins,
+            planned_accounts=planned_accounts,
         )
         if own is not None:
-            return (
-                replace(
-                    acc,
-                    kind=str(own["kind"]),
-                    institution=str(own["institution"]),
-                    external_id=str(own["external_id"]),
-                ),
-                own,
-            )
+            return typed_theirs, own
     row = find_existing_account(
         conn,
         acc,
@@ -1056,50 +1102,33 @@ def _statement_account_kinds(parsed: ParsedStatement) -> dict[str, str]:
     }
 
 
-def statement_account_date(parsed: ParsedStatement, account_key: str) -> date | None:
-    """The statement date of one account in a parsed statement."""
-    dates: list[date] = []
-    for acc in parsed.accounts:
-        if acc.account_key == account_key and acc.coverage_end is not None:
-            dates.append(acc.coverage_end)
-    for snap in parsed.snapshots:
-        if snap.account_key == account_key:
-            dates.append(snap.as_of)
-    for ev in parsed.events:
-        if ev.account_key == account_key:
-            dates.append(ev.trade_date)
-    return max(dates) if dates else None
-
-
-def _joint_account_statement_date(conn: sqlite3.Connection, account_id: int) -> date | None:
-    """Newest date of a real statement of this account (never a hand entry or CSV row)."""
+def _joint_account_has_primary_statement(conn: sqlite3.Connection, account_id: int) -> bool:
+    """Whether a real statement that supplied (not copied) this account is still imported."""
     marks = ",".join("?" * len(REAL_STATEMENT_SOURCES))
-    sources = tuple(REAL_STATEMENT_SOURCES)
-    found: list[str] = []
-    for row in conn.execute(
+    rows = conn.execute(
         f"""
-        SELECT MAX(le.trade_date) AS d FROM ledger_events le
-        WHERE le.account_id = ? AND le.event_type != 'REVERSAL'
-          AND le.source_kind IN ({marks})
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events r
-              WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-          )
-        UNION ALL
-        SELECT MAX(s.as_of) AS d FROM statement_snapshots s
-        WHERE s.account_id = ? AND s.source_kind IN ({marks})
-        UNION ALL
-        SELECT MAX(c.coverage_end) AS d FROM import_file_coverage c
+        SELECT c.content FROM import_commits c
         JOIN import_files f ON f.id = c.import_file_id
-        WHERE c.account_id = ? AND f.status = 'committed' AND f.source_kind IN ({marks})
+        WHERE f.status = 'committed' AND f.source_kind IN ({marks})
         """,
-        (int(account_id), *sources, int(account_id), *sources, int(account_id), *sources),
-    ):
-        if row["d"]:
-            found.append(str(row["d"]))
-    if not found:
-        return None
-    return date.fromisoformat(max(found)[:10])
+        tuple(REAL_STATEMENT_SOURCES),
+    ).fetchall()
+    for r in rows:
+        try:
+            content = json.loads(r["content"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        account_ids = content.get("account_ids") or {}
+        joint_copies = {str(k) for k in (content.get("joint_copies") or ())}
+        for key, target in account_ids.items():
+            try:
+                if int(target) == int(account_id) and str(key) not in joint_copies:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
 
 
 def match_accounts(
@@ -1109,8 +1138,7 @@ def match_accounts(
     account_overrides: Mapping[str, int] | None = None,
     account_pins: Mapping[str, int] | None = None,
     *,
-    forced_joint_secondary: Collection[str] = (),
-    forced_joint_primary: Collection[str] = (),
+    joint_primary_account_ids: Collection[int] | None = None,
 ) -> AccountMatching:
     """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
     overrides = clean_account_overrides(conn, account_overrides)
@@ -1235,26 +1263,22 @@ def match_accounts(
         account_identities[key] = (target_kind, target_inst, target_ext)
 
         is_secondary = False
-        if key in forced_joint_secondary:
-            is_secondary = True
-            secondary_joint_keys.add(key)
-        elif key not in forced_joint_primary and (
+        if (
             acc.holding_pattern == "joint"
             and existing_pan
             and acc.detected_pan
             and existing_pan != acc.detected_pan
             and real_row is not None
+            and (
+                int(real_row["id"]) in joint_primary_account_ids
+                if joint_primary_account_ids is not None
+                else _joint_account_has_primary_statement(conn, int(real_row["id"]))
+            )
         ):
-            existing_date = _joint_account_statement_date(conn, int(real_row["id"]))
-            incoming_date = statement_account_date(parsed, key)
-            if existing_date is not None and (
-                incoming_date is None or incoming_date <= existing_date
-            ):
-                # Another holder's statement already supplies this joint account up to its date;
-                # a second holder's copy adds nothing while it is there. A newer statement takes
-                # over, and when no statement is left the copy is the only one.
-                is_secondary = True
-                secondary_joint_keys.add(key)
+            # A second holder's copy adds nothing only while the statement it copies is still
+            # imported. Once no such first statement is left, it is replayed as an ordinary one.
+            is_secondary = True
+            secondary_joint_keys.add(key)
 
         needs_conf = existing_pan is None or (
             acc.detected_pan is not None
