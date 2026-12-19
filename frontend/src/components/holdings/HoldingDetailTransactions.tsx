@@ -139,7 +139,7 @@ export const HoldingDetailTransactions: React.FC<{
                         </td>
                         <td className="text-[10.5px] sm:text-[11px]">
                           <span className="break-words">{ev.event_type}</span>
-                          <span className="block text-[10px] text-[var(--cv-ink-muted)] break-all">
+                          <span className="block text-[10px] text-[var(--cv-ink-muted)] [overflow-wrap:anywhere]">
                             {accountNameWithOwner(ev.account_label, ev.owner_pan)}
                           </span>
                         </td>
