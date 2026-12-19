@@ -1159,9 +1159,11 @@ def test_linked_broker_trades_explain_only_their_own_demat_balance(tmp_path: Pat
         "SELECT id FROM accounts WHERE external_id = '12081600AAAA1111'"
     ).fetchone()[0]
     broker = _zerodha_file([("HDFCBANK", HDFC, "2025-03-10", "buy", "10", "100.00", "Z1")])
-    prev = preview_import(conn, broker, "z.csv")
-    key = prev.unconfirmed_accounts[0].account_key
-    commit_import(conn, cfg, prev, broker, account_overrides={key: int(acc_a)})
+    probe = preview_import(conn, broker, "z.csv")
+    key = probe.unconfirmed_accounts[0].account_key
+    overrides = {key: int(acc_a)}
+    prev = preview_import(conn, broker, "z.csv", account_overrides=overrides)
+    commit_import(conn, cfg, prev, broker, account_overrides=overrides)
     assert _units_of(conn, HDFC) == Decimal("30")
     conn.close()
 

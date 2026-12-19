@@ -20,20 +20,29 @@ from fastapi import (
     UploadFile,
 )
 
-from chavanni.core.ingest.models import ImportPreview, IngestionError
+from chavanni.core.ingest.file_guidance import UnknownFileError
+from chavanni.core.ingest.models import CommitBlockedError, ImportPreview, IngestionError
 from chavanni.core.ingest.pipeline import (
+    RereadContext,
     commit_import,
+    commit_reread_import,
     preview_import_with_auto_unlock,
+    reread_import_preview,
     reverse_import,
+)
+from chavanni.core.ingest.pipeline.common import (
+    group_question_prompt,
+    pan_confirmation_required,
+    pan_required_message,
 )
 from chavanni.core.ledger.quality import (
     plain_units,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text, redact_text_keep_example
 from chavanni.core.permissions import (
     harden_permissions,
 )
-from chavanni.core.secrets import mask_pan
+from chavanni.core.secrets import mask_pan, mask_pran
 from chavanni.web.auth import (
     require_full_session,
 )
@@ -49,13 +58,19 @@ from chavanni.web.schemas import (
     CommitImportRequest,
     DepositoryGroupDto,
     DiffEventDto,
+    HoldingChangeDto,
     ImportCommitResponse,
     ImportFileDto,
+    ImportPreviewErrorResponse,
     ImportPreviewResponse,
+    LostEditDto,
+    RereadPreviewDto,
     ReverseImportDto,
     SettledDepositoryRowDto,
+    SqliteId,
     UnconfirmedAccountDto,
     UndoDecisionDto,
+    _check_sqlite_id,
 )
 
 log = logging.getLogger(__name__)
@@ -63,11 +78,96 @@ log = logging.getLogger(__name__)
 
 router = APIRouter()
 
-_PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime, str, int]] = {}
+_PREVIEW_CACHE: dict[str, tuple[ImportPreview, bytes, datetime, str, int, RereadContext | None]] = {}
 _PREVIEW_LOCK = Lock()
 _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
 _GROUP_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_SECRET = secrets.token_bytes(32)
+_ACCOUNT_KEY_INTERNALS: dict[str, str] = {}
+
+
+def _public_account_key(internal: str) -> str:
+    public = "acct_" + hmac.new(
+        _ACCOUNT_KEY_SECRET, internal.encode(), hashlib.sha256
+    ).hexdigest()[:32]
+    _ACCOUNT_KEY_INTERNALS[public] = internal
+    return public
+
+
+def _public_account_keys(accounts: list) -> tuple[dict[str, str], dict[str, str]]:
+    """Map parser account keys (which can contain a PRAN) to opaque keys for the browser.
+
+    The same account keeps its key across previews in this process, so files can still be
+    merged, while a PRAN never travels in an account_key.
+    """
+    public_by_internal: dict[str, str] = {}
+    internal_by_public: dict[str, str] = {}
+    for acc in accounts:
+        key = acc.account_key
+        if key in public_by_internal:
+            continue
+        public = _public_account_key(key) if key.startswith("nps:") else key
+        public_by_internal[key] = public
+        internal_by_public[public] = key
+    return public_by_internal, internal_by_public
+
+
+def _parse_form_object(raw: str | None, name: str) -> dict[str, object]:
+    """A form field that holds a JSON object; empty when it wasn't sent."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        parsed = None
+    if not isinstance(parsed, dict):
+        raise HTTPException(status_code=400, detail=f"{name} must be a JSON object.")
+    return {str(k): v for k, v in parsed.items()}
+
+
+def _parse_confirmations(raw: str | None) -> dict[str, str]:
+    return {
+        _ACCOUNT_KEY_INTERNALS.get(k, k): str(v)
+        for k, v in _parse_form_object(raw, "pan_confirmations").items()
+    }
+
+
+def _parse_account_overrides(raw: str | None) -> dict[str, int]:
+    cleaned: dict[str, int] = {}
+    for key, value in _parse_form_object(raw, "account_overrides").items():
+        try:
+            cleaned[_ACCOUNT_KEY_INTERNALS.get(key, key)] = _check_sqlite_id(value)
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(
+                status_code=400, detail="account_overrides must map account keys to whole ids."
+            ) from exc
+    return cleaned
+
+
+def _parse_conflict_resolutions(raw: str | None) -> dict[int, str]:
+    cleaned: dict[int, str] = {}
+    for key, value in _parse_form_object(raw, "conflict_resolutions").items():
+        if not (key.isascii() and key.isdigit() and len(key) <= 9):
+            raise HTTPException(
+                status_code=400, detail="conflict_resolutions must map row numbers to answers."
+            )
+        cleaned[int(key)] = str(value)
+    return cleaned
+
+
+def _preview_error(exc: BaseException) -> HTTPException:
+    if isinstance(exc, UnknownFileError):
+        detail = exc.detail()
+        detail["message"] = redact_text_keep_example(str(detail.get("message") or ""))
+        detail["columns"] = [redact_text(c) for c in detail.get("columns", [])]
+        return HTTPException(status_code=400, detail=detail)
+    return HTTPException(status_code=400, detail=redact_text_keep_example(str(exc)))
+
+
+def _public_group_key(group_key: str) -> str:
+    return hmac.new(_GROUP_KEY_SECRET, group_key.encode(), hashlib.sha256).hexdigest()[:32]
+
 
 def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[str, str]]:
     """Map internal (PAN, instrument) group keys to opaque keys safe for the browser.
@@ -78,59 +178,78 @@ def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[st
     public_by_internal: dict[str, str] = {}
     internal_by_public: dict[str, str] = {}
     for g in groups:
-        public = hmac.new(_GROUP_KEY_SECRET, g.group_key.encode(), hashlib.sha256).hexdigest()[:32]
+        public = _public_group_key(g.group_key)
         public_by_internal[g.group_key] = public
         internal_by_public[public] = g.group_key
     return public_by_internal, internal_by_public
 
 
-@router.post("/api/imports/preview", response_model=ImportPreviewResponse, tags=["imports"])
-def api_import_preview(
-    request: Request,
-    conn: DbDep,
-    file: Annotated[UploadFile, File()],
-    password: Annotated[str | None, Form()] = None,
-    source_kind: Annotated[str | None, Form()] = None,
-    force_reparse: Annotated[bool, Form()] = False,
-    pan_confirmations: Annotated[str | None, Form()] = None,
-) -> ImportPreviewResponse:
-    cfg = get_config(request)
-    require_full_session(request, conn, cfg)
-    parsed_confirmations: dict[str, str] = {}
-    if pan_confirmations:
-        try:
-            raw_confs = json.loads(pan_confirmations)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(
-                status_code=400, detail="pan_confirmations must be a JSON object."
-            ) from exc
-        if not isinstance(raw_confs, dict):
-            raise HTTPException(
-                status_code=400, detail="pan_confirmations must be a JSON object."
+def _reread_dto(
+    prev: ImportPreview,
+    context: RereadContext,
+    public_by_internal: dict[str, str],
+    public_accounts: dict[str, str],
+) -> RereadPreviewDto:
+    answers = {
+        public_by_internal[gkey]: action
+        for gkey, action in context.depository_answers.items()
+        if gkey in public_by_internal
+    }
+    return RereadPreviewDto(
+        import_file_id=context.import_file_id,
+        undo_decisions=[
+            UndoDecisionDto(
+                import_file_id=d.import_file_id,
+                filename=d.filename,
+                instrument=d.instrument,
+                kind=d.kind,
+                what_was_done=d.what_was_done,
+                if_wrong=d.if_wrong,
             )
-        parsed_confirmations = {str(k): str(v) for k, v in raw_confs.items()}
-    raw = file.file.read(_MAX_IMPORT_BYTES + 1)
-    if len(raw) > _MAX_IMPORT_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail="Uploaded statement exceeds 50 MB size limit.",
-        )
-    fname = file.filename or "upload.dat"
-    try:
-        prev = preview_import_with_auto_unlock(
-            conn,
-            cfg,
-            raw,
-            fname,
-            password=password,
-            source_kind=source_kind or None,
-            force_reparse=force_reparse,
-            pan_confirmations=parsed_confirmations,
-        )
-    except (IngestionError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+            for d in context.undo_decisions
+        ],
+        lost_edits=[
+            LostEditDto(
+                kind=edit.kind,
+                instrument=edit.instrument,
+                account=edit.account,
+                message=edit.message,
+            )
+            for edit in context.lost_edits
+        ],
+        holding_changes=[
+            HoldingChangeDto(
+                person=change.person,
+                account=change.account,
+                name=change.name,
+                units_before=plain_units(change.units_before),
+                units_after=plain_units(change.units_after),
+            )
+            for change in (() if context.unanswered else context.holding_changes)
+        ],
+        nothing_changes=context.nothing_changes and not context.unanswered,
+        unanswered=context.unanswered,
+        starting_pan_confirmations={
+            public_accounts.get(k, k): v for k, v in context.confirmations.items()
+        },
+        starting_account_overrides={
+            public_accounts.get(k, k): v for k, v in context.account_overrides.items()
+        },
+        starting_conflict_resolutions=dict(context.conflict_resolutions),
+        starting_depository_answers=answers,
+    )
 
+
+def _cache_preview_response(
+    prev: ImportPreview, raw: bytes, request: Request, context: RereadContext | None = None
+) -> ImportPreviewResponse:
     public_by_internal, _internal_by_public = _public_depository_group_keys(prev.depository_groups)
+    public_accounts, _internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
     token = secrets.token_urlsafe(18)
     data_ctx = getattr(request.state, "data_context", None)
     preview_mode = data_ctx.mode if data_ctx is not None else "real"
@@ -138,7 +257,7 @@ def api_import_preview(
     with _PREVIEW_LOCK:
         now = datetime.now(UTC)
         expired = [
-            k for k, (_, _, ts, _, _) in _PREVIEW_CACHE.items() if now - ts > timedelta(minutes=30)
+            k for k, (_, _, ts, _, _, _) in _PREVIEW_CACHE.items() if now - ts > timedelta(minutes=30)
         ]
         for k in expired:
             _PREVIEW_CACHE.pop(k, None)
@@ -151,6 +270,7 @@ def api_import_preview(
             now,
             preview_mode,
             preview_generation,
+            context,
         )
 
     return ImportPreviewResponse(
@@ -164,20 +284,29 @@ def api_import_preview(
         new_count=prev.new_count,
         duplicate_count=prev.duplicate_count,
         conflict_count=prev.conflict_count,
+        skipped_before_count=prev.skipped_before_count,
         settles_count=prev.settles_count,
         question_count=prev.question_count,
         snapshot_count=len(prev.snapshots),
         unconfirmed_accounts=[
             UnconfirmedAccountDto(
-                account_key=u.account_key,
+                account_key=public_accounts[u.account_key],
                 institution=u.institution,
-                external_id=u.external_id,
+                external_id=(
+                    mask_pran(u.external_id) if u.kind == "nps" else u.external_id
+                ),
                 kind=u.kind,
                 detected_pan=u.detected_pan,
                 existing_pan=u.existing_pan,
                 holding_pattern=u.holding_pattern,
                 needs_confirmation=u.needs_confirmation,
                 is_secondary_joint_copy=u.is_secondary_joint_copy,
+                pan_required=pan_confirmation_required(u),
+                pan_required_message=(
+                    pan_required_message(u) if pan_confirmation_required(u) else None
+                ),
+                confirmed_pan=u.confirmed_pan,
+                linked_account_without_pan=u.linked_account_without_pan,
             )
             for u in prev.unconfirmed_accounts
         ],
@@ -185,9 +314,10 @@ def api_import_preview(
             DiffEventDto(
                 row_index=d.row_index,
                 conflicting_event_id=d.conflicting_event_id,
+                skipped_before=d.skipped_before,
                 status=d.status,
-                reason=d.reason,
-                account_key=d.account_key,
+                reason=redact_text(d.reason),
+                account_key=public_accounts[d.account_key],
                 account_label=d.account_label,
                 instrument_key=d.instrument_key,
                 instrument_name=d.instrument_name,
@@ -201,7 +331,7 @@ def api_import_preview(
                 settled_quantity=f"{d.settled_quantity:.4f}",
                 question_kind=d.question_kind,
                 group_key=(
-                    public_by_internal.get(d.group_key, redact_pans(d.group_key))
+                    public_by_internal.get(d.group_key, redact_text(d.group_key))
                     if d.group_key
                     else None
                 ),
@@ -226,8 +356,9 @@ def api_import_preview(
                 skip_units=f"{g.skip_units:.4f}",
                 question_kind=g.question_kind,
                 needs_answer=g.needs_answer,
-                reason=g.reason,
+                reason=redact_text(g.reason),
                 has_broker_trades=g.has_broker_trades,
+                question_prompt=group_question_prompt(g) if g.needs_answer else None,
             )
             for g in prev.depository_groups
         ],
@@ -244,8 +375,98 @@ def api_import_preview(
             )
             for r in prev.settled_depository
         ],
-        warnings=prev.warnings,
+        warnings=[redact_text(w) for w in prev.warnings],
+        reread=_reread_dto(prev, context, public_by_internal, public_accounts) if context is not None else None,
     )
+
+
+@router.post(
+    "/api/imports/preview",
+    response_model=ImportPreviewResponse,
+    responses={400: {"model": ImportPreviewErrorResponse}},
+    tags=["imports"],
+)
+def api_import_preview(
+    request: Request,
+    conn: DbDep,
+    file: Annotated[UploadFile, File()],
+    password: Annotated[str | None, Form()] = None,
+    source_kind: Annotated[str | None, Form()] = None,
+    force_reparse: Annotated[bool, Form()] = False,
+    pan_confirmations: Annotated[str | None, Form()] = None,
+    account_overrides: Annotated[str | None, Form()] = None,
+) -> ImportPreviewResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    parsed_confirmations = _parse_confirmations(pan_confirmations)
+    parsed_overrides = _parse_account_overrides(account_overrides)
+    raw = file.file.read(_MAX_IMPORT_BYTES + 1)
+    if len(raw) > _MAX_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Uploaded statement exceeds 50 MB size limit.",
+        )
+    fname = file.filename or "upload.dat"
+    try:
+        prev = preview_import_with_auto_unlock(
+            conn,
+            cfg,
+            raw,
+            fname,
+            password=password,
+            source_kind=source_kind or None,
+            force_reparse=force_reparse,
+            pan_confirmations=parsed_confirmations,
+            account_overrides=parsed_overrides,
+        )
+    except (IngestionError, ValueError) as exc:
+        raise _preview_error(exc) from exc
+    return _cache_preview_response(prev, raw, request)
+
+
+@router.post(
+    "/api/imports/{import_file_id}/reread",
+    response_model=ImportPreviewResponse,
+    responses={400: {"model": ImportPreviewErrorResponse}},
+    tags=["imports"],
+)
+def api_reread_import(
+    import_file_id: SqliteId,
+    request: Request,
+    conn: DbDep,
+    password: Annotated[str | None, Form()] = None,
+    source_kind: Annotated[str | None, Form()] = None,
+    pan_confirmations: Annotated[str | None, Form()] = None,
+    account_overrides: Annotated[str | None, Form()] = None,
+    conflict_resolutions: Annotated[str | None, Form()] = None,
+    depository_answers: Annotated[str | None, Form()] = None,
+    use_saved_choices: Annotated[bool, Form()] = True,
+) -> ImportPreviewResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    parsed_confirmations = _parse_confirmations(pan_confirmations)
+    parsed_overrides = _parse_account_overrides(account_overrides)
+    parsed_resolutions = _parse_conflict_resolutions(conflict_resolutions)
+    parsed_answers = {
+        k: str(v) for k, v in _parse_form_object(depository_answers, "depository_answers").items()
+    }
+    try:
+        prev, raw, context = reread_import_preview(
+            conn,
+            cfg,
+            int(import_file_id),
+            password=password,
+            source_kind=source_kind or None,
+            pan_confirmations=parsed_confirmations,
+            account_overrides=parsed_overrides,
+            conflict_resolutions=parsed_resolutions,
+            depository_answers=parsed_answers,
+            answer_key=_public_group_key,
+            use_saved_choices=use_saved_choices,
+        )
+    except (IngestionError, ValueError) as exc:
+        raise _preview_error(exc) from exc
+    return _cache_preview_response(prev, raw, request, context)
 
 
 @router.post("/api/imports/commit", response_model=ImportCommitResponse, tags=["imports"])
@@ -257,8 +478,10 @@ def api_import_commit(
     with _PREVIEW_LOCK:
         entry = _PREVIEW_CACHE.get(body.preview_token)
     if entry is None:
-        raise HTTPException(status_code=400, detail="Import preview expired. Please upload the file again.")
-    prev, raw, _ts, preview_mode, preview_generation = entry
+        raise HTTPException(
+            status_code=400, detail="Import preview expired. Please upload the file again."
+        )
+    prev, raw, _ts, preview_mode, preview_generation, context = entry
     data_ctx = getattr(request.state, "data_context", None)
     current_mode = data_ctx.mode if data_ctx is not None else "real"
     current_generation = data_ctx.generation if data_ctx is not None else 0
@@ -270,6 +493,29 @@ def api_import_commit(
     _public_by_internal, internal_by_public = _public_depository_group_keys(
         prev.depository_groups
     )
+    public_accounts, internal_accounts = _public_account_keys(list(prev.accounts))
+    account_keys = set(public_accounts)
+    account_keys.update(u.account_key for u in prev.unconfirmed_accounts)
+    account_keys.update(d.account_key for d in prev.diff_events)
+    for key in account_keys - set(public_accounts):
+        public_accounts[key] = _public_account_key(key) if key.startswith("nps:") else key
+    internal_accounts = {v: k for k, v in public_accounts.items()}
+    if not body.pan_confirmations.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="A PAN confirmation does not match this preview. Please preview the file again.",
+        )
+    if not body.account_overrides.keys() <= internal_accounts.keys():
+        raise HTTPException(
+            status_code=400,
+            detail="An account link does not match this preview. Please preview the file again.",
+        )
+    pan_confirmations = {
+        internal_accounts[k]: v for k, v in body.pan_confirmations.items()
+    }
+    account_overrides = {
+        internal_accounts[k]: v for k, v in body.account_overrides.items()
+    }
     if not body.depository_answers.keys() <= internal_by_public.keys():
         raise HTTPException(
             status_code=400,
@@ -279,19 +525,44 @@ def api_import_commit(
         internal_by_public[k]: v for k, v in body.depository_answers.items()
     }
     try:
-        res = commit_import(
-            conn,
-            cfg,
-            prev,
-            raw,
-            pan_confirmations=body.pan_confirmations,
-            include_conflicts=body.include_conflicts,
-            conflict_resolutions=body.conflict_resolutions,
-            depository_answers=depository_answers,
-            account_overrides=body.account_overrides,
-        )
+        if context is not None:
+            res = commit_reread_import(
+                conn,
+                cfg,
+                prev,
+                raw,
+                context,
+                pan_confirmations=pan_confirmations,
+                include_conflicts=body.include_conflicts,
+                conflict_resolutions=body.conflict_resolutions,
+                depository_answers=depository_answers,
+                account_overrides=account_overrides,
+                confirm_lost_edits=body.confirm_lost_edits,
+            )
+        else:
+            res = commit_import(
+                conn,
+                cfg,
+                prev,
+                raw,
+                pan_confirmations=pan_confirmations,
+                include_conflicts=body.include_conflicts,
+                conflict_resolutions=body.conflict_resolutions,
+                depository_answers=depository_answers,
+                account_overrides=account_overrides,
+            )
+    except CommitBlockedError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": redact_text_keep_example(str(exc)),
+                "missing": [redact_text_keep_example(m) for m in exc.missing],
+            },
+        ) from exc
     except IngestionError as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        raise HTTPException(
+            status_code=400, detail=redact_text_keep_example(str(exc))
+        ) from exc
     # The raw statement was saved under the server's umask; make it private to this user.
     harden_permissions(cfg.imports_dir)
     # Fetch prices/history for any holding that now matters without a stored price; never blocks
@@ -343,14 +614,16 @@ def list_imports(request: Request, conn: DbDep) -> list[ImportFileDto]:
     "/api/imports/{import_file_id}/reverse", response_model=ReverseImportDto, tags=["imports"]
 )
 def api_reverse_import(
-    import_file_id: int, request: Request, conn: DbDep
+    import_file_id: SqliteId, request: Request, conn: DbDep
 ) -> ReverseImportDto:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     try:
         res = reverse_import(conn, import_file_id)
     except IngestionError as exc:
-        raise HTTPException(status_code=400, detail=redact_pans(str(exc))) from exc
+        raise HTTPException(
+            status_code=400, detail=redact_text_keep_example(str(exc))
+        ) from exc
     schedule_price_refresh_if_needed(cfg, conn)
     return ReverseImportDto(
         import_file_id=import_file_id,

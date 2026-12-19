@@ -529,7 +529,11 @@ def test_a_row_the_commit_skips_as_deleted_neither_replaces_a_row_nor_comes_back
     other = zerodha(("INFY", INFY, "2026-04-13", "buy", "3", "1810.00", ""))
 
     def commit(raw: bytes, name: str, *, link: bool, resolution: str | None = None, reparse: bool = False) -> None:
-        prev = preview_import(conn, raw, name, force_reparse=reparse)
+        probe = preview_import(conn, raw, name, force_reparse=reparse)
+        overrides = {u.account_key: demat for u in probe.unconfirmed_accounts} if link else None
+        prev = preview_import(
+            conn, raw, name, force_reparse=reparse, account_overrides=overrides
+        )
         commit_import(
             conn,
             cfg,
@@ -539,7 +543,7 @@ def test_a_row_the_commit_skips_as_deleted_neither_replaces_a_row_nor_comes_back
             conflict_resolutions={d.row_index: resolution for d in prev.diff_events if d.status == "conflict"}
             if resolution
             else None,
-            account_overrides={u.account_key: demat for u in prev.unconfirmed_accounts} if link else None,
+            account_overrides=overrides,
             force_reparse=reparse,
         )
 

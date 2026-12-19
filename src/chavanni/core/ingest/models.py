@@ -9,7 +9,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_text_keep_example
 
 
 class IngestionError(ValueError):
@@ -17,12 +17,28 @@ class IngestionError(ValueError):
 
     def __init__(self, *args: object) -> None:
         super().__init__(
-            *(redact_pans(arg) if isinstance(arg, str) else arg for arg in args)
+            *(
+                redact_text_keep_example(arg) if isinstance(arg, str) else arg
+                for arg in args
+            )
         )
 
 
 class PasswordRequiredError(IngestionError):
     """Raised when an encrypted statement PDF needs a password or wrong password was given."""
+
+
+class CommitBlockedError(IngestionError):
+    """Commit is refused because required PANs or answers are still missing (issue #37)."""
+
+    def __init__(self, missing: list[str]) -> None:
+        self.missing = list(missing)
+        message = (
+            "Cannot commit yet: " + "; ".join(self.missing)
+            if self.missing
+            else "Cannot commit yet."
+        )
+        ValueError.__init__(self, message)
 
 
 def _norm_dec(val: Decimal) -> str:
@@ -76,7 +92,7 @@ class ParsedAccount:
 @dataclass(frozen=True, slots=True)
 class ParsedInstrument:
     instrument_key: str  # isin if present else ticker/name key
-    kind: str  # mutual_fund | equity | etf | sgb | epf | ppf | custom
+    kind: str  # mutual_fund | equity | etf | sgb | epf | ppf | custom | nps
     isin: str | None
     amfi_code: str | None
     ticker: str | None
@@ -88,6 +104,7 @@ class ParsedInstrument:
     plan_type: str | None = None
     option_type: str | None = None
     currency: str = "INR"
+    metadata: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +156,8 @@ class UnconfirmedAccount:
     holding_pattern: str
     needs_confirmation: bool
     is_secondary_joint_copy: bool
+    confirmed_pan: str | None = None
+    linked_account_without_pan: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +195,8 @@ class DiffEvent:
     # A statement opening balance: what the statement says and what was already in the records.
     statement_units: Decimal | None = None
     statement_explained: Decimal | None = None
+    # A conflict remembered from an earlier skip with unchanged fingerprints.
+    skipped_before: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,6 +271,8 @@ class ImportPreview:
     depository_groups: list[DepositoryGroupPreview] = field(default_factory=list)
     # A parsed ledger export archive (`core/ledger_export.py`), when this preview is for one.
     export_archive: Any | None = None
+    # The account links this preview used (so commit can refuse links made only at commit time).
+    account_overrides: dict[str, int] = field(default_factory=dict)
 
     @property
     def new_count(self) -> int:
@@ -271,7 +294,13 @@ class ImportPreview:
 
     @property
     def conflict_count(self) -> int:
-        return sum(1 for d in self.diff_events if d.status == "conflict")
+        return sum(
+            1 for d in self.diff_events if d.status == "conflict" and not d.skipped_before
+        )
+
+    @property
+    def skipped_before_count(self) -> int:
+        return sum(1 for d in self.diff_events if d.skipped_before)
 
     @property
     def settles_count(self) -> int:
@@ -391,7 +420,15 @@ def statement_from_json(
             )
             for a in data["accounts"]
         ],
-        instruments={k: ParsedInstrument(**i) for k, i in data["instruments"].items()},
+        instruments={
+            k: ParsedInstrument(
+                **{
+                    **i,
+                    "metadata": dict(i.get("metadata") or {}),
+                }
+            )
+            for k, i in data["instruments"].items()
+        },
         events=[
             ParsedEvent(
                 **{

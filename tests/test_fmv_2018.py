@@ -897,16 +897,16 @@ def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path)
             CSV_HEADER
             + b"TESTCO,INE000T68A01,2025-04-10,NSE,EQ,buy,2,200.00,T-1\n"
         )
-        prev = preview_import(conn, raw, "trades.csv")
+        probe = preview_import(conn, raw, "trades.csv")
+        fmv_overrides = {k: acc for k in {u.account_key for u in probe.unconfirmed_accounts}}
+        prev = preview_import(conn, raw, "trades.csv", account_overrides=fmv_overrides)
         res = commit_import(
             conn,
             cfg,
             prev,
             raw,
             pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
-            account_overrides={
-                k: acc for k in {u.account_key for u in prev.unconfirmed_accounts}
-            },
+            account_overrides=fmv_overrides,
         )
         row = conn.execute(
             "SELECT fmv, source FROM nav_2018_01_31 WHERE instrument_id = ?", (inst,)
@@ -920,16 +920,16 @@ def test_user_value_survives_price_sync_reimport_and_import_undo(tmp_path: Path)
             "SELECT fmv, source FROM nav_2018_01_31 WHERE instrument_id = ?", (inst,)
         ).fetchone()
         assert tuple(row) == ("150", "user")
-        prev2 = preview_import(conn, raw, "trades.csv")
+        probe2 = preview_import(conn, raw, "trades.csv")
+        fmv_overrides2 = {k: acc for k in {u.account_key for u in probe2.unconfirmed_accounts}}
+        prev2 = preview_import(conn, raw, "trades.csv", account_overrides=fmv_overrides2)
         commit_import(
             conn,
             cfg,
             prev2,
             raw,
             pan_confirmations={u.account_key: PAN for u in prev2.unconfirmed_accounts},
-            account_overrides={
-                k: acc for k in {u.account_key for u in prev2.unconfirmed_accounts}
-            },
+            account_overrides=fmv_overrides2,
         )
         row = conn.execute(
             "SELECT fmv, source FROM nav_2018_01_31 WHERE instrument_id = ?", (inst,)

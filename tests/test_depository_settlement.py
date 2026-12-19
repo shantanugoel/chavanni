@@ -1449,7 +1449,9 @@ def test_api_unmatched_credit_needs_answer_and_can_be_added_or_skipped(env) -> N
             json={"preview_token": body["preview_token"], "pan_confirmations": confirmations, "conflict_resolutions": {}},
             headers=hdrs,
         )
-        assert refused.status_code == 400 and "unmatched" in refused.json()["detail"].lower()
+        detail = refused.json()["detail"]
+        assert refused.status_code == 400 and "unmatched" in detail["message"].lower()
+        assert detail["missing"] == [group["question_prompt"]]
         assert units(conn, REL) == Decimal("10")
         r2 = client.post("/api/imports/preview", files={"file": ("cdsl15.csv", credit15, "text/csv")}, headers=hdrs)
         body2 = r2.json()

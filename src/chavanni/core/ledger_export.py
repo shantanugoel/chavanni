@@ -24,6 +24,8 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from chavanni.core.account_labels import account_label
+from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import SCHEMA_VERSION, write_tx
 from chavanni.core.export_format import (
     ARCHIVE_FILES,
@@ -71,6 +73,7 @@ _TABLE_ORDER: dict[str, str] = {
     "instruments": "id",
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
+    "skipped_conflicts": "id",
     "statement_snapshots": "id",
     "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
@@ -95,6 +98,10 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "import_file_coverage": (
         "import_file_coverage.csv",
         TABLE_COLUMNS["import_file_coverage.csv"],
+    ),
+    "skipped_conflicts": (
+        "skipped_conflicts.csv",
+        TABLE_COLUMNS["skipped_conflicts.csv"],
     ),
     "statement_snapshots": (
         "statement_snapshots.csv",
@@ -179,7 +186,7 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         SELECT le.*, a.owner_pan AS pan, a.external_id AS account, a.kind AS account_kind,
                a.institution AS institution, i.kind AS inst_kind, i.isin AS isin,
                i.amfi_code AS amfi_code, i.exchange AS exchange, i.ticker AS ticker,
-               i.name AS name
+               i.name AS name, i.amc AS amc, i.metadata AS metadata
         FROM ledger_events le
         JOIN accounts a ON a.id = le.account_id
         JOIN instruments i ON i.id = le.instrument_id
@@ -225,6 +232,7 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         for key in (
             "employee_amount",
             "employer_amount",
+            "voluntary_amount",
             "taxable_corpus",
             "cost_known",
             "acquired_known",
@@ -232,6 +240,26 @@ def _event_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             "stt",
         ):
             wide[key] = scalar_text(detail[key]) if key in detail else ""
+        meta = detail_json_value(str(r["metadata"] or "{}"))
+        if not isinstance(meta, dict):
+            meta = {}
+        if (r["inst_kind"] or "") == "nps":
+            wide["scheme_code"] = str(meta.get("scheme_code") or r["ticker"] or "")
+            wide["pension_fund_manager"] = str(
+                meta.get("pension_fund_manager") or r["amc"] or ""
+            )
+            wide["asset_class"] = str(meta.get("asset_class") or "")
+            wide["nps_tier"] = str(meta.get("tier") or "")
+        else:
+            wide["scheme_code"] = wide["pension_fund_manager"] = ""
+            wide["asset_class"] = wide["nps_tier"] = ""
+        wide["nps_charge"] = "true" if detail.get("nps_charge") else ""
+        wide["nps_scheme_change"] = "true" if detail.get("nps_scheme_change") else ""
+        wide["change_id"] = (
+            str(detail.get("change_id") or "")
+            if detail.get("nps_scheme_change")
+            else ""
+        )
         out.append(wide)
     return out
 
@@ -598,6 +626,7 @@ def parse_ledger_export(raw_bytes: bytes) -> ExportArchive:
                 "Nothing was saved."
             ) from exc
     _validate_archive_references(tables)
+    _validate_archive_nps(tables)
     return ExportArchive(
         format_version=version,
         exported_at=exported_at,
@@ -658,6 +687,23 @@ def _convert_table(
                 raise IngestionError(
                     f"{file} line {index}: kind is an unknown instrument kind '{kind}'."
                 )
+            metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
+            if kind == "nps":
+                from chavanni.core.nps import normalize_scheme_name, parse_nps_metadata
+
+                try:
+                    meta_obj = json.loads(metadata or "{}")
+                    parse_nps_metadata(
+                        scheme_code=meta_obj.get("scheme_code") or row["ticker"] or "",
+                        pension_fund_manager=meta_obj.get("pension_fund_manager") or row["amc"] or "",
+                        asset_class=meta_obj.get("asset_class"),
+                        tier=meta_obj.get("tier") or "",
+                    )
+                    normalize_scheme_name(row["name"])
+                except ValueError as exc:
+                    raise IngestionError(
+                        f"{file} line {index}: NPS instrument metadata is invalid: {exc}"
+                    ) from exc
             rec = {
                 "id": i("id"),
                 "kind": kind,
@@ -675,7 +721,7 @@ def _convert_table(
                 "market_cap": _opt(row["market_cap"]),
                 "ter": dec("ter", nullable=True),
                 "currency": row["currency"],
-                "metadata": _need_json(file, index, "metadata", row["metadata"], kind=dict),
+                "metadata": metadata,
             }
         elif table == "import_files":
             rec = {
@@ -694,6 +740,19 @@ def _convert_table(
                 "account_id": i("account_id"),
                 "coverage_start": d("coverage_start", nullable=True),
                 "coverage_end": d("coverage_end", nullable=True),
+            }
+        elif table == "skipped_conflicts":
+            rec = {
+                "id": i("id"),
+                "import_file_id": i("import_file_id"),
+                "pan": row["pan"],
+                "account_kind": row["account_kind"],
+                "account_institution": row["account_institution"],
+                "account_external_id": row["account_external_id"],
+                "incoming_fingerprint": row["incoming_fingerprint"],
+                "ledger_fingerprint": row["ledger_fingerprint"],
+                "ledger_origin": _opt(row["ledger_origin"]),
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
         elif table == "statement_snapshots":
             rec = {
@@ -910,7 +969,14 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
                     f"{file} line {index}: detail_json.original_acq_date must be a date "
                     "written YYYY-MM-DD."
                 )
-        for key in ("stt", "employee_amount", "employer_amount", "taxable_corpus", "entered_for_units"):
+        for key in (
+            "stt",
+            "employee_amount",
+            "employer_amount",
+            "voluntary_amount",
+            "taxable_corpus",
+            "entered_for_units",
+        ):
             raw_value = detail_obj.get(key)
             if raw_value in (None, ""):
                 continue
@@ -962,6 +1028,78 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
     return out
 
 
+def _validate_archive_nps(tables: dict[str, list[dict[str, Any]]]) -> None:
+    from chavanni.core.nps import (
+        parse_nps_nav,
+        validate_nps_scheme_change_events,
+    )
+
+    inst_kind = {int(r["id"]): str(r["kind"]) for r in tables["instruments"]}
+    inst_tier: dict[int, str] = {}
+    for r in tables["instruments"]:
+        try:
+            meta = json.loads(r["metadata"] or "{}")
+        except (TypeError, ValueError):
+            meta = {}
+        if isinstance(meta, dict) and meta.get("tier"):
+            inst_tier[int(r["id"])] = str(meta["tier"]).upper()
+    acc_kind = {int(r["id"]): str(r["kind"]) for r in tables["accounts"]}
+    acc_owner = {int(r["id"]): r["owner_pan"] for r in tables["accounts"]}
+    today = today_ist()
+    for row in tables["prices"]:
+        if inst_kind.get(int(row["instrument_id"])) != "nps":
+            continue
+        try:
+            parse_nps_nav(row["price"])
+        except ValueError as exc:
+            raise IngestionError(
+                f"prices.csv: NPS NAV for instrument {row['instrument_id']} is invalid: {exc}"
+            ) from exc
+        if date.fromisoformat(row["as_of"]) > today:
+            raise IngestionError(
+                f"prices.csv: NPS NAV date {row['as_of']} is in the future."
+            )
+    reversed_ids = {
+        int(row["related_event_id"])
+        for row in tables["ledger_events"]
+        if str(row.get("event_type") or "") == "REVERSAL"
+        and row.get("related_event_id") is not None
+    }
+    rows: list[dict[str, object]] = []
+    for row in tables["ledger_events"]:
+        if str(row.get("event_type") or "") == "REVERSAL":
+            continue
+        if int(row["id"]) in reversed_ids:
+            # The archive carries every historical row and its reversal.  A reversed row is not an
+            # active part of a scheme change; a change whose rows are both reversed is fully gone.
+            continue
+        iid = int(row["instrument_id"])
+        aid = int(row["account_id"])
+        if inst_kind.get(iid) != "nps" and acc_kind.get(aid) != "nps":
+            continue
+        rows.append(
+            {
+                "id": row["id"],
+                "event_type": row["event_type"],
+                "quantity": row["quantity"],
+                "price": row["price"],
+                "amount": row["amount"],
+                "fees": row["fees"],
+                "trade_date": row["trade_date"],
+                "detail": row["detail"],
+                "account_id": aid,
+                "instrument_id": iid,
+                "owner_pan": acc_owner.get(aid),
+                "kind": "nps",
+                "tier": inst_tier.get(iid),
+            }
+        )
+    try:
+        validate_nps_scheme_change_events(rows)
+    except ValueError as exc:
+        raise IngestionError(f"ledger_events.csv: {exc}") from exc
+
+
 def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> None:
     pans = {r["pan"] for r in tables["pans"]}
     accounts = {r["id"] for r in tables["accounts"]}
@@ -993,6 +1131,15 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
         if ev["related_event_id"] is not None and ev["related_event_id"] not in events:
             raise IngestionError(
                 "The ledger archive is damaged: a reversal names an unknown related_event_id."
+            )
+    for row in tables["skipped_conflicts"]:
+        if row["import_file_id"] not in import_files:
+            raise IngestionError(
+                "The ledger archive is damaged: a skipped conflict names an unknown import_file_id."
+            )
+        if row["pan"] and row["pan"] not in pans:
+            raise IngestionError(
+                "The ledger archive is damaged: a skipped conflict names an unknown PAN."
             )
     for snap in tables["statement_snapshots"]:
         if (
@@ -1089,7 +1236,9 @@ def build_export_preview(
                 status="new",
                 reason="From ledger export archive",
                 account_key=account_key,
-                account_label=f"{acc['institution']} · {acc['external_id']}",
+                account_label=account_label(
+                    acc["institution"], acc["external_id"], acc.get("kind")
+                ),
                 instrument_key=instrument_key,
                 instrument_name=inst["name"],
                 isin=inst["isin"],
@@ -1133,6 +1282,11 @@ def build_export_preview(
             plan_type=r["plan_type"],
             option_type=r["option_type"],
             currency=r["currency"],
+            metadata=(
+                json.loads(r["metadata"])
+                if isinstance(r.get("metadata"), str) and r["metadata"].strip()
+                else dict(r.get("metadata") or {})
+            ),
         )
         for r in archive.tables["instruments"]
     }
@@ -1192,6 +1346,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("scheme_classification", "WHERE source = 'user'"),
         ("import_files", ""),
         ("import_file_coverage", ""),
+        ("skipped_conflicts", ""),
         ("dismissed_notes", ""),
         ("import_commits", ""),
         ("user_actions", ""),
@@ -1281,6 +1436,12 @@ def commit_ledger_export(
                 "import_file_coverage",
                 TABLE_COLUMNS["import_file_coverage.csv"],
                 tables["import_file_coverage"],
+            )
+            _insert_rows(
+                conn,
+                "skipped_conflicts",
+                TABLE_COLUMNS["skipped_conflicts.csv"],
+                tables["skipped_conflicts"],
             )
             _insert_rows(conn, "ledger_events", _DB_COLUMNS_EVENTS, tables["ledger_events"])
             _insert_rows(

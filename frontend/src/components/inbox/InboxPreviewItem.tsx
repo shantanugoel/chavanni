@@ -3,15 +3,17 @@ import React from "react";
 import { maskPan } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
+import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
+import { UnknownFileGuidance } from "./UnknownFileGuidance";
 
 export const InboxPreviewItem: React.FC<{
   item: BatchItem;
   privacy: boolean;
-  setBatchItems: React.Dispatch<React.SetStateAction<BatchItem[]>>;
+  setAnswers: InboxImportState["setAnswers"];
   setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
   diffFilter: Record<string, DiffFilter>;
-}> = ({ item, privacy, setBatchItems, setDiffFilter, diffFilter }) => {
+}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter }) => {
   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
                   const visibleDiffs = prev
@@ -23,15 +25,21 @@ export const InboxPreviewItem: React.FC<{
                         if (activeDiffFilter === "all") return true;
                         if (activeDiffFilter === "already_counted") return alreadyCounted;
                         if (activeDiffFilter === "new") return d.status === "new" && !alreadyCounted;
+                        if (activeDiffFilter === "conflict") return d.status === "conflict" && !d.skipped_before;
+                        if (activeDiffFilter === "skipped_before") return d.status === "conflict" && !!d.skipped_before;
                         return d.status === activeDiffFilter;
                       })
                     : [];
   return (
                         <div className="p-3.5 pt-3 border-t border-[var(--cv-rule)] space-y-3 bg-[var(--cv-surface-raised)]">
-                          {item.error && (
-                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
-                              {item.error}
-                            </div>
+                          {item.unknownFile ? (
+                            <UnknownFileGuidance info={item.unknownFile} />
+                          ) : (
+                            item.error && (
+                              <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
+                                {item.error}
+                              </div>
+                            )
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">
@@ -54,6 +62,84 @@ export const InboxPreviewItem: React.FC<{
                             </div>
                           )}
 
+                          {prev?.reread && (
+                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] space-y-2">
+                              <div className="font-semibold">
+                                Read this file again: undo this import, then import the saved file.
+                              </div>
+                              {prev.reread.unanswered ? (
+                                <div className="text-[var(--cv-warning)]">
+                                  Answer the questions below to see how the units change.
+                                </div>
+                              ) : prev.reread.nothing_changes ? (
+                                <div className="font-semibold text-[var(--cv-gain)]">
+                                  Nothing changes in your holdings.
+                                </div>
+                              ) : prev.reread.holding_changes.length > 0 ? (
+                                <div className="overflow-x-auto">
+                                  <table className="cv-ledger-table">
+                                    <thead>
+                                      <tr>
+                                        <th>Holding</th>
+                                        <th className="num">Units <br />before</th>
+                                        <th className="num">Units <br />after</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {prev.reread.holding_changes.map((c, idx) => (
+                                        <tr key={`${c.person}-${c.account}-${c.name}-${idx}`}>
+                                          <td className="whitespace-normal">
+                                            <div className="font-semibold">{c.name}</div>
+                                            <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                              {c.person} · {c.account}
+                                            </div>
+                                          </td>
+                                          <td className="num">{c.units_before}</td>
+                                          <td className="num">{c.units_after}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="text-[var(--cv-ink-muted)]">
+                                  Units before and after are the same for every holding; rows or statement balances change.
+                                </div>
+                              )}
+                              <p className="text-[var(--cv-ink-muted)]">
+                                The notices and the list of rows compare the file with your data
+                                without this import, so rows you already have can show as new.
+                              </p>
+                              {prev.reread.undo_decisions.length > 0 && (
+                                <div className="space-y-1">
+                                  <div className="font-semibold">
+                                    Undo will decide these for you because nobody was asked:
+                                  </div>
+                                  <ul className="list-disc pl-5 space-y-0.5">
+                                    {prev.reread.undo_decisions.map((d, idx) => (
+                                      <li key={`${d.import_file_id}-${idx}`}>
+                                        {d.what_was_done}{" "}
+                                        <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {prev.reread.lost_edits.length > 0 && (
+                                <div className="p-2 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] space-y-1">
+                                  <div className="font-semibold">
+                                    These changes you made by hand will be lost:
+                                  </div>
+                                  <ul className="list-disc pl-5 space-y-0.5">
+                                    {prev.reread.lost_edits.map((edit, idx) => (
+                                      <li key={idx}>{edit.message}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {prev && (
                             <div className="space-y-2">
                               <div className="flex max-w-full flex-wrap items-center gap-0.5 border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
@@ -66,6 +152,14 @@ export const InboxPreviewItem: React.FC<{
                                       : []),
                                     ...(prev.question_count > 0
                                       ? ([["question", `? Questions (${prev.question_count})`]] as const)
+                                      : []),
+                                    ...((prev.skipped_before_count ?? 0) > 0
+                                      ? ([
+                                          [
+                                            "skipped_before",
+                                            `↺ Skipped before (${prev.skipped_before_count ?? 0})`,
+                                          ],
+                                        ] as const)
                                       : []),
                                     ["conflict", `! Conflicts (${prev.conflict_count})`],
                                     ["duplicate", `= Duplicates (${prev.duplicate_count})`],
@@ -114,22 +208,11 @@ export const InboxPreviewItem: React.FC<{
                                       <select
                                         aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}
                                         value={item.depositoryAnswers[g.group_key] || ""}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setBatchItems((cur) =>
-                                            cur.map((it) =>
-                                              it.id === item.id
-                                                ? {
-                                                    ...it,
-                                                    depositoryAnswers: {
-                                                      ...it.depositoryAnswers,
-                                                      [g.group_key]: val,
-                                                    },
-                                                  }
-                                                : it
-                                            )
-                                          );
-                                        }}
+                                        onChange={(e) =>
+                                          setAnswers(item.id, {
+                                            depositoryAnswers: { [g.group_key]: e.target.value },
+                                          })
+                                        }
                                         className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                                       >
                                         <option value="">Choose…</option>
@@ -222,7 +305,9 @@ export const InboxPreviewItem: React.FC<{
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
                                                   : d.status === "conflict" || d.status === "question"
-                                                  ? "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
+                                                  ? d.skipped_before
+                                                    ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink)]"
+                                                    : "border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)]"
                                                   : "border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[var(--cv-ink-muted)]"
                                               }`}
                                             >
@@ -235,7 +320,9 @@ export const InboxPreviewItem: React.FC<{
                                                 : d.status === "question"
                                                 ? "? Needs answer"
                                                 : d.status === "conflict"
-                                                ? "! Conflict"
+                                                ? d.skipped_before
+                                                  ? "Skipped before"
+                                                  : "! Conflict"
                                                 : "= Duplicate"}
                                             </span>
                                           </td>
@@ -261,25 +348,18 @@ export const InboxPreviewItem: React.FC<{
                                               <select
                                                 aria-label={`Conflict resolution for row ${rowIdx}`}
                                                 value={item.conflictResolutions[rowIdx] || "skip"}
-                                                onChange={(e) => {
-                                                  const val = e.target.value;
-                                                  setBatchItems((cur) =>
-                                                    cur.map((it) =>
-                                                      it.id === item.id
-                                                        ? {
-                                                            ...it,
-                                                            conflictResolutions: {
-                                                              ...it.conflictResolutions,
-                                                              [rowIdx]: val,
-                                                            },
-                                                          }
-                                                        : it
-                                                    )
-                                                  );
-                                                }}
+                                                onChange={(e) =>
+                                                  setAnswers(item.id, {
+                                                    conflictResolutions: { [rowIdx]: e.target.value },
+                                                  })
+                                                }
                                                 className="mt-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
                                               >
-                                                <option value="skip">Skip (keep existing)</option>
+                                                <option value="skip">
+                                                  {d.skipped_before
+                                                    ? "Skip again (keep existing)"
+                                                    : "Skip (keep existing)"}
+                                                </option>
                                                 <option value="keep_both">Keep both</option>
                                                 {d.conflicting_event_id !== null &&
                                                   d.conflicting_event_id !== undefined && (

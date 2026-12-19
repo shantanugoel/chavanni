@@ -10,7 +10,9 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+from chavanni.core.account_labels import account_label
 from chavanni.core.ingest.accounts import (
+    PAN_RE,
     amc_first_token,
 )
 from chavanni.core.ingest.depository import (
@@ -31,6 +33,7 @@ from chavanni.core.ledger.quality import (
 from chavanni.core.ledger.settlement import (
     DEPOSITORY_TXN_KEY,
 )
+from chavanni.core.secrets import mask_pan
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 VALID_CONFLICT_RESOLUTIONS = frozenset({"skip", "keep_both", "replace_existing"})
@@ -54,7 +57,114 @@ DISPOSAL_TYPES = frozenset(
 )
 ZERO_DEC = Decimal("0")
 
+
+def pan_confirmation_required(u: object) -> bool:
+    """Whether a preview account still needs a PAN confirmation from the user."""
+    external_id = str(getattr(u, "external_id", ""))
+    detected_pan = getattr(u, "detected_pan", None)
+    existing_pan = getattr(u, "existing_pan", None)
+    if getattr(u, "is_secondary_joint_copy", False):
+        return False
+    if getattr(u, "linked_account_without_pan", False):
+        return True
+    if external_id == "ZERODHA-PRIMARY" and detected_pan is None:
+        return True
+    if not getattr(u, "needs_confirmation", False):
+        return False
+    return not detected_pan and not existing_pan
+
+
+def _unconfirmed_label(u: object) -> str:
+    return account_label(
+        getattr(u, "institution", ""), getattr(u, "external_id", ""), getattr(u, "kind", None)
+    )
+
+
+def pan_required_message(u: object) -> str:
+    return f"Choose a PAN for {_unconfirmed_label(u)}."
+
+
+def invalid_pan_message(u: object) -> str:
+    return f"Enter a valid PAN for {_unconfirmed_label(u)} (for example ABCDE1234F)."
+
+
+def group_question_prompt(g: object) -> str:
+    """The same plain sentence in the API refusal, CLI and Inbox for an unanswered group."""
+    name = str(getattr(g, "instrument_name", ""))
+    pan = getattr(g, "pan", None)
+    label = f"{name} ({mask_pan(str(pan))})" if pan else name
+    reason = str(getattr(g, "reason", ""))
+    return f"Answer: choose Add or Skip for the unmatched depository rows of {label}: {reason}"
+
+
+def commit_blockers(
+    preview: object,
+    *,
+    pan_confirmations: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
+    conflict_resolutions: Mapping[int, str] | None = None,
+) -> list[str]:
+    """Everything still missing before a preview can be committed, in one list.
+
+    Conflicts are settled by their preselected skip, so they never block a commit.
+    """
+    missing: list[str] = []
+    overrides = account_overrides or {}
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    for u in getattr(preview, "unconfirmed_accounts", []):
+        if getattr(u, "is_secondary_joint_copy", False):
+            continue
+        provided = confirmations.get(u.account_key)
+        if provided:
+            if not PAN_RE.match(provided):
+                missing.append(invalid_pan_message(u))
+            continue
+        in_override = u.account_key in overrides
+        if in_override and not getattr(u, "linked_account_without_pan", False):
+            continue
+        if pan_confirmation_required(u):
+            missing.append(pan_required_message(u))
+    answers = {
+        str(k): str(v).strip().lower()
+        for k, v in (depository_answers or {}).items()
+        if str(v).strip()
+    }
+    for g in getattr(preview, "depository_groups", []):
+        if g.question_kind is None:
+            continue
+        if answers.get(g.group_key) not in VALID_QUESTION_ANSWERS:
+            missing.append(group_question_prompt(g))
+    _ = conflict_resolutions
+    return missing
+
 def _find_existing_instrument(conn: sqlite3.Connection, inst: ParsedInstrument) -> sqlite3.Row | None:
+    if inst.kind == "nps":
+        from chavanni.core.nps import nps_details_from_metadata
+
+        wanted = nps_details_from_metadata(
+            inst.metadata,
+            ticker=inst.ticker,
+            amc=inst.amc,
+        )
+        if wanted is not None:
+            for cand in conn.execute("SELECT * FROM instruments WHERE kind = 'nps' ORDER BY id"):
+                try:
+                    meta = json.loads(cand["metadata"] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                existing = nps_details_from_metadata(
+                    meta if isinstance(meta, dict) else {},
+                    ticker=cand["ticker"],
+                    amc=cand["amc"],
+                )
+                if existing is not None and existing.tier == wanted.tier and existing.scheme_code == wanted.scheme_code:
+                    return cand
+        return None
     if inst.isin:
         row = conn.execute("SELECT * FROM instruments WHERE isin = ?", (inst.isin,)).fetchone()
         if row:

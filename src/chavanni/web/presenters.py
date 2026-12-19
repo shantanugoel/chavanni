@@ -13,10 +13,10 @@ from fastapi import (
     HTTPException,
 )
 
+from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.config import Config
 from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
-    event_facts,
     fy_bounds,
     open_lot_tax_context,
     scheme_class_on,
@@ -36,6 +36,7 @@ from chavanni.core.ledger.mutations import (
 from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     UNMATCHED_SALE_NOTE,
+    event_facts_with_replay,
     event_quality,
     holding_quality,
     lot_quality,
@@ -61,6 +62,7 @@ from chavanni.web.schemas import (
     FreshnessChipDto,
     HoldingDto,
     MonthlyCashflowDto,
+    NpsDetailsDto,
     OverviewHoldingDto,
     OverviewResponse,
     QualityDto,
@@ -102,7 +104,7 @@ def _corporate_action_dtos(
             continue
         by_action[effect.action_id].append(
             CorporateActionEffectDto(
-                account_label=f"{acc.institution} · {acc.external_id}",
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
                 units_held=_units_text(effect.units_held),
                 exact_units=_units_text(effect.exact_units),
                 credited_units=_units_text(effect.credited_units),
@@ -308,7 +310,7 @@ def _event_amount_detail(ev: LedgerEvent, key: str) -> str | None:
 
 def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     """Cost/purchase-date knowledge and data-quality state of RecentEventDto."""
-    facts = event_facts(ledger, ev)
+    facts = event_facts_with_replay(ledger, ev)
     acq_on = (
         ev.detail.get(ACQUIRED_ON_KEY)
         if ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER")
@@ -318,16 +320,26 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
     acc = ledger.accounts.get(ev.account_id)
     inst = ledger.instruments.get(ev.instrument_id)
     pan_id = _pan_id_for(ledger, acc.owner_pan if acc else None)
+    detail = ev.detail if isinstance(ev.detail, dict) else {}
+    is_nps_change = bool(detail.get("nps_scheme_change"))
     return {
         "instrument_kind": inst.kind if inst is not None else None,
         "employee_amount": _event_amount_detail(ev, "employee_amount"),
         "employer_amount": _event_amount_detail(ev, "employer_amount"),
+        "voluntary_amount": _event_amount_detail(ev, "voluntary_amount"),
+        "nps_charge": bool(detail.get("nps_charge")),
+        "nps_scheme_change": is_nps_change,
+        "nps_change_id": (
+            str(detail.get("change_id"))
+            if detail.get("nps_scheme_change") and detail.get("change_id")
+            else None
+        ),
         "taxable_corpus": _event_amount_detail(ev, "taxable_corpus"),
         "cost_known": facts.cost_known,
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
-        "quality_reasons": list(facts.reasons),
-        "quality_note": facts.note,
+        "quality_reasons": [] if is_nps_change else list(facts.reasons),
+        "quality_note": None if is_nps_change else facts.note,
         "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
     }
 
@@ -362,7 +374,7 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         event_type=ev.event_type,
         instrument_id=inst.id,
         instrument_name=inst.name,
-        account_label=f"{acc.institution} · {acc.external_id}",
+        account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
         owner_pan=acc.owner_pan,
         quantity=format_event_decimal(ev.quantity, 4),
         price=format_event_decimal(ev.price, 2),
@@ -512,6 +524,25 @@ def _sgb_details_for_instrument(inst) -> SgbDetailsDto | None:
     return _sgb_details_dto(inst.isin, inst.metadata if isinstance(inst.metadata, dict) else {})
 
 
+def nps_details_dto(inst) -> NpsDetailsDto | None:
+    """NPS scheme details and tax note, or None for another kind."""
+    if inst is None or inst.kind != "nps":
+        return None
+    from chavanni.core.nps import NPS_TAX_NOTE, nps_details_for_instrument
+
+    details = nps_details_for_instrument(inst)
+    if details is None:
+        return None
+    return NpsDetailsDto(
+        scheme_code=details.scheme_code,
+        pension_fund_manager=details.pension_fund_manager,
+        asset_class=details.asset_class,
+        tier=details.tier,
+        locked=details.locked,
+        tax_note=NPS_TAX_NOTE,
+    )
+
+
 def _holding_dto(
     ledger: Ledger,
     h: HoldingSummary,
@@ -571,6 +602,7 @@ def _holding_dto(
         ),
         pending_bonus_note=h.pending_bonus_note,
         sgb_details=_sgb_details_for_instrument(inst),
+        nps_details=nps_details_dto(inst),
         bonus_stripping_adjustment=_s(h.bonus_stripping_adjustment) or "0.00",
         tax_cost_basis=_s(h.tax_cost_basis),
         paid_avg_cost=_s(h.paid_avg_cost),

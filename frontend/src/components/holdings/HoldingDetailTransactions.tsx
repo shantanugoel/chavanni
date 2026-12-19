@@ -131,86 +131,41 @@ export const HoldingDetailTransactions: React.FC<{
                 </thead>
                 <tbody>
                   {detail.events.map((ev) => (
-                    <tr key={ev.id}>
-                      <td className="font-mono-code text-[11px]">{ev.trade_date}</td>
-                      <td className="text-[11px]">{ev.event_type}</td>
-                      <td className="num">
-                        <span className="inline-flex flex-col items-end">
-                          <span>
-                            {Number.isFinite(Number(ev.quantity))
-                              ? Number(ev.quantity).toFixed(3)
-                              : ev.quantity}
-                          </span>
-                          {ev.statement_note && (
-                            <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
-                              {ev.statement_note}
+                    <React.Fragment key={ev.id}>
+                      <tr>
+                        <td className="font-mono-code text-[11px]">{ev.trade_date}</td>
+                        <td className="text-[11px]">{ev.event_type}</td>
+                        <td className="num">
+                          <span className="inline-flex flex-col items-end">
+                            <span>
+                              {Number.isFinite(Number(ev.quantity))
+                                ? Number(ev.quantity).toFixed(3)
+                                : ev.quantity}
                             </span>
-                          )}
-                        </span>
-                      </td>
-                      <td className="num">
-                        <span className="inline-flex flex-col items-end gap-0.5">
-                          {ev.cost_known ? (
-                            <Money value={ev.amount} privacy={privacy} decimals={2} />
-                          ) : (
-                            <span className="text-[var(--cv-ink-muted)]">—</span>
-                          )}
-                          <QualityBadge
-                            quality={ev.quality}
-                            subject={`${ev.event_type} on ${ev.trade_date}`}
-                            compact
-                          />
-                        </span>
-                      </td>
-                      <td>
-                        {confirmDeleteEvId === ev.id ? (
-                          <span className="inline-flex items-center gap-1 text-[11px]">
-                            <button
-                              type="button"
-                              disabled={mutBusy}
-                              onClick={async () => {
-                                setMutBusy(true);
-                                setMutErr(null);
-                                setDeleteShortfall(null);
-                                try {
-                                  await onDeleteEvent(ev.id);
-                                  setConfirmDeleteEvId(null);
-                                } catch (err) {
-                                  if (
-                                    err instanceof ApiError &&
-                                    err.status === 409 &&
-                                    err.shortfalls.length > 0
-                                  ) {
-                                    setConfirmDeleteEvId(null);
-                                    setDeleteShortfall({
-                                      shortfalls: err.shortfalls,
-                                      message: err.message,
-                                      eventId: ev.id,
-                                    });
-                                  } else {
-                                    setMutErr(
-                                      err instanceof Error ? err.message : "Failed to delete event"
-                                    );
-                                  }
-                                } finally {
-                                  setMutBusy(false);
-                                }
-                              }}
-                              className="px-1.5 py-0.5 rounded-[3px] bg-[var(--cv-error)] text-white font-semibold"
-                            >
-                              Delete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteEvId(null)}
-                              className="text-[var(--cv-ink-muted)] hover:underline"
-                            >
-                              No
-                            </button>
+                            {ev.statement_note && (
+                              <span className="text-[10px] text-[var(--cv-ink-muted)] text-right max-w-[180px] whitespace-normal leading-tight">
+                                {ev.statement_note}
+                              </span>
+                            )}
                           </span>
-                        ) : (
+                        </td>
+                        <td className="num">
+                          <span className="inline-flex flex-col items-end gap-0.5">
+                            {ev.cost_known ? (
+                              <Money value={ev.amount} privacy={privacy} decimals={2} />
+                            ) : (
+                              <span className="text-[var(--cv-ink-muted)]">—</span>
+                            )}
+                            <QualityBadge
+                              quality={ev.quality}
+                              subject={`${ev.event_type} on ${ev.trade_date}`}
+                              compact
+                            />
+                          </span>
+                        </td>
+                        <td>
                           <span className="inline-flex items-center gap-1.5">
-                            {needsCostOrDate(ev) && (
+                            {needsCostOrDate(ev) && !ev.nps_scheme_change && (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -227,8 +182,14 @@ export const HoldingDetailTransactions: React.FC<{
                             <button
                               type="button"
                               aria-label={`Edit transaction ${ev.id}`}
-                              title="Edit transaction"
+                              title={
+                                ev.nps_scheme_change
+                                  ? "Scheme change rows can't be edited; delete the change and enter it again"
+                                  : "Edit transaction"
+                              }
+                              disabled={ev.nps_scheme_change}
                               onClick={() => {
+                                if (ev.nps_scheme_change) return;
                                 setMutErr(null);
                                 setEditShortfall(null);
                                 setConfirmDeleteEvId(null);
@@ -236,7 +197,7 @@ export const HoldingDetailTransactions: React.FC<{
                                 setEditingEvId(ev.id);
                                 setEvDraft(eventFormValues(ev));
                               }}
-                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)]"
+                              className="inline-flex items-center justify-center min-w-6 min-h-6 text-[var(--cv-ink-muted)] hover:text-[var(--cv-accent)] disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -253,9 +214,64 @@ export const HoldingDetailTransactions: React.FC<{
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </span>
-                        )}
-                      </td>
-                    </tr>
+                        </td>
+                      </tr>
+                      {confirmDeleteEvId === ev.id && (
+                        <tr>
+                          <td colSpan={5} className="bg-[var(--cv-surface-sunken)]">
+                            <div className="flex flex-wrap items-center gap-2 py-1 text-[11px]">
+                              <span className="font-semibold text-[var(--cv-ink)]">
+                                {ev.nps_scheme_change
+                                  ? "Delete the whole NPS scheme change (all its rows)?"
+                                  : "Delete this transaction?"}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={mutBusy}
+                                onClick={async () => {
+                                  setMutBusy(true);
+                                  setMutErr(null);
+                                  setDeleteShortfall(null);
+                                  try {
+                                    await onDeleteEvent(ev.id);
+                                    setConfirmDeleteEvId(null);
+                                  } catch (err) {
+                                    if (
+                                      err instanceof ApiError &&
+                                      err.status === 409 &&
+                                      err.shortfalls.length > 0
+                                    ) {
+                                      setConfirmDeleteEvId(null);
+                                      setDeleteShortfall({
+                                        shortfalls: err.shortfalls,
+                                        message: err.message,
+                                        eventId: ev.id,
+                                      });
+                                    } else {
+                                      setMutErr(
+                                        err instanceof Error ? err.message : "Failed to delete event"
+                                      );
+                                    }
+                                  } finally {
+                                    setMutBusy(false);
+                                  }
+                                }}
+                                className="px-2 py-1 rounded-[4px] bg-[var(--cv-error)] text-white font-semibold"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteEvId(null)}
+                                className="px-2 py-1 rounded-[4px] border border-[var(--cv-rule)]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   ))}
                 </tbody>
               </table>

@@ -7,6 +7,7 @@ import { HoldingsPositionsTab, type PosFilter } from "../components/holdings/Hol
 import { useHoldingsEvents } from "../hooks/useHoldingsEvents";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import type { EventEditPayload } from "../lib/eventEdit";
+import NpsPanel from "../components/nps/NpsPanel";
 
 type RecentEventDto = components["schemas"]["RecentEventDto"];
 type LotDto = components["schemas"]["LotDto"];
@@ -31,6 +32,7 @@ export interface HoldingsPageProps {
   onBulkDeleteEvents: (eventIds: number[], confirmShortfall?: boolean) => Promise<void>;
   onRemoveInstrument: (instrumentId: number, ignoreFutureImports: boolean) => Promise<void>;
   summary?: HoldingsSummaryResponse | null;
+  onDataChanged?: () => Promise<void>;
 }
 
 export const HoldingsPage: React.FC<HoldingsPageProps> = ({
@@ -49,6 +51,7 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   onDeleteEvent,
   onBulkDeleteEvents,
   summary = null,
+  onDataChanged,
 }) => {
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
   // Kept here so the chosen filter is still set after a visit to another tab.
@@ -138,6 +141,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           <span className="font-semibold text-[var(--cv-ink)]">Export → Full ledger archive</span>.
         </div>
       </div>
+
+      <NpsPanel privacy={privacy} selectedPan={selectedPan} onChanged={onDataChanged} />
 
       {actionMsg && (
         <div

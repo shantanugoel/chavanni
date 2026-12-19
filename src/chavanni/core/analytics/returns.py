@@ -32,6 +32,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     DISPOSAL_VALUE_UNKNOWN,
+    NPS_SCHEME_CHANGE,
     PRICE_MISSING,
     RETURN_LEFT_OUT_LABELS,
     SALE_PRICE_UNKNOWN,
@@ -258,9 +259,16 @@ class ReturnsLeftOut:
 def is_unvalued_transfer_out(ev: LedgerEvent) -> bool:
     """A transfer out with no amount: the units left, but what they were worth is not recorded.
 
-    A fund merger's outgoing leg carries no amount by design and is not a disposal.
+    A fund merger's outgoing leg carries no amount by design and is not a disposal. An NPS
+    scheme change or a charge that cancels units is also not an unvalued disposal.
     """
-    return ev.event_type == "TRANSFER_OUT" and ev.amount == ZERO and not ev.detail.get("merger")
+    if ev.event_type != "TRANSFER_OUT":
+        return False
+    from chavanni.core.nps import is_nps_internal_move
+
+    if is_nps_internal_move(ev.detail):
+        return False
+    return ev.amount == ZERO and not ev.detail.get("merger")
 
 
 def _event_scope_reason_codes(
@@ -336,6 +344,38 @@ def _scope_return_reasons(
     own_event_ids: set[int] = set()
     merger_pairs: list[tuple[object, LedgerEvent, LedgerEvent]] = []
     pair_event_ids: set[int] = set()
+    nps_groups: dict[str, list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date > cutoff:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or inst.kind != "nps":
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("nps_scheme_change") and detail.get("change_id"):
+            nps_groups[str(detail["change_id"])].append(ev)
+    nps_group_events: set[int] = set()
+    nps_partial_instruments: set[int] = set()
+    nps_internal_ids: set[int] = set()
+    for _cid, group in nps_groups.items():
+        group_ids = {ev.id for ev in group}
+        nps_group_events.update(group_ids)
+        complete_group = bool(group) and all(
+            instrument_ok(ev.instrument_id) and account_ok(ev) and ev.trade_date <= cutoff
+            for ev in group
+        )
+        # A valid scheme change has an out leg and at least one in leg. If a half group ever
+        # reaches replay, do not treat it as an internal move.
+        if not any(ev.event_type == "TRANSFER_OUT" for ev in group) or not any(
+            ev.event_type == "TRANSFER_IN" for ev in group
+        ):
+            complete_group = False
+        if complete_group:
+            nps_internal_ids.update(group_ids)
+        else:
+            for ev in group:
+                if instrument_ok(ev.instrument_id) and account_ok(ev):
+                    nps_partial_instruments.add(ev.instrument_id)
     for mv in moves:
         if not mv.cost_known:
             continue
@@ -350,8 +390,11 @@ def _scope_return_reasons(
             pair_event_ids.update((mv.out_event_id, mv.in_event_id))
 
     base: dict[int, set[str]] = defaultdict(set)
+    if not twr:
+        for iid in nps_partial_instruments:
+            base[iid].add(NPS_SCHEME_CHANGE)
     for ev in ledger.events:
-        if ev.id in own_event_ids or ev.id in pair_event_ids:
+        if ev.id in own_event_ids or ev.id in pair_event_ids or ev.id in nps_group_events:
             continue
         codes = _event_scope_reason_codes(
             ledger, ev, cutoff=cutoff, pan=pan, instrument_ok=instrument_ok, twr=twr
@@ -430,7 +473,7 @@ def _scope_return_reasons(
             continue
         for iid, codes in contrib.items():
             total.setdefault(iid, set()).update(codes)
-    internal_ids = set(own_event_ids)
+    internal_ids = set(own_event_ids) | nps_internal_ids
     for mv, _oev, _iev in merger_pairs:
         if mv.out_event_id in internal:
             internal_ids.update((mv.out_event_id, mv.in_event_id))
@@ -555,6 +598,10 @@ def portfolio_cashflows(
         if statement_balance_adds_nothing(ev):
             continue
 
+        from chavanni.core.nps import is_nps_internal_move
+
+        if is_nps_internal_move(ev.detail):
+            continue
         # Dividend reinvestments and mergers are internal, not external cashflows
         if ev.event_type in INFLOW_TYPES:
             # Money went in on the purchase date, which a user may have entered for an opening balance.
@@ -788,6 +835,10 @@ def twr_and_series(
         if first_any_date is None or ev.trade_date < first_any_date:
             first_any_date = ev.trade_date
         if ev.instrument_id in twr_left_out:
+            continue
+        from chavanni.core.nps import is_nps_internal_move
+
+        if is_nps_internal_move(ev.detail):
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
