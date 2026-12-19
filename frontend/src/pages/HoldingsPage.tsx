@@ -3,7 +3,7 @@ import { Download, Plus, Upload } from "lucide-react";
 import type { components } from "../api/schema";
 import { HoldingsEventsTab } from "../components/holdings/HoldingsEventsTab";
 import { HoldingsLotsTab } from "../components/holdings/HoldingsLotsTab";
-import { HoldingsPositionsTab } from "../components/holdings/HoldingsPositionsTab";
+import { HoldingsPositionsTab, type PosFilter } from "../components/holdings/HoldingsPositionsTab";
 import { useHoldingsEvents } from "../hooks/useHoldingsEvents";
 import { ShortfallNotice } from "../components/common/ShortfallNotice";
 import type { EventEditPayload } from "../lib/eventEdit";
@@ -49,6 +49,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
   summary = null,
 }) => {
   const [subTab, setSubTab] = useState<"positions" | "lots" | "events">("positions");
+  // Kept here so the chosen filter is still set after a visit to another tab.
+  const [posFilter, setPosFilter] = useState<PosFilter>("all");
   const ev = useHoldingsEvents({ events, subTab, privacy, onDeleteEvent });
   const {
     actionMsg,
@@ -195,6 +197,8 @@ export const HoldingsPage: React.FC<HoldingsPageProps> = ({
           selectedInstrumentId={selectedInstrumentId}
           privacy={privacy}
           onSelectInstrument={onSelectInstrument}
+          posFilter={posFilter}
+          onPosFilter={setPosFilter}
           summary={summary}
         />
       )}

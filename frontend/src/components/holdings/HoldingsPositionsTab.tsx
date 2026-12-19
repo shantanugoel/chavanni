@@ -3,7 +3,7 @@ import { InfoTip } from "../common/InfoTip";
 import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money, ReturnBadge } from "../money/Money";
-import React, { useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../../api/schema";
 import { holdingTotals } from "../../lib/holdingsTotals";
@@ -14,7 +14,7 @@ type HoldingDto = components["schemas"]["HoldingDto"];
 type UnmatchedSaleDto = components["schemas"]["UnmatchedSaleDto"];
 type HoldingsSummaryResponse = components["schemas"]["HoldingsSummaryResponse"];
 
-type PosFilter = "all" | "profit" | "loss" | "regular";
+export type PosFilter = "all" | "profit" | "loss" | "regular";
 
 export const HoldingsPositionsTab: React.FC<{
   holdings: HoldingDto[];
@@ -22,6 +22,8 @@ export const HoldingsPositionsTab: React.FC<{
   selectedInstrumentId?: number | null;
   privacy: boolean;
   onSelectInstrument: (id: number | null) => void;
+  posFilter: PosFilter;
+  onPosFilter: (filter: PosFilter) => void;
   summary?: HoldingsSummaryResponse | null;
 }> = ({
   holdings,
@@ -29,9 +31,10 @@ export const HoldingsPositionsTab: React.FC<{
   selectedInstrumentId = null,
   privacy,
   onSelectInstrument,
+  posFilter,
+  onPosFilter,
   summary = null,
 }) => {
-  const [posFilter, setPosFilter] = useState<PosFilter>("all");
   const costTotals = useMemo(() => holdingTotals(holdings), [holdings]);
   const totalValue = costTotals.netWorth;
   const totalCost = costTotals.invested;
@@ -260,6 +263,7 @@ export const HoldingsPositionsTab: React.FC<{
 
   return (
     <>
+      {holdings.length > 0 && (
         <div className="cv-card px-4 py-3 space-y-2 text-[13px]">
           <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
             <div className="min-w-[130px]">
@@ -331,6 +335,7 @@ export const HoldingsPositionsTab: React.FC<{
                 </div>
               ))}
         </div>
+      )}
 
         <LedgerTable
           data={filteredHoldings}
@@ -361,7 +366,7 @@ export const HoldingsPositionsTab: React.FC<{
                 <button
                   key={id}
                   type="button"
-                  onClick={() => setPosFilter(id)}
+                  onClick={() => onPosFilter(id)}
                   className={`px-2.5 py-1 rounded-[4px] transition-colors ${
                     posFilter === id
                       ? "bg-[var(--cv-accent)] text-[var(--cv-accent-ink)] font-semibold"

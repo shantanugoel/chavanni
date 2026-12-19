@@ -121,55 +121,58 @@ export const OverviewAllocation: React.FC<{
                     </tbody>
                   </table>
                 </div>
-              ) : assetChartError ? (
-                <div
-                  role="alert"
-                  className="min-h-[170px] flex flex-col items-center justify-center gap-2 text-center px-4 text-[12px] text-[var(--cv-ink-muted)]"
-                >
-                  <span>This chart could not be loaded.</span>
-                  <button
-                    type="button"
-                    onClick={() => window.location.reload()}
-                    className="px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-ink)]"
-                  >
-                    Reload page
-                  </button>
-                </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-[140px_minmax(0,1fr)] gap-3 items-center my-auto">
-                  <div className="relative h-[164px] w-full flex items-center justify-center">
-                    <div ref={donutRef} className="w-full h-full" />
-                    <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-                      <span className="text-[10px] uppercase tracking-wider text-[var(--cv-ink-muted)] font-semibold">
-                        Total
-                      </span>
-                      <span className="text-[12px] font-semibold text-[var(--cv-ink)]">
-                        {data.net_worth !== null ? fmtCompactInr(Number(data.net_worth), privacy) : "—"}
-                      </span>
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-[140px_minmax(0,1fr)] gap-3 items-center my-auto">
+                    <div className="relative h-[164px] w-full flex items-center justify-center">
+                      <div ref={donutRef} className="w-full h-full" />
+                      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+                        <span className="text-[10px] uppercase tracking-wider text-[var(--cv-ink-muted)] font-semibold">
+                          Total
+                        </span>
+                        <span className="text-[12px] font-semibold text-[var(--cv-ink)]">
+                          {data.net_worth !== null ? fmtCompactInr(Number(data.net_worth), privacy) : "—"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="space-y-2 min-w-0">
+                      {assetMix.map((s, idx) => (
+                        <div key={s.label} className="flex items-center justify-between gap-2 text-[12px] min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: assetPalette[idx % assetPalette.length] }}
+                            />
+                            <span className="truncate text-[var(--cv-ink)]" title={s.label}>
+                              {s.label}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[var(--cv-ink-muted)] font-mono-code text-[11px] hidden min-[1520px]:inline">
+                              {fmtCompactInr(Number(s.value), privacy)}
+                            </span>
+                            <span className="font-semibold w-10 text-right">{s.pct}%</span>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                  <div className="space-y-2 min-w-0">
-                    {assetMix.map((s, idx) => (
-                      <div key={s.label} className="flex items-center justify-between gap-2 text-[12px] min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-2 h-2 rounded-full shrink-0"
-                            style={{ backgroundColor: assetPalette[idx % assetPalette.length] }}
-                          />
-                          <span className="truncate text-[var(--cv-ink)]" title={s.label}>
-                            {s.label}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[var(--cv-ink-muted)] font-mono-code text-[11px] hidden min-[1520px]:inline">
-                            {fmtCompactInr(Number(s.value), privacy)}
-                          </span>
-                          <span className="font-semibold w-10 text-right">{s.pct}%</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                  {assetChartError && (
+                    <div
+                      role="alert"
+                      className="mt-2 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[var(--cv-ink-muted)]"
+                    >
+                      <span>This chart could not be loaded.</span>
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="px-3 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold text-[var(--cv-ink)]"
+                      >
+                        Reload page
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
 

@@ -22,6 +22,10 @@ describe("OverviewAllocation chart load failure", () => {
     render(<OverviewAllocation data={data} privacy={false} themeKey="light" />);
     const alert = await waitFor(() => screen.getByRole("alert"));
     expect(alert.textContent).toContain("This chart could not be loaded.");
+    // The total and the list of classes stay: only the ring is missing.
+    expect(screen.getByText("Total")).toBeTruthy();
+    expect(screen.getByText("Direct Stocks")).toBeTruthy();
+    expect(screen.getByText("100%")).toBeTruthy();
     expect(alert.querySelector("button")?.textContent).toBe("Reload page");
   });
 });
