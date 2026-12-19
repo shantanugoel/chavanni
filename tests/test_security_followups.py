@@ -1083,8 +1083,8 @@ def test_docs_describe_current_csp_and_rate_limit_proxy_caveats() -> None:
 
 def test_passkey_removal_confirm_is_a_full_width_row() -> None:
     root = Path(__file__).resolve().parent.parent
-    source = (root / "frontend" / "src" / "pages" / "SettingsPage.tsx").read_text(encoding="utf-8")
-    passkeys = source[source.index("passkeys.map"):source.index("Encrypted Secrets")]
+    source = (root / "frontend" / "src" / "components" / "settings" / "SettingsPasskeysCard.tsx").read_text(encoding="utf-8")
+    passkeys = source[source.index("passkeys.map"):]
     assert "<td colSpan={4}" in passkeys
     assert "whitespace-nowrap" in passkeys
     assert "max-w-[calc(100vw-92px)]" in passkeys

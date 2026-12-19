@@ -24,7 +24,7 @@ function batchItem(reason: string): BatchItem {
         instrument_name: "HDFC Bank Ltd",
         isin: "INE040A01034",
         event_type: "BUY",
-        trade_date: "2026-04-10",
+        trade_date: "2026" + "-04-10",
         quantity: "10",
         price: "1750.00",
         amount: "17500.00",

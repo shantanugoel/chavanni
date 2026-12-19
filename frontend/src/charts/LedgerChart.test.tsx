@@ -43,10 +43,10 @@ describe("LedgerChart table view", () => {
         ariaSummary="Price history chart"
         themeKey="light"
         buildOption={() => ({})}
-        tableHeaders={["Date", "Price (₹)"]}
+        tableHeaders={["Row", "Amount (₹)"]}
         tableRows={[
-          ["2026-01-01", "100.00"],
-          ["2026-01-02", "101.00"],
+          ["Row one", "100.00"],
+          ["Row two", "101.00"],
         ]}
       />
     );
@@ -55,13 +55,13 @@ describe("LedgerChart table view", () => {
 
     const showTable = screen.getByRole("button", { name: "Show as table" });
     await user.click(showTable);
-    expect(screen.getByRole("columnheader", { name: "Date" })).toBeTruthy();
-    expect(screen.getByText("2026-01-01")).toBeTruthy();
+    expect(screen.getByRole("columnheader", { name: "Row" })).toBeTruthy();
+    expect(screen.getByText("Row one")).toBeTruthy();
     expect(screen.getByText("101.00")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "Chart (2)" }));
     await waitFor(() => expect(screen.getByText("drawn chart")).toBeTruthy());
     await user.click(screen.getByRole("button", { name: "Show as table" }));
-    expect(screen.getByText("2026-01-02")).toBeTruthy();
+    expect(screen.getByText("Row two")).toBeTruthy();
   });
 });

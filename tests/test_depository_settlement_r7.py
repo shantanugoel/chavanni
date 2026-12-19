@@ -618,7 +618,13 @@ def test_preview_leaves_no_trace_and_uses_one_as_of(env) -> None:
 
 
 def test_frontend_inbox_masks_pan_in_aria_label_and_autoexpands_questions() -> None:
-    source = Path("frontend/src/pages/InboxPage.tsx").read_text(encoding="utf-8")
+    source = "\n".join(
+        Path(rel).read_text(encoding="utf-8")
+        for rel in (
+            "frontend/src/components/inbox/InboxPreviewItem.tsx",
+            "frontend/src/hooks/useInboxImport.ts",
+        )
+    )
     assert 'aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}' in source
     assert 'g.pan ?? ""}' not in source
     assert "res.question_count > 0" in source
