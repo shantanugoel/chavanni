@@ -152,13 +152,16 @@ class Story:
                         queue.pop(0)
         return out
 
+    def units_at(self, when: float, idx: int, units: int) -> int:
+        """The units that step `idx` added, counted at an earlier time."""
+        split = next((i for i, step in enumerate(self.steps) if step[0] == "split"), None)
+        return units // 2 if split is not None and when < split < idx else units
+
     def possible(self, rng: random.Random) -> list[list[tuple[float, int, int]]]:
         """Ways in which the undated units could have been bought."""
-        split = next((i for i, step in enumerate(self.steps) if step[0] == "split"), None)
 
         def buy(units: int, when: float, idx: int) -> tuple[float, int, int]:
-            before_split = split is not None and when < split < idx
-            return (when, units // 2 if before_split else units, idx)
+            return (when, self.units_at(when, idx, units), idx)
 
         ways = []
         for attempt in range(40):
@@ -235,3 +238,18 @@ def test_an_entered_date_before_every_sale_gives_the_lots_of_that_date(mode: str
                 seed, when, story.steps,
             )
     assert checked >= min(SEEDS, 150) // 15
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_any_entered_date_shows_no_wrong_lot(mode: str) -> None:
+    """Also when the records have sales, moves or a split between that date and the statement."""
+    for seed in range(SEEDS):
+        story, rng = Story(seed, mode), random.Random(seed)
+        entered, way = {}, []
+        for idx, units, previous in story.added:
+            when = rng.choice([t + 0.5 for t in range(previous, idx)])
+            entered[idx] = _day(when)
+            way.append((when, story.units_at(when, idx, units), idx))
+        known, right = _shown(story, entered), story.sold(way)
+        for key, units in known.items():
+            assert units <= right.get(key, 0), (seed, key, units, right, entered, story.steps)

@@ -28,6 +28,7 @@ from chavanni.core.ledger.quality import (
     UNKNOWN_ORDER_NOTE,
     is_opening_balance,
 )
+from chavanni.core.tax.bonus_stripping import updated_bonus_cost_adjustment_note
 
 _PAISE = Decimal("0.01")
 # Less than the smallest unit any file states (four decimals): what uneven splits leave behind.
@@ -65,6 +66,9 @@ class StatementUnits:
     event_id: int
     statement_day: date
     units: Decimal
+    # How many slices of earlier sales the replay had: an unsettled sale follows the statement
+    # although it is dated before it, and a fund folio's sales of that day come before it.
+    sales_before: int
     # The purchase date the user entered, when there is one.
     entered_on: date | None
     # They can't have been in the account before this day: an earlier statement lacks them.
@@ -112,6 +116,11 @@ def _part(lot: OpenLot, units: Decimal) -> OpenLot:
     lot.remaining_cost -= cost
     lot.remaining_fees -= fees
     lot.bonus_stripping_adjustment -= adjustment
+    if adjustment > ZERO and lot.bonus_stripping_note:
+        for piece in (part, lot):
+            piece.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                piece.bonus_stripping_note, piece.bonus_stripping_adjustment
+            )
     return part
 
 
@@ -120,66 +129,60 @@ def put_oldest_first(
 ) -> tuple[deque[OpenLot], deque[OpenLot]]:
     """Exchange lots of one demat's two accounts so that `own` holds the oldest units to sell.
 
-    Both accounts keep the units they have. On one day `own` comes first, as in the replay.
+    Both accounts keep the units they have. On one day `own` comes first, as in the replay. Both
+    queues are in queue order, so only the lots that the sale needs are looked at.
     """
-    own_units = sum((lot.remaining_units for lot in own), ZERO)
-    wanted = min(units, own_units)
-    if wanted <= ZERO or not other:
+    if not own or not other:
         return own, other
-    queue = sorted(
-        [(lot_queue_date(lot), 0, idx, lot) for idx, lot in enumerate(own)]
-        + [(lot_queue_date(lot), 1, idx, lot) for idx, lot in enumerate(other)],
-        key=lambda item: item[:3],
-    )
+    account_id, other_id = own[0].account_id, other[0].account_id
+    # The units that the sale takes from `own`; the rest of it comes from `other` anyway.
+    wanted = ZERO
+    for lot in own:
+        wanted += lot.remaining_units
+        if wanted >= units:
+            wanted = units
+            break
+    front: list[OpenLot] = []
     borrowed = ZERO
     left = wanted
-    for _day, side, _idx, lot in queue:
-        take = min(left, lot.remaining_units)
-        left -= take
-        if side:
-            borrowed += take
-    if borrowed <= _DUST:
-        return own, other
-
-    account_id = own[0].account_id
-    other_id = other[0].account_id
-    front: list[OpenLot] = []
-    left = wanted
-    own_rest, other_rest = deque(own), deque(other)
-    for _day, side, _idx, lot in queue:
-        if left <= ZERO:
+    while left > ZERO:
+        from_other = bool(other) and (
+            not own or lot_queue_date(other[0]) < lot_queue_date(own[0])
+        )
+        queue = other if from_other else own
+        if not queue:
             break
+        lot = queue[0]
         take = min(left, lot.remaining_units)
-        if take <= ZERO:
-            continue
         left -= take
-        rest = other_rest if side else own_rest
+        if from_other:
+            borrowed += take
         if take == lot.remaining_units:
-            rest.remove(lot)
-            front.append(replace(lot, account_id=account_id))
-        else:
+            queue.popleft()
+            front.append(replace(lot, account_id=account_id) if from_other else lot)
+        elif from_other or borrowed > ZERO:
             # This part is sold at once, so it can share the lot's id with what stays.
-            front.append(_part(lot, take))
-            front[-1].account_id = account_id
-    back = own_units - wanted
+            front.append(replace(_part(lot, take), account_id=account_id))
+        else:
+            break  # the sale ends inside one of its own lots, with nothing borrowed
     # What the other account gave is replaced by this account's next units.
-    given = sum((lot.remaining_units for lot in own_rest), ZERO) - back
     returned: list[OpenLot] = []
-    while given > ZERO and own_rest:
-        lot = own_rest[0]
-        take = min(given, lot.remaining_units)
-        given -= take
+    while borrowed > ZERO and own:
+        lot = own[0]
+        take = min(borrowed, lot.remaining_units)
+        borrowed -= take
         if take == lot.remaining_units:
-            own_rest.popleft()
+            own.popleft()
             returned.append(replace(lot, account_id=other_id))
         else:
-            moved = replace(_part(lot, take), lot_id=next_lot_id[0], account_id=other_id)
+            returned.append(
+                replace(_part(lot, take), lot_id=next_lot_id[0], account_id=other_id)
+            )
             next_lot_id[0] -= 1
-            returned.append(moved)
-    return (
-        deque([*front, *own_rest]),
-        deque(sorted([*other_rest, *returned], key=lot_queue_date)),
-    )
+    own.extendleft(reversed(front))
+    if returned:
+        other = deque(sorted([*other, *returned], key=lot_queue_date))
+    return own, other
 
 
 def join_slices(slices: list[SaleSlice]) -> list[SaleSlice]:
@@ -222,6 +225,7 @@ class _Undated:
     units: Decimal
     per_lot: Decimal
     could_fill: Callable[[SaleSlice], bool]
+    note: str
     # Units on the sale's day for one unit of `per_lot` (a split may lie between them).
     scale: Decimal = Decimal("1")
 
@@ -230,7 +234,7 @@ def _joined(note: str | None, more: str) -> str:
     return note if note and more in note else f"{note} {more}" if note else more
 
 
-def _unknown(match: ClosedLotMatch, source_event_id: int | None, note: str) -> ClosedLotMatch:
+def _unknown(match: ClosedLotMatch, source_event_id: int, note: str) -> ClosedLotMatch:
     return replace(
         match,
         cost_known=False,
@@ -259,12 +263,11 @@ def _split(match: ClosedLotMatch, units: Decimal) -> tuple[ClosedLotMatch, Close
 def _mark(
     slices: list[SaleSlice],
     undated: list[_Undated],
-    note: str,
     in_doubt: InDoubt,
 ) -> list[SaleSlice]:
     """Mark what undated units could have filled, from the youngest dated lot of the sale."""
     unknown = [ZERO] * len(slices)
-    source: list[int | None] = [None] * len(slices)
+    source: list[_Undated | None] = [None] * len(slices)
     for extra in undated:
         budget = extra.units
         for idx in range(len(slices) - 1, -1, -1):
@@ -282,18 +285,18 @@ def _mark(
                 continue
             in_doubt.units[key] = before + take / extra.scale
             unknown[idx] += take
-            source[idx] = source[idx] if source[idx] is not None else extra.event_id
+            source[idx] = source[idx] or extra
             budget -= take
     out: list[SaleSlice] = []
-    for sl, units, event_id in zip(slices, unknown, source, strict=True):
-        if units <= ZERO:
+    for sl, units, extra in zip(slices, unknown, source, strict=True):
+        if extra is None:
             out.append(sl)
         elif sl.match.units - units <= _DUST:
-            out.append(replace(sl, match=_unknown(sl.match, event_id, note)))
+            out.append(replace(sl, match=_unknown(sl.match, extra.event_id, extra.note)))
         else:
             rest, part = _split(sl.match, units)
             out.append(replace(sl, match=rest, full_lot=False))
-            out.append(replace(sl, match=_unknown(part, event_id, note), full_lot=False))
+            out.append(replace(sl, match=_unknown(part, extra.event_id, extra.note), full_lot=False))
     return out
 
 
@@ -349,9 +352,66 @@ def mark_undated_still_held(
                 lot.remaining_units,
                 in_doubt.source_units[event_id],
                 could_fill,
+                # A date that the user entered but that sales before the statement contradict.
+                UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE
+                if lot.quality_note == UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE
+                else UNKNOWN_ORDER_NOTE,
             )
         )
-    return _mark(slices, undated, UNKNOWN_ORDER_NOTE, in_doubt) if undated else slices
+    return _mark(slices, undated, in_doubt) if undated else slices
+
+
+def _direct(extra: StatementUnits, same_demat: Callable[[int, int], bool]):
+    """Whether a slice of a sale before the statement could have been one of its units."""
+
+    def could_fill(sl: SaleSlice) -> bool:
+        day = sl.match.sell_date
+        if extra.not_before is not None and min(sl.queued_on, day) < extra.not_before:
+            return False
+        if extra.entered_on is not None and extra.entered_on >= min(sl.queued_on, day):
+            return False
+        return _near(sl, extra.account_id, same_demat)
+
+    return could_fill
+
+
+def keep_sold_units_undated(
+    lot: OpenLot,
+    extra: StatementUnits,
+    sold: Sequence[SaleSlice],
+    same_demat: Callable[[int, int], bool],
+    actions: Sequence[CorporateAction],
+    next_lot_id: list[int],
+) -> list[OpenLot]:
+    """A statement's lot whose entered date is older than sales that the records already have.
+
+    Those sales took the old units first, so as many of the units on the statement are really
+    younger ones. Which ones is only known once the purchase is its own transaction.
+    """
+    could_fill = _direct(extra, same_demat)
+    units = sum(
+        (
+            sl.match.units * _split_scale(actions, sl.match.sell_date, extra.statement_day)
+            for sl in sold
+            if could_fill(sl)
+        ),
+        ZERO,
+    )
+    if units <= _DUST:
+        return [lot]
+    unknown = lot if lot.remaining_units - units <= _DUST else _part(lot, units)
+    undated = replace(
+        unknown,
+        lot_id=lot.lot_id if unknown is lot else next_lot_id[0],
+        acq_date=extra.statement_day,
+        cost_known=False,
+        acquired_known=False,
+        quality_note=UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
+    )
+    if unknown is lot:
+        return [undated]
+    next_lot_id[0] -= 1
+    return [lot, undated]
 
 
 def mark_sales_before_statements(
@@ -367,46 +427,39 @@ def mark_sales_before_statements(
     row of every matched move: what a move may have taken, the receiver may have sold later.
     """
     by_sale: dict[int, list[SaleSlice]] = defaultdict(list)
-    for sl in slices:
+    position: dict[int, int] = {}
+    for idx, sl in enumerate(slices):
         by_sale[sl.match.sell_event_id].append(sl)
+        position.setdefault(sl.match.sell_event_id, idx)
     out: list[SaleSlice] = []
     in_doubt = InDoubt()
     # Incoming rows of moves that may have taken a statement's units, by statement row.
-    moved: dict[int, set[int]] = defaultdict(set)
+    moved: dict[int, list[int]] = defaultdict(list)
     for event_id, sale in by_sale.items():
-        day = sale[0].match.sell_date
         undated: list[_Undated] = []
         for extra in added:
-            direct = (
-                extra.statement_day > day
-                and (extra.entered_on is None or extra.entered_on < day)
-                and (extra.not_before is None or extra.not_before <= day)
-            )
-
-            def could_fill(sl: SaleSlice, _extra=extra, _direct=direct) -> bool:
-                if sl.moved_in in moved[_extra.event_id]:
-                    return True
-                if not _direct:
-                    return False
-                if _extra.not_before is not None and sl.queued_on < _extra.not_before:
-                    return False
-                if _extra.entered_on is not None and sl.queued_on <= _extra.entered_on:
-                    return False
-                return _near(sl, _extra.account_id, same_demat)
-
-            if not any(could_fill(sl) for sl in sale):
-                continue
-            if event_id in moves:
-                moved[extra.event_id].add(moves[event_id])
-            scale = _split_scale(actions, extra.statement_day, day)
-            undated.append(
-                _Undated(extra.event_id, extra.units * scale, extra.units, could_fill, scale)
-            )
-        out.extend(
-            _mark(sale, undated, UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE, in_doubt)
-            if undated
-            else sale
-        )
+            before = position[event_id] < extra.sales_before
+            ways = [_direct(extra, same_demat)] if before else []
+            # Every move may have taken all of them, so each one counts by itself.
+            ways += [
+                lambda sl, _row=row: sl.moved_in == _row for row in moved[extra.event_id]
+            ]
+            ways = [could_fill for could_fill in ways if any(map(could_fill, sale))]
+            if ways and event_id in moves:
+                moved[extra.event_id].append(moves[event_id])
+            scale = _split_scale(actions, extra.statement_day, sale[0].match.sell_date)
+            undated += [
+                _Undated(
+                    extra.event_id,
+                    extra.units * scale,
+                    extra.units,
+                    could_fill,
+                    UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
+                    scale,
+                )
+                for could_fill in ways
+            ]
+        out.extend(_mark(sale, undated, in_doubt) if undated else sale)
     return out
 
 

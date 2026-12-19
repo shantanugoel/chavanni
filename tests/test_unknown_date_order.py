@@ -2094,3 +2094,150 @@ def test_returns_stay_available_after_a_move_between_own_demats(entered: tuple |
     twr = twr_and_series(b.ledger(), date(2024, 4, 22), date(2026, 6, 1), pan=PAN)
     assert twr.twr_pct is not None
     assert _held(replay_lots(b.ledger())) == D("19")
+
+
+def test_a_date_older_than_an_earlier_sale_doesnt_make_later_sales_known():
+    """Review of 5692e3c, finding 1: the sale in February took the 90 old units already."""
+
+    def story(*, entered: bool = False, purchase: bool = False):
+        b = Book()
+        acc = b.account("D001", kind="demat", institution="CDSL")
+        inst = b.instrument()
+        if purchase:
+            b.event("BUY", "2020-01-01", "90", "450", acc=acc, inst=inst, price="5")
+        b.event("BUY", "2025-01-10", "100", "1000", acc=acc, inst=inst, price="10")
+        b.event("SELL", "2025-02-10", "90", "2250", acc=acc, inst=inst, price="25")
+        _opening(b, acc, inst, "2025-03-31", "100", ("2020-01-01", "450", "90") if entered else None)
+        b.event("SELL", "2025-06-02", "50", "1250", acc=acc, inst=inst, price="25")
+        _ledger, rep, report = _run_book(b)
+        assert _held(rep) == D("50")
+        return report
+
+    for entered in (False, True):
+        report = story(entered=entered)
+        assert report.rows == [] and report.totals_complete is False
+        assert sum(r.units for r in report.incomplete_rows) == D("50")
+    assert {r.note for r in report.incomplete_rows} == {UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE}
+    report = story(purchase=True)
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("50"), D("750"), "STCG")]
+    assert report.totals_complete is True
+
+
+def test_only_the_units_an_earlier_sale_took_stay_unknown_after_entering_a_date():
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "36", "360", acc=acc, inst=inst, price="10")
+    b.event("SELL", "2025-02-10", "4", "100", acc=acc, inst=inst, price="25")
+    _opening(b, acc, inst, "2025-03-31", "72", ("2020-01-01", "200", "40"))
+    b.event("SELL", "2025-06-02", "69", "1725", acc=acc, inst=inst, price="25")
+    _ledger, rep, report = _run_book(b)
+    assert _held(rep) == D("3")
+    # The sale in February took 4 old units, so 36 were left. The sale in June took those and 33 of
+    # January. The app can't tell 4 of the 72 units apart, so it is sure of 29.
+    assert sorted((r.units, r.gain, r.term) for r in report.rows) == [
+        (D("29"), D("435"), "STCG"),
+        (D("36"), D("720"), "LTCG"),
+    ]
+    assert sum(r.units for r in report.incomplete_rows) == D("4")
+
+
+def test_two_own_moves_before_the_statement_each_keep_their_own_doubt():
+    """Review of 5692e3c, finding 2: only the first move could have taken the old units."""
+    b = Book()
+    first = b.account("D001", kind="demat", institution="CDSL")
+    second = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+
+    def move(day: str, units: str) -> None:
+        for name, to in (("TRANSFER_OUT", first), ("TRANSFER_IN", second)):
+            b.event(name, day, units, "0", acc=to, inst=inst,
+                    detail={"cost_known": False, "acquired_known": False})
+
+    b.event("BUY", "2025-01-10", "10", "100", acc=first, inst=inst, price="10")
+    move("2025-01-20", "6")
+    b.event("BUY", "2025-02-03", "34", "680", acc=first, inst=inst, price="20")
+    b.event("SELL", "2025-02-10", "21", "525", acc=first, inst=inst, price="25")
+    move("2025-02-20", "14")
+    _opening(b, first, inst, "2025-03-31", "8")
+    b.event("SELL", "2025-06-02", "20", "500", acc=second, inst=inst, price="25")
+    _ledger, _rep, report = _run_book(b)
+    january = sum((r.units for r in report.rows if r.actual_cost == r.units * 10), D("0"))
+    assert january <= D("1")
+
+
+# --------------------------------------------------------------------------------------
+# Findings of review F of 5692e3c
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("day", ["2025-06-29", "2025-06-30", "2025-07-01"])
+def test_fund_redemption_around_the_statement_day_is_unknown(day: str):
+    """A folio's balance is the end of its day, so a redemption on that day came before it."""
+    b = Book()
+    folio = b.account("12345678", kind="mf_folio", institution="Test MF")
+    inst = b.instrument(kind="mutual_fund")
+    b.event("BUY", "2025-04-10", "30", "300", acc=folio, inst=inst, price="10")
+    b.event("OPENING_LOT", "2025-06-30", "100", "0", acc=folio, inst=inst,
+            detail={"opening_balance_only": True, "cost_known": False, "acquired_known": False},
+            statement_units="100")
+    b.event("REDEMPTION", day, "20", "500", acc=folio, inst=inst, price="25")
+    _ledger, _rep, report = _run_book(b)
+    assert report.rows == []
+    assert sum(r.units for r in report.incomplete_rows) == D("20")
+
+
+@pytest.mark.parametrize("entered", [False, True])
+def test_unsettled_sale_before_a_statement_is_settled_by_the_entered_date(entered: bool):
+    """Sold on Friday 30 May; the demat's statement of 31 May still lists the units."""
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "60", "600", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-05-30", "50", "1250", acc=broker, inst=inst, price="25")
+    _opening(b, demat, inst, "2025-05-31", "100", ("2020-01-01", "400", "40") if entered else None)
+    _ledger, rep, report = _run_book(b)
+    assert _held(rep) == D("50")
+    if entered:
+        assert sorted((r.units, r.gain, r.term) for r in report.rows) == [
+            (D("10"), D("150"), "STCG"),
+            (D("40"), D("600"), "LTCG"),
+        ]
+        assert report.totals_complete is True
+    else:
+        assert sum(r.units for r in report.rows) == D("10")
+        assert [r.units for r in report.incomplete_rows] == [D("40")]
+
+
+def test_unknown_units_that_moved_point_at_the_statement_row():
+    b = Book()
+    first = b.account("D001", kind="demat", institution="CDSL")
+    second = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "30", "300", acc=first, inst=inst, price="10")
+    _opening(b, first, inst, "2025-03-31", "100")
+    statement = b.events[-1].id
+    for name, to in (("TRANSFER_OUT", first), ("TRANSFER_IN", second)):
+        b.event(name, "2025-04-10", "50", "0", acc=to, inst=inst,
+                detail={"cost_known": False, "acquired_known": False})
+    b.event("SELL", "2025-06-02", "50", "1250", acc=second, inst=inst, price="25")
+    _ledger, _rep, report = _run_book(b)
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
+    assert {r.order_source_event_id for r in report.incomplete_rows} == {statement}
+
+
+def test_bonus_note_names_the_amount_of_the_part_that_was_sold():
+    b = Book()
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event("BUY", "2025-05-01", "100", "2000", acc=demat, inst=inst, price="20")
+    b.action(inst, "BONUS", "2025-06-02", "1", "1", allotment="2025-06-05")
+    b.event("SELL", "2025-06-20", "100", "1000", acc=demat, inst=inst, price="10")
+    b.event("BUY", "2025-07-01", "50", "500", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-08-01", "40", "800", acc=broker, inst=inst, price="20")
+    _ledger, rep, _report = _run_book(b)
+    sold = [m for m in rep.closed_matches if m.sell_date == _d("2025-08-01")]
+    assert [(m.units, m.cost_amount) for m in sold] == [(D("40"), D("400"))]
+    assert "400.00" in sold[0].bonus_stripping_note and "1,000" not in sold[0].bonus_stripping_note

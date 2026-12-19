@@ -85,6 +85,7 @@ from chavanni.core.ledger.sale_order import (
     SaleSlice,
     StatementUnits,
     join_slices,
+    keep_sold_units_undated,
     mark_sales_before_statements,
     mark_undated_still_held,
     put_oldest_first,
@@ -3389,16 +3390,24 @@ def _replay_core(
                         not_before[ev.id] = statement_not_before(
                             ledger, aid, instrument_id, statement_day
                         )
-                        statement_units.append(
-                            StatementUnits(
-                                account_id=aid,
-                                event_id=ev.id,
-                                statement_day=statement_day,
-                                units=opening_added,
-                                entered_on=acq_date if facts.acquired_known else None,
-                                not_before=not_before[ev.id],
-                            )
+                        extra = StatementUnits(
+                            account_id=aid,
+                            event_id=ev.id,
+                            statement_day=statement_day,
+                            units=opening_added,
+                            sales_before=len(group_slices),
+                            entered_on=acq_date if facts.acquired_known else None,
+                            not_before=not_before[ev.id],
                         )
+                        statement_units.append(extra)
+                        if facts.acquired_known and group_slices:
+                            new_lots = [
+                                part
+                                for lot in new_lots
+                                for part in keep_sold_units_undated(
+                                    lot, extra, group_slices, _same_demat, actions, next_lot_id
+                                )
+                            ]
                     has_undated = has_undated or any(not lot.acquired_known for lot in new_lots)
                     held_so_far.add(aid)
                     if carry_moves and ev.id in matched_in_ids:
@@ -3670,6 +3679,10 @@ def _replay_core(
                                     else lot.lot_id
                                 ),
                                 transfer_rule_ids=lot.transfer_rule_ids,
+                                # The row to enter the date on, also after the units moved.
+                                order_source_event_id=(
+                                    None if lot.acquired_known else lot.origin_event_id
+                                ),
                             )
                             sale_slices.append(
                                 SaleSlice(
