@@ -27,8 +27,8 @@ from chavanni.web.auth import (
 )
 from chavanni.web.rate_limit import AuthRateLimits, auth_limits, client_address, reserve_attempt
 from chavanni.web.routes.common import (
-    DbDep,
-    get_config,
+    RealDbDep,
+    get_real_config,
 )
 from chavanni.web.schemas import (
     AuthStatusResponse,
@@ -45,14 +45,18 @@ router = APIRouter()
 
 
 @router.get("/api/auth/status", response_model=AuthStatusResponse, tags=["auth"])
-def auth_status(request: Request, conn: DbDep) -> AuthStatusResponse:
-    cfg = get_config(request)
-    sess = current_session(request, conn, cfg)
+def auth_status(request: Request, conn: RealDbDep) -> AuthStatusResponse:
+    cfg = get_real_config(request)
+    controller = request.app.state.data_mode
+    sess = current_session(
+        request, conn, cfg, touch=controller.current_mode() != "sample"
+    )
     cnt = int(conn.execute("SELECT count(*) FROM webauthn_credentials").fetchone()[0])
     rp_id, webauthn_error = webauthn_status(request, cfg)
     return AuthStatusResponse(
         authenticated=sess is not None,
         scope=sess.scope if sess else None,
+        data_mode=controller.current_mode(),
         has_passkeys=cnt > 0,
         rp_id=rp_id,
         passkey_count=cnt,
@@ -62,9 +66,9 @@ def auth_status(request: Request, conn: DbDep) -> AuthStatusResponse:
 
 @router.post("/api/auth/register/options", tags=["auth"])
 def auth_register_options(
-    body: RegisterOptionsRequest, request: Request, conn: DbDep
+    body: RegisterOptionsRequest, request: Request, conn: RealDbDep
 ) -> dict:
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     return begin_registration(
         request,
@@ -77,9 +81,9 @@ def auth_register_options(
 
 @router.post("/api/auth/register/verify", tags=["auth"])
 def auth_register_verify(
-    body: RegisterVerifyRequest, request: Request, response: Response, conn: DbDep
+    body: RegisterVerifyRequest, request: Request, response: Response, conn: RealDbDep
 ) -> dict:
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     return complete_registration(
         request,
@@ -94,17 +98,17 @@ def auth_register_verify(
 
 
 @router.post("/api/auth/login/options", tags=["auth"])
-def auth_login_options(request: Request, conn: DbDep) -> dict:
-    cfg = get_config(request)
+def auth_login_options(request: Request, conn: RealDbDep) -> dict:
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     return begin_authentication(request, conn, cfg)
 
 
 @router.post("/api/auth/login/verify", tags=["auth"])
 def auth_login_verify(
-    body: LoginVerifyRequest, request: Request, response: Response, conn: DbDep
+    body: LoginVerifyRequest, request: Request, response: Response, conn: RealDbDep
 ) -> dict:
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     return complete_authentication(
         request,
@@ -118,9 +122,9 @@ def auth_login_verify(
 
 @router.post("/api/auth/recovery/login", tags=["auth"])
 def auth_recovery_login(
-    body: RecoveryLoginRequest, request: Request, response: Response, conn: DbDep
+    body: RecoveryLoginRequest, request: Request, response: Response, conn: RealDbDep
 ) -> dict:
-    cfg = get_config(request)
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     # A recovery session must register a replacement passkey, which an IP host can't do.
     _, webauthn_error = webauthn_status(request, cfg)
@@ -144,8 +148,8 @@ def auth_recovery_login(
 
 
 @router.post("/api/auth/logout", tags=["auth"])
-def auth_logout(request: Request, response: Response, conn: DbDep) -> dict:
-    cfg = get_config(request)
+def auth_logout(request: Request, response: Response, conn: RealDbDep) -> dict:
+    cfg = get_real_config(request)
     check_origin(request, cfg)
     sess = current_session(request, conn, cfg)
     if sess is not None:

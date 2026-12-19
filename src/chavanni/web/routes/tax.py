@@ -626,11 +626,12 @@ def get_schedule_112a_csv(
     csv_text = export_schedule_112a_csv(rep)
     safe_pan = _pan_file_part(conn, pan)
     safe_fy = _safe_filename_part(clean_fy)
+    sample_part = "sample_" if cfg.sample_mode else ""
     return PlainTextResponse(
         content=csv_text,
         media_type="text/csv",
         headers={
-            "Content-Disposition": f'attachment; filename="schedule_112a_{safe_pan}_{safe_fy}.csv"',
+            "Content-Disposition": f'attachment; filename="schedule_112a_{sample_part}{safe_pan}_{safe_fy}.csv"',
             # Sales left out of the totals because a cost or purchase date is unknown.
             "X-Chavanni-Excluded-Sales": str(rep.excluded_sales_count),
         },
@@ -853,10 +854,11 @@ def get_income_csv(
     rep = compute_income(ledger, clean_fy, pan=pan or None)
     safe_pan = _pan_file_part(conn, pan or None)
     safe_fy = _safe_filename_part(clean_fy)
+    sample_part = "sample_" if cfg.sample_mode else ""
     return PlainTextResponse(
         content=export_income_csv(rep),
         media_type="text/csv",
         headers={
-            "Content-Disposition": f'attachment; filename="income_{safe_pan}_{safe_fy}.csv"'
+            "Content-Disposition": f'attachment; filename="income_{sample_part}{safe_pan}_{safe_fy}.csv"'
         },
     )

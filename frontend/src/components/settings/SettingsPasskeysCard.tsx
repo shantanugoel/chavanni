@@ -66,7 +66,7 @@ export const SettingsPasskeysCard: React.FC<{
                   {passkeys.length === 0 ? (
                     <tr>
                       <td colSpan={4} className="text-center py-4 text-[var(--cv-ink-muted)]">
-                        No WebAuthn passkeys registered yet.
+                        No passkeys registered yet. Register one above to sign in on this device.
                       </td>
                     </tr>
                   ) : (

@@ -27,8 +27,31 @@ export const TaxHarvestTab: React.FC<{
     (s, c) => s + Number(c.total_gain || 0),
     0
   );
+  const nothingToReview =
+    !harvest.year_note &&
+    harvest.gain_suggestions.length === 0 &&
+    harvest.loss_suggestions.length === 0 &&
+    harvest.left_out.length === 0 &&
+    excludedCount === 0 &&
+    Number(harvest.ltcg_112a_realized || 0) === 0 &&
+    Number(harvest.stcg_realized || 0) === 0;
   return (
         <div className="space-y-4">
+          {nothingToReview && (
+            <div className="cv-card p-5 sm:p-6 space-y-2">
+              <h2 className="font-serif-display text-[21px] leading-tight text-[var(--cv-ink)]">
+                No holdings to review yet
+              </h2>
+              <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-2xl">
+                Once you hold shares, ETFs or mutual funds, this tab will show sales to consider
+                before the end of FY {selectedFy} that could lower estimated tax or use the
+                tax-free long-term limit, with each option&apos;s figures and what it leaves out.
+              </p>
+              <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-2xl">
+                Import a statement or add a holding in Holdings to see harvesting options here.
+              </p>
+            </div>
+          )}
           <div className="cv-card p-4 bg-[var(--cv-accent-soft)]/35 border-[var(--cv-accent)]/30 flex items-start gap-3">
             <Sparkles className="w-4 h-4 text-[var(--cv-accent)] shrink-0 mt-0.5" />
             <div className="text-[12.5px] text-[var(--cv-ink)] leading-relaxed min-w-0">

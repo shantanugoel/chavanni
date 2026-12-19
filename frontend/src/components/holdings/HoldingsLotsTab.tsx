@@ -1,6 +1,7 @@
 import React, { useMemo } from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { components } from "../../api/schema";
+import { EmptyState } from "../common/EmptyState";
 import { LedgerTable } from "../common/LedgerTable";
 import { QualityBadge } from "../common/QualityBadge";
 import { Money } from "../money/Money";
@@ -96,10 +97,25 @@ export const HoldingsLotsTab: React.FC<{
     [privacy]
   );
 
+  if (lots.length === 0) {
+    return (
+      <EmptyState title="No open lots yet">
+        <p>
+          Each purchase or opening balance you import or add will show here as a lot with its
+          remaining units, cost basis, purchase date and holding term.
+        </p>
+        <p className="mt-2">
+          Import a statement or add a transaction from Holdings to create your first lot.
+        </p>
+      </EmptyState>
+    );
+  }
+
   return (
     <LedgerTable
       data={lots}
       columns={lotColumns}
+      emptyMessage="No lots match this filter."
       getRowId={(r) => `${r.account_id}-${r.lot_id}`}
       selectedRowId={null}
       numericColumnIds={["remaining_units", "remaining_cost", "market_value", "holding_days"]}

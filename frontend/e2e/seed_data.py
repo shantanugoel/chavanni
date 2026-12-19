@@ -17,7 +17,12 @@ def main() -> None:
     conn = connect_rw(cfg.db_path)
     try:
         preview = preview_import(conn, raw, csv_path.name)
-        result = commit_import(conn, cfg, preview, raw)
+        confirmations = {
+            u.account_key: u.detected_pan
+            for u in preview.unconfirmed_accounts
+            if u.detected_pan and not u.is_secondary_joint_copy
+        }
+        result = commit_import(conn, cfg, preview, raw, pan_confirmations=confirmations)
         print(f"Committed import #{result.import_file_id}: inserted={result.inserted_events}")
     finally:
         conn.close()

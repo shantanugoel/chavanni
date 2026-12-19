@@ -65,8 +65,8 @@ SCHEDULED_JOBS: tuple[ScheduledJobSpec, ...] = (
     ScheduledJobSpec(
         job_name="backup",
         slug="backup",
-        label="SQLite WAL Backup",
-        description="Online SQLite backup with PRAGMA integrity_check & retention",
+        label="Daily database backup",
+        description="Checked daily backup with retention",
         default_enabled="true",
         default_cron="30 3 * * *",
     ),
@@ -457,6 +457,11 @@ class SchedulerLoop:
 
     def tick(self, now: datetime | None = None) -> list[str]:
         """Start every due job and return their names. The first tick runs catch-ups one by one."""
+        from chavanni.core.data_mode import read_active_mode
+
+        if read_active_mode(self.config) == "sample":
+            # Sample mode makes no network requests and runs no scheduled jobs.
+            return []
         now_ist = (now or clock.now_ist()).astimezone(IST)
         conn = connect_rw(self.config.db_path)
         try:

@@ -13,6 +13,7 @@ type PreferencesUpdateResponse = components["schemas"]["PreferencesUpdateRespons
 
 export const SettingsSystemTab: React.FC<{
   summary: SettingsSummaryResponse | null;
+  sampleMode?: boolean;
   prefDraft: Record<string, string>;
   setPrefDraft: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   cronDraft: Record<string, string>;
@@ -29,6 +30,7 @@ export const SettingsSystemTab: React.FC<{
   setStatusMsg: React.Dispatch<React.SetStateAction<string | null>>;
 }> = ({
   summary,
+  sampleMode = false,
   prefDraft,
   setPrefDraft,
   cronDraft,
@@ -57,6 +59,12 @@ export const SettingsSystemTab: React.FC<{
                   Changes apply live to <span className="font-mono-code">chavanni scheduler</span>{" "}
                   (Docker or systemd) with no restart. A run missed while it was stopped is made up
                   once when it starts again.
+                  {sampleMode && (
+                    <span className="block mt-1 text-[var(--cv-ink)]">
+                      Feeds and scheduled jobs do not run with sample data; only the backup job is
+                      available.
+                    </span>
+                  )}
                 </p>
               </div>
             </div>
@@ -213,29 +221,35 @@ export const SettingsSystemTab: React.FC<{
                           )}
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            disabled={schedBusyJob !== null}
-                            onClick={async () => {
-                              setSchedBusyJob(job.job_name);
-                              setErrMsg(null);
-                              setStatusMsg(null);
-                              try {
-                                await onRunJob(job.job_name);
-                                setStatusMsg(`Completed ${job.label}.`);
-                              } catch (err) {
-                                setErrMsg(
-                                  err instanceof Error ? err.message : `${job.label} failed`
-                                );
-                              } finally {
-                                setSchedBusyJob(null);
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50 whitespace-nowrap"
-                          >
-                            <Play className="w-3 h-3" />
-                            <span>{isBusy ? "Working…" : "Run now"}</span>
-                          </button>
+                          <div className="flex flex-col items-start gap-1">
+                            <button
+                              type="button"
+                              disabled={schedBusyJob !== null || (sampleMode && job.job_name !== "backup")}
+                              title={sampleMode && job.job_name !== "backup" ? "Not available with sample data" : undefined}
+                              onClick={async () => {
+                                setSchedBusyJob(job.job_name);
+                                setErrMsg(null);
+                                setStatusMsg(null);
+                                try {
+                                  await onRunJob(job.job_name);
+                                  setStatusMsg(`Completed ${job.label}.`);
+                                } catch (err) {
+                                  setErrMsg(
+                                    err instanceof Error ? err.message : `${job.label} failed`
+                                  );
+                                } finally {
+                                  setSchedBusyJob(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface)] text-[12px] font-semibold hover:border-[var(--cv-accent)] disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>{isBusy ? "Working…" : "Run now"}</span>
+                            </button>
+                            {sampleMode && job.job_name !== "backup" && (
+                              <span className="text-[10.5px] text-[var(--cv-ink-muted)]">Not available with sample data</span>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -310,7 +324,7 @@ export const SettingsSystemTab: React.FC<{
                 {(
                   [
                     ["staleness_cas_days", "CAS statements (days)"],
-                    ["staleness_broker_days", "Zerodha / DPC9 (days)"],
+                    ["staleness_broker_days", "Broker & depository statements (days)"],
                     ["staleness_nav_days", "AMFI NAV feed (days)"],
                     ["staleness_bhavcopy_days", "NSE Bhavcopy (days)"],
                   ] as const
@@ -357,7 +371,13 @@ export const SettingsSystemTab: React.FC<{
             <DatabaseBackupCard summary={summary} onRunBackup={onRunBackup} />
           </div>
 
-          <SecondBackupCard summary={summary} onUpdatePreferences={onUpdatePreferences} />
+          {sampleMode ? (
+            <div className="cv-card p-4 text-[12.5px] text-[var(--cv-ink-muted)]">
+              A second backup folder is not available with sample data.
+            </div>
+          ) : (
+            <SecondBackupCard summary={summary} onUpdatePreferences={onUpdatePreferences} />
+          )}
           <FullBackupCard summary={summary} />
 
           <div className="cv-card p-5 space-y-3">

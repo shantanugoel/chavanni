@@ -105,6 +105,21 @@ export const TaxIncomeView: React.FC<{
       income.taxable_interest === null && Number(income.taxable_dividend) === 0;
     return (
       <div className="space-y-4">
+        {income.events.length === 0 && (
+          <div className="cv-card p-5 sm:p-6 space-y-2">
+            <h2 className="font-serif-display text-[21px] leading-tight text-[var(--cv-ink)]">
+              No dividends or interest yet
+            </h2>
+            <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-2xl">
+              Dividends, mutual fund IDCW, SGB coupons and EPF/PPF interest for FY {income.fy} will
+              appear here as a monthly chart, a per-instrument summary and a ledger of payouts.
+            </p>
+            <p className="text-[13px] text-[var(--cv-ink-muted)] leading-relaxed max-w-2xl">
+              Import a statement or add a dividend or interest transaction in Holdings to see income
+              and its tax treatment here.
+            </p>
+          </div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="cv-card p-4 space-y-1 min-w-0">
             <div className="text-[11px] uppercase tracking-wider font-semibold text-[var(--cv-ink-muted)]">
@@ -270,7 +285,7 @@ export const TaxIncomeView: React.FC<{
                   {income.by_instrument.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                        No dividend or interest payouts in FY {income.fy}.
+                        No dividend or interest payouts in FY {income.fy} yet. Import a statement or add a payout in Holdings.
                       </td>
                     </tr>
                   ) : (
@@ -336,7 +351,7 @@ export const TaxIncomeView: React.FC<{
                   {income.events.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="text-center py-5 text-[var(--cv-ink-muted)]">
-                        No payouts recorded.
+                        No payouts recorded yet. Import a statement or add a dividend or interest transaction in Holdings.
                       </td>
                     </tr>
                   ) : (

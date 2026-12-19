@@ -40,6 +40,7 @@ export interface CommandPaletteProps {
   onSyncAll: () => void;
   onTogglePrivacy: () => void;
   onCycleTheme: () => void;
+  sampleMode?: boolean;
 }
 
 interface PaletteItem {
@@ -84,6 +85,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onSyncAll,
   onTogglePrivacy,
   onCycleTheme,
+  sampleMode = false,
 }) => {
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
@@ -203,14 +205,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: Plus,
         onSelect: onOpenManual,
       },
-      {
-        id: "act-sync",
-        section: "Actions",
-        label: "Sync free market feeds",
-        sub: "Refresh AMFI NAVs, NSE Bhavcopy & Nifty 50 TRI",
-        icon: RefreshCw,
-        onSelect: onSyncAll,
-      },
+      ...(sampleMode
+        ? []
+        : [
+            {
+              id: "act-sync",
+              section: "Actions",
+              label: "Sync free market feeds",
+              sub: "Refresh AMFI NAVs, NSE Bhavcopy & Nifty 50 TRI",
+              icon: RefreshCw,
+              onSelect: onSyncAll,
+            },
+          ]),
       {
         id: "act-privacy",
         section: "Actions",
@@ -293,6 +299,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onTogglePrivacy,
     onCycleTheme,
     onSelectPan,
+    sampleMode,
   ]);
 
   useEffect(() => {

@@ -216,7 +216,11 @@ export const TaxRealizedTab: React.FC<{
           data={gains.rows}
           columns={realizedColumns}
           searchPlaceholder="Filter realized disposals…"
-          emptyMessage={`No realized disposals for ${scopeName} in FY ${selectedFy}.`}
+          emptyMessage={
+            rowsFiltered
+              ? `No disposals of this asset type in FY ${selectedFy}.`
+              : `No realized disposals for ${scopeName} in FY ${selectedFy}. Import a statement or add a sale to see gains and tax here.`
+          }
           numericColumnIds={["units", "cost_of_acquisition", "sale_consideration", "gain"]}
           getRowId={(r) => `${r.sell_event_id}-${r.lot_id}`}
           isRowExpanded={(r) => expandedSaleKey === `${r.sell_event_id}-${r.lot_id}`}
