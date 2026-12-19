@@ -24,7 +24,7 @@ from chavanni.core.ledger.models import (
     SchemeClassRow,
     StatementSnapshot,
 )
-from chavanni.core.ledger.quality import PURCHASE_DATE_UNKNOWN
+from chavanni.core.ledger.quality import PURCHASE_DATE_UNKNOWN, UNKNOWN_ORDER_NOTE
 from chavanni.core.tax.gains import realized_gains, tax_harvesting
 
 PAN = "QQQQQ1111Q"
@@ -173,6 +173,33 @@ class Book:
             )
         )
 
+    def action(
+        self,
+        inst: int,
+        kind: str,
+        ex: str,
+        num: str,
+        den: str,
+        *,
+        record: str | None = None,
+        allotment: str | None = None,
+    ) -> None:
+        action_id = sum(len(v) for v in self.actions.values()) + 1
+        self.actions[inst].append(
+            CorporateAction(
+                id=action_id,
+                instrument_id=inst,
+                action_kind=kind,
+                ex_date=_d(ex),
+                record_date=_d(record) if record else _d(ex),
+                ratio_num=D(num),
+                ratio_den=D(den),
+                detail={},
+                source="manual",
+                allotment_date=_d(allotment) if allotment else None,
+            )
+        )
+
     def price(self, inst: int, day: str, price: str) -> None:
         self.prices_by_inst[inst].append(
             PricePoint(
@@ -275,27 +302,28 @@ def test_issue_example_gain_is_unknown_until_date_and_cost_entered():
     assert report2.stcg_111a_gain == D("550")
 
 
-def test_unknown_units_fewer_than_sale_leave_earliest_known_units_known():
+def test_unknown_units_fewer_than_sale_leave_certain_known_units_known():
     b = Book()
-    acc = b.account("A1", kind="demat")
-    other = b.account("A2", kind="demat")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2024-01-10", "30", "300", acc=acc, inst=inst, price="10")
+    b.event("BUY", "2024-01-10", "30", "300", acc=broker, inst=inst, price="10")
     b.event(
         "OPENING_LOT",
         "2025-03-31",
-        "10",
-        "80",
-        acc=other,
+        "40",
+        "800",
+        acc=demat,
         inst=inst,
-        price="8",
+        price="20",
         detail=OPEN_UNKNOWN,
-        statement_units="10",
+        statement_units="40",
     )
-    b.event("SELL", "2025-06-01", "25", "625", acc=acc, inst=inst, price="25")
+    b.event("SELL", "2025-06-01", "25", "625", acc=broker, inst=inst, price="25")
     rep = replay_lots(b.ledger())
     report = realized_gains(b.ledger(), FY, PAN, replay=rep)
-    # 10 unknown units can be older; 25 - 10 = 15 of the known lot are certainly sold.
+    # The statement adds 10 unknown units; they can be older, so 25 - 10 = 15 of the known lot
+    # are certainly sold.
     assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("15"), D("225"), "LTCG")]
     assert sum(r.units for r in report.incomplete_rows) == D("10")
     assert report.ltcg_112a_gain == D("225")
@@ -303,22 +331,22 @@ def test_unknown_units_fewer_than_sale_leave_earliest_known_units_known():
 
 def test_unknown_units_as_many_as_sale_make_all_uncertain():
     b = Book()
-    acc = b.account("A1", kind="demat")
-    other = b.account("A2", kind="demat")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2024-01-10", "30", "300", acc=acc, inst=inst, price="10")
+    b.event("BUY", "2024-01-10", "30", "300", acc=broker, inst=inst, price="10")
     b.event(
         "OPENING_LOT",
         "2025-03-31",
         "100",
         "2000",
-        acc=other,
+        acc=demat,
         inst=inst,
         price="20",
         detail=OPEN_UNKNOWN,
         statement_units="100",
     )
-    b.event("SELL", "2025-06-01", "30", "750", acc=acc, inst=inst, price="25")
+    b.event("SELL", "2025-06-01", "30", "750", acc=broker, inst=inst, price="25")
     rep = replay_lots(b.ledger())
     report = realized_gains(b.ledger(), FY, PAN, replay=rep)
     assert report.rows == []
@@ -351,16 +379,16 @@ def test_unknown_in_another_pan_does_not_change_the_sale():
 
 def test_harvesting_skips_a_known_lot_when_unknown_pool_units_may_be_older():
     b = Book(as_of="2026-06-01")
-    acc = b.account("A1", kind="demat")
-    other = b.account("A2", kind="demat")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2024-01-10", "30", "300", acc=acc, inst=inst, price="10")
+    b.event("BUY", "2024-01-10", "30", "300", acc=broker, inst=inst, price="10")
     b.event(
         "OPENING_LOT",
         "2025-03-31",
         "100",
         "2000",
-        acc=other,
+        acc=demat,
         inst=inst,
         price="20",
         detail=OPEN_UNKNOWN,
@@ -579,6 +607,8 @@ def test_api_mcp_health_overview_and_csv_show_no_known_gain_until_fixed(tmp_path
             assert row["lot_event"]["id"] == opening_id
             assert row["event_id"] == opening_id
             assert row["quality"]["state"] == "unknown"
+        # The plain-language reason is visible on the API as on the Tax page.
+        assert any(row["quality_note"] == UNKNOWN_ORDER_NOTE for row in g["incomplete_rows"])
         # No row says a gain of 450 (30 * (25 - 10)) as known.
         assert "450" not in json.dumps(g)
 
@@ -611,6 +641,7 @@ def test_api_mcp_health_overview_and_csv_show_no_known_gain_until_fixed(tmp_path
         assert mg["totals_complete"] is False and mg["ltcg_112a_headroom"] is None
         assert sum(Decimal(r["units"]) for r in mg["incomplete_rows"]) == D("50")
         assert any("purchase date" in (r["note"] or "").lower() for r in mg["incomplete_rows"])
+        assert any(r["note"] == UNKNOWN_ORDER_NOTE for r in mg["incomplete_rows"])
         fam = _mcp(cfg, "get_realized_gains", {"fy": "2026-27"})
         assert fam["excluded_sales_count"] == 1 and fam["totals_complete"] is False
         mh = _mcp(cfg, "get_tax_harvesting", {"pan": PAN, "fy": "2026-27"})
@@ -678,13 +709,39 @@ def test_matched_own_transfer_and_merger_dates_are_known(tmp_path: Path) -> None
     assert report.incomplete_rows == []
 
 
-def test_statement_showing_fewer_or_no_units_before_purchase_is_known_proof():
+def test_statement_before_buy_does_not_make_gain_known():
+    """Stories 1a and Review B: a statement before the buy only proves units arrived after it."""
+    for old_statement in ("2023-12-31", "2024-12-31"):
+        b = Book()
+        broker = b.account("Z001", kind="broker", institution="Zerodha")
+        demat = b.account("D001", kind="demat", institution="CDSL")
+        inst = b.instrument()
+        b.snapshot(demat, inst, old_statement, "0")
+        b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+        b.event(
+            "OPENING_LOT",
+            "2025-03-31",
+            "100",
+            "2000",
+            acc=demat,
+            inst=inst,
+            price="20",
+            detail=OPEN_UNKNOWN,
+            statement_units="100",
+        )
+        b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+        rep = replay_lots(b.ledger())
+        report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+        assert report.rows == [], old_statement
+        assert report.totals_complete is False
+        assert sum(r.units for r in report.incomplete_rows) == D("50")
+
+
+def test_story_1b_old_units_after_statement_are_older_than_april_buy():
     b = Book()
-    broker = b.account("A1", kind="broker", institution="Zerodha")
-    demat = b.account("A2", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
-    # A statement before the known purchase showed the demat account held no units.
     b.snapshot(demat, inst, "2024-12-31", "0")
     b.event(
         "OPENING_LOT",
@@ -697,61 +754,268 @@ def test_statement_showing_fewer_or_no_units_before_purchase_is_known_proof():
         detail=OPEN_UNKNOWN,
         statement_units="100",
     )
+    b.event("BUY", "2025-04-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert report.rows == []
+    assert report.totals_complete is False
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
+
+
+def _entered_old_lot_book(*, amount: str, original_date: str) -> Book:
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event(
+        "OPENING_LOT",
+        "2025-03-31",
+        "100",
+        amount,
+        acc=demat,
+        inst=inst,
+        price="20",
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": True,
+            "acquired_known": True,
+            "original_acq_date": original_date,
+            "cost_entered_by_user": True,
+            "entered_for_units": "70",
+        },
+        statement_units="100",
+    )
+    b.event("SELL", "2025-06-02", "50", "1250", acc=broker, inst=inst, price="25")
+    return b
+
+
+@pytest.mark.parametrize(
+    ("amount", "gain"),
+    [("1400", D("250")), ("700", D("750"))],
+)
+def test_story_2_entered_older_date_uses_the_old_lot_first(amount: str, gain: Decimal):
+    b = _entered_old_lot_book(amount=amount, original_date="2020-01-01")
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert report.incomplete_rows == []
+    assert [(r.units, r.gain, r.term, r.actual_cost) for r in report.rows] == [
+        (D("50"), gain, "LTCG", D("500") if amount == "700" else D("1000"))
+    ]
+    assert report.stcg_111a_gain == D("0") and report.ltcg_112a_gain == gain
+
+
+def test_bonus_example_after_entered_date_takes_old_and_bonus_units():
+    """Review A finding 2: old 4 units + 4 bonus units sell first, not the broker's 5 units."""
+    b = Book()
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    b.event(
+        "OPENING_LOT",
+        "2025-04-01",
+        "4",
+        "400",
+        acc=demat,
+        inst=inst,
+        price="100",
+        detail=OPEN_UNKNOWN,
+        statement_units="4",
+    )
+    b.action(inst, "BONUS", "2025-05-01", "1", "1")
+    b.event("BUY", "2025-05-10", "5", "50", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-06-01", "8", "200", acc=broker, inst=inst, price="25")
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert [(r.units, r.actual_cost, r.gain, r.term) for r in report.rows] == [
+        (D("4"), D("0"), D("100"), "STCG")
+    ]
+    assert sum(r.units for r in report.incomplete_rows) == D("4")
+    open_lots = [lot for lot in rep.open_lots if lot.remaining_units > 0]
+    assert sorted((lot.account_id, lot.remaining_units, lot.remaining_cost) for lot in open_lots) == [
+        (broker, D("5"), D("50"))
+    ]
+
+
+def test_story_4_sale_before_statement_is_unknown_and_then_uses_old_lot():
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "30", "300", acc=acc, inst=inst, price="10")
+    b.event("SELL", "2025-04-07", "10", "250", acc=acc, inst=inst, price="25")
+    b.event(
+        "OPENING_LOT",
+        "2025-04-30",
+        "90",
+        "1800",
+        acc=acc,
+        inst=inst,
+        price="20",
+        detail=OPEN_UNKNOWN,
+        statement_units="90",
+    )
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert report.rows == []
+    assert sum(r.units for r in report.incomplete_rows) == D("10")
+    # Enter the old lot's date and cost (70 units added by the statement, ₹700 = ₹10/unit).
+    b2 = Book()
+    acc2 = b2.account("D001", kind="demat", institution="CDSL")
+    inst2 = b2.instrument()
+    b2.event("BUY", "2025-01-10", "30", "300", acc=acc2, inst=inst2, price="10")
+    b2.event("SELL", "2025-04-07", "10", "250", acc=acc2, inst=inst2, price="25")
+    b2.event(
+        "OPENING_LOT",
+        "2025-04-30",
+        "90",
+        "700",
+        acc=acc2,
+        inst=inst2,
+        price="20",
+        detail={
+            "opening_balance_only": True,
+            "demat_opening_balance": True,
+            "cost_known": True,
+            "acquired_known": True,
+            "original_acq_date": "2020-01-01",
+            "cost_entered_by_user": True,
+            "entered_for_units": "70",
+        },
+        statement_units="90",
+    )
+    rep2 = replay_lots(b2.ledger())
+    report2 = realized_gains(b2.ledger(), FY, PAN, replay=rep2)
+    assert report2.incomplete_rows == []
+    assert [(r.units, r.gain, r.term, r.actual_cost) for r in report2.rows] == [
+        (D("10"), D("150"), "LTCG", D("100"))
+    ]
+
+
+def test_note_too_cautious_after_earlier_sale_keeps_last_unit_known():
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "5", "50", acc=acc, inst=inst, price="10")
+    b.event(
+        "OPENING_LOT",
+        "2025-03-31",
+        "9",
+        "360",
+        acc=acc,
+        inst=inst,
+        price="40",
+        detail=OPEN_UNKNOWN,
+        statement_units="9",
+    )
+    b.event("SELL", "2025-05-01", "4", "100", acc=acc, inst=inst, price="25")
+    b.event("SELL", "2025-06-01", "1", "25", acc=acc, inst=inst, price="25")
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("1"), D("15"), "STCG")]
+    assert sum(r.units for r in report.incomplete_rows) == D("4")
+
+
+def test_note_unmatched_transfer_credit_does_not_make_buy_sale_unknown():
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "5", "50", acc=broker, inst=inst, price="10")
+    b.event(
+        "TRANSFER_IN",
+        "2025-03-31",
+        "4",
+        "0",
+        acc=demat,
+        inst=inst,
+        price="0",
+        detail={"cost_known": False, "acquired_known": False},
+    )
+    b.event("SELL", "2025-06-01", "3", "75", acc=broker, inst=inst, price="25")
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("3"), D("45"), "STCG")]
+    assert report.incomplete_rows == []
+    assert report.totals_complete is True
+
+
+@pytest.mark.parametrize("narration", ["Off-Market Transfer", "Market Purchase"])
+def test_review_b_unmatched_credit_after_buy_keeps_the_buy_sale_known(narration: str):
+    """Review B note: a credit after a known buy queues after it, so the buy's sale is known."""
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2025-01-10", "30", "300", acc=broker, inst=inst, price="10")
+    b.event(
+        "TRANSFER_IN",
+        "2025-03-20",
+        "100",
+        "0",
+        acc=demat,
+        inst=inst,
+        price="0",
+        detail={
+            "cost_known": False,
+            "acquired_known": False,
+            "cdsl_depository_txn": True,
+            "narration": narration,
+        },
+    )
     b.event("SELL", "2025-06-01", "50", "1250", acc=broker, inst=inst, price="25")
     rep = replay_lots(b.ledger())
     report = realized_gains(b.ledger(), FY, PAN, replay=rep)
-    assert [(r.units, r.gain) for r in report.rows] == [(D("30"), D("450"))]
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("30"), D("450"), "STCG")]
     assert sum(r.units for r in report.incomplete_rows) == D("20")
+    assert all(UNKNOWN_ORDER_NOTE not in (r.note or "") for r in report.incomplete_rows)
 
 
-def test_account_history_starting_at_first_purchase_is_known_proof():
+def test_first_recorded_purchase_does_not_prove_complete_history():
     b = Book()
-    acc = b.account("A1", kind="demat")
+    acc = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    # History starts with the known purchase on 2025-01-10; an unknown acquisition later cannot
-    # precede it.
     b.event("BUY", "2025-01-10", "30", "300", acc=acc, inst=inst, price="10")
     b.event(
-        "BUY",
+        "OPENING_LOT",
         "2025-03-31",
-        "70",
-        "700",
+        "100",
+        "2000",
         acc=acc,
         inst=inst,
-        price="10",
-        detail={"acquired_known": False},
+        price="20",
+        detail=OPEN_UNKNOWN,
+        statement_units="100",
     )
-    b.event("SELL", "2025-06-01", "50", "1250", acc=acc, inst=inst, price="25")
+    b.event("SELL", "2025-06-02", "50", "1250", acc=acc, inst=inst, price="25")
     rep = replay_lots(b.ledger())
     report = realized_gains(b.ledger(), FY, PAN, replay=rep)
-    assert [(r.units, r.gain, r.term) for r in report.rows] == [
-        (D("30"), D("450"), "STCG"),
-    ]
-    assert sum(r.units for r in report.incomplete_rows) == D("20")
-    assert all(r.acquired_known is False for r in rep.closed_matches if r.units == D("20"))
+    assert report.rows == []
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
 
 
 def test_partial_uncertain_split_conserves_units_and_paise():
     b = Book()
-    acc = b.account("A1", kind="demat")
-    other = b.account("A2", kind="demat")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
     b.event(
-        "BUY", "2024-01-10", "30", "300.00", acc=acc, inst=inst, price="10", fees="0.30"
+        "BUY", "2024-01-10", "30", "300.00", acc=broker, inst=inst, price="10", fees="0.30"
     )
     b.event(
         "OPENING_LOT",
         "2025-03-31",
-        "10",
-        "80",
-        acc=other,
+        "40",
+        "800",
+        acc=demat,
         inst=inst,
-        price="8",
+        price="20",
         detail=OPEN_UNKNOWN,
-        statement_units="10",
+        statement_units="40",
     )
     b.event(
-        "SELL", "2025-06-01", "25", "626.25", acc=acc, inst=inst, price="25.05", fees="0.25"
+        "SELL", "2025-06-01", "25", "626.25", acc=broker, inst=inst, price="25.05", fees="0.25"
     )
     rep = replay_lots(b.ledger())
     sell_matches = [m for m in rep.closed_matches if m.sell_event_type == "SELL"]
@@ -768,3 +1032,322 @@ def test_partial_uncertain_split_conserves_units_and_paise():
     assert sum(m.units for m in uncertain) == D("10")
     assert sum(m.cost_amount for m in known) == D("150")
     assert sum(m.cost_amount for m in uncertain) == D("100")
+
+
+# --------------------------------------------------------------------------------------
+# Review stories 3 and B: realistic imports, account overrides, manual events, MF CAS
+# --------------------------------------------------------------------------------------
+
+
+def _import_model(conn, cfg, model, raw: bytes, name: str, **kwargs):
+    from unittest.mock import patch
+
+    with patch(
+        "chavanni.core.ingest.parsers.cas_pdf.casparser.read_cas_pdf",
+        return_value=model,
+    ):
+        prev = preview_import(conn, raw, name)
+        return commit_import(
+            conn,
+            cfg,
+            prev,
+            raw,
+            pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+            **kwargs,
+        )
+
+
+def _opening_event_id(conn) -> int:
+    row = conn.execute(
+        """
+        SELECT le.id FROM ledger_events le
+        WHERE le.event_type = 'OPENING_LOT'
+          AND NOT EXISTS (
+            SELECT 1 FROM ledger_events r
+            WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+          )
+        ORDER BY le.id DESC LIMIT 1
+        """
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def _tradebook_30_50() -> bytes:
+    return (
+        "symbol,isin,trade_date,exchange,segment,series,trade_type,auction,quantity,price,"
+        "trade_id,order_id,order_execution_time\n"
+        f"ISSUE129,{ISIN},2025-01-10,NSE,EQ,EQ,buy,false,30,10.00,T1,1,2025-01-10T10:00:00\n"
+        f"ISSUE129,{ISIN},2025-06-02,NSE,EQ,EQ,sell,false,50,25.00,T2,2,2025-06-02T10:00:00\n"
+    ).encode()
+
+
+def _demat_100_model():
+    from fix122c_helpers import demat_cas_model
+
+    return demat_cas_model(
+        "2025-03-31",
+        [{"client_id": "12345678", "equities": [(ISIN, "Issue 129 Ltd", 100, 20)]}],
+        pan=PAN,
+    )
+
+
+def _assert_unknown_then_850(tmp_path: Path, conn, cfg) -> None:
+    from chavanni.core.ledger.engine import load_ledger
+    from chavanni.core.tax.gains import realized_gains
+
+    ledger = load_ledger(conn)
+    report = realized_gains(ledger, "2025-26", PAN)
+    assert report.rows == []
+    assert report.totals_complete is False
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
+
+    opening_id = _opening_event_id(conn)
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        r = client.patch(
+            f"/api/events/{opening_id}",
+            json={"amount": "560.00", "cost_known": True, "acquired_on": "2020-01-01"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        g = client.get(f"/api/gains?fy=2025-26&pan_id={pid}").json()
+        assert g["incomplete_rows"] == [] and g["totals_complete"] is True
+        assert [(Decimal(row["units"]), row["gain"], row["term"]) for row in g["rows"]] == [
+            (D("50"), "850.00", "LTCG")
+        ]
+        assert g["stcg_111a_gain"] == "0.00" and g["ltcg_112a_gain"] == "850.00"
+
+
+def test_story_3_tradebook_linked_to_cas_account_by_override(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path / "override")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2019-01-01')",
+            (PAN,),
+        )
+    _import_model(conn, cfg, _demat_100_model(), b"%PDF-1.4 issue-129-cas-override", "cas.pdf")
+    demat_id = int(
+        conn.execute(
+            "SELECT id FROM accounts WHERE kind='demat' AND institution='CDSL' AND external_id=?",
+            ("1208160012345678",),
+        ).fetchone()[0]
+    )
+    raw = _tradebook_30_50()
+    prev = preview_import(conn, raw, "tradebook.csv")
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        account_overrides={u.account_key: demat_id for u in prev.unconfirmed_accounts},
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    _assert_unknown_then_850(tmp_path, conn, cfg)
+    conn.close()
+
+
+def test_review_b_older_cas_without_the_share_does_not_make_gain_known(tmp_path: Path) -> None:
+    from chavanni.core.ledger.engine import load_ledger
+    from chavanni.core.tax.gains import realized_gains
+    from fix122c_helpers import demat_cas_model
+
+    cfg, conn = _setup(tmp_path / "old_cas")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2019-01-01')",
+            (PAN,),
+        )
+    old_cas = demat_cas_model(
+        "2024-12-31",
+        [{"client_id": "12345678", "equities": []}],
+        pan=PAN,
+    )
+    _import_model(conn, cfg, old_cas, b"%PDF-1.4 issue-129-old-cas", "old-cas.pdf")
+    demat_id = int(
+        conn.execute(
+            "SELECT id FROM accounts WHERE kind='demat' AND institution='CDSL' AND external_id=?",
+            ("1208160012345678",),
+        ).fetchone()[0]
+    )
+    raw = _tradebook_30_50()
+    prev = preview_import(conn, raw, "tradebook.csv")
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        account_overrides={u.account_key: demat_id for u in prev.unconfirmed_accounts},
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+    )
+    _import_model(conn, cfg, _demat_100_model(), b"%PDF-1.4 issue-129-new-cas", "new-cas.pdf")
+    report = realized_gains(load_ledger(conn), "2025-26", PAN)
+    assert report.rows == []
+    assert report.totals_complete is False
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
+    conn.close()
+
+
+def test_story_3_manual_trades_on_cas_account(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path / "manual")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2019-01-01')",
+            (PAN,),
+        )
+    _import_model(conn, cfg, _demat_100_model(), b"%PDF-1.4 issue-129-cas-manual", "cas.pdf")
+    with _client(cfg, conn) as client:
+        for event_type, day, qty, price, amount in (
+            ("BUY", "2025-01-10", "30", "10", "300.00"),
+            ("SELL", "2025-06-02", "50", "25", "1250.00"),
+        ):
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    "pan": PAN,
+                    "account_institution": "CDSL",
+                    "account_external_id": "1208160012345678",
+                    "kind": "equity",
+                    "isin": ISIN,
+                    "name": "Issue 129 Ltd",
+                    "event_type": event_type,
+                    "trade_date": day,
+                    "quantity": qty,
+                    "price": price,
+                    "amount": amount,
+                },
+                headers=ORIGIN,
+            )
+            assert r.status_code == 200, r.text
+    _assert_unknown_then_850(tmp_path, conn, cfg)
+    conn.close()
+
+
+def _detailed_folio_model(start: str, end: str, transactions, *, open_units: int, close: int):
+    from casparser.enums import CASFileType, FileType
+    from casparser.types import (
+        CASData,
+        Folio,
+        InvestorInfo,
+        Scheme,
+        SchemeValuation,
+        StatementPeriod,
+        TransactionData,
+    )
+
+    running = D(open_units)
+    txns = []
+    for day, ttype, units, amount, nav in transactions:
+        running += D(units)
+        txns.append(
+            TransactionData(
+                date=_d(day),
+                description=ttype.name.title(),
+                amount=D(amount),
+                units=D(units),
+                nav=D(nav),
+                balance=running,
+                type=ttype,
+            )
+        )
+    scheme = Scheme(
+        scheme="Parag Parikh Flexi Cap Fund - Direct Plan - Growth",
+        rta_code="PP001",
+        rta="CAMS",
+        isin="INF879O01027",
+        amfi="122639",
+        open=D(open_units),
+        close=D(close),
+        close_calculated=D(close),
+        valuation=SchemeValuation(
+            date=end,
+            nav=D("10"),
+            cost=D("0"),
+            value=D(close) * D("10"),
+        ),
+        transactions=txns,
+    )
+    return CASData(
+        statement_period=StatementPeriod(**{"from": start, "to": end}),
+        investor_info=InvestorInfo(
+            name="Test Person",
+            email="test@example.com",
+            address="Bengaluru",
+            mobile="9999999999",
+        ),
+        cas_type=CASFileType.DETAILED,
+        file_type=FileType.CAMS,
+        folios=[
+            Folio(
+                folio="12345678/90",
+                amc="PPFAS Mutual Fund",
+                name="Test Person",
+                PAN=PAN,
+                schemes=[scheme],
+            )
+        ],
+    )
+
+
+def test_review_b_mf_folio_detailed_summary_detailed_redemption_is_unknown_until_entered(
+    tmp_path: Path,
+) -> None:
+    from casparser.enums import TransactionType
+
+    from chavanni.core.ledger.engine import load_ledger
+    from chavanni.core.tax.gains import realized_gains
+    from fix122c_helpers import summary_cas_model
+
+    cfg, conn = _setup(tmp_path / "mf_folio")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO pans (pan, label, is_primary, created_at) VALUES (?, 'Test Person', 1, '2019-01-01')",
+            (PAN,),
+        )
+    detailed1 = _detailed_folio_model(
+        "2024-04-01",
+        "2025-03-31",
+        [("2025-01-10", TransactionType.PURCHASE, 30, 300, 10)],
+        open_units=70,
+        close=100,
+    )
+    summary = summary_cas_model(
+        "2025-03-31",
+        [{"folio": "12345678/90", "schemes": [{"close": 100, "nav": 10}]}],
+        pan=PAN,
+    )
+    detailed2 = _detailed_folio_model(
+        "2025-04-01",
+        "2025-06-30",
+        [("2025-06-01", TransactionType.REDEMPTION, -50, -1250, 25)],
+        open_units=100,
+        close=50,
+    )
+    for idx, model in enumerate((detailed1, summary, detailed2)):
+        _import_model(
+            conn,
+            cfg,
+            model,
+            f"%PDF-1.4 issue-129-mf-{idx}".encode(),
+            f"cas{idx}.pdf",
+        )
+    ledger = load_ledger(conn)
+    report = realized_gains(ledger, "2025-26", PAN)
+    assert report.rows == []
+    assert report.totals_complete is False
+    assert sum(r.units for r in report.incomplete_rows) == D("50")
+
+    with _client(cfg, conn) as client:
+        pid = _pid(conn)
+        r = client.patch(
+            f"/api/events/{_opening_event_id(conn)}",
+            json={"amount": "560.00", "cost_known": True, "acquired_on": "2020-01-01"},
+            headers=ORIGIN,
+        )
+        assert r.status_code == 200, r.text
+        g = client.get(f"/api/gains?fy=2025-26&pan_id={pid}").json()
+        assert g["incomplete_rows"] == [] and g["totals_complete"] is True
+        assert [(Decimal(row["units"]), row["gain"], row["term"]) for row in g["rows"]] == [
+            (D("50"), "850.00", "LTCG")
+        ]
+    conn.close()

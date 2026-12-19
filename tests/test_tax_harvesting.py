@@ -745,9 +745,11 @@ def test_review_table_15_unknown_front_and_behind():
     b2.buy(acc2, inst, "2024-01-10", "100", "20000", detail={"acquired_known": False})
     b2.price(inst, TODAY.isoformat(), "150")
     _, r2 = _result(b2)
-    assert _only_units_gain(r2) == (D("100"), D("0.00"), D("5000.00"), D("5000.00"))
+    # Issue #129: the 2024 lot's purchase date is unknown, so it may be older than the 2022 lot
+    # and sell first; the known lot's gain is not certain and harvesting leaves both out.
+    assert r2.gain_suggestions == [] and r2.loss_suggestions == []
     (entry2,) = r2.left_out
-    assert entry2.units == D("100") and "purchase_date_unknown" in _left_reasons(entry2)
+    assert entry2.units == D("200") and "purchase_date_unknown" in _left_reasons(entry2)
 
 
 def test_review_table_16_net_total_across_long_term_lots():

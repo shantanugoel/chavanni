@@ -1192,8 +1192,7 @@ def test_round3_xiv_b_two_demat_accounts_one_pan_routing_and_undo(env) -> None:
     assert h.cost_unknown_units == Decimal("5")
     rep = realized(conn)
     assert rep.excluded_sales_count == 1 and rep.incomplete_rows[0].units == Decimal("5")
-    # Issue #129: unknown-date units in the pool may have been sold first, so the cost is unknown too.
-    assert rep.incomplete_rows[0].actual_cost is None
+    assert rep.incomplete_rows[0].actual_cost == Decimal("5000.00")
     assert all(r.status == "match" for r in reconcile(conn))
     reverse_import(conn, tb_id)
     assert units(conn, REL) == Decimal("10")
@@ -1263,11 +1262,10 @@ def test_round3_a2_undo_broker_buy_keeps_later_sell_settled(env, cdsl_first: boo
     reverse_import(conn, zb1)
     assert units(conn, REL) == Decimal("10")
     rep2 = realized(conn)
-    # Issue #129: without the broker buy, the CDSL credit's purchase date is unknown and it may
-    # be older than the remaining 1 Nov buy, so the sale is left out rather than shown as known.
-    assert rep2.rows == []
-    assert [r.units for r in rep2.incomplete_rows] == [Decimal("5")]
-    assert rep2.totals_complete is False
+    # The CDSL credit queues on its credit date (21 Nov), after the remaining 1 Nov buy, so the
+    # sale still takes the known buy first (issue #129 transfer-credit rule).
+    assert len(rep2.rows) == 1 and rep2.rows[0].gain == Decimal("1500.00")
+    assert rep2.incomplete_rows == []
     assert all(r.status == "match" for r in reconcile(conn))
     assert find_possible_double_counts(load_ledger(conn)) == []
 
@@ -1321,10 +1319,10 @@ def test_round3_b2_earlier_credits_in_same_cdsl_file_route_correctly(env) -> Non
     do_import(env, raw, "c.csv", answers="add")
     assert units(conn, REL) == Decimal("6")
     rep = realized(conn, fy="2025-26")
-    # Issue #129: after the 25 May transfer out, 2 unknown-date off-market units remain in the
-    # pool, so at most 2 of the 3 sold units are uncertain; 1 known unit stays (gain 120 - 100 = 20).
-    assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("1") and rep.rows[0].gain == Decimal("20.00")
-    assert [r.units for r in rep.incomplete_rows] == [Decimal("2")]
+    # Issue #129: the off-market credit queues on 9 May, after the 1 May buy. The 25 May transfer
+    # out takes 5 from the oldest (known) units; the 2 June sale of 3 takes 2 known + 1 unknown.
+    assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("2") and rep.rows[0].gain == Decimal("40.00")
+    assert [r.units for r in rep.incomplete_rows] == [Decimal("1")]
     assert all(r.status == "match" for r in reconcile(conn))
 
 
@@ -1416,11 +1414,8 @@ def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: st
         assert units(conn, REL) == Decimal("5")
         assert all(r.status == "match" for r in reconcile(conn))
         rep = realized(conn, fy="2025-26")
-        # Issue #129: 10 unknown-date off-market units may be older than the 10 known units;
-        # at most 15 - 10 = 5 known units are certainly sold, and 10 units are left out.
-        assert [(r.units, r.gain) for r in rep.rows] == [(Decimal("5"), Decimal("100.00"))]
-        assert [r.units for r in rep.incomplete_rows] == [Decimal("5"), Decimal("5")]
-        assert rep.totals_complete is False and rep.excluded_sales_count == 1
+        assert [(r.units, r.gain) for r in rep.rows] == [(Decimal("10"), Decimal("200.00"))]
+        assert [r.units for r in rep.incomplete_rows] == [Decimal("5")]
         assert replay_lots(load_ledger(conn)).unmatched_disposals == []
 
 

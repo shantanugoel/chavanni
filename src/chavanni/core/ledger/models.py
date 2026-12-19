@@ -430,6 +430,9 @@ class OpenLot:
     # Date the lot is queued for FIFO selling: the credit date for TRANSFER_IN/SWITCH_IN_MERGER
     # lots (docs/tax-rules.md, Circular 768), otherwise as on main (`acq_date`).
     queue_date: date | None = None
+    # A known-date opening balance placed at its purchase date: corporate actions up to the
+    # statement that first showed the units are already inside its opening quantity (issue #129).
+    suppress_actions_until: date | None = None
     # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
     fifo_key: tuple[object, ...] = ()
     # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
@@ -736,6 +739,10 @@ class ReplayResult:
     statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
         default_factory=dict
     )
+    # (sell event id, lot id) -> raw units marked uncertain by sale order; used for a second
+    # replay that applies the marks before bonus stripping (issue #129).
+    order_marks: dict[tuple[int, int], Decimal] = field(default_factory=dict)
+    order_sources: dict[int, int | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

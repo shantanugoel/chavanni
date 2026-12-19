@@ -527,16 +527,13 @@ def test_r8_single_account_bonus_offmarket_transfer_lot_order_independent(env) -
         ("2025-04-10", Decimal("3"), False, False, Decimal("0.0")),
     ]
     # On 10 Apr "Bonus Issue" sorts before "Off-Market Transfer", so the seven sold units are
-    # 5 bonus units (cost ₹0) + 2 unknown-cost off-market units. Issue #129: the 5 off-market
-    # units may be older than the bonus units, so only 7 - 5 = 2 bonus units are certainly sold
-    # (2 × ₹1,500 = ₹3,000 STCG, tax ₹600); the other 5 units are left out (3 bonus + 2 off-market).
-    assert stcg == Decimal("3000.00")
-    assert tax == Decimal("600.00")
+    # 5 bonus units (cost ₹0) + 2 unknown-cost off-market units: STCG on the known 5 units is
+    # 5 × ₹1,500 = ₹7,500; the 2 unknown units stay out of totals. The off-market credit queues on
+    # its credit date (10 Apr), the same day as the bonus; the replay's content order is used.
+    assert stcg == Decimal("7500.00")
+    assert tax == Decimal("1500.00")
     assert complete is False
-    assert incomplete == [
-        (Decimal("2"), "None", ("cost_unknown", "purchase_date_unknown")),
-        (Decimal("3"), "None", ("cost_unknown", "purchase_date_unknown")),
-    ]
+    assert incomplete == [(Decimal("2"), "None", ("cost_unknown", "purchase_date_unknown"))]
     assert cost_basis is None
 
 

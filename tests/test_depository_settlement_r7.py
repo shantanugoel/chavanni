@@ -397,11 +397,11 @@ def test_b4_same_day_bonus_and_off_market_credit_row_order_independent(env) -> N
             c.close()
     assert outcomes[0] == outcomes[1]
     assert outcomes[0][0] == Decimal("10")
-    # Issue #129: the same-day off-market credit's purchase date is unknown, so it may be older
-    # than the bonus units and sold first; the bonus sale is left out of the totals.
-    assert outcomes[0][1] == Decimal("0.00")
-    assert outcomes[0][2] == Decimal("0.00")
-    assert outcomes[0][3] is False and outcomes[0][4] == 1
+    # The off-market transfer credit queues on its credit date (5 Jan), the same day as the bonus
+    # credit; the replay's content order sells the known bonus first (issue #129 transfer rule).
+    assert outcomes[0][1] == Decimal("15000.00")
+    assert outcomes[0][2] == Decimal("3000.00")
+    assert outcomes[0][3] is True and outcomes[0][4] == 0
     _ = conn
 
 

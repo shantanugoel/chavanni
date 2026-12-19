@@ -110,6 +110,9 @@ export const TaxIncompleteSection: React.FC<{
                       </div>
                     )}
                   </div>
+                  {r.quality_note && (
+                    <p className="text-[12px] leading-snug text-[var(--cv-ink)]">{r.quality_note}</p>
+                  )}
                   {open && r.lot_event && (
                     <CostEntryForm
                       event={r.lot_event}
