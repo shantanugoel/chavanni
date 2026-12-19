@@ -257,14 +257,14 @@ _RULES: tuple[TaxRule, ...] = (
     TaxRule(
         "holding_sgb_not_listed_pre_2024", "2(42A)", "2(101)", date(2017, 4, 1), date(2024, 7, 22), "long-term after more than 36 months",
         "unverified", "holding-periods",
-        "A gold bond not bought on the exchange may be held only as an RBI certificate and is treated as not listed, so it is long-term only after 36 months before 23 July 2024.",
-        ("Only a purchase recorded as a buy counts as bought on the exchange.",),
+        "A gold bond held only as an RBI certificate, or whose form of holding is not known, is treated as not listed, so it is long-term only after 36 months before 23 July 2024.",
+        ("A bond held in a demat account is treated as listed; a purchase recorded as a buy or a sale on the exchange also counts as demat.",),
     ),
     TaxRule(
         "holding_sgb_not_listed", "2(42A)", "2(101)", date(2017, 4, 1), None, "treated as not listed; s.50AA / s.76 from 23 July 2024",
         "unverified", "holding-periods",
-        "A gold bond not bought on the exchange may be held only as an RBI certificate and is treated as not listed; a taxable redemption from 23 July 2024 is short-term under s.50AA / s.76.",
-        ("Only a purchase recorded as a buy counts as bought on the exchange.",),
+        "A gold bond held only as an RBI certificate, or whose form of holding is not known, is treated as not listed; a taxable redemption from 23 July 2024 is short-term under s.50AA / s.76.",
+        ("A bond held in a demat account is treated as listed; a purchase recorded as a buy or a sale on the exchange also counts as demat.",),
     ),
     TaxRule(
         "holding_split_gain", "2(42A)", "2(101)", date(2017, 4, 1), None, "counted from the split date",
@@ -332,6 +332,13 @@ _RULES: tuple[TaxRule, ...] = (
         "verified", "corporate-actions-and-transfers",
         "Units received in a mutual fund scheme merger keep the old units' cost and holding period.",
         ("The merger ratio is the units received divided by the old units given up.",),
+    ),
+    TaxRule(
+        "segregated_cost_not_split", "73 Table Sl. 11-12", "2(101)(c)(B)(X)", date(2017, 4, 1), None,
+        "not verified: main fund's cost not reduced by segregated units' NAV share",
+        "unverified", "corporate-actions-and-transfers",
+        "Not verified: part of the main fund's cost belongs to the segregated portfolio units; the app does not split the cost by NAV yet, so the main fund's cost is shown as not verified.",
+        ("The main fund's cost has not been reduced by the segregated units' share of the old cost.",),
     ),
     TaxRule(
         "grandfathering_112a", "55(2)(ac)", "90(7)-(8)", date(2018, 4, 1), None, "higher of actual cost and the lower of 31-Jan-2018 value and sale value",
@@ -824,8 +831,8 @@ SGB_LISTED_NOTE = (
     "months (docs/tax-rules.md#holding-periods)."
 )
 SGB_NOT_LISTED_NOTE = (
-    "Not verified: a bond that was not bought on the exchange may be held only as an RBI "
-    "certificate, which is treated as not listed (docs/tax-rules.md#holding-periods)."
+    "Not verified: this bond's form of holding is not known or is an RBI certificate, so it is "
+    "treated as not listed (docs/tax-rules.md#holding-periods)."
 )
 SGB_LATER_SERIES_NOTE = (
     "Not verified: the exemption before 1 April 2026 names only the 2015 Scheme, so this series "
@@ -940,19 +947,63 @@ def _join_notes(*notes: str | None) -> str | None:
     return " ".join(kept) if kept else None
 
 
-def _is_listed(*, kind: str, sell_event_type: str, lot_event_type: str) -> bool:
+_DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
+
+
+def account_holds_in_demat(
+    account: object | None,
+    ledger: object | None = None,
+    instrument_id: int | None = None,
+) -> bool:
+    """Whether the form of holding is known to be demat.
+
+    An account of kind `demat` alone proves nothing: hand/CSV entries are filed that way too.
+    A real depository number (16 digits, or IN + 14 digits) or a CDSL/NSDL file row for this
+    bond proves it; otherwise the careful certificate reading is kept.
+    """
+    if account is None or getattr(account, "kind", None) not in ("demat", "broker"):
+        return False
+    from chavanni.core.ledger.quality import normalize_demat_id
+
+    if _DEMAT_NUMBER_RE.match(normalize_demat_id(str(getattr(account, "external_id", "") or ""))):
+        return True
+    if ledger is not None and instrument_id is not None:
+        account_id = getattr(account, "id", None)
+        for ev in getattr(ledger, "events", ()):
+            if ev.account_id != account_id or ev.instrument_id != instrument_id:
+                continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            if (
+                ev.source_kind in ("cas_cdsl", "cas_nsdl", "cdsl_dpc9")
+                or detail.get("demat_opening_balance")
+                or detail.get("cdsl_depository_txn")
+            ):
+                return True
+    return False
+
+
+def _is_listed(
+    *,
+    kind: str,
+    sell_event_type: str,
+    lot_event_type: str,
+    in_demat: bool | None = None,
+) -> bool:
     """Is the asset a security listed on a recognised stock exchange?
 
-    Shares and ETFs are. A bond bought or sold on the exchange has to be in demat, so it is listed.
-    Any other redeemed bond (subscribed at issue, or carried in as an opening balance or transfer)
-    may be held only as an RBI certificate, so it is treated as not listed. Fund units and
-    everything else are not listed.
+    Shares and ETFs are. A bond bought or sold on the exchange has to be in demat, so it is listed,
+    and a bond held in a demat account is listed. Any other bond (held only as an RBI certificate,
+    or whose form of holding is not known) is treated as not listed. Fund units and everything else
+    are not listed.
     """
     # See docs/tax-rules.md#holding-periods
     if kind in ("equity", "etf"):
         return True
     if kind == "sgb":
-        return sell_event_type == "SELL" or lot_event_type == "BUY"
+        if sell_event_type == "SELL" or lot_event_type == "BUY":
+            return True
+        # A real depository number or a CDSL/NSDL row proves the bond is held in demat.
+        return in_demat is True
     return False
 
 
@@ -996,6 +1047,7 @@ def _classify_before_fy2017_18(
     split_date: date | None,
     gain: bool | None,
     guessed: bool,
+    in_demat: bool | None = None,
 ) -> TaxRuleDecision:
     """Keep main's general estimate for a sale before 1 April 2017, marked not verified."""
     split_note: str | None = None
@@ -1020,7 +1072,12 @@ def _classify_before_fy2017_18(
             rule_ids=("before_fy2017_18_unchecked",),
             not_verified_note=unchecked_note,
         )
-    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
+    listed = _is_listed(
+        kind=kind,
+        sell_event_type=sell_event_type,
+        lot_event_type=lot_event_type,
+        in_demat=in_demat,
+    )
     if kind == "sgb":
         unchecked_note = _join_notes(unchecked_note, SGB_LISTED_NOTE if listed else SGB_NOT_LISTED_NOTE)
     if guessed:
@@ -1119,6 +1176,7 @@ def classify_disposal(
     guessed: bool = False,
     sgb_details: SgbDetails | None = None,
     loss: bool | None = None,
+    in_demat: bool | None = None,
 ) -> TaxRuleDecision:
     """Classify a closed lot match under Indian Income-tax rules.
 
@@ -1138,6 +1196,7 @@ def classify_disposal(
             split_date=split_date,
             gain=gain,
             guessed=guessed,
+            in_demat=in_demat,
         )
     split_note: str | None = None
     if split_date is not None:
@@ -1148,7 +1207,12 @@ def classify_disposal(
             acq_date = max(acq_date, split_date)
     days = (sell_date - acq_date).days
     post_budget_24 = sell_date >= BUDGET_2024_CUTOFF
-    listed = _is_listed(kind=kind, sell_event_type=sell_event_type, lot_event_type=lot_event_type)
+    listed = _is_listed(
+        kind=kind,
+        sell_event_type=sell_event_type,
+        lot_event_type=lot_event_type,
+        in_demat=in_demat,
+    )
     equity_oriented = scheme_basis == "equity_oriented"
     listed_unit = listed and (
         kind in ("etf", "mutual_fund") or (kind == "equity" and not equity_oriented)
@@ -1496,6 +1560,7 @@ def open_lot_term(
     market_value: Decimal | None = None,
     cost: Decimal | None = None,
     guessed: bool = False,
+    in_demat: bool | None = None,
 ) -> TaxRuleDecision | None:
     """Term an open lot would have if sold on `on_date`.
 
@@ -1526,6 +1591,7 @@ def open_lot_term(
         split_date=split_date,
         gain=gain,
         guessed=guessed,
+        in_demat=in_demat,
     )
 
 

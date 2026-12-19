@@ -359,6 +359,20 @@ def _mark(
     source: list[_Undated | None] = [None] * len(slices)
     for extra in undated:
         budget = extra.units
+        # A slice already marked unknown from this statement by the early replay (#138) counts
+        # against this statement's budget and its per-lot limit, never marked a second time.
+        for sl in slices:
+            if (
+                sl.match.order_uncertain
+                and not sl.match.acquired_known
+                and sl.match.order_source_event_id == extra.event_id
+                and extra.could_fill(sl)
+            ):
+                budget = max(ZERO, budget - sl.match.units)
+                key = (extra.event_id, sl.match.lot_id, sl.moved_in)
+                in_doubt.units[key] = (
+                    in_doubt.units.get(key, ZERO) + sl.match.units / extra.scale
+                )
         for idx in range(len(slices) - 1, -1, -1):
             if budget <= _DUST:
                 break

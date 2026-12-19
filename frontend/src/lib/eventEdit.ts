@@ -336,6 +336,7 @@ const UNIT_BASED_TYPES = new Set([
   "TRANSFER_IN",
   "TRANSFER_OUT",
   "SWITCH_IN_MERGER",
+  "SEGREGATION",
 ]);
 
 /**

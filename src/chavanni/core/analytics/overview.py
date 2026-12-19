@@ -13,6 +13,9 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     day_change_summary,
+    gifts_between_people,
+    internal_return_event_ids,
+    own_moves_with_uncounted_money,
     portfolio_totals,
     returns_left_out,
     twr_and_series,
@@ -751,8 +754,25 @@ def compute_overview(
         mk: {"in": ZERO, "out": ZERO} for _, _, mk, _ in month_keys
     }
     first_month_start = date(month_keys[0][0], month_keys[0][1], 1)
+    from chavanni.core.ledger.engine import acquisition_date
+
+    internal_ids = internal_return_event_ids(
+        ledger, today, pan=pan, bucket=bucket
+    ) - own_moves_with_uncounted_money(ledger, today)
+    if pan is None:
+        internal_ids |= gifts_between_people(ledger, today)
     for ev in ledger.events:
-        if ev.trade_date < first_month_start or ev.trade_date > today:
+        if ev.id in internal_ids:
+            continue
+        inflow_details = event_facts(ledger, ev) if ev.event_type in INFLOW_TYPES else None
+        if inflow_details is not None:
+            if not (inflow_details.cost_known and inflow_details.acquired_known):
+                # Unknown cost, or cost entered without its purchase date: not money put in.
+                continue
+            flow_date = acquisition_date(ev)
+        else:
+            flow_date = ev.trade_date
+        if flow_date < first_month_start or flow_date > today:
             continue
         acc = ledger.accounts.get(ev.account_id)
         if acc is None or acc.status == "superseded":
@@ -762,17 +782,11 @@ def compute_overview(
         inst = ledger.instruments[ev.instrument_id]
         if not inst.matches_bucket(bucket):
             continue
-        from chavanni.core.nps import is_nps_internal_move
-
-        if is_nps_internal_move(ev.detail):
-            continue
-        mk = f"{ev.trade_date.year:04d}-{ev.trade_date.month:02d}"
+        mk = f"{flow_date.year:04d}-{flow_date.month:02d}"
         if mk not in cf_map:
             continue
         if ev.event_type in INFLOW_TYPES:
-            # Units with an unknown cost (opening balances, transfers) are not money put in.
-            if event_facts(ledger, ev).cost_known:
-                cf_map[mk]["in"] += ev.amount + ev.fees
+            cf_map[mk]["in"] += ev.amount + ev.fees
         elif ev.event_type in OUTFLOW_TYPES:
             cf_map[mk]["out"] += max(ZERO, ev.amount - ev.fees)
         elif ev.event_type == "INTEREST" and inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
