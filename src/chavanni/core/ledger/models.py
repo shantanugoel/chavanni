@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from functools import lru_cache
@@ -748,16 +748,33 @@ class Ledger:
     memo: dict[Any, Any] = field(default_factory=dict, repr=False, compare=False)
     # Full source rows for the partial remainders in events. Edits apply to the full row.
     settlement_remainders: dict[int, LedgerEvent] = field(default_factory=dict)
-    # The rows as imported, when `events` has rows moved to another day for a merger or a split
-    # with a new ISIN (`action_rows.py`). Lists of transactions show these.
-    events_as_printed: list[LedgerEvent] | None = None
-    # (old share, kind of action, units in the statement, units expected), for Reconcile.
-    statement_action_records: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
+    # Rows that a merger or a split with a new ISIN moved to another day or left out of `events`
+    # (`action_rows.py`), as they were before that, by id.
+    moved_rows: dict[int, LedgerEvent] = field(default_factory=dict)
+    # (account, new share, kind of action, units in the statement, units expected), for Reconcile.
+    statement_action_records: tuple[tuple[int, int, str, Decimal, Decimal], ...] = ()
 
     @property
     def listed_events(self) -> list[LedgerEvent]:
-        """Every row with the date and units of its file, for lists of transactions."""
-        return self.events if self.events_as_printed is None else self.events_as_printed
+        """Every row with the date, share and units of its file, for lists of transactions.
+
+        An opening balance keeps the units worked out for it: what the statement adds to the rows.
+        """
+        if not self.moved_rows:
+            return self.events
+        left = dict(self.moved_rows)
+        rows: list[LedgerEvent] = []
+        for ev in self.events:
+            printed = left.pop(ev.id, None)
+            if printed is not None and ev.statement_units is not None:
+                printed = replace(
+                    printed,
+                    quantity=ev.quantity,
+                    statement_units=ev.statement_units,
+                    statement_explained=ev.statement_explained,
+                )
+            rows.append(printed or ev)
+        return sorted((*rows, *left.values()), key=lambda ev: (ev.trade_date, ev.id))
 
 
 class UnmatchedDisposal(NamedTuple):
@@ -824,8 +841,6 @@ class ReplayResult:
     )
     # Statement depository rows that are the record of a merger/demerger/split with a new ISIN
     # (old debit + new credit matching the action), not a sale or a second holding (issue #26).
-    # (instrument id, action word, statement units, expected units): statement credit did not fit.
-    statement_action_mismatches: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.
     pending_bonus_credits: list[BonusEffect] = field(default_factory=list)
     # Matched own-account transfers and fund mergers (issue #24).
