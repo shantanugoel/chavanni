@@ -72,13 +72,23 @@ _MERGER_TEXT_RE = re.compile(
 )
 
 
+def _replay_for(ledger: Ledger, cutoff: date | None = None) -> ReplayResult:
+    """The replay up to `cutoff`, kept with the ledger: the returns of every holding need it."""
+    cut = cutoff or ledger.as_of
+    key = ("returns_replay", cut)
+    rep = ledger.memo.get(key)
+    if rep is None:
+        rep = ledger.memo[key] = replay_lots(ledger, cut)
+    return rep
+
+
 def _matched_moves_for(ledger: Ledger, cutoff: date | None = None):
     """Replay-derived matched moves (cost carries) for `cutoff`, cached in the ledger memo."""
     cut = cutoff or ledger.as_of
     key = ("matched_moves", cut)
     moves = ledger.memo.get(key)
     if moves is None:
-        moves = replay_lots(ledger, cut).matched_moves
+        moves = _replay_for(ledger, cut).matched_moves
     return tuple(moves)
 
 
@@ -672,7 +682,7 @@ def returns_left_out(
     instrument_id: int | None = None,
 ) -> ReturnsLeftOut:
     """Which instruments XIRR and TWR leave out for a PAN/bucket (or one instrument) scope."""
-    rep = replay or replay_lots(ledger)
+    rep = replay or _replay_for(ledger)
     xirr_reasons, _xirr_internal = _scope_return_reasons(
         ledger,
         rep,
@@ -735,7 +745,7 @@ def portfolio_cashflows(
     cfs: list[tuple[date, Decimal]] = []
 
     source = ledger.events if instrument_id is None else _events_for_instrument(ledger, instrument_id)
-    rep_for_credits = replay_lots(ledger, cutoff)
+    rep_for_credits = _replay_for(ledger, cutoff)
     suppressed_credits = _suppressed_share_credit_ids(ledger, rep_for_credits)
     if instrument_id is not None:
         internal_known = {
@@ -975,7 +985,7 @@ def twr_and_series(
     columns still show the whole portfolio, since they are amounts and not a return.
     """
     twr_left_out = returns_left_out(ledger, replay, pan=pan, bucket=bucket).twr_ids
-    twr_rep = replay or replay_lots(ledger, end)
+    twr_rep = replay or _replay_for(ledger, end)
     _twr_reasons, twr_internal = _scope_return_reasons(
         ledger,
         twr_rep,

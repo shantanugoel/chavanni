@@ -19,7 +19,7 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal, DecimalException, InvalidOperation, localcontext
@@ -986,14 +986,9 @@ def _live_clash(conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: in
         if not (row_source & source_group):
             continue
         row_target_raw = row["new_instrument_id"]
-        if target_group is None:
-            if row_target_raw is None:
-                return True
-            continue
-        if row_target_raw is None:
-            if draft.action_kind == "SPLIT" or draft.new_instrument_id is None:
-                return True
-            continue
+        if target_group is None or row_target_raw is None:
+            # A demerger that doesn't name its company could be the one that does: edit it.
+            return True
         row_target = set(instrument_group_ids(conn, int(row_target_raw)))
         if row_target & target_group:
             return True
@@ -1231,8 +1226,14 @@ def _create_isin_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
         other_counts[
             (kind_text, ex_text, _after_link(r["instrument_id"]), _after_link(new_id))
         ] += 1
-    for (kind_text, ex_text, _source_key, _target_key), count in other_counts.items():
-        if count > 1:
+    for ex_text in {key[1] for key in other_counts if key[0] == "DEMERGER"}:
+        _check_demerger_cost_total(conn, group, date.fromisoformat(ex_text))
+    for (kind_text, ex_text, source_key, target_key), count in other_counts.items():
+        if count > 1 or (
+            kind_text == "DEMERGER"
+            and target_key is None
+            and any(key[:3] == (kind_text, ex_text, source_key) and key[3] for key in other_counts)
+        ):
             raise CorporateActionConflict(
                 f"Both shares have a {KIND_WORDS.get(kind_text, kind_text)} on {ex_text}; "
                 "remove one before linking them."
@@ -1311,46 +1312,44 @@ def check_no_share_cycle(
 
 
 def _check_demerger_cost_total(
-    conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: int | None
+    conn: sqlite3.Connection,
+    instrument_ids: Iterable[int],
+    ex_date: date,
+    *,
+    draft: ActionDraft | None = None,
+    ignoring_id: int | None = None,
 ) -> None:
-    """Refuse demergers on one share and day that together give away more than 100% of cost."""
-    if draft.action_kind != "DEMERGER" or draft.new_instrument_id is None:
-        return
-    if draft.retained_cost_pct is None:
-        return
-    source_group = set(instrument_group_ids(conn, int(draft.instrument_id)))
-    new_share = HUNDRED - draft.retained_cost_pct
-    total = new_share
+    """Refuse demergers of one share on one day that together give away more than 100% of cost.
+
+    `instrument_ids` are the ids of the share, also of one that is about to be linked to it.
+    """
+    ids = {int(i) for iid in instrument_ids for i in instrument_group_ids(conn, int(iid))}
+    given = [] if draft is None else [HUNDRED - (draft.retained_cost_pct or ZERO)]
     for row in conn.execute(
-        "SELECT id, instrument_id, detail, new_instrument_id FROM corporate_actions "
+        "SELECT * FROM corporate_actions "
         "WHERE action_kind = 'DEMERGER' AND ex_date = ? AND retired_at IS NULL",
-        (draft.ex_date.isoformat(),),
+        (ex_date.isoformat(),),
     ):
-        if ignoring_id is not None and int(row["id"]) == int(ignoring_id):
-            continue
-        if row["new_instrument_id"] is None:
-            try:
-                detail = json.loads(row["detail"] or "{}")
-            except ValueError:
-                continue
-            if detail.get("new_isin") in (None, ""):
-                continue
-        row_group = set(instrument_group_ids(conn, int(row["instrument_id"])))
-        if not (row_group & source_group):
-            continue
-        try:
-            detail = json.loads(row["detail"] or "{}")
-            retained = Decimal(str(detail.get("retained_cost_pct", "100")))
-        except (InvalidOperation, ValueError):
-            continue
-        if not retained.is_finite():
-            continue
-        total += HUNDRED - retained
-    if total > HUNDRED:
+        if row["id"] != ignoring_id and int(row["instrument_id"]) in ids:
+            retained = draft_of_row(row).retained_cost_pct
+            if retained is not None:
+                given.append(HUNDRED - retained)
+    if len(given) > 1 and sum(given, ZERO) > HUNDRED:
         raise CorporateActionError(
             "These demergers of the same share on one day give away more than 100% of its "
             "cost. Lower their cost shares; nothing was changed."
         )
+
+
+def _check_demerger_draft(
+    conn: sqlite3.Connection, draft: ActionDraft, *, ignoring_id: int | None
+) -> None:
+    if draft.action_kind == "DEMERGER" and draft.retained_cost_pct is not None:
+        _check_demerger_cost_total(
+            conn, [draft.instrument_id], draft.ex_date, draft=draft, ignoring_id=ignoring_id
+        )
+
+
 def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     """Save a new action entered by hand. Never replaces a saved one."""
     if draft.action_kind != "ISIN_CHANGE":
@@ -1365,7 +1364,7 @@ def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
             return _create_isin_action(conn, draft)
         resolved = _resolve_target_company(conn, draft)
         check_no_share_cycle(conn, resolved, ignoring_id=None)
-        _check_demerger_cost_total(conn, resolved, ignoring_id=None)
+        _check_demerger_draft(conn, resolved, ignoring_id=None)
         if _live_clash(conn, resolved, ignoring_id=None):
             raise _clash_error(resolved)
         _validate_draft_units(conn, resolved, None)
@@ -1401,7 +1400,7 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
         require_events(conn, draft.instrument_id, draft.ex_date)
         resolved = _resolve_target_company(conn, draft, ignoring_id=action_id)
         check_no_share_cycle(conn, resolved, ignoring_id=action_id)
-        _check_demerger_cost_total(conn, resolved, ignoring_id=action_id)
+        _check_demerger_draft(conn, resolved, ignoring_id=action_id)
         if _live_clash(conn, resolved, ignoring_id=action_id):
             raise _clash_error(resolved)
         _validate_draft_units(conn, resolved, action_id)
@@ -2596,7 +2595,7 @@ def resolve_draft(
     if draft.action_kind in ("MERGER", "DEMERGER"):
         resolved = _resolve_preview_target(conn, draft)
         check_no_share_cycle(conn, resolved, ignoring_id=replacing_id)
-        _check_demerger_cost_total(conn, resolved, ignoring_id=replacing_id)
+        _check_demerger_draft(conn, resolved, ignoring_id=replacing_id)
         return resolved
     if draft.action_kind == "ISIN_CHANGE":
         source, target, old_isin, new_isin = _check_isin_link(conn, draft)

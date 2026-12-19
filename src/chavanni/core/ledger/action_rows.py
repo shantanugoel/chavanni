@@ -124,8 +124,8 @@ def settle_replaced_share_rows(
     mismatches: list[Mismatch] = []
     for replaced in _replaced_shares(ledger):
         _settle_one(ledger, replaced, held_before, mismatches)
-    ledger.memo["_events_as_printed"] = printed
-    ledger.memo["_statement_action_records"] = tuple(mismatches)
+    ledger.events_as_printed = printed
+    ledger.statement_action_records = tuple(mismatches)
 
 
 def _settle_one(

@@ -709,7 +709,7 @@ def _sold_out_holding(
         account_ids = sorted(
             {
                 ev.account_id
-                for ev in ledger.events
+                for ev in ledger.listed_events
                 if ev.instrument_id == instrument_id
                 and (pan is None or ledger.accounts[ev.account_id].owner_pan == pan)
             }

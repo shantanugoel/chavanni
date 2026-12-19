@@ -43,11 +43,18 @@ class Lot:
 
 
 class Story:
-    """Company O becomes N (merger), or N splits off O (demerger), one for one at `action_at`."""
+    """Company O becomes N (merger), or N splits off O (demerger), at `action_at`.
 
-    def __init__(self, seed: int, kind: str, mode: str, *, undated: bool = True) -> None:
+    One N for `per_new` O. Units are counted in O's shares, so one new share counts as `per_new`.
+    `whole` says whether each account gets a whole number of new shares; purchases needn't.
+    """
+
+    def __init__(
+        self, seed: int, kind: str, mode: str, *, undated: bool = True, per_new: int = 1
+    ) -> None:
         rng = random.Random(f"{kind}{mode}{seed}")
-        self.kind, self.mode = kind, mode
+        self.kind, self.mode, self.per_new = kind, mode, per_new
+        self.whole = True
         self.other = {"demat_and_broker": "Z", "two_demats": "B"}.get(mode, "A")
         self.action_at = rng.randint(2, 5) - 0.5
         self.steps: list[Step] = []
@@ -60,6 +67,7 @@ class Story:
                 # What a statement of O had then can't be N's unexplained units later.
                 last["N"] = last["O"]
                 for acc in {"A", self.other}:
+                    self.whole &= held["O", acc] % per_new == 0
                     held["N", acc] += held["O", acc]
                     if kind == "MERGER":
                         held["O", acc] = 0
@@ -112,6 +120,7 @@ class Story:
         unknown = {"cost_known": False, "acquired_known": False}
         for idx, step in enumerate(self.steps):
             day, inst = _day(idx).isoformat(), company[step.company]
+            size = Decimal(step.units) / (self.per_new if step.company == "N" else 1)
             if step.kind == "statement":
                 rows = [("OPENING_LOT", "A", "100", dict(OPEN_UNKNOWN))]
             elif step.kind == "move":
@@ -123,9 +132,9 @@ class Story:
             else:
                 rows = [(step.kind.upper(), step.account, str(step.units * 10), {})]
             for name, acc, amount, detail in rows:
-                more = {"statement_units": str(step.units)} if step.kind == "statement" else {}
+                more = {"statement_units": str(size)} if step.kind == "statement" else {}
                 event = b.event(
-                    name, day, str(step.units), amount, acc=accounts[acc], inst=inst,
+                    name, day, str(size), amount, acc=accounts[acc], inst=inst,
                     detail=detail, **more,
                 )
                 step_of[event] = idx
@@ -138,7 +147,7 @@ class Story:
                 ex_date=_day(self.action_at),
                 record_date=None,
                 ratio_num=Decimal(1),
-                ratio_den=Decimal(1),
+                ratio_den=Decimal(self.per_new),
                 detail={"new_cost_pct": "20", "retained_cost_pct": "80"},
                 source="manual",
                 new_instrument_id=company["N"],
@@ -149,11 +158,13 @@ class Story:
         for m in rep.closed_matches:
             if m.sell_event_type == "SELL" and m.acquired_known:
                 origin = m.origin_event_id if m.origin_event_id is not None else m.lot_id
-                known[step_of[m.sell_event_id], step_of[origin]] += m.units
+                size = self.per_new if m.instrument_id == company["N"] else 1
+                known[step_of[m.sell_event_id], step_of[origin]] += m.units * size
         assert rep.unmatched_disposals == []
         left: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
         for lot in rep.open_lots:
-            left[lot.instrument_id, lot.account_id] += lot.remaining_units
+            size = self.per_new if lot.instrument_id == company["N"] else 1
+            left[lot.instrument_id, lot.account_id] += lot.remaining_units * size
         names = {(company[c], accounts[a]): units for (c, a), units in self.held.items() if units}
         assert {key: units for key, units in left.items() if units} == names, self.steps
         return known
@@ -219,11 +230,21 @@ class Story:
         return ways
 
 
+def _stories(kind: str, mode: str, per_new: int, *, undated: bool):
+    """Random stories; with fewer new shares, those where each account gets a whole number."""
+    for seed in range(SEEDS * (1 if per_new == 1 else 3)):
+        story = Story(seed, kind, mode, undated=undated, per_new=per_new)
+        if story.whole:
+            yield seed, story
+
+
+@pytest.mark.parametrize("per_new", [1, 4])
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_known_lot_is_right_for_every_possible_purchase_day(kind: str, mode: str) -> None:
-    for seed in range(SEEDS):
-        story = Story(seed, kind, mode)
+def test_a_known_lot_is_right_for_every_possible_purchase_day(
+    kind: str, mode: str, per_new: int
+) -> None:
+    for seed, story in _stories(kind, mode, per_new, undated=True):
         known = story.shown()
         ways = [story.sold(way) for way in story.possible(random.Random(seed))]
         sure = {key: min(way[key] for way in ways) for key in {k for way in ways for k in way}}
@@ -233,9 +254,11 @@ def test_a_known_lot_is_right_for_every_possible_purchase_day(kind: str, mode: s
             )
 
 
+@pytest.mark.parametrize("per_new", [1, 4])
 @pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("kind", KINDS)
-def test_complete_records_are_known_and_first_in_first_out(kind: str, mode: str) -> None:
-    for seed in range(SEEDS):
-        story = Story(seed, kind, mode, undated=False)
+def test_complete_records_are_known_and_first_in_first_out(
+    kind: str, mode: str, per_new: int
+) -> None:
+    for seed, story in _stories(kind, mode, per_new, undated=False):
         assert story.shown() == story.sold([]), (seed, story.action_at, story.steps)

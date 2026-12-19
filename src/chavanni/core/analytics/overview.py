@@ -688,7 +688,7 @@ def compute_overview(
 
     # Recent events (top 12)
     recent = []
-    for ev in reversed(ledger.events):
+    for ev in reversed(ledger.listed_events):
         ev = ledger.settlement_remainders.get(ev.id, ev)
         acc = ledger.accounts[ev.account_id]
         inst = ledger.instruments[ev.instrument_id]
