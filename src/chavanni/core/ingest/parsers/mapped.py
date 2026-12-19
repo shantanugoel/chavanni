@@ -21,11 +21,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation, localcontext
+from functools import lru_cache
 from typing import Any
 from xml.etree import ElementTree as ET
 
 import openpyxl
 
+from chavanni.core.clock import today_ist
 from chavanni.core.ingest.accounts import account_key, normalize_reported_account
 from chavanni.core.ingest.file_guidance import mask_column_name
 from chavanni.core.ingest.models import (
@@ -40,7 +42,6 @@ from chavanni.core.ingest.parsers.interface import Detection, Parser
 from chavanni.core.ledger.models import is_etf_instrument
 from chavanni.core.ledger.mutations import (
     check_event_decimal_bounds,
-    parse_event_date,
     validate_event_values,
 )
 from chavanni.core.log_redaction import redact_text
@@ -735,8 +736,8 @@ def _expand_two_digit_year(year_text: str) -> int:
     return year
 
 
-def _classify_date(raw: object) -> _DateCell:
-    text = str(raw if raw is not None else "").strip()
+@lru_cache(maxsize=8192)
+def _classify_date_text(text: str) -> _DateCell:
     if not text:
         return _DateCell("", "empty")
     # Strip a time part from a timestamp but keep date evidence.
@@ -800,6 +801,36 @@ def _classify_date(raw: object) -> _DateCell:
         d = parsed.date()
         return _DateCell(text, "fixed", dmy=d, mdy=d)
     return _DateCell(text, "invalid", error="isn't a date we can read")
+
+
+@lru_cache(maxsize=8192)
+def _cached_number(raw: str) -> tuple[Decimal | None, str | None]:
+    try:
+        return parse_mapped_number(raw), None
+    except AmbiguousNumber:
+        return None, "ambiguous"
+    except InvalidNumber:
+        return None, "invalid"
+
+
+def _number_lookup(
+    raw: object, cache: dict[str, tuple[Decimal | None, str | None]]
+) -> tuple[Decimal | None, str | None]:
+    key = str(raw)
+    found = cache.get(key)
+    if found is not None:
+        return found
+    found = _cached_number(key)
+    cache[key] = found
+    return found
+
+
+def _number_error_message(err: str | None) -> str:
+    return "can be read in two ways" if err == "ambiguous" else "isn't a number"
+
+
+def _classify_date(raw: object) -> _DateCell:
+    return _classify_date_text(str(raw if raw is not None else "").strip())
 
 
 def _date_for_order(cell: _DateCell, order: str | None) -> date | None:
@@ -1555,8 +1586,11 @@ def _evaluate(
     stt_col = col["stt"]
     txn_col = col["transaction_id"]
     account_col = col["account"]
+    today = today_ist()
     row_total_cache: dict[int, str | None] = {}
     date_cell_cache: dict[int, _DateCell] = {}
+    date_text_cache: dict[str, _DateCell] = {}
+    number_cache: dict[str, tuple[Decimal | None, str | None]] = {}
     for row in table.rows:
         if not any(str(c).strip() for c in row.cells):
             continue
@@ -1564,7 +1598,9 @@ def _evaluate(
         if date_col is not None:
             raw_date_cache = _cell(row, date_col)
             if raw_date_cache:
-                date_cell_cache[row.row_number] = _classify_date(raw_date_cache)
+                date_cell_cache[row.row_number] = date_text_cache.setdefault(
+                    raw_date_cache, _classify_date(raw_date_cache)
+                )
 
     # Required mappings.
     if date_col is None:
@@ -1807,16 +1843,11 @@ def _evaluate(
                 if not raw_qty:
                     errors.add(f"Row {row_number}, {qty_heading}: the quantity is blank.")
                     continue
-                try:
-                    signed_qty = parse_mapped_number(raw_qty)
-                except (InvalidNumber, AmbiguousNumber) as exc:
-                    msg = (
-                        "can be read in two ways"
-                        if isinstance(exc, AmbiguousNumber)
-                        else "isn't a number"
-                    )
+                signed_qty, num_err = _number_lookup(raw_qty, number_cache)
+                if signed_qty is None:
                     errors.add(
-                        f"Row {row_number}, {qty_heading}: {_quoted(raw_qty)} {msg}."
+                        f"Row {row_number}, {qty_heading}: {_quoted(raw_qty)} "
+                        f"{_number_error_message(num_err)}."
                     )
                     continue
                 if signed_qty == 0:
@@ -1837,19 +1868,15 @@ def _evaluate(
                 for raw_val, heading in ((buy_raw, buy_heading), (sell_raw, sell_heading)):
                     if not raw_val:
                         continue
-                    try:
-                        parsed_val = abs(parse_mapped_number(raw_val))
-                    except (InvalidNumber, AmbiguousNumber) as exc:
-                        msg = (
-                            "can be read in two ways"
-                            if isinstance(exc, AmbiguousNumber)
-                            else "isn't a number"
-                        )
+                    raw_parsed, num_err = _number_lookup(raw_val, number_cache)
+                    if raw_parsed is None:
                         errors.add(
-                            f"Row {row_number}, {heading}: {_quoted(raw_val)} {msg}."
+                            f"Row {row_number}, {heading}: {_quoted(raw_val)} "
+                            f"{_number_error_message(num_err)}."
                         )
                         bad = True
                         continue
+                    parsed_val = abs(raw_parsed)
                     if heading == buy_heading:
                         buy_val = parsed_val
                     else:
@@ -1883,15 +1910,12 @@ def _evaluate(
             if not raw_qty:
                 errors.add(f"Row {row_number}, {qty_heading}: the quantity is blank.")
                 continue
-            try:
-                qty_val = parse_mapped_number(raw_qty)
-            except (InvalidNumber, AmbiguousNumber) as exc:
-                msg = (
-                    "can be read in two ways"
-                    if isinstance(exc, AmbiguousNumber)
-                    else "isn't a number"
+            qty_val, num_err = _number_lookup(raw_qty, number_cache)
+            if qty_val is None:
+                errors.add(
+                    f"Row {row_number}, {qty_heading}: {_quoted(raw_qty)} "
+                    f"{_number_error_message(num_err)}."
                 )
-                errors.add(f"Row {row_number}, {qty_heading}: {_quoted(raw_qty)} {msg}.")
                 continue
             if qty_val <= 0:
                 extra = (
@@ -1924,10 +1948,10 @@ def _evaluate(
                 f"Row {row_number}, {date_heading}: {_quoted(raw_date)} doesn't fit the date order."
             )
             continue
-        try:
-            trade_date = parse_event_date(trade_date.isoformat(), field_name="trade_date")
-        except ValueError as exc:
-            errors.add(f"Row {row_number}, {date_heading}: {exc}")
+        if trade_date > today:
+            errors.add(
+                f"Row {row_number}, {date_heading}: the trade date can't be after today."
+            )
             continue
 
 
@@ -1938,36 +1962,28 @@ def _evaluate(
             raw_fee = _cell(row, fee_col)
             if not raw_fee:
                 continue
-            try:
-                fee_value = abs(parse_mapped_number(raw_fee))
-            except (InvalidNumber, AmbiguousNumber) as exc:
-                msg = (
-                    "can be read in two ways"
-                    if isinstance(exc, AmbiguousNumber)
-                    else "isn't a number"
-                )
+            raw_fee_value, num_err = _number_lookup(raw_fee, number_cache)
+            if raw_fee_value is None:
                 errors.add(
-                    f"Row {row_number}, {columns[fee_col]}: {_quoted(raw_fee)} {msg}."
+                    f"Row {row_number}, {columns[fee_col]}: {_quoted(raw_fee)} "
+                    f"{_number_error_message(num_err)}."
                 )
                 row_bad = True
                 continue
-            fees_total += fee_value
+            fees_total += abs(raw_fee_value)
         stt_value = Decimal("0")
         if stt_col is not None:
             raw_stt = _cell(row, stt_col)
             if raw_stt:
-                try:
-                    stt_value = abs(parse_mapped_number(raw_stt))
-                except (InvalidNumber, AmbiguousNumber) as exc:
-                    msg = (
-                        "can be read in two ways"
-                        if isinstance(exc, AmbiguousNumber)
-                        else "isn't a number"
-                    )
+                raw_stt_value, num_err = _number_lookup(raw_stt, number_cache)
+                if raw_stt_value is None:
                     errors.add(
-                        f"Row {row_number}, {columns[stt_col]}: {_quoted(raw_stt)} {msg}."
+                        f"Row {row_number}, {columns[stt_col]}: {_quoted(raw_stt)} "
+                        f"{_number_error_message(num_err)}."
                     )
                     row_bad = True
+                else:
+                    stt_value = abs(raw_stt_value)
         if row_bad:
             continue
 
@@ -1979,33 +1995,25 @@ def _evaluate(
         if price_col is not None:
             raw_price = _cell(row, price_col)
             if raw_price:
-                try:
-                    price = abs(parse_mapped_number(raw_price))
-                except (InvalidNumber, AmbiguousNumber) as exc:
-                    msg = (
-                        "can be read in two ways"
-                        if isinstance(exc, AmbiguousNumber)
-                        else "isn't a number"
-                    )
+                raw_price_value, num_err = _number_lookup(raw_price, number_cache)
+                if raw_price_value is None:
                     errors.add(
-                        f"Row {row_number}, {price_heading}: {_quoted(raw_price)} {msg}."
+                        f"Row {row_number}, {price_heading}: {_quoted(raw_price)} "
+                        f"{_number_error_message(num_err)}."
                     )
                     continue
+                price = abs(raw_price_value)
         if amount_col is not None:
             raw_amount = _cell(row, amount_col)
             if raw_amount:
-                try:
-                    amount_value = abs(parse_mapped_number(raw_amount))
-                except (InvalidNumber, AmbiguousNumber) as exc:
-                    msg = (
-                        "can be read in two ways"
-                        if isinstance(exc, AmbiguousNumber)
-                        else "isn't a number"
-                    )
+                raw_amount_value, num_err = _number_lookup(raw_amount, number_cache)
+                if raw_amount_value is None:
                     errors.add(
-                        f"Row {row_number}, {amount_heading}: {_quoted(raw_amount)} {msg}."
+                        f"Row {row_number}, {amount_heading}: {_quoted(raw_amount)} "
+                        f"{_number_error_message(num_err)}."
                     )
                     continue
+                amount_value = abs(raw_amount_value)
         if price is None and amount_value is None:
             errors.add(
                 f"Row {row_number}, {amount_heading}: enter a price or an amount."

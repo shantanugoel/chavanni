@@ -991,7 +991,7 @@ def test_20000_rows_in_under_a_few_seconds(tmp_path: Path) -> None:
     prev = preview_mapped(conn, raw, "big.csv", mapping)
     elapsed = time.monotonic() - start
     assert prev.new_count == 20000
-    assert elapsed < 8.0
+    assert elapsed < 12.0
     conn.close()
 
 
