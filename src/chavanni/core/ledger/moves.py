@@ -131,177 +131,14 @@ class EventPairMatches:
         return set(self.out_to_in) | set(self.in_to_out)
 
 
-@dataclass(frozen=True, slots=True)
-class TransferConversion:
-    """An old-share transfer row after a merger or a split with a new ISIN.
-
-    Such a row's units were already converted on the effective date. `target_units` is the same
-    quantity in the resulting company's shares; replay converts only these transfer rows and
-    matched own transfers, never gifts, opening balances or other credits.
-    """
-
-    event_id: int
-    old_instrument_id: int
-    target_instrument_id: int
-    target_stored_id: int
-    action_id: int
-    action_kind: str
-    ex_date: date
-    ratio_num: Decimal
-    ratio_den: Decimal
-    old_units: Decimal
-    target_units: Decimal
-
-    def applies_to(self, ev: LedgerEvent) -> bool:
-        return ev.trade_date >= self.ex_date
-
-
-def _converted_transfer_units(units: Decimal, num: Decimal, den: Decimal) -> Decimal:
-    if units <= ZERO or num <= ZERO or den <= ZERO:
-        return ZERO
-    with localcontext() as ctx:
-        ctx.prec = 60
-        return units * num / den
-
-
-def transfer_conversion_targets(ledger: Ledger) -> dict[int, TransferConversion]:
-    """Old-side transfer rows that refer to shares already converted on an effective date."""
-    key = "share_transfer_conversions"
-    cached = ledger.memo.get(key)
-    if isinstance(cached, dict):
-        return cached
-    conversions: dict[int, TransferConversion] = {}
-    # A merger moves every old share into the resulting company.
-    for source_iid, actions in ledger.corporate_actions.items():
-        for ca in actions:
-            if (
-                ca.action_kind != "MERGER"
-                or ca.new_instrument_id is None
-                or ca.ratio_num <= ZERO
-                or ca.ratio_den <= ZERO
-            ):
-                continue
-            target_iid = int(ca.new_instrument_id)
-            target_stored = (
-                int(ca.stored_new_instrument_id)
-                if ca.stored_new_instrument_id is not None
-                else target_iid
-            )
-            for ev in ledger.events:
-                if ev.id in conversions:
-                    continue
-                if int(ev.instrument_id) != int(source_iid):
-                    continue
-                if ev.event_type not in ("TRANSFER_OUT", "TRANSFER_IN"):
-                    continue
-                old_units = abs(ev.quantity)
-                target_units = _converted_transfer_units(
-                    old_units, ca.ratio_num, ca.ratio_den
-                )
-                if target_units <= ZERO:
-                    continue
-                conversions[ev.id] = TransferConversion(
-                    event_id=int(ev.id),
-                    old_instrument_id=int(source_iid),
-                    target_instrument_id=target_iid,
-                    target_stored_id=target_stored,
-                    action_id=int(ca.id),
-                    action_kind="MERGER",
-                    ex_date=ca.ex_date,
-                    ratio_num=ca.ratio_num,
-                    ratio_den=ca.ratio_den,
-                    old_units=old_units,
-                    target_units=target_units,
-                )
-    # A split with a new ISIN: rows stored under the old ISIN use old-share units.
-    resolution = ledger.memo.get("_link_resolution")
-    links = ledger.memo.get("_instrument_links") or ()
-    for old_stored, new_stored, changed_on in links:
-        try:
-            link_date = (
-                changed_on
-                if isinstance(changed_on, date)
-                else date.fromisoformat(str(changed_on)[:10])
-            )
-        except ValueError:
-            continue
-        target_iid = (
-            resolution.survivor(int(new_stored)) if resolution is not None else int(new_stored)
-        )
-        old_canon = (
-            resolution.survivor(int(old_stored)) if resolution is not None else int(old_stored)
-        )
-        split_action = None
-        for actions in ledger.corporate_actions.values():
-            for ca in actions:
-                if (
-                    ca.action_kind == "SPLIT"
-                    and ca.ex_date == link_date
-                    and ca.ratio_num > ZERO
-                    and ca.ratio_den > ZERO
-                    and int(ca.instrument_id) in (target_iid, old_canon)
-                ):
-                    split_action = ca
-                    break
-            if split_action is not None:
-                break
-        if split_action is None:
-            continue
-        for ev in ledger.events:
-            if ev.id in conversions:
-                continue
-            stored_iid = (
-                int(ev.stored_instrument_id)
-                if ev.stored_instrument_id is not None
-                else int(ev.instrument_id)
-            )
-            if stored_iid != int(old_stored):
-                continue
-            if int(ev.instrument_id) not in (target_iid, old_canon):
-                continue
-            if ev.event_type not in ("TRANSFER_OUT", "TRANSFER_IN"):
-                continue
-            old_units = abs(ev.quantity)
-            target_units = _converted_transfer_units(
-                old_units, split_action.ratio_num, split_action.ratio_den
-            )
-            if target_units <= ZERO:
-                continue
-            conversions[ev.id] = TransferConversion(
-                event_id=int(ev.id),
-                old_instrument_id=int(ev.instrument_id),
-                target_instrument_id=int(ev.instrument_id),
-                target_stored_id=int(new_stored),
-                action_id=int(split_action.id),
-                action_kind="SPLIT",
-                ex_date=split_action.ex_date,
-                ratio_num=split_action.ratio_num,
-                ratio_den=split_action.ratio_den,
-                old_units=old_units,
-                target_units=target_units,
-            )
-    ledger.memo[key] = conversions
-    return conversions
-
-
-def _transfer_event_target(
-    ev: LedgerEvent, conversions: Mapping[int, TransferConversion]
-) -> tuple[int, Decimal]:
-    """(target instrument id, units in that instrument) for matching a transfer row."""
-    conv = conversions.get(ev.id)
-    if conv is not None:
-        return conv.target_instrument_id, conv.target_units
-    return int(ev.instrument_id), abs(ev.quantity)
-
-
-def _row_words(ev: LedgerEvent) -> str:
+def row_words(ev: LedgerEvent) -> str:
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     return " ".join(
         str(detail.get(key) or "") for key in ("description", "narration", "transfer_reason")
     ).strip()
 
 
-def _move_row_blocked(ev: LedgerEvent) -> bool:
+def move_row_blocked(ev: LedgerEvent) -> bool:
     """A row whose own fields or words say it is not a plain own-account transfer."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     if detail.get("merger") or detail.get("transfer_reason") or detail.get("cas_reversal"):
@@ -310,7 +147,7 @@ def _move_row_blocked(ev: LedgerEvent) -> bool:
         return True
     if is_market_sale(ev.event_type, detail) or classify_narration(detail) == KIND_MARKET:
         return True
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MOVE_BLOCKED_WORDS_RE.search(text))
 
 
@@ -322,12 +159,12 @@ def _merger_row_blocked(ev: LedgerEvent) -> bool:
         return True
     if is_market_sale(ev.event_type, detail) or classify_narration(detail) == KIND_MARKET:
         return True
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MERGER_BLOCKED_WORDS_RE.search(text))
 
 
 def _says_merger(ev: LedgerEvent) -> bool:
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MERGER_TEXT_RE.search(text))
 
 
@@ -354,14 +191,9 @@ def _corporate_action_between(
     instrument_ids: Iterable[int],
     out_date: date,
     in_date: date,
-    *,
-    allowed_action_ids: Iterable[int] = (),
 ) -> bool:
-    allowed = set(allowed_action_ids)
     for iid in set(instrument_ids):
         for ca in ledger.corporate_actions.get(iid, ()):
-            if ca.id in allowed:
-                continue
             if (
                 ca.action_kind in ("SPLIT", "BONUS", "MERGER", "DEMERGER")
                 and out_date < ca.ex_date <= in_date
@@ -370,7 +202,7 @@ def _corporate_action_between(
     return False
 
 
-def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account) -> bool:
+def counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account) -> bool:
     for ev, other in ((lev, racc), (rev, lacc)):
         detail = ev.detail if isinstance(ev.detail, dict) else {}
         raw = detail.get("counter_bo_id")
@@ -381,7 +213,7 @@ def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Ac
     return True
 
 
-def _mutual_unique(
+def mutual_unique(
     outs: list[tuple[LedgerEvent, Account]],
     ins: list[tuple[LedgerEvent, Account]],
     accepts,
@@ -417,12 +249,10 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
             continue
         if _match_quantity(ev) <= ZERO:
             continue
-        if ev.event_type == "TRANSFER_OUT" and not _move_row_blocked(ev):
+        if ev.event_type == "TRANSFER_OUT" and not move_row_blocked(ev):
             outs.append((ev, acc))
-        elif ev.event_type == "TRANSFER_IN" and not _move_row_blocked(ev):
+        elif ev.event_type == "TRANSFER_IN" and not move_row_blocked(ev):
             ins.append((ev, acc))
-
-    conversions = transfer_conversion_targets(ledger)
 
     def accepts(
         lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account
@@ -431,32 +261,18 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
             return False
         if lev.account_id == rev.account_id:
             return False
-        out_target, out_units = _transfer_event_target(lev, conversions)
-        in_target, in_units = _transfer_event_target(rev, conversions)
-        if out_target != in_target or out_units != in_units:
+        if lev.instrument_id != rev.instrument_id or _match_quantity(lev) != _match_quantity(rev):
             return False
-        if lev.trade_date > rev.trade_date:
+        out_day, in_day = lev.printed_date or lev.trade_date, rev.printed_date or rev.trade_date
+        if not 0 <= (in_day - out_day).days <= OWN_TRANSFER_MATCH_DAYS:
             return False
-        if (rev.trade_date - lev.trade_date).days > OWN_TRANSFER_MATCH_DAYS:
+        if not counterparty_ok(lev, lacc, rev, racc):
             return False
-        if not _counterparty_ok(lev, lacc, rev, racc):
-            return False
-        allowed = {
-            conv.action_id
-            for conv in (conversions.get(lev.id), conversions.get(rev.id))
-            if conv is not None
-        }
-        if _corporate_action_between(
-            ledger,
-            (lev.instrument_id, rev.instrument_id),
-            lev.trade_date,
-            rev.trade_date,
-            allowed_action_ids=allowed,
-        ):
-            return False
-        return True
+        return not _corporate_action_between(
+            ledger, (lev.instrument_id,), lev.trade_date, rev.trade_date
+        )
 
-    pairs = _mutual_unique(outs, ins, accepts)
+    pairs = mutual_unique(outs, ins, accepts)
     result = EventPairMatches(
         out_to_in=pairs,
         in_to_out={in_id: out_id for out_id, in_id in pairs.items()},
@@ -576,7 +392,7 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
             return False
         return True
 
-    pairs = _mutual_unique(outs, ins, accepts)
+    pairs = mutual_unique(outs, ins, accepts)
     pairs = _drop_cycle_mergers(pairs, events_by_id)
     result = EventPairMatches(
         out_to_in=pairs,
@@ -664,11 +480,11 @@ def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
     """Tax rules that explain how an acquisition row's units arrived."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     reason = detail.get("transfer_reason")
-    if reason in ("gift", "transmission") or _GIFT_WORDS_RE.search(_row_words(ev)):
+    if reason in ("gift", "transmission") or _GIFT_WORDS_RE.search(row_words(ev)):
         return ("gift_or_inheritance",)
     if ev.event_type == "SWITCH_IN_MERGER" or (
         ev.event_type == "TRANSFER_IN"
-        and (detail.get("merger") or _MERGER_TEXT_RE.search(_row_words(ev)))
+        and (detail.get("merger") or _MERGER_TEXT_RE.search(row_words(ev)))
     ):
         return ("fund_scheme_merger",)
     if ev.event_type == "TRANSFER_IN":

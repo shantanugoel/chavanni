@@ -498,7 +498,6 @@ def _scope_return_reasons(
             pair_event_ids.update((mv.out_event_id, mv.in_event_id))
 
     suppressed_share_credits = _suppressed_share_credit_ids(ledger, replay)
-    action_record_ids = set(getattr(replay, "statement_action_event_ids", ()) or ())
     uncertain_merged = _uncertain_merged_holdings(ledger, cutoff, moves, pan=pan)
     base: dict[int, set[str]] = defaultdict(set)
     if not twr:
@@ -510,7 +509,6 @@ def _scope_return_reasons(
             or ev.id in pair_event_ids
             or ev.id in nps_group_events
             or ev.id in suppressed_share_credits
-            or ev.id in action_record_ids
         ):
             continue
         codes = _event_scope_reason_codes(
@@ -759,7 +757,6 @@ def portfolio_cashflows(
             twr=False,
         )
         internal_known = set(internal_set)
-    internal_known.update(getattr(rep_for_credits, "statement_action_event_ids", ()) or ())
     for ev in source:
         if ev.trade_date > cutoff or ev.id in internal_known:
             continue

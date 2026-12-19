@@ -322,16 +322,18 @@ def test_f1_f2_late_rows_hold_units_as_of_their_own_date(
     if row_kind != "opening":
         _patch_row(world, ev, {"cost_known": True, "amount": "10000"})
         ev = _event_id(world, old, etype, row_day)
+    # After a merger a row that still names the old share is about the shares as they were before.
+    holder = new if kind == "MERGER" else old
     _, rep_before, held_before = _holdings(world)
-    assert held_before[old].units == D(100)
-    assert held_before[old].cost_basis == D(10000)
+    assert held_before[holder].units == D(100)
+    assert held_before[holder].cost_basis == D(10000)
     _patch_row(world, ev, {"acquired_on": "2015-01-10"})
     _, rep_after, held_after = _holdings(world)
     assert {k: (v.units, v.cost_basis) for k, v in held_after.items()} == {
         k: (v.units, v.cost_basis) for k, v in held_before.items()
     }
-    assert held_after[old].units == D(100)
-    assert held_after[old].cost_basis == D(10000)
+    assert held_after[holder].units == D(100)
+    assert held_after[holder].cost_basis == D(10000)
 
 
 # ---------------------------------------------------------------------------------------
@@ -510,7 +512,7 @@ def test_f4_one_sided_out_after_merger_leaves_no_old_shares(world: World) -> Non
     assert new not in held or held[new].units == 0
 
 
-def test_f4_one_sided_in_after_merger_is_an_unmatched_credit_as_of_its_date(world: World) -> None:
+def test_f4_one_sided_in_after_merger_becomes_new_shares_of_unknown_cost(world: World) -> None:
     old = world.instrument(name="OLD Ltd", isin="INE000A01011")
     new = world.instrument(name="NEW Ltd", isin="INE000A01029")
     acc2 = world.account(PAN_A, "A2")
@@ -528,16 +530,15 @@ def test_f4_one_sided_in_after_merger_is_an_unmatched_credit_as_of_its_date(worl
         ),
     )
     _, rep, held = _holdings(world, as_of=date(2026, 1, 1))
-    # Sender's own old shares became 50 NEW; the one-sided credit has no outgoing row to
-    # explain it, so it stays as the statement recorded it (100 OLD, unknown cost) and never
-    # adds converted NEW shares beside it in that account.
-    assert (held[new].units, held[new].cost_basis) == (D(50), D(10000))
-    assert (held[old].units, held[old].cost_basis) == (D(100), None)
-    assert not [
-        lot
-        for lot in rep.open_lots
-        if lot.account_id == acc2 and lot.instrument_id == new
-    ]
+    # The old share doesn't exist any more, so both accounts hold new ones.
+    assert old not in held or held[old].units == 0
+    assert (held[new].units, held[new].cost_basis) == (D(100), None)
+    (credited,) = [lot for lot in rep.open_lots if lot.account_id == acc2]
+    assert (credited.instrument_id, credited.remaining_units, credited.cost_known) == (
+        new,
+        D(50),
+        False,
+    )
 
 
 # ---------------------------------------------------------------------------------------
