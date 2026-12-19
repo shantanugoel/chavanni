@@ -16,10 +16,12 @@ from chavanni.core.ingest.models import (
     OwnerConflictError,
     ParsedAccount,
     ParsedStatement,
+    SharedFolioConfirmationRequired,
     UnconfirmedAccount,
 )
 from chavanni.core.ledger.quality import (
     folio_parts,
+    normalize_dashes,
     normalize_demat_id,
     normalize_folio_key,
 )
@@ -33,7 +35,30 @@ ACCOUNT_NAME_MAX_LENGTH = 100
 _INVISIBLE_EXACT = frozenset({0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0})
 
 
+_JOINERS = frozenset({"\u200c", "\u200d"})
+_INDIC_RANGES = (
+    (0x0900, 0x0DFF),  # Devanagari through Sinhala
+    (0x1000, 0x109F),  # Myanmar
+)
+_ARABIC_RANGES = (
+    (0x0600, 0x06FF),
+    (0x0750, 0x077F),
+    (0x08A0, 0x08FF),
+    (0xFB50, 0xFDFF),
+    (0xFE70, 0xFEFF),
+)
+
+
+def _is_indic_or_arabic_letter(ch: str) -> bool:
+    if not ch or unicodedata.category(ch) not in ("Lu", "Ll", "Lt", "Lm", "Lo"):
+        return False
+    cp = ord(ch)
+    return any(lo <= cp <= hi for lo, hi in (*_INDIC_RANGES, *_ARABIC_RANGES))
+
+
 def _is_invisible_char(ch: str) -> bool:
+    if ch in _JOINERS:
+        return False
     category = unicodedata.category(ch)
     if category == "Cf":
         return True
@@ -45,19 +70,42 @@ def _is_invisible_char(ch: str) -> bool:
     return 0xFFF0 <= cp <= 0xFFF8
 
 
+def account_name_key(value: object) -> str:
+    """The compare key of an account name: NFC, no joiners, spaces collapsed, casefolded."""
+    text = unicodedata.normalize("NFC", str(value or ""))
+    text = "".join(ch for ch in text if ch not in _JOINERS)
+    return " ".join(normalize_dashes(text).split()).casefold()
+
+
 def normalize_account_name(value: object, *, field: str = "Account name") -> str:
     """The one account-name rule for the manual form, Chavanni CSV and the API.
 
     Leading and trailing whitespace (including a trailing tab, as in a CSV cell) is trimmed.
-    Invisible characters (zero-width spaces/joiners, BOM, bidi controls, variation selectors,
-    combining grapheme joiner and Hangul fillers) are removed so names that differ only by them
-    are one account. Control characters are refused with a clear message, a name made only of
-    invisible characters is refused, whitespace is collapsed, and the result is at most 100
-    characters.
+    Names are NFC-normalized. Dashes such as the non-breaking hyphen count as an ASCII hyphen.
+    Invisible characters (zero-width spaces, BOM, bidi controls, variation selectors, combining
+    grapheme joiner and Hangul fillers) are removed so names that differ only by them are one
+    account; U+200C and U+200D stay between letters of Indic or Arabic scripts, since they
+    change how those names are written, and are ignored when two names are compared. Control
+    characters are refused with a clear message, a name made only of invisible characters is
+    refused, whitespace is collapsed, and the result is at most 100 characters.
     """
-    raw = str(value or "").strip()
+    raw = unicodedata.normalize("NFC", str(value or "").strip())
+    text_with_dashes = normalize_dashes(raw)
     out: list[str] = []
-    for ch in raw:
+
+    def _nearest_letter(text: str, index: int, step: int) -> str:
+        i = index + step
+        while 0 <= i < len(text) and unicodedata.category(text[i]).startswith("M"):
+            i += step
+        return text[i] if 0 <= i < len(text) else ""
+
+    for index, ch in enumerate(text_with_dashes):
+        if ch in _JOINERS:
+            prev_ch = _nearest_letter(text_with_dashes, index, -1)
+            next_ch = _nearest_letter(text_with_dashes, index, 1)
+            if _is_indic_or_arabic_letter(prev_ch) and _is_indic_or_arabic_letter(next_ch):
+                out.append(ch)
+            continue
         category = unicodedata.category(ch)
         if _is_invisible_char(ch):
             continue
@@ -99,7 +147,7 @@ def account_key(kind: str, institution: str, external_id: str) -> str:
 
 def normalize_folio(folio: str) -> str:
     """Collapse excess whitespace and spaces around '/' in folio numbers."""
-    collapsed = " ".join(str(folio or "").split())
+    collapsed = " ".join(normalize_dashes(str(folio or "")).split())
     return re.sub(r"\s*/\s*", "/", collapsed).strip()
 
 
@@ -122,7 +170,8 @@ def normalize_demat_account(value: str) -> str:
 
 def _has_account_number(text: str) -> bool:
     """Whether account text is a number, not a name: plain characters with at least eight digits."""
-    return text.isascii() and sum(ch.isdigit() for ch in text) >= 8
+    plain = normalize_dashes(text)
+    return plain.isascii() and sum(ch.isdigit() for ch in plain) >= 8
 
 
 def normalize_reported_account(kind: str, external_id: str) -> str:
@@ -139,7 +188,7 @@ def _same_typed_account(kind: str, own: str, typed: str) -> str | None:
     account numbers with at least eight digits. "similar" is a number equal only after dropping
     leading zeros.
     """
-    if " ".join(own.split()).casefold() == " ".join(typed.split()).casefold():
+    if account_name_key(own) == account_name_key(typed):
         return "exact"
     if kind == "mf_folio":
         parts = folio_parts(normalize_folio(own))
@@ -242,7 +291,7 @@ def _chosen_manual_account(
 
 
 def _institution_key(value: object) -> str:
-    return " ".join(str(value or "").split()).casefold()
+    return account_name_key(value)
 
 
 def _own_manual_account_by_name(
@@ -404,6 +453,7 @@ def resolve_manual_account(
     file_isins: object = None,
     now: str,
     create: bool = True,
+    confirm_shared_folio: bool = False,
 ) -> tuple[ParsedAccount, object | None]:
     """Resolve (and by default create) the account of a manual entry by the file rule.
 
@@ -453,7 +503,12 @@ def resolve_manual_account(
     if chosen is not None:
         return acc, chosen
     resolved, row = resolve_account(
-        conn, acc, clean_pan, source_kind="manual", file_isins=file_isins
+        conn,
+        acc,
+        clean_pan,
+        source_kind="manual",
+        file_isins=file_isins,
+        confirm_shared_folio=confirm_shared_folio,
     )
     if row is None:
         if not create:
@@ -495,11 +550,13 @@ def merge_folio_account(
     detected_pan: str | None,
     holding_pattern: str,
     holder_names: tuple[str, ...],
+    holder_pans: tuple[str, ...] = (),
     coverage_start: date | None,
     coverage_end: date | None,
 ) -> ParsedAccount:
     """Merge a second line of the same folio in one CAS statement."""
     merged_holders = tuple(dict.fromkeys([*prev.holder_names, *holder_names]))
+    merged_pans = tuple(dict.fromkeys([*prev.holder_pans, *holder_pans]))
     return ParsedAccount(
         account_key=prev.account_key,
         kind=prev.kind,
@@ -510,6 +567,7 @@ def merge_folio_account(
             "joint" if ("joint" in (prev.holding_pattern, holding_pattern)) else "single"
         ),
         holder_names=merged_holders,
+        holder_pans=merged_pans,
         coverage_start=prev.coverage_start or coverage_start,
         coverage_end=prev.coverage_end or coverage_end,
         listing_complete=prev.listing_complete,
@@ -831,18 +889,29 @@ def validate_linked_account_pans(
         if acc is None:
             continue
         row = conn.execute(
-            "SELECT owner_pan, institution, external_id, kind FROM accounts WHERE id = ?",
+            "SELECT owner_pan, institution, external_id, kind, holding_pattern "
+            "FROM accounts WHERE id = ?",
             (target_id,),
         ).fetchone()
         if row is None or row["owner_pan"] is None:
             continue
-        target_pan = str(row["owner_pan"])
+        target_pan = str(row["owner_pan"]).strip().upper()
+        holders = set(_account_holder_pans(conn, int(target_id), row)) | set(
+            acc.holder_pans
+        )
         # The PAN in the file counts even when the request sends another one for the account.
         for named_pan, source in (
             (acc.detected_pan, "The file names PAN"),
             ((confirmations or {}).get(acc_key), "You chose PAN"),
         ):
-            if named_pan and named_pan.strip().upper() != target_pan.upper():
+            named_up = named_pan.strip().upper() if named_pan else ""
+            if named_pan and named_up != target_pan:
+                if (
+                    acc.holding_pattern == "joint"
+                    and named_up in holders
+                    and target_pan in holders
+                ):
+                    continue
                 raise IngestionError(
                     f"{source} {mask_pan(named_pan)}, but the linked account "
                     f"{account_label(row['institution'], row['external_id'], row['kind'])} belongs to PAN "
@@ -958,6 +1027,55 @@ def _account_named_by_earlier_import(
     return False
 
 
+def _account_holder_pans(
+    conn: sqlite3.Connection, account_id: int, row: object | None = None
+) -> tuple[str, ...]:
+    """Every PAN known to be a holder of an account, from the account and its live imports."""
+    found: list[str] = []
+    if row is None:
+        row = conn.execute("SELECT * FROM accounts WHERE id = ?", (int(account_id),)).fetchone()
+    if row is not None and row["owner_pan"]:
+        found.append(str(row["owner_pan"]).strip().upper())
+    rows = conn.execute(
+        """
+        SELECT c.content FROM import_commits c
+        JOIN import_files f ON f.id = c.import_file_id
+        WHERE f.status = 'committed'
+        """
+    ).fetchall()
+    for r in rows:
+        try:
+            content = json.loads(r["content"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        account_ids = content.get("account_ids") or {}
+        statement = content.get("statement") or {}
+        accounts = {
+            str(a.get("account_key")): a
+            for a in statement.get("accounts") or []
+            if isinstance(a, dict)
+        }
+        confirmations = content.get("confirmations") or {}
+        for key, target in account_ids.items():
+            try:
+                if int(target) != int(account_id):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            data = accounts.get(str(key)) or {}
+            for value in (
+                data.get("detected_pan"),
+                *(data.get("holder_pans") or ()),
+                confirmations.get(str(key)),
+            ):
+                text = str(value or "").strip().upper()
+                if text:
+                    found.append(text)
+    return tuple(dict.fromkeys(found))
+
+
 def _owner_refusal_message(
     row: object, person_pan: str, *, manual: bool = False, user_chosen: bool = False
 ) -> str:
@@ -1036,8 +1154,10 @@ def resolve_account(
     file_isins: object = None,
     planned_accounts: list[dict[str, object]] | None = None,
     account_warnings: list[str] | None = None,
+    holder_warnings: list[str] | None = None,
     allow_conflict: bool = False,
     inst_kind: str | None = None,
+    confirm_shared_folio: bool = False,
 ) -> tuple[ParsedAccount, object | None]:
     """The account a statement account is filed under, and its row if it exists yet.
 
@@ -1081,6 +1201,25 @@ def resolve_account(
         owner_pan = str(row["owner_pan"]).strip().upper()
         if owner_pan != person_pan:
             if row["holding_pattern"] == "joint" or acc.holding_pattern == "joint":
+                holders = _account_holder_pans(conn, int(row["id"]), row)
+                if person_pan not in holders:
+                    holder_text = ", ".join(mask_pan(p) for p in holders)
+                    label = account_label(
+                        row["institution"], row["external_id"], row["kind"]
+                    )
+                    if manual:
+                        raise IngestionError(
+                            f"Account {label} is a joint account of PAN {holder_text}; "
+                            f"PAN {mask_pan(person_pan)} is not a holder. A joint account "
+                            "can only be entered by its holders."
+                        )
+                    if holder_warnings is not None:
+                        owner_text = mask_pan(owner_pan)
+                        holder_warnings.append(
+                            f"Account {label} is a joint account of PAN {holder_text}. "
+                            f"This file names PAN {mask_pan(person_pan)}, who is not a holder; "
+                            f"its rows are filed in the joint account under PAN {owner_text}."
+                        )
                 return acc, row
             if _is_real_account_number(conn, acc, row):
                 if not manual and _account_named_by_earlier_import(
@@ -1098,6 +1237,22 @@ def resolve_account(
                         )
                     return acc, row
                 raise OwnerConflictError(message, account_key=acc.account_key)
+            if manual and row["kind"] == "mf_folio":
+                label = account_label(
+                    row["institution"], row["external_id"], row["kind"]
+                )
+                if not confirm_shared_folio:
+                    raise SharedFolioConfirmationRequired(
+                        f"Folio {label} is already there for PAN {mask_pan(owner_pan)}. "
+                        "A joint folio is entered once: save this entry under that folio only "
+                        "after you confirm."
+                    )
+                if row["holding_pattern"] != "joint":
+                    conn.execute(
+                        "UPDATE accounts SET holding_pattern = 'joint' WHERE id = ?",
+                        (int(row["id"]),),
+                    )
+                return acc, row
             return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
 
     if (
@@ -1147,6 +1302,7 @@ class AccountMatching:
     account_pans: dict[str, str | None]
     secondary_joint_keys: set[str]
     account_warnings: list[str] = field(default_factory=list)
+    holder_warnings: list[str] = field(default_factory=list)
 
 
 def _statement_account_isins(parsed: ParsedStatement) -> dict[str, set[str]]:
@@ -1231,6 +1387,7 @@ def match_accounts(
     account_pans: dict[str, str | None] = {}
     secondary_joint_keys: set[str] = set()
     account_warnings: list[str] = []
+    holder_warnings: list[str] = []
     account_isins = _statement_account_isins(parsed)
     account_kinds = _statement_account_kinds(parsed)
     planned_accounts: list[dict[str, object]] = []
@@ -1329,6 +1486,7 @@ def match_accounts(
             file_isins=account_isins.get(key, ()),
             planned_accounts=planned_accounts,
             account_warnings=account_warnings,
+            holder_warnings=holder_warnings,
             inst_kind=account_kinds.get(key),
         )
         real_row = row if row is not None and int(row["id"]) > 0 else None
@@ -1402,4 +1560,5 @@ def match_accounts(
         account_pans=account_pans,
         secondary_joint_keys=secondary_joint_keys,
         account_warnings=account_warnings,
+        holder_warnings=holder_warnings,
     )

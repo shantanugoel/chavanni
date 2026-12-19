@@ -76,11 +76,30 @@ UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE = (
 
 _FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
 _UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})
+_DASH_TRANSLATION = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+        "\ufe58": "-",
+        "\ufe63": "-",
+        "\uff0d": "-",
+    }
+)
+
+
+def normalize_dashes(text: str) -> str:
+    """Count non-breaking hyphens and the other dash forms as an ASCII hyphen."""
+    return str(text or "").translate(_DASH_TRANSLATION)
 
 
 def normalize_folio_key(folio: str) -> str:
     """Compare folio numbers without spaces, slashes or dashes."""
-    return _FOLIO_SEPARATOR_RE.sub("", str(folio or "")).upper()
+    return _FOLIO_SEPARATOR_RE.sub("", normalize_dashes(folio)).upper()
 
 
 def folio_parts(folio: str) -> tuple[str, str] | None:
@@ -89,7 +108,7 @@ def folio_parts(folio: str) -> tuple[str, str] | None:
     Spaces and dashes are ignored, letters are upper-cased and leading zeros in both parts are
     dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
     """
-    raw = str(folio or "")
+    raw = normalize_dashes(str(folio or ""))
     key = normalize_folio_key(raw)
     if key in _UNNUMBERED_FOLIO_KEYS or key.startswith("SOAMF"):
         return None
@@ -136,7 +155,7 @@ _DEMAT_ID_JUNK_RE = re.compile(r"[^A-Za-z0-9]+")
 
 def normalize_demat_id(value: str) -> str:
     """Compare demat/depository account numbers without dashes, spaces or letter case."""
-    return _DEMAT_ID_JUNK_RE.sub("", str(value or "")).upper()
+    return _DEMAT_ID_JUNK_RE.sub("", normalize_dashes(str(value or ""))).upper()
 
 
 def plain_units(value: Decimal) -> str:

@@ -392,6 +392,7 @@ def preview_statement(
     account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
     warnings.extend(redact_text(w) for w in matching.account_warnings)
+    warnings.extend(redact_text(w) for w in matching.holder_warnings)
     if parsed.source_kind in (CHAVANNI_CSV_SOURCE, MAPPED_SOURCE):
         parsed = dataclasses.replace(
             parsed,

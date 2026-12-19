@@ -1130,6 +1130,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                     account_id=body.account_id,
                     file_isins=(body.isin,) if body.isin else None,
                     now=now,
+                    confirm_shared_folio=body.confirm_shared_folio,
                 )
                 assert acc_row is not None
                 acc_id = int(acc_row["id"])
@@ -1207,8 +1208,17 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
             account_kind_out = str(acc_row["kind"])
     except ShortfallRequiredError as exc:
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        from chavanni.core.ingest.models import SharedFolioConfirmationRequired
+
+        if isinstance(exc, SharedFolioConfirmationRequired):
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "shared_folio", "message": str(exc)},
+            ) from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise
     schedule_price_refresh_if_needed(cfg, conn)
     return {
         "event_id": ev_id,

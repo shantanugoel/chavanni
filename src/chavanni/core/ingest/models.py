@@ -36,6 +36,10 @@ class OwnerConflictError(IngestionError):
         self.account_key = account_key
 
 
+class SharedFolioConfirmationRequired(IngestionError):
+    """A hand entry names a folio another person already holds; the user must confirm."""
+
+
 class CommitBlockedError(IngestionError):
     """Commit is refused because required PANs or answers are still missing (issue #37)."""
 
@@ -90,6 +94,7 @@ class ParsedAccount:
     detected_pan: str | None
     holding_pattern: str = "single"  # single | joint
     holder_names: tuple[str, ...] = ()
+    holder_pans: tuple[str, ...] = ()
     coverage_start: date | None = None
     coverage_end: date | None = None
     # For a depository CAS demat account: whether every holding row in this account was read
@@ -389,6 +394,7 @@ def statement_to_json(
             {
                 **dataclasses.asdict(a),
                 "holder_names": list(a.holder_names),
+                "holder_pans": list(a.holder_pans),
                 "coverage_start": a.coverage_start.isoformat() if a.coverage_start else None,
                 "coverage_end": a.coverage_end.isoformat() if a.coverage_end else None,
             }
@@ -431,6 +437,7 @@ def statement_from_json(
                 **{
                     **a,
                     "holder_names": tuple(a["holder_names"]),
+                    "holder_pans": tuple(a.get("holder_pans") or ()),
                     "coverage_start": _opt_date(a["coverage_start"]),
                     "coverage_end": _opt_date(a["coverage_end"]),
                     "listing_complete": bool(a.get("listing_complete", True)),

@@ -16,6 +16,15 @@ import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
 from chavanni.core.ingest.accounts import account_key, broker_external_id
+from chavanni.core.ingest.file_guidance import (
+    XLSX_MAX_COLUMNS,
+    XLSX_MAX_ROWS,
+    XLSX_MAX_UNPACKED_BYTES,
+    XLSX_MAX_USED_COLUMNS,
+    xlsx_sheet_info,
+    xlsx_sheet_scan,
+    xlsx_unpacked_size,
+)
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
     IngestionError,
@@ -172,11 +181,10 @@ def _canonical_headers(cells: list[object]) -> list[str]:
 
 def _is_tradebook_header(canon: list[str]) -> bool:
     cols = {c for c in canon if c}
-    if "symbol" not in cols:
-        return False
-    if "trade_date" in cols or "order_execution_time" in cols:
-        return True
-    return "trade_type" in cols and "quantity" in cols and "price" in cols
+    return (
+        {"symbol", "trade_type", "quantity", "price"} <= cols
+        and bool({"trade_date", "order_execution_time"} & cols)
+    )
 
 
 def _detect_client_id_in_cells(cells: list[object]) -> str | None:
@@ -234,7 +242,12 @@ def _rows_from_csv(data: bytes) -> tuple[list[dict[str, str]], str | None, bool,
     return out, detected_client_id, headers is not None, sample_rows
 
 
-def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict[str, Any]], str | None, bool, list[str], set[str]]:
+def _scan_workbook(
+    wb: openpyxl.Workbook,
+    *,
+    read_only: bool,
+    used_columns: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], str | None, bool, list[str], set[str]]:
     out: list[dict[str, Any]] = []
     detected_client_id: str | None = None
     found_header = False
@@ -245,7 +258,8 @@ def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict
         if read_only and hasattr(ws, "reset_dimensions"):
             ws.reset_dimensions()
         headers: list[str] | None = None
-        for raw in ws.iter_rows(values_only=True):
+        max_col = max((used_columns or {}).get(ws.title, 0), 1)
+        for raw in ws.iter_rows(min_col=1, max_col=max_col, values_only=True):
             cells = list(raw)
             if headers is None:
                 if detected_client_id is None:
@@ -270,8 +284,49 @@ def _scan_workbook(wb: openpyxl.Workbook, *, read_only: bool) -> tuple[list[dict
     return out, detected_client_id, found_header, sample_rows, seen_norm_tokens
 
 
+def _xlsx_sheet_limits(data: bytes) -> dict[str, int]:
+    unpacked = xlsx_unpacked_size(data)
+    if unpacked > XLSX_MAX_UNPACKED_BYTES:
+        raise IngestionError(
+            f"Could not read the Excel file: the file unpacks to "
+            f"{unpacked / (1024 * 1024):.0f} MB; files over 100 MB are refused before reading."
+        )
+    try:
+        infos = xlsx_sheet_info(data)
+    except Exception as exc:  # noqa: BLE001 - damaged workbook gets a plain refusal
+        raise IngestionError(f"Could not read the Excel file: {exc}") from exc
+    used: dict[str, int] = {}
+    for info in infos:
+        path = str(info.get("path") or "")
+        try:
+            max_row, max_col, used_col, _formulas = xlsx_sheet_scan(data, path)
+        except IngestionError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - damaged sheet XML
+            raise IngestionError(
+                f"Could not read the Excel file: {exc}"
+            ) from exc
+        if max_row > XLSX_MAX_ROWS:
+            raise IngestionError(
+                f"This sheet has more than {XLSX_MAX_ROWS:,} rows; it was refused before reading."
+            )
+        if max_col > XLSX_MAX_COLUMNS:
+            raise IngestionError(
+                f"This sheet has more than {XLSX_MAX_COLUMNS:,} columns; it was refused before reading."
+            )
+        if used_col > XLSX_MAX_USED_COLUMNS:
+            raise IngestionError(
+                f"This sheet uses more than {XLSX_MAX_USED_COLUMNS} columns "
+                f"({used_col:,} columns have values); it was refused before reading. "
+                "Delete the unused columns or save only the table."
+            )
+        used[str(info.get("name") or "")] = used_col
+    return used
+
+
 def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool, list[str]]:
     sheet_names: list[str] = []
+    used_columns = _xlsx_sheet_limits(data)
     try:
         wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True, data_only=True)
     except (
@@ -287,7 +342,9 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
 
     try:
         sheet_names = list(wb.sheetnames)
-        out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(wb, read_only=True)
+        out, detected_client_id, found_header, sample_rows, seen_tokens = _scan_workbook(
+            wb, read_only=True, used_columns=used_columns
+        )
     except IngestionError:
         raise
     except Exception as exc:  # noqa: BLE001 - a damaged sheet XML gets a plain read refusal
@@ -304,7 +361,9 @@ def _rows_from_xlsx(data: bytes) -> tuple[list[dict[str, Any]], str | None, bool
         if wb_full is not None:
             try:
                 sheet_names = sheet_names or list(wb_full.sheetnames)
-                out2, cid2, found2, samples2, tokens2 = _scan_workbook(wb_full, read_only=False)
+                out2, cid2, found2, samples2, tokens2 = _scan_workbook(
+                    wb_full, read_only=False, used_columns=used_columns
+                )
                 if found2:
                     return out2, cid2 or detected_client_id, True, samples2
                 sample_rows = samples2 or sample_rows
@@ -587,9 +646,9 @@ def _is_tradebook_csv_head(head: str) -> bool:
             "trade_type" in head
             or "trade type" in head
             or "buy/sell" in head
-            or "trade_id" in head
-            or "trade id" in head
         )
+        and ("quantity" in head or "qty" in head)
+        and "price" in head
     )
 
 
