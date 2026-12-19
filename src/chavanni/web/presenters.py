@@ -19,6 +19,7 @@ from chavanni.core.ledger import corporate_actions as corp_actions
 from chavanni.core.ledger.engine import (
     fy_bounds,
     open_lot_tax_context,
+    provident_valuation_note,
     scheme_class_on,
 )
 from chavanni.core.ledger.models import (
@@ -419,7 +420,11 @@ def _event_quality(ledger: Ledger, ev: LedgerEvent) -> dict[str, object]:
         "acquired_known": facts.acquired_known,
         "acquired_on": str(acq_on) if acq_on else None,
         "quality_reasons": [] if is_nps_change else list(facts.reasons),
-        "quality_note": None if is_nps_change else facts.note,
+        "quality_note": (
+            None
+            if is_nps_change
+            else (facts.note or provident_valuation_note(ledger, ev))
+        ),
         "quality": quality_payload(event_quality(ledger, ev, pan_id=pan_id)),
     }
 

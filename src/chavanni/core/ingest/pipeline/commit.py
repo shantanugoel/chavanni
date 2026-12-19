@@ -118,6 +118,7 @@ def _upsert_account(
     account_warnings: list[str] | None = None,
     allow_conflict: bool = False,
     file_isins: object = None,
+    inst_kind: str | None = None,
 ) -> int:
     acc, row = resolve_account(
         conn,
@@ -128,6 +129,7 @@ def _upsert_account(
         account_warnings=account_warnings,
         allow_conflict=allow_conflict,
         file_isins=file_isins,
+        inst_kind=inst_kind,
     )
     effective_pan = (
         (confirmed_pan or "").strip().upper() or None
@@ -643,14 +645,24 @@ def _import_transaction(
         import_file_id = int(cur.lastrowid)
 
     account_isins: dict[str, set[str]] = defaultdict(set)
+    account_kinds: dict[str, set[str]] = defaultdict(set)
     for diff in preview.diff_events:
         inst = preview.instruments.get(diff.instrument_key)
-        if inst is not None and inst.isin:
-            account_isins[diff.event.account_key].add(inst.isin)
+        if inst is not None:
+            account_kinds[diff.event.account_key].add(inst.kind)
+            if inst.isin:
+                account_isins[diff.event.account_key].add(inst.isin)
     for snap in preview.snapshots:
         inst = preview.instruments.get(snap.instrument_key)
-        if inst is not None and inst.isin:
-            account_isins[snap.account_key].add(inst.isin)
+        if inst is not None:
+            account_kinds[snap.account_key].add(inst.kind)
+            if inst.isin:
+                account_isins[snap.account_key].add(inst.isin)
+    account_inst_kinds = {
+        key: "mutual_fund" if "mutual_fund" in values else sorted(values)[0]
+        for key, values in account_kinds.items()
+        if values
+    }
     account_ids: dict[str, int] = {}
     account_pans: dict[str, str | None] = {}
     account_identities: dict[str, tuple[str, str, str]] = {}
@@ -688,6 +700,7 @@ def _import_transaction(
                 preview=dry_run,
                 allow_conflict=dry_run,
                 file_isins=account_isins.get(acc.account_key, ()),
+                inst_kind=account_inst_kinds.get(acc.account_key),
             )
         if acc.kind == "nps":
             from chavanni.core.log_redaction import register_known_pran

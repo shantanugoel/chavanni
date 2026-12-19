@@ -1520,12 +1520,23 @@ def _nps_change_cause_reason(ledger, ev, mv, replay=None) -> QualityReason | Non
         ]
         events_by_id = {e.id: e for e in ledger.events}
         if unknown_matches:
-            def _from_scheme_change(match) -> bool:
-                origin = events_by_id.get(getattr(match, "origin_event_id", None))
-                detail = origin.detail if origin is not None and isinstance(origin.detail, dict) else {}
-                return bool(detail.get("nps_scheme_change"))
+            from chavanni.core.ledger.engine import ACQUISITION_EVENTS, event_facts
 
-            if all(_from_scheme_change(m) for m in unknown_matches):
+            def _already_explained(match) -> bool:
+                origin = events_by_id.get(getattr(match, "origin_event_id", None))
+                if origin is None:
+                    return False
+                detail = origin.detail if isinstance(origin.detail, dict) else {}
+                if detail.get("nps_scheme_change"):
+                    return True
+                # A charge can make a known contribution's units unknown; its own cost and date
+                # are entered, so asking for them here would ask for a cost that is already there.
+                if origin.event_type in ACQUISITION_EVENTS:
+                    facts = event_facts(ledger, origin)
+                    return bool(facts.cost_known and facts.acquired_known)
+                return False
+
+            if all(_already_explained(m) for m in unknown_matches):
                 return None
     if covered < out_units:
         missing = out_units - covered
@@ -1627,7 +1638,10 @@ def event_quality(ledger, ev, *, pan_id: str | None = None, replay=None) -> Qual
                 )
             )
     if not reasons:
-        return exact_quality(note="This transaction has all its inputs.")
+        from chavanni.core.ledger.engine import provident_valuation_note
+
+        note = provident_valuation_note(ledger, ev)
+        return exact_quality(note=note or "This transaction has all its inputs.")
     return build_quality(
         reasons,
         pan_id=pan_id,
