@@ -242,18 +242,22 @@ def _sum_equal_prices(parts: list[_Part]) -> list[_Part]:
     A re-read may split one day's cost by a sub-paisa amount differently, which changes no figure
     shown, so equal parts are added up before rounding. Parts with other prices stay apart: which
     purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split, bonus
-    stripping) while the day's totals stay the same.
+    stripping) while the day's totals stay the same. "The same" means that the whole part, not each
+    unit, is less than half a paisa off at the group's price. The largest part comes first, so the
+    result doesn't depend on the order of the parts.
     """
     groups: list[tuple[tuple[Decimal, ...], _Part]] = []
-    for units, amounts in parts:
-        prices = tuple(a / units if units else a for a in amounts)
+    for units, amounts in sorted(parts, reverse=True):
         for n, (group_prices, (group_units, group_amounts)) in enumerate(groups):
-            if all(abs(a - b) < Decimal("0.005") for a, b in zip(prices, group_prices, strict=True)):
+            if all(
+                abs(a - price * units) < Decimal("0.005")
+                for a, price in zip(amounts, group_prices, strict=True)
+            ):
                 total = tuple(a + b for a, b in zip(group_amounts, amounts, strict=True))
                 groups[n] = (group_prices, (group_units + units, total))
                 break
         else:
-            groups.append((prices, (units, amounts)))
+            groups.append((tuple(a / units if units else a for a in amounts), (units, amounts)))
     return [part for _prices, part in groups]
 
 

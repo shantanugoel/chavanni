@@ -143,6 +143,46 @@ def test_reread_sees_swapped_purchases_of_one_day_when_a_split_follows(
     conn.close()
 
 
+def test_reread_sees_a_swap_of_many_units_with_nearly_the_same_price(tmp_path: Path) -> None:
+    """₹50.00 and ₹50.04 are ₹0.004 a unit apart after a 10-for-1 split: ₹800 on 200,000 units."""
+    cfg, conn = ig.setup(tmp_path)
+    buy1 = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", "10000", "50.00", "B1"))
+    buy2 = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", "20000", "50.04", "B2"))
+    sales = ig.zerodha(
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "200000", "5.0035", "S1"),
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "100000", "5.001", "S2"),
+    )
+    first_id = _import_tradebook(cfg, conn, buy1, "buy1.csv")
+    _import_tradebook(cfg, conn, buy2, "buy2.csv")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES ((SELECT id FROM instruments WHERE isin = ?), "
+            "'SPLIT', '2025-03-03', '10', '1', 'manual', '2026-01-01')",
+            (ig.HDFC,),
+        )
+    _import_tradebook(cfg, conn, sales, "sales.csv")
+    with ig.client_for(cfg, conn) as client:
+        prev = _reread(client, first_id)
+        assert prev.status_code == 200, prev.text
+        assert prev.json()["reread"]["nothing_changes"] is False
+    conn.close()
+
+
+def test_equal_parts_are_added_up_whatever_their_order() -> None:
+    from itertools import permutations
+
+    from chavanni.core.ingest.pipeline.reread import _sum_equal_prices
+
+    third = D("100") / 3
+    parts = [(D("3"), (D("100"),)), (D("1"), (third,)), (D("1"), (third + D("0.004"),)), (D("3"), (D("100.01"),))]
+    results = {
+        tuple((units, *(a.quantize(D("0.01")) for a in amounts)) for units, amounts in _sum_equal_prices(list(p)))
+        for p in permutations(parts)
+    }
+    assert results == {((D("5"), D("166.68")), (D("3"), D("100.00")))}
+
+
 def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     file1 = _tradebook_with_times(
