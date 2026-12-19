@@ -2,7 +2,10 @@ import React from "react";
 import type { UnknownFileDetail } from "../../lib/inbox";
 
 /** Structured guidance for a file no parser fits: kind, columns and what to download instead. */
-export const UnknownFileGuidance: React.FC<{ info: UnknownFileDetail }> = ({ info }) => {
+export const UnknownFileGuidance: React.FC<{
+  info: UnknownFileDetail;
+  onMatchColumns?: () => void;
+}> = ({ info, onMatchColumns }) => {
   return (
     <div
       role="alert"
@@ -35,6 +38,26 @@ export const UnknownFileGuidance: React.FC<{ info: UnknownFileDetail }> = ({ inf
       ) : (
         <div className="text-[var(--cv-ink-muted)]">No column headings were found.</div>
       )}
+      {info.mapping_missing && info.mapping_missing.length > 0 && (
+        <div>
+          <div className="font-semibold">Saved mapping still needs answers</div>
+          <ul className="list-disc pl-5 space-y-0.5 text-[var(--cv-ink-muted)]">
+            {info.mapping_missing.map((m, idx) => (
+              <li key={idx}>{m}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {(info.can_match_columns ?? ["csv", "excel"].includes(info.file_kind)) &&
+        onMatchColumns && (
+          <button
+            type="button"
+            onClick={onMatchColumns}
+            className="px-3 py-1.5 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[12px] font-semibold"
+          >
+            Match the columns yourself
+          </button>
+        )}
       <div>
         <div className="font-semibold">Supported formats</div>
         <ul className="list-disc pl-5 space-y-0.5 text-[var(--cv-ink-muted)]">

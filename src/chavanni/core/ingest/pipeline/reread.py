@@ -59,6 +59,7 @@ _FINGERPRINT_TABLES = (
     "user_actions",
     "saved_records",
     "skipped_conflicts",
+    "column_mappings",
     "statement_snapshots",
     "statement_account_lists",
     "corporate_actions",
@@ -668,6 +669,11 @@ def reread_import_preview(
                         commit.partners.get(str(idx)),
                     )
 
+        saved_mapping: dict[str, object] | None = None
+        for commit in saved_commits:
+            if commit.mapping:
+                saved_mapping = dict(commit.mapping)
+
         active_rows = {
             int(r["id"]): r
             for r in conn.execute(
@@ -740,6 +746,7 @@ def reread_import_preview(
             force_reparse=False,
             pan_confirmations=merged_confirmations or None,
             account_overrides=merged_overrides or None,
+            mapping=saved_mapping,
             account_pins=account_pins or None,
         )
         account_keys = {acc.account_key for acc in preview.accounts}
