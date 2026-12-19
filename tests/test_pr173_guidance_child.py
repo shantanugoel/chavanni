@@ -12,6 +12,7 @@ from chavanni.core.ingest import file_guidance, limited_child
 from chavanni.core.ingest.child_jobs import MAX_CELL_CHARS
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.ingest.parsers import mapped_columns
+from chavanni.core.ingest.parsers.mapped import analyze_mapping
 from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
 from chavanni.core.ingest.pipeline.preview import detect_and_parse
 
@@ -117,7 +118,7 @@ def test_one_very_long_name_is_refused_in_a_csv_and_a_workbook(long_at):
             detect_and_parse(raw, name)
 
 
-@pytest.mark.parametrize("column", ["trade_type", "series", "order_id", "order_execution_time"])
+@pytest.mark.parametrize("column", ["symbol", "series", "order_id", "order_execution_time"])
 def test_a_very_long_value_in_a_used_tradebook_column_is_refused(column):
     row = dict(zip(TRADE_HEADINGS, ["ABC", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy",
                                     "false", "10", "100", "1", "2", "2026-04-10T10:00:00"], strict=True))
@@ -125,3 +126,31 @@ def test_a_very_long_value_in_a_used_tradebook_column_is_refused(column):
     raw = (",".join(row) + "\n" + ",".join(row.values())).encode()
     with pytest.raises(IngestionError, match=f"row 1: {column} has more than 300"):
         detect_and_parse(raw, "tradebook.csv")
+
+
+def test_a_long_note_below_a_tradebook_is_skipped_with_a_warning():
+    trade = ["ABC", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy", "false", "10", "100", "1",
+             "2", "2026-04-10T10:00:00"]
+    note = ["Made-up note. " * 40] + [""] * 12
+    for raw, name in (
+        ("\n".join(",".join(r) for r in (TRADE_HEADINGS, trade, note)).encode(), "tradebook.csv"),
+        (_book([TRADE_HEADINGS, trade, note]), "tradebook.xlsx"),
+    ):
+        found = detect_and_parse(raw, name)
+        assert [e.quantity for e in found.events] == [10]
+        assert any("Row 2 (" in w and len(w) < 120 for w in found.warnings)
+
+
+def _plan(rows: list[list[object]]) -> dict:
+    fields = ["date", "name", "type", "quantity", "price"]
+    heads = ["Date", "Name", "Type", "Quantity", "Price"]
+    mapping = {"fields": fields, "columns": heads, "kind": "shares_etf", "account_name": "Made up"}
+    return analyze_mapping(None, _book([heads, *rows]), "a.xlsx", mapping=mapping)
+
+
+def test_long_names_in_matched_columns_are_reported_and_not_repeated():
+    plan = _plan([["2026-04-10", f"{n} " + "Q" * 5000, "buy", 10, 100] for n in range(30)])
+    assert plan["error_count"] >= 30
+    assert plan["errors"][0] == "Row 2, Name: the text has more than 300 characters."
+    assert max(len(q["label"]) for q in plan["questions"]["instruments"]) <= 300
+    assert _plan([["2026-04-10", "Q" * 300, "buy", 10, 100]])["errors"] == []

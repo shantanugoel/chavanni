@@ -423,14 +423,22 @@ def parse_zerodha_tradebook(
     missing_isin_symbols: set[str] = set()
 
     for idx, row in enumerate(rows, start=1):
-        for column in _USED_COLUMNS:
-            if len(str(row.get(column) or "")) > MAX_FIELD_CHARS:
-                raise IngestionError(
-                    f"Zerodha tradebook row {idx}: {column} has more than {MAX_FIELD_CHARS} "
-                    "characters. Correct it and try again."
-                )
         raw_symbol = str(row.get("symbol") or "").strip().upper()
         if not raw_symbol:
+            continue
+        too_long = next(
+            (c for c in _USED_COLUMNS if len(str(row.get(c) or "")) > MAX_FIELD_CHARS), None
+        )
+        if too_long is not None:
+            word = str(row.get("trade_type") or row.get("type") or "").strip().lower()
+            if word in ("buy", "b", "sell", "s"):
+                raise IngestionError(
+                    f"Zerodha tradebook row {idx}: {too_long} has more than {MAX_FIELD_CHARS} "
+                    "characters. Correct it and try again."
+                )
+            # A note below the table, not a trade.
+            malformed_rows += 1
+            warnings.append(f"Row {idx} ({raw_symbol[:40]}): skipped, it is not a trade.")
             continue
         symbol = _normalize_symbol(raw_symbol)
 

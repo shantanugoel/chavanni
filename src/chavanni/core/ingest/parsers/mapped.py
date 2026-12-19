@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal, DecimalException, localcontext
 from typing import Any
 
@@ -181,6 +181,24 @@ def _evaluate(
     stt_col = col["stt"]
     txn_col = col["transaction_id"]
     account_col = col["account"]
+
+    # Names and codes are repeated in questions, messages and entries, so cut very long ones before
+    # anything uses them. A cut cell blocks the import below if its row is one to import.
+    cut_cells: dict[int, int] = {}
+    used_cols = [idx for idx, name in enumerate(fields) if name != "ignore"]
+    rows: list[RawRow] = []
+    for row in table.rows:
+        long_cols = [
+            idx for idx in used_cols if idx < len(row.cells) and len(row.cells[idx]) > MAX_FIELD_CHARS
+        ]
+        if long_cols:
+            cut_cells[row.row_number] = long_cols[0]
+            cells = list(row.cells)
+            for idx in long_cols:
+                cells[idx] = cells[idx][:MAX_FIELD_CHARS]
+            row = replace(row, cells=cells)
+        rows.append(row)
+    table = replace(table, rows=rows)
 
     # Required mappings.
     if date_col is None:
@@ -464,6 +482,13 @@ def _evaluate(
             if type_source is None:
                 continue
             active_rows.append((row, None, None, None))
+
+    for row, _ft, _q, _b in active_rows:
+        if row.row_number in cut_cells:
+            errors.add(
+                f"Row {row.row_number}, {columns[cut_cells[row.row_number]]}: the text has more "
+                f"than {MAX_FIELD_CHARS} characters."
+            )
 
     # Date order resolution uses rows that are not already left out.
     date_rows: list[RawRow] = []
@@ -1363,12 +1388,6 @@ def _evaluate(
         if not provisional and instrument.instrument_key not in events_instruments:
             events_instruments[instrument.instrument_key] = instrument
         txn_id = _cell(row, txn_col) if txn_col is not None else ""
-        if txn_col is not None and len(txn_id) > MAX_FIELD_CHARS:
-            errors.add(
-                f"Row {row_number}, {columns[txn_col]}: the text has more than "
-                f"{MAX_FIELD_CHARS} characters."
-            )
-            continue
         records.append(
             {
                 "row": row,
