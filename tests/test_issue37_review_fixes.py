@@ -298,7 +298,7 @@ def test_reread_lost_manual_delete_is_listed_and_needs_a_tick(tmp_path: Path) ->
         lost = body["reread"]["lost_edits"]
         assert len(lost) == 1
         assert lost[0]["kind"] == "delete"
-        assert "deletion" in lost[0]["message"].lower()
+        assert "You deleted" in lost[0]["message"] and "quantity 30" in lost[0]["message"]
         refused = commit_preview_api(client, body)
         assert refused.status_code == 400, refused.text
         assert units(conn, HDFC) == Decimal("50")  # nothing changed

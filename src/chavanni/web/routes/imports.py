@@ -84,39 +84,43 @@ _MAX_PREVIEW_CACHE = 128
 _MAX_IMPORT_BYTES = 50 * 1024 * 1024
 _GROUP_KEY_SECRET = secrets.token_bytes(32)
 
-def _parse_confirmations(raw: str | None) -> dict[str, str]:
+def _parse_form_object(raw: str | None, name: str) -> dict[str, object]:
+    """A form field that holds a JSON object; empty when it wasn't sent."""
     if not raw:
         return {}
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=400, detail="pan_confirmations must be a JSON object."
-        ) from exc
+    except json.JSONDecodeError:
+        parsed = None
     if not isinstance(parsed, dict):
-        raise HTTPException(status_code=400, detail="pan_confirmations must be a JSON object.")
-    return {str(k): str(v) for k, v in parsed.items()}
+        raise HTTPException(status_code=400, detail=f"{name} must be a JSON object.")
+    return {str(k): v for k, v in parsed.items()}
+
+
+def _parse_confirmations(raw: str | None) -> dict[str, str]:
+    return {k: str(v) for k, v in _parse_form_object(raw, "pan_confirmations").items()}
 
 
 def _parse_account_overrides(raw: str | None) -> dict[str, int]:
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=400, detail="account_overrides must be a JSON object."
-        ) from exc
-    if not isinstance(parsed, dict):
-        raise HTTPException(status_code=400, detail="account_overrides must be a JSON object.")
     cleaned: dict[str, int] = {}
-    for key, value in parsed.items():
+    for key, value in _parse_form_object(raw, "account_overrides").items():
         try:
-            cleaned[str(key)] = _check_sqlite_id(value)
+            cleaned[key] = _check_sqlite_id(value)
         except (TypeError, ValueError) as exc:
             raise HTTPException(
                 status_code=400, detail="account_overrides must map account keys to whole ids."
             ) from exc
+    return cleaned
+
+
+def _parse_conflict_resolutions(raw: str | None) -> dict[int, str]:
+    cleaned: dict[int, str] = {}
+    for key, value in _parse_form_object(raw, "conflict_resolutions").items():
+        if not (key.isascii() and key.isdigit() and len(key) <= 9):
+            raise HTTPException(
+                status_code=400, detail="conflict_resolutions must map row numbers to answers."
+            )
+        cleaned[int(key)] = str(value)
     return cleaned
 
 
@@ -129,6 +133,10 @@ def _preview_error(exc: BaseException) -> HTTPException:
     return HTTPException(status_code=400, detail=redact_pans_keep_example(str(exc)))
 
 
+def _public_group_key(group_key: str) -> str:
+    return hmac.new(_GROUP_KEY_SECRET, group_key.encode(), hashlib.sha256).hexdigest()[:32]
+
+
 def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[str, str]]:
     """Map internal (PAN, instrument) group keys to opaque keys safe for the browser.
 
@@ -138,7 +146,7 @@ def _public_depository_group_keys(groups: list) -> tuple[dict[str, str], dict[st
     public_by_internal: dict[str, str] = {}
     internal_by_public: dict[str, str] = {}
     for g in groups:
-        public = hmac.new(_GROUP_KEY_SECRET, g.group_key.encode(), hashlib.sha256).hexdigest()[:32]
+        public = _public_group_key(g.group_key)
         public_by_internal[g.group_key] = public
         internal_by_public[public] = g.group_key
     return public_by_internal, internal_by_public
@@ -180,9 +188,10 @@ def _reread_dto(prev: ImportPreview, context: RereadContext, public_by_internal:
                 units_before=plain_units(change.units_before),
                 units_after=plain_units(change.units_after),
             )
-            for change in context.holding_changes
+            for change in (() if context.unanswered else context.holding_changes)
         ],
-        nothing_changes=context.nothing_changes,
+        nothing_changes=context.nothing_changes and not context.unanswered,
+        unanswered=context.unanswered,
         starting_pan_confirmations=dict(context.confirmations),
         starting_account_overrides=dict(context.account_overrides),
         starting_conflict_resolutions=dict(context.conflict_resolutions),
@@ -380,12 +389,18 @@ def api_reread_import(
     source_kind: Annotated[str | None, Form()] = None,
     pan_confirmations: Annotated[str | None, Form()] = None,
     account_overrides: Annotated[str | None, Form()] = None,
+    conflict_resolutions: Annotated[str | None, Form()] = None,
+    depository_answers: Annotated[str | None, Form()] = None,
     use_saved_choices: Annotated[bool, Form()] = True,
 ) -> ImportPreviewResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     parsed_confirmations = _parse_confirmations(pan_confirmations)
     parsed_overrides = _parse_account_overrides(account_overrides)
+    parsed_resolutions = _parse_conflict_resolutions(conflict_resolutions)
+    parsed_answers = {
+        k: str(v) for k, v in _parse_form_object(depository_answers, "depository_answers").items()
+    }
     try:
         prev, raw, context = reread_import_preview(
             conn,
@@ -395,6 +410,9 @@ def api_reread_import(
             source_kind=source_kind or None,
             pan_confirmations=parsed_confirmations,
             account_overrides=parsed_overrides,
+            conflict_resolutions=parsed_resolutions,
+            depository_answers=parsed_answers,
+            answer_key=_public_group_key,
             use_saved_choices=use_saved_choices,
         )
     except (IngestionError, ValueError) as exc:

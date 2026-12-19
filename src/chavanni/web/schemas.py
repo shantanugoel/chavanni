@@ -1872,6 +1872,9 @@ class RereadPreviewDto(BaseModel):
     lost_edits: list[LostEditDto]
     holding_changes: list[HoldingChangeDto]
     nothing_changes: bool
+    unanswered: bool = Field(
+        description="A question has no answer yet: the units after the re-read aren't known."
+    )
     starting_pan_confirmations: dict[str, str]
     starting_account_overrides: dict[str, int]
     starting_conflict_resolutions: dict[int, str]

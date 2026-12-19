@@ -10,8 +10,8 @@ export const UnknownFileGuidance: React.FC<{ info: UnknownFileDetail }> = ({ inf
     >
       <div className="font-semibold text-[var(--cv-warning)]">
         {info.brand
-          ? `This looks like a ${info.brand} export (${info.file_kind_label.toLowerCase()}).`
-          : `Chavanni can't read this ${info.file_kind_label.toLowerCase()} yet.`}
+          ? `This looks like a ${info.brand} export (${info.file_kind_label}).`
+          : `Chavanni can't read this ${info.file_kind_label} yet.`}
       </div>
       {info.columns.length > 0 ? (
         <div>

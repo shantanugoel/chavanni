@@ -61,7 +61,7 @@ describe("InboxPreviewItem privacy", () => {
       <InboxPreviewItem
         item={batchItem(reason)}
         privacy
-        setBatchItems={noop}
+        setAnswers={noop}
         setDiffFilter={setDiffFilter}
         diffFilter={{}}
       />
@@ -79,7 +79,7 @@ describe("InboxPreviewItem privacy", () => {
       <InboxPreviewItem
         item={batchItem(reason)}
         privacy={false}
-        setBatchItems={noop}
+        setAnswers={noop}
         setDiffFilter={setDiffFilter}
         diffFilter={{}}
       />

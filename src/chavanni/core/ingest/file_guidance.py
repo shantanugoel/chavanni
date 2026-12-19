@@ -142,7 +142,8 @@ COLUMN_WORDS = frozenset(
     txn type types unit units value values
     """.split()
 )
-_WORD_RE = re.compile(r"[a-z0-9]+")
+# Letters and digits of every script, so that a word that isn't in the list is never skipped.
+_WORD_RE = re.compile(r"[^\W_]+")
 _LONG_DIGITS = re.compile(r"\d{6,}")
 
 
@@ -200,7 +201,7 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     except Exception:  # noqa: BLE001 - a damaged PDF is still a PDF for guidance
         pass
     kind = "locked_pdf" if locked else "pdf"
-    label = "Locked PDF document" if locked else "PDF document"
+    label = "locked PDF document" if locked else "PDF document"
     return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
 
 
@@ -472,9 +473,8 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
     if inspection.brand:
         parts.append(f"This looks like a {inspection.brand} export ({inspection.kind_label}).")
     else:
-        parts.append(
-            f"This looks like {_ARTICLE.get(inspection.kind, 'a')} {inspection.kind_label.lower()}."
-        )
+        label = inspection.kind_label
+        parts.append(f"This looks like {_ARTICLE.get(inspection.kind, 'a')} {label}.")
     note = _looks_like_note(inspection)
     if note:
         parts.append(note)

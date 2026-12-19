@@ -1411,6 +1411,10 @@ export interface components {
             pan_confirmations?: string | null;
             /** Account Overrides */
             account_overrides?: string | null;
+            /** Conflict Resolutions */
+            conflict_resolutions?: string | null;
+            /** Depository Answers */
+            depository_answers?: string | null;
             /**
              * Use Saved Choices
              * @default true
@@ -4678,6 +4682,11 @@ export interface components {
             holding_changes: components["schemas"]["HoldingChangeDto"][];
             /** Nothing Changes */
             nothing_changes: boolean;
+            /**
+             * Unanswered
+             * @description A question has no answer yet: the units after the re-read aren't known.
+             */
+            unanswered: boolean;
             /** Starting Pan Confirmations */
             starting_pan_confirmations: {
                 [key: string]: string;

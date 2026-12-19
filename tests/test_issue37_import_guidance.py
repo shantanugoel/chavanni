@@ -649,12 +649,33 @@ def test_skipped_before_can_be_changed_to_keep_both_through_reread(tmp_path: Pat
         assert conflict["status"] == "conflict"
         starting = body["reread"]["starting_conflict_resolutions"]
         assert starting[str(conflict["row_index"])] == "skip"
+        assert body["reread"]["nothing_changes"] is True
+        answer = {str(conflict["row_index"]): "keep_both"}
+
+        # The answer changes the units, and the preview showed other units: preview it again.
+        refused = client.post(
+            "/api/imports/commit",
+            json={"preview_token": body["preview_token"], "conflict_resolutions": answer},
+            headers=ORIGIN,
+        )
+        assert refused.status_code == 400, refused.text
+        assert "units would differ from the preview" in refused.json()["detail"]
+        assert units(conn, REL) == Decimal("10")
+
+        again = client.post(
+            f"/api/imports/{res_b.import_file_id}/reread",
+            data={"conflict_resolutions": json.dumps(answer)},
+            headers=ORIGIN,
+        )
+        assert again.status_code == 200, again.text
+        body = again.json()
+        assert body["reread"]["nothing_changes"] is False
+        assert [
+            (c["units_before"], c["units_after"]) for c in body["reread"]["holding_changes"]
+        ] == [("10", "20")]
         done = client.post(
             "/api/imports/commit",
-            json={
-                "preview_token": body["preview_token"],
-                "conflict_resolutions": {str(conflict["row_index"]): "keep_both"},
-            },
+            json={"preview_token": body["preview_token"], "conflict_resolutions": answer},
             headers=ORIGIN,
         )
         assert done.status_code == 200, done.text

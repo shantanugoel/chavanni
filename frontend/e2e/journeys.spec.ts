@@ -211,6 +211,62 @@ test("a skipped conflict is remembered and shown as skipped before", async ({
   await expect(page.getByText(/Committed 1 file: 1 transaction inserted/)).toBeVisible();
 });
 
+test("reading a file again shows the new units as soon as an answer changes", async ({
+  page,
+  appServer,
+}) => {
+  await signInWithCreateSession(appServer, page.context());
+  await page.goto(appServer.url);
+  await selectPan(page, panLabel(HOLDING.pan));
+  await primaryNav(page).getByRole("button", { name: "Inbox & Sync" }).click();
+
+  const name = "read-again.csv";
+  const csv = [
+    "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees",
+    `${HOLDING.account},${HOLDING.pan},equity,,${HOLDING.ticker},${HOLDING.name},BUY,${HOLDING.buyDate},${HOLDING.initialUnits},105.00,${(
+      HOLDING.initialUnits * 105
+    ).toFixed(2)},0`,
+    "",
+  ].join("\n");
+  await page
+    .locator('input[type="file"]')
+    .setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(csv) });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await page.getByRole("button", { name: /Commit 0 transactions/ }).click();
+  await expect(page.getByText(/Committed 1 file: 0 transactions inserted/)).toBeVisible();
+
+  await page.getByRole("button", { name: /Import history/ }).click();
+  await page
+    .getByRole("row", { name: new RegExp(name) })
+    .getByRole("button", { name: /Read .*again/ })
+    .click();
+  await expect(page.getByText("Nothing changes in your holdings.")).toBeVisible();
+  await page.getByLabel(/Conflict resolution for row/).selectOption("keep_both");
+  const before = HOLDING.initialUnits;
+  const change = page.getByRole("row", { name: new RegExp(`${HOLDING.name}.* ${before} ${2 * before}$`) });
+  await expect(change).toBeVisible();
+  await expect(page.getByText("Nothing changes in your holdings.")).toHaveCount(0);
+
+  // The numbers that matter are on screen on a phone without scrolling the table sideways.
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect
+    .poll(async () => {
+      const cell = await change.getByRole("cell").last().boundingBox();
+      const frame = await change.locator("xpath=ancestor::table/..").boundingBox();
+      return cell && frame ? cell.x + cell.width - (frame.x + frame.width) : Infinity;
+    })
+    .toBeLessThanOrEqual(1);
+  if (desktop) await page.setViewportSize(desktop);
+
+  await page.getByRole("button", { name: /^Commit/ }).click();
+  await expect(page.getByText(/Committed 1 file/)).toBeVisible();
+  await primaryNav(page).getByRole("button", { name: "Holdings" }).click();
+  await expect(page.getByRole("row", { name: new RegExp(HOLDING.name) })).toContainText(
+    unitsLabel(2 * before)
+  );
+});
+
 test("shows the tax worksheet for one PAN and switches to another", async ({
   page,
   appServer,

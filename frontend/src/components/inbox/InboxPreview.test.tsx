@@ -101,6 +101,7 @@ function state(batchItems: BatchItem[], panMap: Record<string, string> = {}): In
     handleCommit: () => {},
     repreviewWithPanMap: () => Promise.resolve(),
     setAccountOverrides: () => {},
+    setAnswers: () => {},
     setBatchItems: () => {},
     setDiffFilter: () => {},
     setExpandedIds: () => {},
@@ -193,6 +194,7 @@ describe("InboxPreview reread", () => {
           },
         ],
         nothing_changes: false,
+        unanswered: false,
         starting_pan_confirmations: {},
         starting_account_overrides: {},
         starting_conflict_resolutions: {},
@@ -209,7 +211,7 @@ describe("InboxPreview reread", () => {
     s.totalCommitCount = 0;
     s.rereadHasChanges = true;
     render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
-    expect(screen.getByText("Aarav (******234F)")).toBeTruthy();
+    expect(screen.getByText(/Aarav \(\*{6}234F\) · Zerodha/)).toBeTruthy();
     expect(screen.getByText("50")).toBeTruthy();
     expect(screen.getByText("60")).toBeTruthy();
     expect(
@@ -225,6 +227,17 @@ describe("InboxPreview reread", () => {
     s.expandedIds = { [batch.id]: true };
     render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
     expect(screen.getAllByText(/Nothing changes/).length).toBeGreaterThan(0);
+  });
+
+  it("asks for the answers first instead of saying that nothing changes", () => {
+    const batch = item(
+      rereadPreview({ holding_changes: [], nothing_changes: false, unanswered: true })
+    );
+    const s = state([batch]);
+    s.expandedIds = { [batch.id]: true };
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByText(/Answer the questions below to see how the units change/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing changes/)).toBeNull();
   });
 
   it("lists lost edits and disables Commit until the tick is checked", () => {

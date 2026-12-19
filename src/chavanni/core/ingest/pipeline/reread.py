@@ -13,7 +13,7 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -90,6 +90,8 @@ class RereadContext:
     lost_edits: tuple[LostEdit, ...] = ()
     holding_changes: tuple[HoldingChange, ...] = ()
     nothing_changes: bool = True
+    # Questions without an answer yet: the units after the re-read aren't known until then.
+    unanswered: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,13 +103,6 @@ class _LedgerView:
     accounts: dict[int, tuple[str | None, str, str, str]]
     instruments: dict[int, str]
     pan_labels: dict[str, str]
-
-    def event_counter(self) -> Counter[tuple[object, ...]]:
-        count: Counter[tuple[object, ...]] = Counter()
-        for key, rows in self.events.items():
-            for row in rows:
-                count[(key, row)] += 1
-        return count
 
     def semantic(self) -> tuple[object, ...]:
         return (
@@ -168,7 +163,6 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
               SELECT 1 FROM ledger_events rev
               WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
           )
-        ORDER BY le.id
         """
     ):
         events[(int(row["account_id"]), int(row["instrument_id"]))].append(_event_sig(row))
@@ -179,7 +173,7 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
                 int(r["instrument_id"]),
                 str(r["as_of"]),
                 str(r["reported_units"]),
-                None if r["reported_value"] is None else str(r["reported_value"]),
+                str(r["reported_value"] or ""),
                 str(r["source_kind"]),
             )
             for r in conn.execute("SELECT * FROM statement_snapshots")
@@ -214,7 +208,8 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     }
     return _LedgerView(
         units=dict(rep.units_by_acc_inst),
-        events={k: tuple(v) for k, v in events.items()},
+        # Sorted: the ids of the rows, and so their order, change with every re-read.
+        events={k: tuple(sorted(v)) for k, v in events.items()},
         snapshots=snapshots,
         account_lists=account_lists,
         accounts=accounts,
@@ -235,11 +230,9 @@ def _account_instrument_text(
     return instrument, account
 
 
-@dataclass(frozen=True, slots=True)
-class _DeleteEffect:
-    lost: LostEdit
-    signature: tuple[object, ...]
-    count_before: int
+# (instrument, event type, trade date) of a row: enough to notice that a deleted row comes back,
+# also when the parser now reads its units, price or details differently.
+_DeletedKey = tuple[int, str, str]
 
 
 def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
@@ -273,58 +266,42 @@ def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
     return effects
 
 
-def _delete_effects(conn: sqlite3.Connection, view: _LedgerView) -> list[_DeleteEffect]:
-    counts = view.event_counter()
-    effects: list[_DeleteEffect] = []
-    for action in conn.execute(
-        "SELECT seq, instrument_id, content FROM user_actions WHERE kind = 'delete' ORDER BY seq"
+def _deleted_rows(conn: sqlite3.Connection) -> dict[_DeletedKey, list[LostEdit]]:
+    """Rows the user deleted, one by one or by removing the whole holding."""
+    deleted: dict[_DeletedKey, list[LostEdit]] = defaultdict(list)
+    for row in conn.execute(
+        """
+        SELECT le.* FROM ledger_events le
+        JOIN ledger_events rev ON rev.related_event_id = le.id AND rev.event_type = 'REVERSAL'
+        WHERE json_extract(rev.detail, '$.user_deleted') = 1
+        ORDER BY le.id
+        """
     ):
-        try:
-            content = json.loads(str(action["content"] or "{}"))
-        except json.JSONDecodeError:
-            continue
-        origin = content.get("origin")
-        if not origin:
-            continue
-        active = conn.execute(
-            """
-            SELECT 1 FROM ledger_events le WHERE le.origin = ? AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events r
-                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-              )
-            LIMIT 1
-            """,
-            (origin,),
-        ).fetchone()
-        if active is not None:
-            continue
-        row = conn.execute(
-            """
-            SELECT le.* FROM ledger_events le
-            JOIN ledger_events rev ON rev.related_event_id = le.id AND rev.event_type = 'REVERSAL'
-            WHERE le.origin = ? AND json_extract(rev.detail, '$.user_deleted') = 1
-            ORDER BY le.id DESC LIMIT 1
-            """,
-            (origin,),
-        ).fetchone()
-        if row is None:
-            continue
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )
-        signature = _event_sig(row)
-        count_before = counts[(int(row["account_id"]), int(row["instrument_id"])), signature]
-        message = (
-            f"Your deletion of {instrument} in {account} on {row['trade_date']} "
-            f"(quantity {plain_units(Decimal(str(row['quantity'])))}) would be lost: "
-            "the row will come back."
+        key = (int(row["instrument_id"]), str(row["event_type"]), str(row["trade_date"]))
+        deleted[key].append(
+            LostEdit(
+                kind="delete",
+                instrument=instrument,
+                account=account,
+                message=(
+                    f"You deleted {instrument} in {account} on {row['trade_date']} "
+                    f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
+                    "Reading the file again adds it back."
+                ),
+            )
         )
-        lost = LostEdit(kind="delete", instrument=instrument, account=account, message=message)
-        effects.append(
-            _DeleteEffect(lost=lost, signature=signature, count_before=count_before)
-        )
-    return effects
+    return deleted
+
+
+def _active_row_counts(view: _LedgerView) -> Counter[_DeletedKey]:
+    counts: Counter[_DeletedKey] = Counter()
+    for (_account_id, instrument_id), rows in view.events.items():
+        for row in rows:
+            counts[(instrument_id, str(row[0]), str(row[1]))] += 1
+    return counts
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
@@ -370,23 +347,20 @@ def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingCh
 def _lost_after_compare(
     conn: sqlite3.Connection,
     before_edit: Mapping[int, LostEdit],
-    before_deletes: list[_DeleteEffect],
+    before_deleted: Mapping[_DeletedKey, list[LostEdit]],
+    before_view: _LedgerView,
     after_view: _LedgerView,
 ) -> tuple[LostEdit, ...]:
     after_edit = _edit_effects(conn)
     lost: list[LostEdit] = [
         value for seq, value in sorted(before_edit.items()) if seq not in after_edit
     ]
-    after_counts = after_view.event_counter()
-    for effect in before_deletes:
-        # The row is back (or another identical row appeared) after the undo and import.
-        matching = sum(
-            count
-            for (acc_inst, sig), count in after_counts.items()
-            if sig == effect.signature
-        )
-        if matching > effect.count_before:
-            lost.append(effect.lost)
+    before_counts = _active_row_counts(before_view)
+    after_counts = _active_row_counts(after_view)
+    for key, edits in before_deleted.items():
+        came_back = after_counts[key] - before_counts[key]
+        if came_back > 0:
+            lost.extend(edits[:came_back])
     return tuple(lost)
 
 
@@ -455,9 +429,17 @@ def reread_import_preview(
     source_kind: str | None = None,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
+    conflict_resolutions: Mapping[int, str] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
+    answer_key: Callable[[str], str] = str,
     use_saved_choices: bool = True,
 ) -> tuple[ImportPreview, bytes, RereadContext]:
-    """Preview undo-then-import from the bytes saved in the imports folder (nothing is written)."""
+    """Preview undo-then-import from the bytes saved in the imports folder (nothing is written).
+
+    The units before and after hold for exactly these answers; `commit_reread_import` refuses
+    answers that give other units. `answer_key` turns a group key into the key its answer has in
+    `depository_answers` (the web app doesn't show group keys, since they contain a PAN).
+    """
     if not -(1 << 63) <= int(import_file_id) <= (1 << 63) - 1:
         raise IngestionError("Import not found.")
     row = conn.execute(
@@ -538,7 +520,7 @@ def reread_import_preview(
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        before_deletes = _delete_effects(conn, before_view)
+        before_deleted = _deleted_rows(conn)
         undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
 
         preview = preview_import_with_auto_unlock(
@@ -561,6 +543,18 @@ def reread_import_preview(
         starting_resolutions, starting_answers = _match_saved_choices(
             conn, preview, saved_conflicts, saved_answers, saved_event_keys
         )
+        conflict_rows = {d.row_index for d in preview.diff_events if d.status == "conflict"}
+        for idx, action in (conflict_resolutions or {}).items():
+            if int(idx) in conflict_rows and action in ("skip", "keep_both", "replace_existing"):
+                starting_resolutions[int(idx)] = action
+        question_keys = {
+            g.group_key for g in preview.depository_groups if g.question_kind is not None
+        }
+        for key in question_keys:
+            action = (depository_answers or {}).get(answer_key(key))
+            if action in VALID_QUESTION_ANSWERS:
+                starting_answers[key] = action
+        unanswered = not question_keys <= starting_answers.keys()
 
         # Simulate the ordinary import inside a nested savepoint to know the after state and
         # whether a hand edit or delete would be lost; then roll it back too.
@@ -568,9 +562,7 @@ def reread_import_preview(
         conn.execute(f"SAVEPOINT {sim_sp}")
         try:
             sim_answers = {
-                g.group_key: starting_answers.get(g.group_key, "add")
-                for g in preview.depository_groups
-                if g.question_kind is not None
+                key: starting_answers.get(key, "add") for key in question_keys
             }
             if not preview.already_imported:
                 _import_transaction(
@@ -587,7 +579,7 @@ def reread_import_preview(
                 )
             after_view = _ledger_view(conn)
             lost_edits = _lost_after_compare(
-                conn, before_edit, before_deletes, after_view
+                conn, before_edit, before_deleted, before_view, after_view
             )
             holding_changes = _holding_changes(before_view, after_view)
             nothing_changes = before_view.semantic() == after_view.semantic()
@@ -610,6 +602,7 @@ def reread_import_preview(
             lost_edits=lost_edits,
             holding_changes=holding_changes,
             nothing_changes=nothing_changes,
+            unanswered=unanswered,
         )
     except BaseException:
         conn.execute(f"ROLLBACK TO {sp}")
@@ -673,7 +666,7 @@ def commit_reread_import(
             )
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        before_deletes = _delete_effects(conn, before_view)
+        before_deleted = _deleted_rows(conn)
         reverse_import_in_transaction(conn, context.import_file_id, now=now)
         outcome = _import_transaction(
             conn,
@@ -687,7 +680,12 @@ def commit_reread_import(
             force_reparse=False,
         )
         after_view = _ledger_view(conn)
-        lost = _lost_after_compare(conn, before_edit, before_deletes, after_view)
+        if _holding_changes(before_view, after_view) != context.holding_changes:
+            raise IngestionError(
+                "Commit refused: with these answers the units would differ from the preview. "
+                "Preview the file again with the same answers."
+            )
+        lost = _lost_after_compare(conn, before_edit, before_deleted, before_view, after_view)
         if lost and not confirm_lost_edits:
             points = " ".join(edit.message for edit in lost)
             raise IngestionError(

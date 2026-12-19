@@ -263,17 +263,18 @@ def validate_linked_account_pans(
         ).fetchone()
         if row is None or row["owner_pan"] is None:
             continue
-        named_pan = (confirmations or {}).get(acc_key) or acc.detected_pan
-        if not named_pan:
-            continue
         target_pan = str(row["owner_pan"])
-        if named_pan.strip().upper() != target_pan.upper():
-            raise IngestionError(
-                f"The file names PAN {mask_pan(named_pan)}, but the linked account "
-                f"{row['institution']} · {row['external_id']} belongs to PAN "
-                f"{mask_pan(target_pan)}. Link an account of the same person, or clear the "
-                "linked account's PAN first."
-            )
+        # The PAN in the file counts even when the request sends another one for the account.
+        for named_pan, source in (
+            (acc.detected_pan, "The file names PAN"),
+            ((confirmations or {}).get(acc_key), "You chose PAN"),
+        ):
+            if named_pan and named_pan.strip().upper() != target_pan.upper():
+                raise IngestionError(
+                    f"{source} {mask_pan(named_pan)}, but the linked account "
+                    f"{row['institution']} · {row['external_id']} belongs to PAN "
+                    f"{mask_pan(target_pan)}. Link an account of the same person."
+                )
 
 
 def resolve_account(

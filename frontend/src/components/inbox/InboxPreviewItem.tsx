@@ -3,16 +3,17 @@ import React from "react";
 import { maskPan } from "../../lib/pan";
 import { maskInrText } from "../../lib/privacy";
 import { Money } from "../money/Money";
+import type { InboxImportState } from "../../hooks/useInboxImport";
 import type { BatchItem, DiffFilter } from "../../lib/inbox";
 import { UnknownFileGuidance } from "./UnknownFileGuidance";
 
 export const InboxPreviewItem: React.FC<{
   item: BatchItem;
   privacy: boolean;
-  setBatchItems: React.Dispatch<React.SetStateAction<BatchItem[]>>;
+  setAnswers: InboxImportState["setAnswers"];
   setDiffFilter: React.Dispatch<React.SetStateAction<Record<string, DiffFilter>>>;
   diffFilter: Record<string, DiffFilter>;
-}> = ({ item, privacy, setBatchItems, setDiffFilter, diffFilter }) => {
+}> = ({ item, privacy, setAnswers, setDiffFilter, diffFilter }) => {
   const prev = item.preview;
                   const activeDiffFilter = diffFilter[item.id] || "all";
                   const visibleDiffs = prev
@@ -66,26 +67,33 @@ export const InboxPreviewItem: React.FC<{
                               <div className="font-semibold">
                                 Read this file again: undo this import, then import the saved file.
                               </div>
-                              {prev.reread.nothing_changes ? (
-                                <div className="font-semibold text-[var(--cv-gain)]">Nothing changes.</div>
+                              {prev.reread.unanswered ? (
+                                <div className="text-[var(--cv-warning)]">
+                                  Answer the questions below to see how the units change.
+                                </div>
+                              ) : prev.reread.nothing_changes ? (
+                                <div className="font-semibold text-[var(--cv-gain)]">
+                                  Nothing changes in your holdings.
+                                </div>
                               ) : prev.reread.holding_changes.length > 0 ? (
                                 <div className="overflow-x-auto">
                                   <table className="cv-ledger-table">
                                     <thead>
                                       <tr>
-                                        <th>Person</th>
-                                        <th>Account</th>
                                         <th>Holding</th>
-                                        <th className="num">Units before</th>
-                                        <th className="num">Units after</th>
+                                        <th className="num">Units <br />before</th>
+                                        <th className="num">Units <br />after</th>
                                       </tr>
                                     </thead>
                                     <tbody>
                                       {prev.reread.holding_changes.map((c, idx) => (
                                         <tr key={`${c.person}-${c.account}-${c.name}-${idx}`}>
-                                          <td>{c.person}</td>
-                                          <td>{c.account}</td>
-                                          <td className="font-semibold">{c.name}</td>
+                                          <td className="whitespace-normal">
+                                            <div className="font-semibold">{c.name}</div>
+                                            <div className="text-[11px] text-[var(--cv-ink-muted)]">
+                                              {c.person} · {c.account}
+                                            </div>
+                                          </td>
                                           <td className="num">{c.units_before}</td>
                                           <td className="num">{c.units_after}</td>
                                         </tr>
@@ -98,6 +106,10 @@ export const InboxPreviewItem: React.FC<{
                                   Units before and after are the same for every holding; rows or statement balances change.
                                 </div>
                               )}
+                              <p className="text-[var(--cv-ink-muted)]">
+                                The notices and the list of rows compare the file with your data
+                                without this import, so rows you already have can show as new.
+                              </p>
                               {prev.reread.undo_decisions.length > 0 && (
                                 <div className="space-y-1">
                                   <div className="font-semibold">
@@ -196,22 +208,11 @@ export const InboxPreviewItem: React.FC<{
                                       <select
                                         aria-label={`Depository answer for ${g.instrument_name} ${g.pan ? maskPan(g.pan) : ""}`}
                                         value={item.depositoryAnswers[g.group_key] || ""}
-                                        onChange={(e) => {
-                                          const val = e.target.value;
-                                          setBatchItems((cur) =>
-                                            cur.map((it) =>
-                                              it.id === item.id
-                                                ? {
-                                                    ...it,
-                                                    depositoryAnswers: {
-                                                      ...it.depositoryAnswers,
-                                                      [g.group_key]: val,
-                                                    },
-                                                  }
-                                                : it
-                                            )
-                                          );
-                                        }}
+                                        onChange={(e) =>
+                                          setAnswers(item.id, {
+                                            depositoryAnswers: { [g.group_key]: e.target.value },
+                                          })
+                                        }
                                         className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface-raised)] text-[11px] text-[var(--cv-ink)]"
                                       >
                                         <option value="">Choose…</option>
@@ -347,22 +348,11 @@ export const InboxPreviewItem: React.FC<{
                                               <select
                                                 aria-label={`Conflict resolution for row ${rowIdx}`}
                                                 value={item.conflictResolutions[rowIdx] || "skip"}
-                                                onChange={(e) => {
-                                                  const val = e.target.value;
-                                                  setBatchItems((cur) =>
-                                                    cur.map((it) =>
-                                                      it.id === item.id
-                                                        ? {
-                                                            ...it,
-                                                            conflictResolutions: {
-                                                              ...it.conflictResolutions,
-                                                              [rowIdx]: val,
-                                                            },
-                                                          }
-                                                        : it
-                                                    )
-                                                  );
-                                                }}
+                                                onChange={(e) =>
+                                                  setAnswers(item.id, {
+                                                    conflictResolutions: { [rowIdx]: e.target.value },
+                                                  })
+                                                }
                                                 className="mt-1 px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-surface)] text-[11px] text-[var(--cv-ink)]"
                                               >
                                                 <option value="skip">

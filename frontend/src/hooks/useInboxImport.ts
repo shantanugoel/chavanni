@@ -70,14 +70,17 @@ export function useInboxImport({
 
   const repreviewWithPanMap = async (
     nextPanMap: Record<string, string>,
-    nextOverrides: Record<string, number> = accountOverrides
+    nextOverrides: Record<string, number> = accountOverrides,
+    items: BatchItem[] = batchItems
   ) => {
-    const targets = batchItems.filter(
+    const targets = items.filter(
       (item) => item.preview && !item.preview.already_imported && !item.commitResult
     );
     if (targets.length === 0) return;
     const seq = ++previewSeqRef.current;
     setPreviewing(true);
+    // The list of hand edits that would be lost can change, so an earlier tick doesn't count.
+    setConfirmLostEdits(false);
     try {
       const patched: Record<string, ImportPreviewResponse> = {};
       for (const item of targets) {
@@ -103,6 +106,8 @@ export function useInboxImport({
         }
         if (item.rereadImportId != null) {
           fd.append("use_saved_choices", "false");
+          fd.append("conflict_resolutions", JSON.stringify(item.conflictResolutions));
+          fd.append("depository_answers", JSON.stringify(item.depositoryAnswers));
         }
         try {
           patched[item.id] =
@@ -166,6 +171,26 @@ export function useInboxImport({
       setStepText(null);
     } finally {
       if (seq === previewSeqRef.current) setPreviewing(false);
+    }
+  };
+
+  // A re-read shows the units before and after, which depend on every answer: work them out again.
+  const setAnswers = (
+    itemId: string,
+    answers: Partial<Pick<BatchItem, "conflictResolutions" | "depositoryAnswers">>
+  ) => {
+    const next = batchItems.map((it) =>
+      it.id === itemId
+        ? {
+            ...it,
+            conflictResolutions: { ...it.conflictResolutions, ...answers.conflictResolutions },
+            depositoryAnswers: { ...it.depositoryAnswers, ...answers.depositoryAnswers },
+          }
+        : it
+    );
+    setBatchItems(next);
+    if (next.some((it) => it.id === itemId && it.rereadImportId != null)) {
+      void repreviewWithPanMap(panMap, accountOverrides, next);
     }
   };
 
@@ -508,7 +533,8 @@ export function useInboxImport({
     committableItems.length > 0 &&
     committableItems.every((it) => it.preview?.reread?.nothing_changes === true);
   const rereadHasChanges = committableItems.some(
-    (it) => !!it.preview?.reread && !it.preview.reread.nothing_changes
+    (it) =>
+      !!it.preview?.reread && !it.preview.reread.nothing_changes && !it.preview.reread.unanswered
   );
   const totalSettles = batchItems.reduce((s, it) => s + (it.preview?.settles_count || 0), 0);
   const totalQuestions = batchItems.reduce((s, it) => s + (it.preview?.question_count || 0), 0);
@@ -577,6 +603,7 @@ export function useInboxImport({
     rereadNothingChanges,
     rereadHasChanges,
     repreviewWithPanMap,
+    setAnswers,
     addFiles,
     removeFile,
     clearAllFiles,

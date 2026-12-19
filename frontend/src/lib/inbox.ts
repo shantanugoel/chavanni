@@ -50,6 +50,7 @@ export interface RereadDetail {
   lost_edits: LostEditDetail[];
   holding_changes: HoldingChangeDetail[];
   nothing_changes: boolean;
+  unanswered: boolean;
   starting_pan_confirmations: Record<string, string>;
   starting_account_overrides: Record<string, number>;
   starting_conflict_resolutions: Record<string, string>;
