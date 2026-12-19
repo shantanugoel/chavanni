@@ -20,7 +20,7 @@ from test_unknown_date_order import OPEN_UNKNOWN, Book
 
 SEEDS = int(os.environ.get("SALE_ORDER_SEEDS", "150"))
 START = date(2023, 1, 2)
-MODES = ("one_demat", "demat_and_broker", "own_moves")
+MODES = ("one_demat", "demat_and_broker", "own_moves", "moves_both_ways")
 
 
 def _day(step: float) -> date:
@@ -35,15 +35,18 @@ class Story:
         self.mode = mode
         self.steps: list[tuple[str, str, int]] = []
         self.added: list[tuple[int, int, int]] = []  # (step, units, step of the statement before)
-        other = {"one_demat": "A", "demat_and_broker": "Z", "own_moves": "B"}[mode]
+        other = {"one_demat": "A", "demat_and_broker": "Z"}.get(mode, "B")
+        two_demats = other == "B"
         held = {"A": 0, other: 0}
-        split_at = rng.choice((None, rng.randint(2, 10))) if mode != "own_moves" else None
+        split_at = rng.choice((None, rng.randint(2, 10))) if not two_demats else None
         last_statement = -1
         for idx in range(rng.randint(5, 12)):
             acc = rng.choice(("A", other))
             # One demat and one broker are one demat account.
             pool = sum(held.values()) if mode == "demat_and_broker" else held[acc]
             kind = rng.choice(("buy", "buy", "sell", "sell", "statement", "move"))
+            if mode == "moves_both_ways" and rng.random() < 0.4:
+                kind = "move"
             if idx == split_at:
                 self.steps.append(("split", "A", 2))
                 held = {key: units * 2 for key, units in held.items()}
@@ -58,11 +61,11 @@ class Story:
                     self.added.append((len(self.steps) - 1, units, last_statement))
                 last_statement = len(self.steps) - 1
                 held["A"] += units
-            elif kind == "move" and mode == "own_moves" and held["A"] > 1:
-                units = rng.randint(1, held["A"])
-                self.steps.append(("move", "A", units))
-                held["A"] -= units
-                held["B"] += units
+            elif kind == "move" and two_demats and held[sender := self._sender(acc)] > 1:
+                units = rng.randint(1, held[sender])
+                self.steps.append(("move", sender, units))
+                held[sender] -= units
+                held["B" if sender == "A" else "A"] += units
             elif kind == "sell" and pool > 1:
                 units = rng.randint(1, pool)
                 self.steps.append(("sell", acc, units))
@@ -76,13 +79,16 @@ class Story:
                 held[acc] += units
         self.held = sum(held.values())
 
+    def _sender(self, account: str) -> str:
+        return account if self.mode == "moves_both_ways" else "A"
+
     def book(self, entered: dict[int, date] | None = None) -> tuple[Book, dict[int, int]]:
         """The app's ledger, and the step of every event."""
         b = Book()
         accounts = {"A": b.account("D001", kind="demat", institution="CDSL")}
         if self.mode == "demat_and_broker":
             accounts["Z"] = b.account("Z001", kind="broker", institution="Zerodha")
-        if self.mode == "own_moves":
+        if self.mode in ("own_moves", "moves_both_ways"):
             accounts["B"] = b.account("D002", kind="demat", institution="CDSL")
         inst = b.instrument()
         step_of: dict[int, int] = {}
@@ -106,7 +112,8 @@ class Story:
                 )
                 step_of[event] = idx
             elif kind == "move":
-                for name, to in (("TRANSFER_OUT", "A"), ("TRANSFER_IN", "B")):
+                other = "B" if acc == "A" else "A"
+                for name, to in (("TRANSFER_OUT", acc), ("TRANSFER_IN", other)):
                     event = b.event(
                         name, day, str(units), "0", acc=accounts[to], inst=inst,
                         detail={"cost_known": False, "acquired_known": False},
@@ -145,7 +152,7 @@ class Story:
                     if kind == "sell":
                         out[int(when), queue[0][0]] += take
                     else:
-                        queues["B"].append([queue[0][0], take])
+                        queues["A" if acc == "B" else "B"].append([queue[0][0], take])
                     queue[0][1] -= take
                     left -= take
                     if not queue[0][1]:

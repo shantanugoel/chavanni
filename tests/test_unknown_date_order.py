@@ -2240,4 +2240,35 @@ def test_bonus_note_names_the_amount_of_the_part_that_was_sold():
     _ledger, rep, _report = _run_book(b)
     sold = [m for m in rep.closed_matches if m.sell_date == _d("2025-08-01")]
     assert [(m.units, m.cost_amount) for m in sold] == [(D("40"), D("400"))]
-    assert "400.00" in sold[0].bonus_stripping_note and "1,000" not in sold[0].bonus_stripping_note
+    note = sold[0].bonus_stripping_note
+    assert note.count("cost includes") == 1 and "400.00" in note
+
+
+# --------------------------------------------------------------------------------------
+# Finding of the fix check of 7dfa6bc
+# --------------------------------------------------------------------------------------
+
+
+def _move(b: Book, inst: int, day: str, units: str, out: int, into: int) -> None:
+    for name, acc in (("TRANSFER_OUT", out), ("TRANSFER_IN", into)):
+        b.event(name, day, units, "0", acc=acc, inst=inst,
+                detail={"cost_known": False, "acquired_known": False})
+
+
+@pytest.mark.parametrize("entered", [None, ("2020-01-01", "50", "10")])
+def test_units_that_moved_away_and_back_are_in_doubt_once_per_queue(entered):
+    """With the 10 units bought in 2020 the sale takes 10 of 2025 and those 10, none of 2023."""
+    b = Book()
+    first = b.account("D001", kind="demat", institution="CDSL")
+    second = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2023-01-10", "30", "300", acc=first, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "10", "200", acc=first, inst=inst, price="20")
+    _move(b, inst, "2025-02-03", "40", first, second)
+    _move(b, inst, "2025-03-03", "20", second, first)
+    b.event("SELL", "2025-05-05", "20", "500", acc=first, inst=inst, price="25")
+    _opening(b, first, inst, "2025-05-31", "10", entered)
+    _ledger, rep, report = _run_book(b)
+    assert _held(rep) == D("30")
+    assert report.rows == []
+    assert sum(r.units for r in report.incomplete_rows) == D("20")

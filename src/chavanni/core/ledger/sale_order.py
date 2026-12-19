@@ -33,6 +33,7 @@ from chavanni.core.tax.bonus_stripping import updated_bonus_cost_adjustment_note
 _PAISE = Decimal("0.01")
 # Less than the smallest unit any file states (four decimals): what uneven splits leave behind.
 _DUST = Decimal("0.00005")
+UNLIMITED = Decimal("Infinity")
 _MONEY_FIELDS = (
     "cost_amount",
     "allocated_acq_fees",
@@ -264,8 +265,12 @@ def _mark(
     slices: list[SaleSlice],
     undated: list[_Undated],
     in_doubt: InDoubt,
+    marked: dict[int, dict[int, Decimal]] | None = None,
 ) -> list[SaleSlice]:
-    """Mark what undated units could have filled, from the youngest dated lot of the sale."""
+    """Mark what undated units could have filled, from the youngest dated lot of the sale.
+
+    `marked` collects the units marked for each undated source and purchase.
+    """
     unknown = [ZERO] * len(slices)
     source: list[_Undated | None] = [None] * len(slices)
     for extra in undated:
@@ -287,6 +292,8 @@ def _mark(
             unknown[idx] += take
             source[idx] = source[idx] or extra
             budget -= take
+            if marked is not None:
+                marked[extra.event_id][_purchase(sl)] += take
     out: list[SaleSlice] = []
     for sl, units, extra in zip(slices, unknown, source, strict=True):
         if extra is None:
@@ -298,6 +305,12 @@ def _mark(
             out.append(replace(sl, match=rest, full_lot=False))
             out.append(replace(sl, match=_unknown(part, extra.event_id, extra.note), full_lot=False))
     return out
+
+
+def _purchase(sl: SaleSlice) -> int:
+    """The row of the purchase, which a lot keeps when it moves."""
+    origin = sl.match.origin_event_id
+    return origin if origin is not None else sl.match.lot_id
 
 
 def _near(sl: SaleSlice, account_id: int, same_demat: Callable[[int, int], bool]) -> bool:
@@ -433,33 +446,56 @@ def mark_sales_before_statements(
         position.setdefault(sl.match.sell_event_id, idx)
     out: list[SaleSlice] = []
     in_doubt = InDoubt()
-    # Incoming rows of moves that may have taken a statement's units, by statement row.
-    moved: dict[int, list[int]] = defaultdict(list)
+    # What each move may have taken of a statement's units, by statement row: the move's incoming
+    # row, its day, and how many units of which purchase are in doubt.
+    moved: dict[int, list[tuple[int, date, dict[int, Decimal]]]] = defaultdict(list)
     for event_id, sale in by_sale.items():
+        day = sale[0].match.sell_date
         undated: list[_Undated] = []
         for extra in added:
             before = position[event_id] < extra.sales_before
-            ways = [_direct(extra, same_demat)] if before else []
-            # Every move may have taken all of them, so each one counts by itself.
-            ways += [
-                lambda sl, _row=row: sl.moved_in == _row for row in moved[extra.event_id]
-            ]
-            ways = [could_fill for could_fill in ways if any(map(could_fill, sale))]
-            if ways and event_id in moves:
-                moved[extra.event_id].append(moves[event_id])
-            scale = _split_scale(actions, extra.statement_day, sale[0].match.sell_date)
+            scale = _split_scale(actions, extra.statement_day, day)
+            # The account's own queue, and the part of every move: each one counts by itself.
+            ways = [(_direct(extra, same_demat), extra.units * scale)] if before else []
+            for row, move_day, units_of in moved[extra.event_id]:
+                factor = _split_scale(actions, move_day, day)
+                # The units in doubt themselves, and as many at the end of the receiver's sale.
+                ways += [
+                    (
+                        lambda sl, _row=row, _lot=lot: sl.moved_in == _row
+                        and _purchase(sl) == _lot,
+                        units * factor,
+                    )
+                    for lot, units in units_of.items()
+                ]
+                ways.append(
+                    (
+                        lambda sl, _row=row: sl.moved_in == _row,
+                        sum(units_of.values(), ZERO) * factor,
+                    )
+                )
             undated += [
                 _Undated(
                     extra.event_id,
-                    extra.units * scale,
-                    extra.units,
+                    units,
+                    # Units that moved can push one lot back in several queues, so after a move
+                    # only the limit per sale holds.
+                    UNLIMITED if moved[extra.event_id] else extra.units,
                     could_fill,
                     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
                     scale,
                 )
-                for could_fill in ways
+                for could_fill, units in ways
+                if any(map(could_fill, sale))
             ]
-        out.extend(_mark(sale, undated, in_doubt) if undated else sale)
+        if not undated:
+            out.extend(sale)
+            continue
+        marked: dict[int, dict[int, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+        out.extend(_mark(sale, undated, in_doubt, marked))
+        if event_id in moves:
+            for source, units_of in marked.items():
+                moved[source].append((moves[event_id], day, units_of))
     return out
 
 
