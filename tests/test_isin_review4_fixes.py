@@ -2,32 +2,25 @@
 
 from __future__ import annotations
 
-import csv
-import io
-import json
-import zipfile
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from ca_world import PAN_A, World, bump_far_ids
 from chavanni.core import clock
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw, write_tx
+from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.corporate_actions import (
-    CorporateActionError,
     create_action,
     delete_action,
     parse_draft,
 )
-from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
 from chavanni.core.ledger_export import export_ledger_archive
-from test_isin_review3_fixes import _cdsl, _demat, _holdings, _import
+from test_isin_review3_fixes import _cdsl, _demat, _holdings
 
 TODAY = date(2026, 12, 10)
 ORIGIN = {"Origin": "https://localhost"}

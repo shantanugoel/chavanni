@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import random
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -14,7 +13,7 @@ import pytest
 
 from ca_world import PAN_A, World, bump_far_ids
 from chavanni.core import clock
-from chavanni.core.analytics.returns import returns_left_out, xirr_for_instrument
+from chavanni.core.analytics.returns import returns_left_out
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ingest.pipeline import commit_import, preview_import
 from chavanni.core.ledger.corporate_actions import create_action, parse_draft
