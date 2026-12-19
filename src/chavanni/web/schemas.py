@@ -1667,6 +1667,14 @@ class UnconfirmedAccountDto(BaseModel):
         default=None,
         description="The exact missing-point sentence shown next to Commit and returned by the API.",
     )
+    confirmed_pan: str | None = Field(
+        default=None,
+        description="The PAN already chosen for this account in the preview (saved starting choice on a re-read).",
+    )
+    linked_account_without_pan: bool = Field(
+        default=False,
+        description="True when the linked account has no PAN yet, so a PAN confirmation is required.",
+    )
 
 
 class DiffEventDto(BaseModel):
@@ -1705,13 +1713,6 @@ class DiffEventDto(BaseModel):
     statement_explained: str | None = Field(
         default=None,
         description="Units of a statement balance already in the records at its date.",
-    )
-    previous_event_id: int | None = Field(
-        default=None,
-        description=(
-            "Re-reading an imported file: the earlier ledger event this changed or removed row "
-            "replaces."
-        ),
     )
     skipped_before: bool = Field(
         default=False,
@@ -1774,14 +1775,6 @@ class ImportPreviewResponse(BaseModel):
         default=0,
         description="Conflict rows remembered as skipped before, with unchanged fingerprints.",
     )
-    changed_count: int = Field(
-        default=0,
-        description="Rows re-read from an imported file that changed and will replace their old row.",
-    )
-    removed_count: int = Field(
-        default=0,
-        description="Rows re-read from an imported file that are no longer in it and will be removed.",
-    )
     settles_count: int = Field(
         default=0, description="Depository rows that existing broker trades settle: no units are added."
     )
@@ -1801,9 +1794,9 @@ class ImportPreviewResponse(BaseModel):
         description="Stored depository rows that this file's broker trades settle when it is committed.",
     )
     warnings: list[str]
-    reread_import_id: int | None = Field(
+    reread: RereadPreviewDto | None = Field(
         default=None,
-        description="Set by Read this file again: the imported file whose stored bytes were previewed.",
+        description="Set by Read this file again: what undo+import shows and the saved starting choices.",
     )
 
 
@@ -1821,8 +1814,11 @@ class UnknownFileDto(BaseModel):
     file_kind: str = Field(description="csv | excel | pdf | locked_pdf | other")
     file_kind_label: str
     brand: str | None = Field(description="Broker named in the file itself, or null when it does not say.")
-    columns: list[str] = Field(description="Column names found, with personal numbers masked; never row values.")
-    sheet_names: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(description="Column heading words found; never row values.")
+    other_columns: int = Field(
+        default=0,
+        description="Count of other cells in the header row, whose text is never shown.",
+    )
     supported_formats: list[SupportedFormatDto]
     recommended_downloads: list[SupportedFormatDto]
 
@@ -1838,6 +1834,35 @@ class ImportPreviewErrorResponse(BaseModel):
     detail: str | UnknownFileDto | CommitBlockedDto
 
 
+class LostEditDto(BaseModel):
+    kind: str = Field(description="edit | delete")
+    instrument: str
+    account: str
+    message: str
+
+
+class HoldingChangeDto(BaseModel):
+    person: str = Field(description="Person label and masked PAN, or No PAN.")
+    account: str
+    name: str
+    units_before: str
+    units_after: str
+
+
+class RereadPreviewDto(BaseModel):
+    """What Read this file again will do (undo this import, then import the saved file)."""
+
+    import_file_id: int
+    undo_decisions: list[UndoDecisionDto]
+    lost_edits: list[LostEditDto]
+    holding_changes: list[HoldingChangeDto]
+    nothing_changes: bool
+    starting_pan_confirmations: dict[str, str]
+    starting_account_overrides: dict[str, int]
+    starting_conflict_resolutions: dict[int, str]
+    starting_depository_answers: dict[str, str]
+
+
 class CommitImportRequest(BaseModel):
     preview_token: str
     pan_confirmations: dict[str, str] = Field(default_factory=dict)
@@ -1847,7 +1872,11 @@ class CommitImportRequest(BaseModel):
         default_factory=dict,
         description="One 'add' or 'skip' per question group_key (depository_groups[].group_key).",
     )
-    account_overrides: dict[str, int] = Field(default_factory=dict)
+    account_overrides: dict[str, SqliteId] = Field(default_factory=dict)
+    confirm_lost_edits: bool = Field(
+        default=False,
+        description="True confirms that hand edits/deletions listed by a re-read preview may be lost.",
+    )
 
 
 class ImportCommitResponse(BaseModel):

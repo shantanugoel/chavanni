@@ -1354,6 +1354,11 @@ export interface components {
             pan_confirmations?: string | null;
             /** Account Overrides */
             account_overrides?: string | null;
+            /**
+             * Use Saved Choices
+             * @default true
+             */
+            use_saved_choices: boolean;
         };
         /**
          * BonusCreditPrefillDto
@@ -1555,6 +1560,12 @@ export interface components {
             account_overrides?: {
                 [key: string]: number;
             };
+            /**
+             * Confirm Lost Edits
+             * @description True confirms that hand edits/deletions listed by a re-read preview may be lost.
+             * @default false
+             */
+            confirm_lost_edits: boolean;
         };
         /** CorporateActionDto */
         CorporateActionDto: {
@@ -2225,11 +2236,6 @@ export interface components {
              */
             statement_explained?: string | null;
             /**
-             * Previous Event Id
-             * @description Re-reading an imported file: the earlier ledger event this changed or removed row replaces.
-             */
-            previous_event_id?: number | null;
-            /**
              * Skipped Before
              * @description A conflict remembered as skipped before with unchanged row fingerprints.
              * @default false
@@ -2728,6 +2734,22 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** HoldingChangeDto */
+        HoldingChangeDto: {
+            /**
+             * Person
+             * @description Person label and masked PAN, or No PAN.
+             */
+            person: string;
+            /** Account */
+            account: string;
+            /** Name */
+            name: string;
+            /** Units Before */
+            units_before: string;
+            /** Units After */
+            units_after: string;
+        };
         /** HoldingDetailResponse */
         HoldingDetailResponse: {
             holding: components["schemas"]["HoldingDto"];
@@ -3044,18 +3066,6 @@ export interface components {
              */
             skipped_before_count: number;
             /**
-             * Changed Count
-             * @description Rows re-read from an imported file that changed and will replace their old row.
-             * @default 0
-             */
-            changed_count: number;
-            /**
-             * Removed Count
-             * @description Rows re-read from an imported file that are no longer in it and will be removed.
-             * @default 0
-             */
-            removed_count: number;
-            /**
              * Settles Count
              * @description Depository rows that existing broker trades settle: no units are added.
              * @default 0
@@ -3085,11 +3095,8 @@ export interface components {
             settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
             /** Warnings */
             warnings: string[];
-            /**
-             * Reread Import Id
-             * @description Set by Read this file again: the imported file whose stored bytes were previewed.
-             */
-            reread_import_id?: number | null;
+            /** @description Set by Read this file again: what undo+import shows and the saved starting choices. */
+            reread?: components["schemas"]["RereadPreviewDto"] | null;
         };
         /** IncomeEventDto */
         IncomeEventDto: {
@@ -3460,6 +3467,20 @@ export interface components {
             regular_plan_value: string;
             /** Estimated Annual Commission Drag */
             estimated_annual_commission_drag: string;
+        };
+        /** LostEditDto */
+        LostEditDto: {
+            /**
+             * Kind
+             * @description edit | delete
+             */
+            kind: string;
+            /** Instrument */
+            instrument: string;
+            /** Account */
+            account: string;
+            /** Message */
+            message: string;
         };
         /** LotDto */
         LotDto: {
@@ -4567,6 +4588,38 @@ export interface components {
             ignored: boolean;
         };
         /**
+         * RereadPreviewDto
+         * @description What Read this file again will do (undo this import, then import the saved file).
+         */
+        RereadPreviewDto: {
+            /** Import File Id */
+            import_file_id: number;
+            /** Undo Decisions */
+            undo_decisions: components["schemas"]["UndoDecisionDto"][];
+            /** Lost Edits */
+            lost_edits: components["schemas"]["LostEditDto"][];
+            /** Holding Changes */
+            holding_changes: components["schemas"]["HoldingChangeDto"][];
+            /** Nothing Changes */
+            nothing_changes: boolean;
+            /** Starting Pan Confirmations */
+            starting_pan_confirmations: {
+                [key: string]: string;
+            };
+            /** Starting Account Overrides */
+            starting_account_overrides: {
+                [key: string]: number;
+            };
+            /** Starting Conflict Resolutions */
+            starting_conflict_resolutions: {
+                [key: string]: string;
+            };
+            /** Starting Depository Answers */
+            starting_depository_answers: {
+                [key: string]: string;
+            };
+        };
+        /**
          * ReturnsLeftOutDto
          * @description One reason XIRR (and, when `twr` is true, TWR) leaves instruments out, with how many (issue #84).
          */
@@ -5181,6 +5234,17 @@ export interface components {
              * @description The exact missing-point sentence shown next to Commit and returned by the API.
              */
             pan_required_message?: string | null;
+            /**
+             * Confirmed Pan
+             * @description The PAN already chosen for this account in the preview (saved starting choice on a re-read).
+             */
+            confirmed_pan?: string | null;
+            /**
+             * Linked Account Without Pan
+             * @description True when the linked account has no PAN yet, so a PAN confirmation is required.
+             * @default false
+             */
+            linked_account_without_pan: boolean;
         };
         /** UncoveredHoldingDto */
         UncoveredHoldingDto: {
@@ -5291,11 +5355,15 @@ export interface components {
             brand: string | null;
             /**
              * Columns
-             * @description Column names found, with personal numbers masked; never row values.
+             * @description Column heading words found; never row values.
              */
             columns: string[];
-            /** Sheet Names */
-            sheet_names?: string[];
+            /**
+             * Other Columns
+             * @description Count of other cells in the header row, whose text is never shown.
+             * @default 0
+             */
+            other_columns: number;
             /** Supported Formats */
             supported_formats: components["schemas"]["SupportedFormatDto"][];
             /** Recommended Downloads */

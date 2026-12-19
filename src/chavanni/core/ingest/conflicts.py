@@ -61,6 +61,7 @@ def incoming_fingerprint(ev: ParsedEvent) -> str:
     """Fingerprint of one incoming row: changes when any economic field or detail changes."""
     payload = {
         "instrument_key": (ev.instrument_key or "").strip().upper(),
+        "occurrence_index": int(ev.occurrence_index),
         **event_fields(ev),
     }
     return hashlib.sha256(

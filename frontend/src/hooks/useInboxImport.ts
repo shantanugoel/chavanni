@@ -65,6 +65,7 @@ export function useInboxImport({
   // What the last undo did: counts, what it decided where nobody was asked, and the note that
   // people/accounts/instruments it created stay.
   const [undoResult, setUndoResult] = useState<UndoResult | null>(null);
+  const [confirmLostEdits, setConfirmLostEdits] = useState(false);
   const previewSeqRef = useRef(0);
 
   const repreviewWithPanMap = async (
@@ -100,6 +101,9 @@ export function useInboxImport({
         if (Object.keys(nextOverrides).length > 0) {
           fd.append("account_overrides", JSON.stringify(nextOverrides));
         }
+        if (item.rereadImportId != null) {
+          fd.append("use_saved_choices", "false");
+        }
         try {
           patched[item.id] =
             item.rereadImportId != null
@@ -125,6 +129,10 @@ export function useInboxImport({
           const res = patched[it.id];
           if (!res) return it;
           const nextResolutions: Record<number, string> = {};
+          const savedResolutions = (res.reread?.starting_conflict_resolutions ?? {}) as Record<
+            string,
+            string
+          >;
           for (const d of res.diff_events) {
             const rowIdx = d.row_index ?? 0;
             const old = it.conflictResolutions[rowIdx];
@@ -132,14 +140,16 @@ export function useInboxImport({
               nextResolutions[rowIdx] =
                 old && ["skip", "keep_both", "replace_existing"].includes(old)
                   ? old
-                  : "skip";
+                  : savedResolutions[String(rowIdx)] || "skip";
             }
           }
           const nextDepositoryAnswers: Record<string, string> = {};
           for (const g of res.depository_groups ?? []) {
             const old = it.depositoryAnswers[g.group_key];
-            if (g.needs_answer && (old === "add" || old === "skip")) {
-              nextDepositoryAnswers[g.group_key] = old;
+            const saved = res.reread?.starting_depository_answers?.[g.group_key];
+            const value = old === "add" || old === "skip" ? old : saved;
+            if (g.needs_answer && (value === "add" || value === "skip")) {
+              nextDepositoryAnswers[g.group_key] = value;
             }
           }
           return {
@@ -180,6 +190,7 @@ export function useInboxImport({
     setError(null);
     setCommitResult(null);
     setAccountOverrides({});
+    setConfirmLostEdits(false);
     setStepText(null);
   };
 
@@ -202,6 +213,7 @@ export function useInboxImport({
     setPanMap({});
     setCustomPanAccounts({});
     setAccountOverrides({});
+    setConfirmLostEdits(false);
     setError(null);
     setCommitResult(null);
     setStepText(null);
@@ -260,6 +272,7 @@ export function useInboxImport({
             files.length === 1 ||
             res.conflict_count > 0 ||
             res.question_count > 0 ||
+            (res.skipped_before_count ?? 0) > 0 ||
             res.warnings.length > 0
           ) {
             nextExpanded[id] = true;
@@ -285,6 +298,7 @@ export function useInboxImport({
       setCustomPanAccounts(nextCustomPan);
       setExpandedIds(nextExpanded);
       setAccountOverrides({});
+      setConfirmLostEdits(false);
       const ready = results.filter((r) => r.preview !== null).length;
       const failed = results.length - ready;
       setStepText(
@@ -309,11 +323,27 @@ export function useInboxImport({
       const nextPanMap: Record<string, string> = {};
       const nextCustomPan: Record<string, boolean> = {};
       for (const acc of res.unconfirmed_accounts) {
-        const candidate =
-          acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
+        const candidate = acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
         nextPanMap[acc.account_key] = candidate;
         if (candidate && !pans.some((p) => p.pan === candidate)) {
           nextCustomPan[acc.account_key] = true;
+        }
+      }
+      const savedResolutions = (res.reread?.starting_conflict_resolutions ?? {}) as Record<
+        string,
+        string
+      >;
+      const initResolutions: Record<number, string> = {};
+      for (const d of res.diff_events) {
+        if (d.status === "conflict") {
+          initResolutions[d.row_index ?? 0] = savedResolutions[String(d.row_index ?? 0)] || "skip";
+        }
+      }
+      const initAnswers: Record<string, string> = {};
+      for (const g of res.depository_groups ?? []) {
+        const saved = res.reread?.starting_depository_answers?.[g.group_key];
+        if (g.needs_answer && (saved === "add" || saved === "skip")) {
+          initAnswers[g.group_key] = saved;
         }
       }
       const item: BatchItem = {
@@ -323,8 +353,8 @@ export function useInboxImport({
         preview: res,
         error: null,
         unknownFile: null,
-        conflictResolutions: initialConflictResolutions(res),
-        depositoryAnswers: {},
+        conflictResolutions: initResolutions,
+        depositoryAnswers: initAnswers,
         commitResult: null,
         commitError: null,
         rereadImportId: importId,
@@ -334,7 +364,8 @@ export function useInboxImport({
       setExpandedIds({ [id]: true });
       setPanMap(nextPanMap);
       setCustomPanAccounts(nextCustomPan);
-      setAccountOverrides({});
+      setAccountOverrides({ ...(res.reread?.starting_account_overrides ?? {}) });
+      setConfirmLostEdits(false);
       setDiffFilter({});
       setStepText("Ready to review (1 file)");
       return res;
@@ -349,6 +380,7 @@ export function useInboxImport({
     );
     if (commitTargets.length === 0 || committing || previewing) return;
     if (batchMissingPoints(batchItems, panMap, accountOverrides).length > 0) return;
+    if (lostEditMessages.length > 0 && !confirmLostEdits) return;
 
     setError(null);
     setCommitting(true);
@@ -379,6 +411,7 @@ export function useInboxImport({
             item.conflictResolutions,
             item.depositoryAnswers,
             accountOverrides,
+            confirmLostEdits,
             true
           );
           updated[i] = { ...item, commitResult: res, commitError: null };
@@ -421,6 +454,7 @@ export function useInboxImport({
         setBatchItems([]);
         setExpandedIds({});
         setAccountOverrides({});
+        setConfirmLostEdits(false);
       }
       setStepText(null);
     } finally {
@@ -466,8 +500,16 @@ export function useInboxImport({
     (s, it) => s + (it.preview?.skipped_before_count || 0),
     0
   );
-  const totalChanged = batchItems.reduce((s, it) => s + (it.preview?.changed_count || 0), 0);
-  const totalRemoved = batchItems.reduce((s, it) => s + (it.preview?.removed_count || 0), 0);
+  const lostEditMessages = committableItems.flatMap(
+    (it) => it.preview?.reread?.lost_edits.map((edit) => edit.message) ?? []
+  );
+  const needsLostEditConfirmation = lostEditMessages.length > 0 && !confirmLostEdits;
+  const rereadNothingChanges =
+    committableItems.length > 0 &&
+    committableItems.every((it) => it.preview?.reread?.nothing_changes === true);
+  const rereadHasChanges = committableItems.some(
+    (it) => !!it.preview?.reread && !it.preview.reread.nothing_changes
+  );
   const totalSettles = batchItems.reduce((s, it) => s + (it.preview?.settles_count || 0), 0);
   const totalQuestions = batchItems.reduce((s, it) => s + (it.preview?.question_count || 0), 0);
   const totalSnaps = batchItems.reduce((s, it) => s + (it.preview?.snapshot_count || 0), 0);
@@ -528,6 +570,12 @@ export function useInboxImport({
     setConfirmReverseId,
     undoResult,
     setUndoResult,
+    confirmLostEdits,
+    setConfirmLostEdits,
+    lostEditMessages,
+    needsLostEditConfirmation,
+    rereadNothingChanges,
+    rereadHasChanges,
     repreviewWithPanMap,
     addFiles,
     removeFile,
@@ -542,8 +590,6 @@ export function useInboxImport({
     totalDups,
     totalConflicts,
     totalSkippedBefore,
-    totalChanged,
-    totalRemoved,
     totalSettles,
     totalQuestions,
     totalSnaps,

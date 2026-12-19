@@ -20,8 +20,6 @@ function preview(overrides: Partial<ImportPreviewResponse> = {}): ImportPreviewR
     duplicate_count: 0,
     conflict_count: 0,
     skipped_before_count: 0,
-    changed_count: 0,
-    removed_count: 0,
     settles_count: 0,
     question_count: 0,
     snapshot_count: 0,
@@ -80,6 +78,12 @@ function state(batchItems: BatchItem[], panMap: Record<string, string> = {}): In
     accountOverrides: {},
     committing: false,
     previewing: false,
+    confirmLostEdits: false,
+    setConfirmLostEdits: () => {},
+    lostEditMessages: [],
+    needsLostEditConfirmation: false,
+    rereadNothingChanges: false,
+    rereadHasChanges: false,
     expandedIds: {},
     diffFilter: {},
     customPanAccounts: {},
@@ -89,8 +93,6 @@ function state(batchItems: BatchItem[], panMap: Record<string, string> = {}): In
     totalDups: 0,
     totalConflicts: 0,
     totalSkippedBefore: 0,
-    totalChanged: 0,
-    totalRemoved: 0,
     totalSettles: 0,
     totalQuestions: 0,
     totalSnaps: 0,
@@ -169,5 +171,84 @@ describe("InboxPreview commit guidance", () => {
       (screen.getByRole("button", { name: /Fix 1 missing point first/ }) as HTMLButtonElement).disabled
     ).toBe(true);
     expect(screen.getByRole("alert").textContent).toContain("Choose Add or Skip");
+  });
+});
+
+
+describe("InboxPreview reread", () => {
+  function rereadPreview(overrides: Record<string, unknown> = {}) {
+    return preview({
+      unconfirmed_accounts: [],
+      reread: {
+        import_file_id: 4,
+        undo_decisions: [],
+        lost_edits: [],
+        holding_changes: [
+          {
+            person: "Aarav (******234F)",
+            account: "Zerodha · ZERODHA-PRIMARY",
+            name: "HDFC Bank Ltd",
+            units_before: "50",
+            units_after: "60",
+          },
+        ],
+        nothing_changes: false,
+        starting_pan_confirmations: {},
+        starting_account_overrides: {},
+        starting_conflict_resolutions: {},
+        starting_depository_answers: {},
+        ...overrides,
+      },
+    } as Partial<ImportPreviewResponse>);
+  }
+
+  it("shows units before and after for each holding, and uses Commit changes when count is 0", () => {
+    const batch = item(rereadPreview());
+    const s = state([batch]);
+    s.expandedIds = { [batch.id]: true };
+    s.totalCommitCount = 0;
+    s.rereadHasChanges = true;
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByText("Aarav (******234F)")).toBeTruthy();
+    expect(screen.getByText("50")).toBeTruthy();
+    expect(screen.getByText("60")).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "Commit changes" }) as HTMLButtonElement).disabled
+    ).toBe(false);
+  });
+
+  it("says Nothing changes when holdings do not change", () => {
+    const batch = item(
+      rereadPreview({ holding_changes: [], nothing_changes: true })
+    );
+    const s = state([batch]);
+    s.expandedIds = { [batch.id]: true };
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getAllByText(/Nothing changes/).length).toBeGreaterThan(0);
+  });
+
+  it("lists lost edits and disables Commit until the tick is checked", () => {
+    const batch = item(
+      rereadPreview({
+        lost_edits: [
+          {
+            kind: "edit",
+            instrument: "HDFC Bank Ltd",
+            account: "Zerodha · ZERODHA-PRIMARY",
+            message: "Your edit to HDFC Bank Ltd would be lost.",
+          },
+        ],
+      })
+    );
+    const s = state([batch]);
+    s.expandedIds = { [batch.id]: true };
+    s.lostEditMessages = ["Your edit to HDFC Bank Ltd would be lost."];
+    s.needsLostEditConfirmation = true;
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByText("Your edit to HDFC Bank Ltd would be lost.")).toBeTruthy();
+    const button = screen.getByRole("button", { name: /Confirm 1 lost change first/ });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+    const tick = screen.getByLabelText(/Confirm that the listed hand edits/);
+    expect(tick).toBeTruthy();
   });
 });

@@ -64,6 +64,8 @@ def pan_confirmation_required(u: object) -> bool:
     existing_pan = getattr(u, "existing_pan", None)
     if getattr(u, "is_secondary_joint_copy", False):
         return False
+    if getattr(u, "linked_account_without_pan", False):
+        return True
     if external_id == "ZERODHA-PRIMARY" and detected_pan is None:
         return True
     if not getattr(u, "needs_confirmation", False):
@@ -114,12 +116,15 @@ def commit_blockers(
         if str(v).strip()
     }
     for u in getattr(preview, "unconfirmed_accounts", []):
-        if getattr(u, "is_secondary_joint_copy", False) or u.account_key in overrides:
+        if getattr(u, "is_secondary_joint_copy", False):
             continue
         provided = confirmations.get(u.account_key)
         if provided:
             if not PAN_RE.match(provided):
                 missing.append(invalid_pan_message(u))
+            continue
+        in_override = u.account_key in overrides
+        if in_override and not getattr(u, "linked_account_without_pan", False):
             continue
         if pan_confirmation_required(u):
             missing.append(pan_required_message(u))

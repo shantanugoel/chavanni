@@ -19,6 +19,7 @@ from chavanni.core.ingest.accounts import (
     clean_account_overrides,
     preferred_institution,
     resolve_account,
+    validate_linked_account_pans,
 )
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
@@ -85,7 +86,7 @@ from chavanni.core.ledger.user_actions import (
 from chavanni.core.ledger_export import (
     commit_ledger_export,
 )
-from chavanni.core.log_redaction import redact_pans
+from chavanni.core.log_redaction import redact_pans_keep_example
 from chavanni.core.secrets import mask_pan
 
 
@@ -296,6 +297,80 @@ def _append_reversal_for_event(
     return True
 
 
+def prepare_commit(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    *,
+    pan_confirmations: Mapping[str, str] | None = None,
+    include_conflicts: bool = False,
+    conflict_resolutions: Mapping[int, str] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
+) -> tuple[dict[int, str], dict[str, str], dict[str, int], dict[str, str]]:
+    """Validate one commit request and return (resolutions, group answers, overrides, confirmations)."""
+    resolutions: dict[int, str] = {}
+    for raw_idx, raw_act in (conflict_resolutions or {}).items():
+        act = str(raw_act).strip().lower()
+        if act not in VALID_CONFLICT_RESOLUTIONS and act not in VALID_QUESTION_ANSWERS:
+            raise IngestionError(f"Unsupported conflict resolution '{raw_act}'.")
+        resolutions[int(raw_idx)] = act
+
+    group_answers: dict[str, str] = {}
+    for raw_key, raw_act in (depository_answers or {}).items():
+        act = str(raw_act).strip().lower()
+        if act not in VALID_QUESTION_ANSWERS:
+            raise IngestionError(f"Unsupported depository answer '{raw_act}'.")
+        group_answers[str(raw_key)] = act
+
+    # Row-index answers from the older single-resolution API still map onto their group.
+    for raw_idx, act in resolutions.items():
+        if act not in VALID_QUESTION_ANSWERS:
+            continue
+        idx = int(raw_idx)
+        for pg in preview.depository_groups:
+            if idx in pg.row_indices:
+                group_answers.setdefault(pg.group_key, act)
+                break
+
+    overrides = clean_account_overrides(conn, account_overrides)
+    confirmations = {
+        str(k): str(v).strip().upper()
+        for k, v in (pan_confirmations or {}).items()
+        if str(v).strip()
+    }
+    validate_linked_account_pans(conn, list(preview.accounts), overrides, confirmations)
+    preview_overrides = dict(preview.account_overrides or {})
+    if preview_overrides:
+        if not overrides:
+            overrides = preview_overrides
+        elif overrides != preview_overrides:
+            raise IngestionError(
+                "The linked account changed since the preview. Preview the file again with this account."
+            )
+    elif overrides:
+        raise IngestionError(
+            "This account was linked only at commit. Preview the file again with this account "
+            "so conflicts are shown."
+        )
+
+    blockers = commit_blockers(
+        preview,
+        pan_confirmations=pan_confirmations,
+        account_overrides=overrides,
+        depository_answers=group_answers,
+        conflict_resolutions=resolutions,
+    )
+    if blockers:
+        raise CommitBlockedError([redact_pans_keep_example(m) for m in blockers])
+    for acc_k, pan_val in confirmations.items():
+        if not PAN_RE.match(pan_val):
+            raise IngestionError(
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. "
+                "Enter a valid PAN, for example ABCDE1234F."
+            )
+    return resolutions, group_answers, overrides, confirmations
+
+
 def commit_import(
     conn: sqlite3.Connection,
     config: Config,
@@ -323,51 +398,15 @@ def commit_import(
             warnings=preview.warnings,
         )
 
-    resolutions: dict[int, str] = {}
-    for raw_idx, raw_act in (conflict_resolutions or {}).items():
-        act = str(raw_act).strip().lower()
-        if act not in VALID_CONFLICT_RESOLUTIONS and act not in VALID_QUESTION_ANSWERS:
-            raise IngestionError(f"Unsupported conflict resolution '{raw_act}'.")
-        resolutions[int(raw_idx)] = act
-
-    group_answers: dict[str, str] = {}
-    for raw_key, raw_act in (depository_answers or {}).items():
-        act = str(raw_act).strip().lower()
-        if act not in VALID_QUESTION_ANSWERS:
-            raise IngestionError(f"Unsupported depository answer '{raw_act}'.")
-        group_answers[str(raw_key)] = act
-
-    # Row-index answers from the older single-resolution API still map onto their group.
-    for raw_idx, act in resolutions.items():
-        if act not in VALID_QUESTION_ANSWERS:
-            continue
-        idx = int(raw_idx)
-        for pg in preview.depository_groups:
-            if idx in pg.row_indices:
-                group_answers.setdefault(pg.group_key, act)
-                break
-
-    overrides = clean_account_overrides(conn, account_overrides)
-    blockers = commit_blockers(
+    resolutions, group_answers, overrides, confirmations = prepare_commit(
+        conn,
         preview,
         pan_confirmations=pan_confirmations,
-        account_overrides=overrides,
-        depository_answers=group_answers,
-        conflict_resolutions=resolutions,
+        include_conflicts=include_conflicts,
+        conflict_resolutions=conflict_resolutions,
+        depository_answers=depository_answers,
+        account_overrides=account_overrides,
     )
-    if blockers:
-        raise CommitBlockedError([redact_pans(m) for m in blockers])
-
-    confirmations = {
-        k: v.strip().upper()
-        for k, v in (pan_confirmations or {}).items()
-        if str(v).strip()
-    }
-    for acc_k, pan_val in confirmations.items():
-        if not PAN_RE.match(pan_val):
-            raise IngestionError(
-                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
-            )
 
     now = datetime.now(UTC).isoformat()
     with write_tx(conn):
@@ -434,29 +473,11 @@ def _import_transaction(
     confirmations = pan_confirmations
     overrides = account_overrides
 
-    if preview.reread_import_id is not None:
-        existing_imp = conn.execute(
-            "SELECT id, status, summary, sha256 FROM import_files WHERE id = ?",
-            (preview.reread_import_id,),
-        ).fetchone()
-        if existing_imp is None:
-            raise IngestionError(f"Import #{preview.reread_import_id} was not found.")
-        if existing_imp["sha256"] != preview.file_sha256:
-            raise IngestionError(
-                f"The saved file for import #{preview.reread_import_id} does not match its "
-                "recorded hash. Nothing was changed."
-            )
-    else:
-        existing_imp = conn.execute(
-            "SELECT id, status, summary, sha256 FROM import_files WHERE sha256 = ? AND parser_version = ?",
-            (preview.file_sha256, preview.parser_version),
-        ).fetchone()
-    if (
-        existing_imp is not None
-        and existing_imp["status"] == "committed"
-        and not force_reparse
-        and preview.reread_import_id is None
-    ):
+    existing_imp = conn.execute(
+        "SELECT id, status, summary FROM import_files WHERE sha256 = ? AND parser_version = ?",
+        (preview.file_sha256, preview.parser_version),
+    ).fetchone()
+    if existing_imp is not None and existing_imp["status"] == "committed" and not force_reparse:
         return _RunOutcome(
             result=ImportResult(
                 import_file_id=int(existing_imp["id"]),
@@ -485,26 +506,9 @@ def _import_transaction(
 
     if existing_imp is not None:
         import_file_id = int(existing_imp["id"])
-        clash = conn.execute(
-            "SELECT id FROM import_files WHERE sha256 = ? AND parser_version = ? AND id != ?",
-            (preview.file_sha256, preview.parser_version, import_file_id),
-        ).fetchone()
-        if clash is not None:
-            raise IngestionError(
-                f"Import #{clash['id']} already holds this file with the current parser version. "
-                "Undo or reverse it before reading this import again."
-            )
         conn.execute(
-            "UPDATE import_files SET filename = ?, parser_version = ?, source_kind = ?, "
-            "status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
-            (
-                preview.filename,
-                preview.parser_version,
-                preview.source_kind,
-                now,
-                json.dumps(summary),
-                import_file_id,
-            ),
+            "UPDATE import_files SET filename = ?, status = 'committed', imported_at = ?, summary = ? WHERE id = ?",
+            (preview.filename, now, json.dumps(summary), import_file_id),
         )
         conn.execute(
             "DELETE FROM statement_snapshots WHERE import_file_id = ?",
@@ -633,23 +637,11 @@ def _import_transaction(
                     diff, account_ids[ev.account_key], instrument_ids[ev.instrument_key]
                 )
 
-    for diff in preview.diff_events:
-        if diff.status in ("changed", "removed") and diff.previous_event_id is not None:
-            reason = "reread_changed" if diff.status == "changed" else "reread_removed"
-            if _append_reversal_for_event(
-                conn,
-                int(diff.previous_event_id),
-                import_file_id,
-                now,
-                {"reason": reason},
-            ):
-                active_count_cache.clear()
-
     incoming_rows: list[IncomingRow] = []
     conflict_actions = {
         diff.row_index: resolutions.get(diff.row_index, "keep_both" if include_conflicts else "skip")
         for diff in preview.diff_events
-        if diff.status in ("conflict", "skipped_before")
+        if diff.status == "conflict"
     }
     replaced_ids = frozenset(
         diff.conflicting_event_id
@@ -659,10 +651,10 @@ def _import_transaction(
     )
     for diff in preview.diff_events:
         ev = diff.event
-        if diff.status in ("duplicate", "removed"):
+        if diff.status == "duplicate":
             continue
         is_dep_candidate = _is_depository_event(ev)
-        if diff.status in ("conflict", "skipped_before"):
+        if diff.status == "conflict":
             action = conflict_actions.get(diff.row_index, resolutions.get(diff.row_index))
             if action == "skip":
                 continue
@@ -671,7 +663,7 @@ def _import_transaction(
         if ev.event_type not in BROKER_EVENT_TYPES and not is_dep_candidate:
             continue
         acc_id = account_ids[ev.account_key]
-        if diff.status != "changed" and action != "keep_both":
+        if action != "keep_both":
             held = _occurrences_held(acc_id, ev)
             if replaced_ids and ev.occurrence_index < held:
                 held -= sum(
@@ -869,10 +861,10 @@ def _import_transaction(
 
     inserted_event_ids: dict[int, int] = {}
     for diff in preview.diff_events:
-        if diff.status in ("duplicate", "removed"):
+        if diff.status == "duplicate":
             continue
         action = "insert"
-        if diff.status in ("conflict", "skipped_before"):
+        if diff.status == "conflict":
             action = conflict_actions[diff.row_index]
             if action == "add":
                 raise IngestionError(
@@ -921,7 +913,7 @@ def _import_transaction(
         inst_id = instrument_ids[ev.instrument_key]
         ckey = (preview.source_kind, acc_id, ev.dedup_key)
         held = _occurrences_held(acc_id, ev)
-        if diff.status != "changed" and action != "keep_both" and ev.occurrence_index < held:
+        if action != "keep_both" and ev.occurrence_index < held:
             skipped_dups += 1
             continue
 
@@ -1064,6 +1056,7 @@ def _import_transaction(
             account_pans=account_pans,
             confirmations=confirmations,
             conflict_actions=conflict_actions,
+            account_overrides=overrides,
             answers={
                 gkey: ans
                 for gkey, ans in chosen_answers.items()
@@ -1190,6 +1183,7 @@ def _store_commit(
     account_pans: Mapping[str, str | None],
     confirmations: Mapping[str, str],
     conflict_actions: Mapping[int, str],
+    account_overrides: Mapping[str, int],
     answers: Mapping[str, str],
     force_reparse: bool,
 ) -> None:
@@ -1205,11 +1199,7 @@ def _store_commit(
     the row that held it: that row is the same row, so a change made on it is a change to this
     file's row once the file that made it is gone.
     """
-    events = [
-        d.event
-        for d in sorted(preview.diff_events, key=lambda d: d.row_index)
-        if d.status != "removed"
-    ]
+    events = [d.event for d in sorted(preview.diff_events, key=lambda d: d.row_index)]
     held: dict[str, str] = {}
     for d in preview.diff_events:
         if d.held_event_id is None:
@@ -1222,7 +1212,7 @@ def _store_commit(
     # For each conflict row, the origin of the row its answer was about.
     partners: dict[str, str] = {}
     for d in preview.diff_events:
-        if d.status in ("conflict", "skipped_before") and d.conflicting_event_id is not None:
+        if d.status == "conflict" and d.conflicting_event_id is not None:
             origin = conn.execute(
                 "SELECT origin FROM ledger_events WHERE id = ?", (d.conflicting_event_id,)
             ).fetchone()[0]
@@ -1232,14 +1222,11 @@ def _store_commit(
     for d in preview.diff_events:
         ev = d.event
         # A row that was answered replace or keep both is in the ledger, beside the rows it left.
-        kept = d.status in ("conflict", "skipped_before") and conflict_actions.get(d.row_index) in (
+        kept = d.status == "conflict" and conflict_actions.get(d.row_index) in (
             "keep_both",
             "replace_existing",
         )
-        if (
-            not (d.held_duplicate or d.status in ("new", "changed") or kept)
-            or ev.detail.get("cdsl_depository_txn")
-        ):
+        if not (d.held_duplicate or d.status == "new" or kept) or ev.detail.get("cdsl_depository_txn"):
             continue
         acc_id, inst_id = account_ids[ev.account_key], instrument_ids[ev.instrument_key]
         pan = account_pans[ev.account_key]
@@ -1264,6 +1251,7 @@ def _store_commit(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
         "account_ids": dict(account_ids),
+        "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),
         "account_states": account_states(conn),
         "instrument_ids": dict(instrument_ids),

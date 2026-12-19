@@ -1,8 +1,7 @@
 """Structured guidance when no parser fits a file (issue #37).
 
-The inspection result (`FileInspection`) is deliberately parser-independent so later column
-mapping (#40) can reuse the same kind, header row, delimiter and column names. Guidance never
-returns row contents and masks personal numbers in anything it does show.
+Only column headings made of fixed words are ever shown; all other cells, other rows and sheet
+names stay private. At most the first 50 rows are read for this message.
 """
 
 from __future__ import annotations
@@ -10,11 +9,15 @@ from __future__ import annotations
 import csv
 import io
 import re
+import zipfile
 from dataclasses import dataclass
 from typing import Any
+from xml.etree import ElementTree as ET
 
 from chavanni.core.ingest.models import IngestionError
 from chavanni.core.log_redaction import redact_pans
+
+MAX_GUIDANCE_ROWS = 50
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,18 +34,17 @@ class SupportedFormat:
 
 @dataclass(frozen=True, slots=True)
 class FileInspection:
-    """What an unrecognised file looks like, without any row contents."""
+    """What an unrecognised file looks like, without row contents or sheet names."""
 
     kind: str  # csv | excel | pdf | locked_pdf | other
     kind_label: str
     columns: tuple[str, ...] = ()
-    sheet_names: tuple[str, ...] = ()
+    other_columns: int = 0
     brand: str | None = None
     header_row_index: int | None = None
     delimiter: str | None = None
-    # Raw names for a later column-mapping feature; never returned to the browser.
+    # The qualifying header cells only, reusable by #40 without exposing anything else.
     raw_columns: tuple[str, ...] = ()
-    raw_sheet_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,8 +69,8 @@ class UnknownFileInfo:
         return self.inspection.columns
 
     @property
-    def sheet_names(self) -> tuple[str, ...]:
-        return self.inspection.sheet_names
+    def other_columns(self) -> int:
+        return self.inspection.other_columns
 
     @property
     def brand(self) -> str | None:
@@ -125,8 +127,23 @@ _KNOWN_BRANDS = (
     "NSDL",
     "CDSL",
 )
-_LONG_DIGITS = re.compile(r"\d{6,}")
 _ARTICLE = {"csv": "a", "excel": "an", "pdf": "a", "locked_pdf": "a", "other": "an"}
+
+# Every word of a cell must be one of these for the cell to be shown as a column heading.
+COLUMN_WORDS = frozenset(
+    """
+    account accounts address amount amounts asset avg average balance bo boid buy cap category
+    client code counter credit current date dates datetime day debit description detail details
+    dt earmarked entry exch exchange execution executed folio folios free from fund funds
+    holding holdings id ids in instrument isin locked market name names narration nav no number
+    numbers order orders out pan particular particulars party pledged price prices qty quantity
+    quantities rate rates remarks sale script scrip security segment sell series settlement
+    share shares side status stock stocks sub symbol symbols time timestamp to total trade trading
+    txn type types unit units value values
+    """.split()
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+_LONG_DIGITS = re.compile(r"\d{6,}")
 
 
 def mask_column_name(name: object) -> str:
@@ -144,9 +161,31 @@ def _brand_in(texts: list[str]) -> str | None:
     return None
 
 
+def _is_column_cell(cell: str) -> bool:
+    words = _WORD_RE.findall(str(cell).strip().lower())
+    return bool(words) and all(word in COLUMN_WORDS for word in words)
+
+
+def _header_from_rows(rows: list[list[str]]) -> tuple[tuple[str, ...], int, int | None]:
+    """The row with the most column-word cells (at least two); never other row text."""
+    best: tuple[int, int, tuple[str, ...], int] | None = None
+    for row_index, row in enumerate(rows, start=1):
+        cells = [str(c).strip() for c in row if str(c).strip()]
+        qualifying = [c for c in cells if _is_column_cell(c)]
+        if len(qualifying) < 2:
+            continue
+        columns = tuple(mask_column_name(c) for c in qualifying)
+        candidate = (len(columns), -row_index, columns, len(cells) - len(qualifying))
+        if best is None or candidate[:2] > best[:2]:
+            best = candidate
+    if best is None:
+        return (), 0, None
+    _, negative_row, columns, other = best
+    return columns, other, -negative_row
+
+
 def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     locked = False
-    text = ""
     try:
         import pypdfium2 as pdfium
 
@@ -157,140 +196,213 @@ def _pdf_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
                 locked = True
             doc = None
         if doc is not None:
-            try:
-                pages: list[str] = []
-                for index in range(min(2, len(doc))):
-                    page = doc[index]
-                    try:
-                        text_page = page.get_textpage()
-                        try:
-                            pages.append(text_page.get_text_range())
-                        finally:
-                            text_page.close()
-                    finally:
-                        page.close()
-                text = " ".join(pages)
-            finally:
-                doc.close()
+            doc.close()
     except Exception:  # noqa: BLE001 - a damaged PDF is still a PDF for guidance
         pass
     kind = "locked_pdf" if locked else "pdf"
     label = "Locked PDF document" if locked else "PDF document"
-    brand = _brand_in([filename, text]) if text else _brand_in([filename])
-    return FileInspection(kind=kind, kind_label=label, brand=brand)
+    return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
+
+
+def _decode_csv_head(raw_bytes: bytes) -> str:
+    head = raw_bytes[:2 * 1024 * 1024]
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return head.decode("utf-16", errors="strict")
+        except UnicodeDecodeError:
+            pass
+    try:
+        return head.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError:
+        pass
+    if b"\x00" in head[:400]:
+        even = head[0:400:2].count(0)
+        odd = head[1:400:2].count(0)
+        for encoding in ("utf-16-le", "utf-16-be") if even >= odd else ("utf-16-be", "utf-16-le"):
+            try:
+                return head.decode(encoding, errors="strict")
+            except UnicodeDecodeError:
+                continue
+    return head.decode("latin-1", errors="replace")
+
+
+def _csv_rows_for(text: str, delimiter: str) -> list[list[str]]:
+    rows: list[list[str]] = []
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+        for row in reader:
+            if not any(str(cell).strip() for cell in row):
+                continue
+            rows.append([str(cell).strip() for cell in row])
+            if len(rows) >= MAX_GUIDANCE_ROWS:
+                break
+    except csv.Error:
+        pass
+    return rows
 
 
 def _csv_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
-    text: str | None = None
-    for encoding in ("utf-8-sig", "utf-16", "latin-1"):
-        try:
-            text = raw_bytes[:131072].decode(encoding, errors="strict")
-            break
-        except (UnicodeDecodeError, LookupError):
-            continue
-    if text is None:
-        text = raw_bytes[:131072].decode("utf-8", errors="replace")
+    text = _decode_csv_head(raw_bytes)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    sample_lines = [line for line in text.split("\n") if line.strip()][:20]
-    delimiter = ","
-    best = 0
-    for cand in (",", "\t", ";", "|"):
-        count = max((line.count(cand) for line in sample_lines[:10]), default=0)
-        if count > best:
-            best = count
-            delimiter = cand
-    raw_columns: list[str] = []
-    header_row_index: int | None = None
-    best_cells: list[str] = []
-    try:
-        reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-        for row_index, row in enumerate(reader, start=1):
-            if row_index > 20:
-                break
-            cells = [str(cell).strip() for cell in row if str(cell).strip()]
-            if len(cells) >= 2 and len(cells) > len(best_cells):
-                best_cells = cells
-                header_row_index = row_index
-            elif len(best_cells) == 0 and cells:
-                best_cells = cells
-                header_row_index = row_index
-        raw_columns = best_cells[:80]
-    except csv.Error:
-        first_line = sample_lines[0] if sample_lines else ""
-        raw_columns = [p.strip().strip('"') for p in first_line.split(delimiter) if p.strip()]
-    columns = tuple(mask_column_name(c) for c in raw_columns)
-    brand = _brand_in([filename, *raw_columns])
+    best: tuple[int, int, int, str, tuple[str, ...], int] | None = None
+    # (header_row, qualifying_count, -max_cells, delimiter, columns, other)
+    fallback: tuple[int, str] | None = None
+    for delimiter in (",", "\t", ";", "|"):
+        rows = _csv_rows_for(text, delimiter)
+        columns, other, header_row = _header_from_rows(rows)
+        max_cells = max((sum(1 for c in row if c.strip()) for row in rows), default=0)
+        if header_row is not None:
+            score = (header_row, -len(columns), -max_cells, delimiter, columns, other)
+            if best is None or (len(columns), -header_row, max_cells) > (
+                len(best[4]), -best[0], -best[2]
+            ):
+                best = score
+        elif fallback is None or max_cells > fallback[0]:
+            fallback = (max_cells, delimiter)
+    if best is not None:
+        _, _, _, delimiter, columns, other = best
+        return FileInspection(
+            kind="csv",
+            kind_label="CSV file",
+            columns=columns,
+            other_columns=other,
+            brand=_brand_in([filename]),
+            header_row_index=best[0],
+            delimiter=delimiter,
+            raw_columns=columns,
+        )
     return FileInspection(
         kind="csv",
         kind_label="CSV file",
-        columns=columns,
-        brand=brand,
-        header_row_index=header_row_index,
-        delimiter=delimiter,
-        raw_columns=tuple(raw_columns),
+        brand=_brand_in([filename]),
+        delimiter=(fallback[1] if fallback else ","),
     )
 
 
-def _excel_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
-    raw_sheets: list[str] = []
-    raw_columns: list[str] = []
-    header_row_index: int | None = None
-    brand_texts: list[str] = [filename]
-    try:
-        import openpyxl
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
 
-        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=True)
-        try:
-            raw_sheets = [str(name) for name in wb.sheetnames]
-            brand_texts.extend(raw_sheets)
-            best_cells: list[str] = []
-            best_row: int | None = None
-            for ws in wb.worksheets[:10]:
-                if hasattr(ws, "reset_dimensions"):
-                    ws.reset_dimensions()
-                candidates: list[tuple[int, list[str]]] = []
-                titles: list[str] = []
-                for row_index, row in enumerate(ws.iter_rows(values_only=True), start=1):
-                    if row_index > 40:
-                        break
-                    cells = [
-                        str(value).strip()
-                        for value in row
-                        if value is not None and str(value).strip() != ""
-                    ]
-                    if not cells:
+
+def _xlsx_rows(raw_bytes: bytes, limit: int = MAX_GUIDANCE_ROWS) -> list[list[str]]:
+    """Read at most `limit` non-empty rows from the first sheet(s) without openpyxl's full parse."""
+    rows: list[list[tuple[str, object]]] = []
+    needed_shared: set[int] = set()
+    with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+        names = set(zf.namelist())
+        sheet_paths: list[str] = []
+        rels_path = "xl/_rels/workbook.xml.rels"
+        if "xl/workbook.xml" in names and rels_path in names:
+            rel_map: dict[str, str] = {}
+            with zf.open(rels_path) as f:
+                for _, elem in ET.iterparse(f, events=("end",)):
+                    if _local(elem.tag) == "Relationship":
+                        rid = elem.attrib.get("Id")
+                        target = elem.attrib.get("Target")
+                        if rid and target:
+                            if target.startswith("/"):
+                                rel_map[rid] = target.lstrip("/")
+                            else:
+                                rel_map[rid] = "xl/" + target.lstrip("./")
+                    elem.clear()
+            with zf.open("xl/workbook.xml") as f:
+                for _, elem in ET.iterparse(f, events=("end",)):
+                    if _local(elem.tag) == "sheet":
+                        rid = next((v for k, v in elem.attrib.items() if k.endswith("}id") or k == "r:id"), None)
+                        target = rel_map.get(rid or "")
+                        if target in names and target not in sheet_paths:
+                            sheet_paths.append(target)
+                    elem.clear()
+        if not sheet_paths:
+            sheet_paths = sorted(
+                n for n in names if n.startswith("xl/worksheets/") and n.endswith(".xml")
+            )
+        for path in sheet_paths:
+            if len(rows) >= limit:
+                break
+            with zf.open(path) as f:
+                for _, elem in ET.iterparse(f, events=("end",)):
+                    if _local(elem.tag) != "row":
                         continue
-                    if len(cells) == 1:
-                        titles.append(cells[0])
-                    elif len(cells) <= 100:
-                        candidates.append((row_index, cells))
-                if not candidates:
-                    brand_texts.extend(titles[:3])
-                    continue
-                row_index, cells = max(candidates, key=lambda item: (len(item[1]), -item[0]))
-                brand_texts.extend(tent for tent in titles if len(tent) <= 120)
-                brand_texts.extend(cells[:20])
-                if len(cells) > len(best_cells):
-                    best_cells = cells
-                    best_row = row_index
-            raw_columns = best_cells[:80]
-            header_row_index = best_row
-        finally:
-            wb.close()
-    except Exception:  # noqa: BLE001 - a damaged workbook still gets Excel guidance
-        pass
-    columns = tuple(mask_column_name(c) for c in raw_columns)
-    sheets = tuple(mask_column_name(s) for s in raw_sheets[:20])
-    brand = _brand_in(brand_texts)
+                    cells: list[tuple[int, tuple[str, object]]] = []
+                    for c in elem:
+                        if _local(c.tag) != "c":
+                            continue
+                        ref = c.attrib.get("r", "")
+                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+                        col = 0
+                        for ch in letters:
+                            col = col * 26 + (ord(ch) - 64)
+                        if col <= 0:
+                            col = len(cells) + 1
+                        cell_type = c.attrib.get("t", "")
+                        value: object = ""
+                        if cell_type == "inlineStr":
+                            value = "".join(t.text or "" for t in c.iter() if _local(t.tag) == "t")
+                        else:
+                            v = next((ch for ch in c if _local(ch.tag) == "v"), None)
+                            raw_v = v.text if v is not None and v.text is not None else ""
+                            if cell_type == "s":
+                                try:
+                                    idx = int(raw_v)
+                                except ValueError:
+                                    idx = -1
+                                if idx >= 0:
+                                    needed_shared.add(idx)
+                                value = ("shared", idx)
+                            else:
+                                value = raw_v
+                        cells.append((col, value))
+                    cells.sort(key=lambda item: item[0])
+                    row_cells = [val for _, val in cells if val != ""]
+                    if row_cells:
+                        rows.append(row_cells)
+                        if len(rows) >= limit:
+                            elem.clear()
+                            break
+                    elem.clear()
+        shared: dict[int, str] = {}
+        if needed_shared and "xl/sharedStrings.xml" in names:
+            max_needed = max(needed_shared)
+            with zf.open("xl/sharedStrings.xml") as f:
+                index = 0
+                for _, elem in ET.iterparse(f, events=("end",)):
+                    if _local(elem.tag) != "si":
+                        continue
+                    if index in needed_shared:
+                        shared[index] = "".join(
+                            t.text or "" for t in elem.iter() if _local(t.tag) == "t"
+                        )
+                    index += 1
+                    elem.clear()
+                    if index > max_needed:
+                        break
+    out: list[list[str]] = []
+    for row in rows:
+        out_row: list[str] = []
+        for value in row:
+            if isinstance(value, tuple):
+                out_row.append(shared.get(int(value[1]), "") if value[0] == "shared" else "")
+            else:
+                out_row.append(str(value))
+        out.append(out_row)
+    return out
+
+
+def _excel_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
+    rows: list[list[str]] = []
+    try:
+        rows = _xlsx_rows(raw_bytes)
+    except Exception:  # noqa: BLE001 - damaged or unusual workbook still gets guidance
+        rows = []
+    columns, other, header_row = _header_from_rows(rows)
     return FileInspection(
         kind="excel",
         kind_label="Excel workbook",
         columns=columns,
-        sheet_names=sheets,
-        brand=brand,
-        header_row_index=header_row_index,
-        raw_columns=tuple(raw_columns),
-        raw_sheet_names=tuple(raw_sheets),
+        other_columns=other,
+        brand=_brand_in([filename]),
+        header_row_index=header_row,
+        raw_columns=columns,
     )
 
 
@@ -307,7 +419,6 @@ def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
         return FileInspection(kind="excel", kind_label="Excel workbook")
     if lower.endswith((".csv", ".txt")):
         return _csv_inspect(raw_bytes, name)
-    # A text table without a known extension is still a CSV-like file; binary is something else.
     sample = raw_bytes[:4096]
     if sample and b"\x00" not in sample and any(sep in sample for sep in (b",", b"\t", b";")):
         return _csv_inspect(raw_bytes, name)
@@ -336,7 +447,7 @@ def _recommended_for(inspection: FileInspection) -> tuple[SupportedFormat, ...]:
 
 
 def _looks_like_note(inspection: FileInspection) -> str | None:
-    cols = {c.strip().lower() for c in inspection.raw_columns}
+    cols = {c.strip().lower() for c in inspection.columns}
     if {"quantity available", "average price", "unrealized p&l"} <= cols or {
         "present value",
         "unrealized p&l pct",
@@ -357,11 +468,9 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
             "Legacy .xls format is not supported directly. Please download/save as .xlsx or .csv."
         )
     if inspection.kind == "other" and not parts:
-        parts.append(f"Unrecognized file format for '{filename}'.")
+        parts.append("Unrecognized file format.")
     if inspection.brand:
-        parts.append(
-            f"This looks like a {inspection.brand} export ({inspection.kind_label})."
-        )
+        parts.append(f"This looks like a {inspection.brand} export ({inspection.kind_label}).")
     else:
         parts.append(
             f"This looks like {_ARTICLE.get(inspection.kind, 'a')} {inspection.kind_label.lower()}."
@@ -370,15 +479,19 @@ def build_unknown_file_info(raw_bytes: bytes, filename: str) -> UnknownFileInfo:
     if note:
         parts.append(note)
     if inspection.columns:
-        parts.append("Columns found: " + ", ".join(inspection.columns) + ".")
+        others = (
+            f" (and {inspection.other_columns} other"
+            f"{'s' if inspection.other_columns != 1 else ''})"
+            if inspection.other_columns
+            else ""
+        )
+        parts.append("Columns found: " + ", ".join(inspection.columns) + others + ".")
     elif inspection.kind in ("csv", "excel"):
-        parts.append("No column header row was found.")
+        parts.append("No column headings were found.")
     elif inspection.kind == "locked_pdf":
         parts.append("It is locked with a password.")
     elif inspection.kind == "pdf":
         parts.append("It does not look like a CAMS/KFintech or NSDL/CDSL CAS statement.")
-    if inspection.sheet_names:
-        parts.append("Sheets: " + ", ".join(inspection.sheet_names) + ".")
     parts.append(
         "Supported formats: "
         + "; ".join(f"{f.name} ({f.format}) — {f.download}" for f in supported)
@@ -412,7 +525,7 @@ class UnknownFileError(IngestionError):
             "file_kind_label": info.kind_label,
             "brand": info.brand,
             "columns": list(info.columns),
-            "sheet_names": list(info.sheet_names),
+            "other_columns": info.other_columns,
             "supported_formats": [f.as_dict() for f in info.supported],
             "recommended_downloads": [f.as_dict() for f in info.recommended],
         }
@@ -427,6 +540,8 @@ def is_unknown_file_error(exc: BaseException) -> bool:
 
 
 __all__ = [
+    "COLUMN_WORDS",
+    "MAX_GUIDANCE_ROWS",
     "SUPPORTED_FORMATS",
     "FileInspection",
     "SupportedFormat",

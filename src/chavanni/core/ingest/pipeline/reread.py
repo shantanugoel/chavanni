@@ -1,0 +1,712 @@
+"""Read an imported file again: undo its import, then import the saved file (issue #37).
+
+Preview does the undo inside a savepoint, runs the ordinary preview on that state and rolls back.
+Commit does the undo and the ordinary import in one write transaction. The ledger therefore ends
+up exactly as Undo followed by importing the saved file. Nothing here pairs old and new rows: the
+saved PANs, linked accounts, conflict answers and depository answers are matched by account key
+and row content and used as starting choices only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections import Counter, defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from chavanni.core.config import Config
+from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.conflicts import active_ledger_row, incoming_fingerprint
+from chavanni.core.ingest.models import (
+    ImportPreview,
+    ImportResult,
+    IngestionError,
+    UndoDecision,
+)
+from chavanni.core.ingest.pipeline.commit import (
+    _import_transaction,
+    prepare_commit,
+)
+from chavanni.core.ingest.pipeline.common import VALID_QUESTION_ANSWERS
+from chavanni.core.ingest.pipeline.preview import preview_import_with_auto_unlock
+from chavanni.core.ingest.pipeline.undo import (
+    _load_commit,
+    reverse_import_in_transaction,
+)
+from chavanni.core.ledger.engine import load_ledger, replay_lots
+from chavanni.core.ledger.quality import plain_units
+from chavanni.core.secrets import mask_pan
+
+_FINGERPRINT_TABLES = (
+    "pans",
+    "accounts",
+    "instruments",
+    "ledger_events",
+    "import_files",
+    "import_commits",
+    "user_actions",
+    "saved_records",
+    "skipped_conflicts",
+    "statement_snapshots",
+    "statement_account_lists",
+    "corporate_actions",
+    "scheme_classification",
+    "nav_2018_01_31",
+    "mf_portfolio_holdings",
+    "app_settings",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class LostEdit:
+    kind: str  # edit | delete
+    instrument: str
+    account: str
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class HoldingChange:
+    person: str
+    account: str
+    name: str
+    units_before: Decimal
+    units_after: Decimal
+
+
+@dataclass(slots=True)
+class RereadContext:
+    import_file_id: int
+    state_fingerprint: str
+    confirmations: dict[str, str] = field(default_factory=dict)
+    account_overrides: dict[str, int] = field(default_factory=dict)
+    conflict_resolutions: dict[int, str] = field(default_factory=dict)
+    depository_answers: dict[str, str] = field(default_factory=dict)
+    undo_decisions: tuple[UndoDecision, ...] = ()
+    lost_edits: tuple[LostEdit, ...] = ()
+    holding_changes: tuple[HoldingChange, ...] = ()
+    nothing_changes: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class _LedgerView:
+    units: dict[tuple[int, int], Decimal]
+    events: dict[tuple[int, int], tuple[tuple[object, ...], ...]]
+    snapshots: tuple[tuple[object, ...], ...]
+    account_lists: tuple[tuple[object, ...], ...]
+    accounts: dict[int, tuple[str | None, str, str, str]]
+    instruments: dict[int, str]
+    pan_labels: dict[str, str]
+
+    def event_counter(self) -> Counter[tuple[object, ...]]:
+        count: Counter[tuple[object, ...]] = Counter()
+        for key, rows in self.events.items():
+            for row in rows:
+                count[(key, row)] += 1
+        return count
+
+    def semantic(self) -> tuple[object, ...]:
+        return (
+            tuple(sorted((k, v) for k, v in self.events.items())),
+            self.snapshots,
+            self.account_lists,
+            tuple(sorted(self.units.items())),
+        )
+
+
+def state_fingerprint(conn: sqlite3.Connection) -> str:
+    """Stable digest of the ledger data a re-read preview saw (any write since makes it stale)."""
+    digest = hashlib.sha256()
+    for table in _FINGERPRINT_TABLES:
+        try:
+            rows = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+        except sqlite3.Error:
+            continue
+        digest.update(table.encode())
+        for row in rows:
+            try:
+                digest.update(json.dumps(tuple(row), default=str).encode())
+            except (TypeError, ValueError):
+                digest.update(repr(tuple(row)).encode())
+            digest.update(b"\n")
+    return digest.hexdigest()
+
+
+def _event_sig(row: sqlite3.Row) -> tuple[object, ...]:
+    try:
+        detail = json.loads(str(row["detail"] or "{}"))
+    except (json.JSONDecodeError, TypeError):
+        detail = {}
+    if isinstance(detail, dict):
+        detail = {k: v for k, v in detail.items() if k not in ("edited_from_event_id",)}
+    return (
+        str(row["event_type"]),
+        str(row["trade_date"]),
+        str(row["settle_date"] or ""),
+        plain_units(Decimal(str(row["quantity"]))),
+        plain_units(Decimal(str(row["price"]))),
+        plain_units(Decimal(str(row["amount"]))),
+        plain_units(Decimal(str(row["fees"]))),
+        str(row["currency"]),
+        json.dumps(detail, sort_keys=True, separators=(",", ":"), default=str),
+    )
+
+
+def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
+    ledger = load_ledger(conn)
+    rep = replay_lots(ledger)
+    events: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
+    for row in conn.execute(
+        """
+        SELECT * FROM ledger_events le
+        WHERE le.event_type != 'REVERSAL'
+          AND NOT EXISTS (
+              SELECT 1 FROM ledger_events rev
+              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
+          )
+        ORDER BY le.id
+        """
+    ):
+        events[(int(row["account_id"]), int(row["instrument_id"]))].append(_event_sig(row))
+    snapshots = tuple(
+        sorted(
+            (
+                int(r["account_id"]),
+                int(r["instrument_id"]),
+                str(r["as_of"]),
+                str(r["reported_units"]),
+                None if r["reported_value"] is None else str(r["reported_value"]),
+                str(r["source_kind"]),
+            )
+            for r in conn.execute("SELECT * FROM statement_snapshots")
+        )
+    )
+    account_lists = tuple(
+        sorted(
+            (
+                int(r["account_id"]),
+                str(r["as_of"]),
+                int(r["complete"]),
+                str(r["source_kind"]),
+            )
+            for r in conn.execute("SELECT * FROM statement_account_lists")
+        )
+    )
+    accounts = {
+        int(r["id"]): (
+            r["owner_pan"],
+            str(r["kind"]),
+            str(r["institution"] or ""),
+            str(r["external_id"] or ""),
+        )
+        for r in conn.execute("SELECT id, owner_pan, kind, institution, external_id FROM accounts")
+    }
+    instruments = {
+        int(r["id"]): str(r["name"])
+        for r in conn.execute("SELECT id, name FROM instruments")
+    }
+    pan_labels = {
+        str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
+    }
+    return _LedgerView(
+        units=dict(rep.units_by_acc_inst),
+        events={k: tuple(v) for k, v in events.items()},
+        snapshots=snapshots,
+        account_lists=account_lists,
+        accounts=accounts,
+        instruments=instruments,
+        pan_labels=pan_labels,
+    )
+
+
+def _account_instrument_text(
+    conn: sqlite3.Connection, account_id: int, instrument_id: int
+) -> tuple[str, str]:
+    acc = conn.execute(
+        "SELECT institution, external_id FROM accounts WHERE id = ?", (account_id,)
+    ).fetchone()
+    inst = conn.execute("SELECT name FROM instruments WHERE id = ?", (instrument_id,)).fetchone()
+    account = f"{acc['institution']} · {acc['external_id']}" if acc else f"account #{account_id}"
+    instrument = str(inst["name"]) if inst else f"instrument #{instrument_id}"
+    return instrument, account
+
+
+@dataclass(frozen=True, slots=True)
+class _DeleteEffect:
+    lost: LostEdit
+    signature: tuple[object, ...]
+    count_before: int
+
+
+def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
+    effects: dict[int, LostEdit] = {}
+    for action in conn.execute(
+        "SELECT seq, instrument_id FROM user_actions WHERE kind = 'edit' ORDER BY seq"
+    ):
+        seq = int(action["seq"])
+        row = conn.execute(
+            """
+            SELECT * FROM ledger_events le WHERE le.origin = ? AND le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            ORDER BY le.id DESC LIMIT 1
+            """,
+            (f"e{seq}",),
+        ).fetchone()
+        if row is None:
+            continue
+        instrument, account = _account_instrument_text(
+            conn, int(row["account_id"]), int(row["instrument_id"])
+        )
+        message = (
+            f"Your edit to {instrument} in {account} on {row['trade_date']} "
+            f"(quantity {plain_units(Decimal(str(row['quantity'])))}) would be lost: "
+            "the file will be imported as parsed again."
+        )
+        effects[seq] = LostEdit(kind="edit", instrument=instrument, account=account, message=message)
+    return effects
+
+
+def _delete_effects(conn: sqlite3.Connection, view: _LedgerView) -> list[_DeleteEffect]:
+    counts = view.event_counter()
+    effects: list[_DeleteEffect] = []
+    for action in conn.execute(
+        "SELECT seq, instrument_id, content FROM user_actions WHERE kind = 'delete' ORDER BY seq"
+    ):
+        try:
+            content = json.loads(str(action["content"] or "{}"))
+        except json.JSONDecodeError:
+            continue
+        origin = content.get("origin")
+        if not origin:
+            continue
+        active = conn.execute(
+            """
+            SELECT 1 FROM ledger_events le WHERE le.origin = ? AND le.event_type != 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            LIMIT 1
+            """,
+            (origin,),
+        ).fetchone()
+        if active is not None:
+            continue
+        row = conn.execute(
+            """
+            SELECT le.* FROM ledger_events le
+            JOIN ledger_events rev ON rev.related_event_id = le.id AND rev.event_type = 'REVERSAL'
+            WHERE le.origin = ? AND json_extract(rev.detail, '$.user_deleted') = 1
+            ORDER BY le.id DESC LIMIT 1
+            """,
+            (origin,),
+        ).fetchone()
+        if row is None:
+            continue
+        instrument, account = _account_instrument_text(
+            conn, int(row["account_id"]), int(row["instrument_id"])
+        )
+        signature = _event_sig(row)
+        count_before = counts[(int(row["account_id"]), int(row["instrument_id"])), signature]
+        message = (
+            f"Your deletion of {instrument} in {account} on {row['trade_date']} "
+            f"(quantity {plain_units(Decimal(str(row['quantity'])))}) would be lost: "
+            "the row will come back."
+        )
+        lost = LostEdit(kind="delete", instrument=instrument, account=account, message=message)
+        effects.append(
+            _DeleteEffect(lost=lost, signature=signature, count_before=count_before)
+        )
+    return effects
+
+
+def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
+    keys = set(before.units) | set(after.units) | set(before.events) | set(after.events)
+    changes: list[HoldingChange] = []
+    for account_id, instrument_id in keys:
+        units_before = before.units.get((account_id, instrument_id), Decimal("0"))
+        units_after = after.units.get((account_id, instrument_id), Decimal("0"))
+        if (
+            units_before == units_after
+            and before.events.get((account_id, instrument_id), ())
+            == after.events.get((account_id, instrument_id), ())
+        ):
+            continue
+        meta = after.accounts.get(account_id) or before.accounts.get(account_id)
+        pan = meta[0] if meta else None
+        if meta:
+            account = f"{meta[2]} · {meta[3]}"
+        else:
+            account = f"account #{account_id}"
+        name = after.instruments.get(instrument_id) or before.instruments.get(
+            instrument_id
+        ) or f"instrument #{instrument_id}"
+        labels = {**before.pan_labels, **after.pan_labels}
+        if pan:
+            label = labels.get(pan)
+            person = f"{label} ({mask_pan(pan)})" if label else str(mask_pan(pan))
+        else:
+            person = "No PAN"
+        changes.append(
+            HoldingChange(
+                person=person,
+                account=account,
+                name=name,
+                units_before=units_before,
+                units_after=units_after,
+            )
+        )
+    changes.sort(key=lambda c: (c.person, c.account, c.name))
+    return tuple(changes)
+
+
+def _lost_after_compare(
+    conn: sqlite3.Connection,
+    before_edit: Mapping[int, LostEdit],
+    before_deletes: list[_DeleteEffect],
+    after_view: _LedgerView,
+) -> tuple[LostEdit, ...]:
+    after_edit = _edit_effects(conn)
+    lost: list[LostEdit] = [
+        value for seq, value in sorted(before_edit.items()) if seq not in after_edit
+    ]
+    after_counts = after_view.event_counter()
+    for effect in before_deletes:
+        # The row is back (or another identical row appeared) after the undo and import.
+        matching = sum(
+            count
+            for (acc_inst, sig), count in after_counts.items()
+            if sig == effect.signature
+        )
+        if matching > effect.count_before:
+            lost.append(effect.lost)
+    return tuple(lost)
+
+
+def _saved_commit_rows(conn: sqlite3.Connection, import_file_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        """
+        SELECT c.seq, c.import_file_id, c.instruments, c.content_sha
+        FROM import_commits c JOIN import_files f ON f.id = c.import_file_id
+        WHERE c.import_file_id = ? AND f.status = 'committed'
+        ORDER BY c.seq
+        """,
+        (import_file_id,),
+    ).fetchall()
+
+
+def _match_saved_choices(
+    conn: sqlite3.Connection,
+    preview: ImportPreview,
+    saved_conflicts: dict[tuple[str, str], tuple[str, str | None]],
+    saved_answers: dict[str, str],
+    saved_event_keys: set[tuple[str, str]],
+) -> tuple[dict[int, str], dict[str, str]]:
+    resolutions: dict[int, str] = {}
+    for diff in preview.diff_events:
+        if diff.status != "conflict":
+            continue
+        key = (diff.event.account_key, incoming_fingerprint(diff.event))
+        saved = saved_conflicts.get(key)
+        if saved is None:
+            continue
+        action, partner_origin = saved
+        origins = set()
+        for event_id in diff.clashing_event_ids:
+            row = active_ledger_row(conn, int(event_id))
+            if row is not None and row["origin"] is not None:
+                origins.add(str(row["origin"]))
+        if partner_origin is not None and partner_origin not in origins:
+            continue
+        resolutions[diff.row_index] = action
+    by_row = {d.row_index: d for d in preview.diff_events}
+    answers: dict[str, str] = {}
+    for group in preview.depository_groups:
+        if group.question_kind is None:
+            continue
+        saved = saved_answers.get(group.group_key)
+        if saved not in VALID_QUESTION_ANSWERS:
+            continue
+        rows = [by_row.get(idx) for idx in group.row_indices]
+        if not rows or any(row is None for row in rows):
+            continue
+        if all(
+            row is not None
+            and (row.event.account_key, incoming_fingerprint(row.event)) in saved_event_keys
+            for row in rows
+        ):
+            answers[group.group_key] = saved
+    return resolutions, answers
+
+
+def reread_import_preview(
+    conn: sqlite3.Connection,
+    config: Config,
+    import_file_id: int,
+    *,
+    password: str | None = None,
+    source_kind: str | None = None,
+    pan_confirmations: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
+    use_saved_choices: bool = True,
+) -> tuple[ImportPreview, bytes, RereadContext]:
+    """Preview undo-then-import from the bytes saved in the imports folder (nothing is written)."""
+    if not -(1 << 63) <= int(import_file_id) <= (1 << 63) - 1:
+        raise IngestionError("Import not found.")
+    row = conn.execute(
+        "SELECT id, sha256, filename, status FROM import_files WHERE id = ?",
+        (import_file_id,),
+    ).fetchone()
+    if row is None:
+        raise IngestionError(f"Import #{import_file_id} was not found.")
+    saved_path = config.imports_dir / str(row["sha256"])
+    if saved_path.is_symlink():
+        raise IngestionError(
+            f"The saved file for import #{import_file_id} ({row['filename']}) is a symbolic link; "
+            "it was not read."
+        )
+    if not saved_path.is_file():
+        raise IngestionError(
+            f"The saved file for import #{import_file_id} ({row['filename']}) is no longer in the "
+            "imports folder. Upload the file again to preview it."
+        )
+    raw_bytes = saved_path.read_bytes()
+    if hashlib.sha256(raw_bytes).hexdigest() != str(row["sha256"]):
+        raise IngestionError(
+            f"The saved file for import #{import_file_id} ({row['filename']}) has changed since it "
+            "was imported (its hash differs). Upload the file again to preview it."
+        )
+
+    fingerprint = state_fingerprint(conn)
+    now = datetime.now(UTC).isoformat()
+    started = not conn.in_transaction
+    if started:
+        conn.execute("BEGIN IMMEDIATE")
+    sp = "chavanni_reread_preview"
+    conn.execute(f"SAVEPOINT {sp}")
+    try:
+        saved_commits = [
+            _load_commit(conn, r) for r in _saved_commit_rows(conn, import_file_id)
+        ]
+        saved_confirmations: dict[str, str] = {}
+        saved_overrides: dict[str, int] = {}
+        saved_conflicts: dict[tuple[str, str], tuple[str, str | None]] = {}
+        saved_answers: dict[str, str] = {}
+        saved_event_keys: set[tuple[str, str]] = set()
+        for commit in saved_commits:
+            for key, pan in commit.confirmations.items():
+                saved_confirmations[str(key)] = str(pan).strip().upper()
+            active_ids = {
+                int(r[0])
+                for r in conn.execute("SELECT id FROM accounts WHERE status = 'active'")
+            }
+            for key, target in commit.account_overrides.items():
+                if int(target) in active_ids:
+                    saved_overrides[str(key)] = int(target)
+            saved_answers.update(
+                {
+                    str(k): str(v)
+                    for k, v in commit.answers.items()
+                    if str(v) in VALID_QUESTION_ANSWERS
+                }
+            )
+            for idx, ev in enumerate(commit.statement.events):
+                event_key = (ev.account_key, incoming_fingerprint(ev))
+                saved_event_keys.add(event_key)
+                act = commit.resolutions.get(str(idx))
+                if act in ("skip", "keep_both", "replace_existing"):
+                    saved_conflicts[event_key] = (
+                        act,
+                        commit.partners.get(str(idx)),
+                    )
+
+        merged_confirmations = dict(saved_confirmations) if use_saved_choices else {}
+        for key, value in (pan_confirmations or {}).items():
+            if str(value).strip():
+                merged_confirmations[str(key)] = str(value).strip().upper()
+        merged_overrides = dict(saved_overrides) if use_saved_choices else {}
+        for key, value in (account_overrides or {}).items():
+            if value is not None:
+                merged_overrides[str(key)] = int(value)
+
+        before_view = _ledger_view(conn)
+        before_edit = _edit_effects(conn)
+        before_deletes = _delete_effects(conn, before_view)
+        undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
+
+        preview = preview_import_with_auto_unlock(
+            conn,
+            config,
+            raw_bytes,
+            str(row["filename"]),
+            password=password,
+            source_kind=source_kind,
+            force_reparse=False,
+            pan_confirmations=merged_confirmations or None,
+            account_overrides=merged_overrides or None,
+        )
+        account_keys = {acc.account_key for acc in preview.accounts}
+        matched_confirmations = {
+            k: v for k, v in merged_confirmations.items() if k in account_keys
+        }
+        matched_overrides = {k: v for k, v in merged_overrides.items() if k in account_keys}
+        preview.account_overrides = dict(matched_overrides)
+        starting_resolutions, starting_answers = _match_saved_choices(
+            conn, preview, saved_conflicts, saved_answers, saved_event_keys
+        )
+
+        # Simulate the ordinary import inside a nested savepoint to know the after state and
+        # whether a hand edit or delete would be lost; then roll it back too.
+        sim_sp = "chavanni_reread_sim"
+        conn.execute(f"SAVEPOINT {sim_sp}")
+        try:
+            sim_answers = {
+                g.group_key: starting_answers.get(g.group_key, "add")
+                for g in preview.depository_groups
+                if g.question_kind is not None
+            }
+            if not preview.already_imported:
+                _import_transaction(
+                    conn,
+                    preview,
+                    now=now,
+                    pan_confirmations=matched_confirmations,
+                    include_conflicts=False,
+                    resolutions=dict(starting_resolutions),
+                    group_answers=sim_answers,
+                    account_overrides=matched_overrides,
+                    force_reparse=False,
+                    record=True,
+                )
+            after_view = _ledger_view(conn)
+            lost_edits = _lost_after_compare(
+                conn, before_edit, before_deletes, after_view
+            )
+            holding_changes = _holding_changes(before_view, after_view)
+            nothing_changes = before_view.semantic() == after_view.semantic()
+        except BaseException:
+            conn.execute(f"ROLLBACK TO {sim_sp}")
+            conn.execute(f"RELEASE {sim_sp}")
+            raise
+        else:
+            conn.execute(f"ROLLBACK TO {sim_sp}")
+            conn.execute(f"RELEASE {sim_sp}")
+
+        context = RereadContext(
+            import_file_id=import_file_id,
+            state_fingerprint=fingerprint,
+            confirmations=matched_confirmations,
+            account_overrides=matched_overrides,
+            conflict_resolutions=starting_resolutions,
+            depository_answers=starting_answers,
+            undo_decisions=tuple(undo_result.decisions),
+            lost_edits=lost_edits,
+            holding_changes=holding_changes,
+            nothing_changes=nothing_changes,
+        )
+    except BaseException:
+        conn.execute(f"ROLLBACK TO {sp}")
+        conn.execute(f"RELEASE {sp}")
+        if started:
+            conn.execute("ROLLBACK")
+        raise
+    else:
+        conn.execute(f"ROLLBACK TO {sp}")
+        conn.execute(f"RELEASE {sp}")
+        if started:
+            conn.execute("ROLLBACK")
+    return preview, raw_bytes, context
+
+
+def commit_reread_import(
+    conn: sqlite3.Connection,
+    config: Config,
+    preview: ImportPreview,
+    raw_bytes: bytes,
+    context: RereadContext,
+    *,
+    pan_confirmations: Mapping[str, str] | None = None,
+    include_conflicts: bool = False,
+    conflict_resolutions: Mapping[int, str] | None = None,
+    depository_answers: Mapping[str, str] | None = None,
+    account_overrides: Mapping[str, int] | None = None,
+    confirm_lost_edits: bool = False,
+) -> ImportResult:
+    """Undo the import and commit the saved file again in one write transaction."""
+    merged_confirmations = dict(context.confirmations)
+    for key, value in (pan_confirmations or {}).items():
+        if str(value).strip():
+            merged_confirmations[str(key)] = str(value).strip().upper()
+    merged_resolutions = dict(context.conflict_resolutions)
+    for idx, action in (conflict_resolutions or {}).items():
+        merged_resolutions[int(idx)] = str(action).strip().lower()
+    merged_answers = dict(context.depository_answers)
+    for key, action in (depository_answers or {}).items():
+        merged_answers[str(key)] = str(action).strip().lower()
+    if account_overrides:
+        effective_overrides = dict(account_overrides)
+    else:
+        effective_overrides = dict(context.account_overrides)
+
+    resolutions, group_answers, overrides, confirmations = prepare_commit(
+        conn,
+        preview,
+        pan_confirmations=merged_confirmations,
+        include_conflicts=include_conflicts,
+        conflict_resolutions=merged_resolutions,
+        depository_answers=merged_answers,
+        account_overrides=effective_overrides,
+    )
+
+    now = datetime.now(UTC).isoformat()
+    with write_tx(conn):
+        if state_fingerprint(conn) != context.state_fingerprint:
+            raise IngestionError(
+                "Commit refused: the ledger changed since this preview. Preview the file again."
+            )
+        before_view = _ledger_view(conn)
+        before_edit = _edit_effects(conn)
+        before_deletes = _delete_effects(conn, before_view)
+        reverse_import_in_transaction(conn, context.import_file_id, now=now)
+        outcome = _import_transaction(
+            conn,
+            preview,
+            now=now,
+            pan_confirmations=confirmations,
+            include_conflicts=include_conflicts,
+            resolutions=resolutions,
+            group_answers=group_answers,
+            account_overrides=overrides,
+            force_reparse=False,
+        )
+        after_view = _ledger_view(conn)
+        lost = _lost_after_compare(conn, before_edit, before_deletes, after_view)
+        if lost and not confirm_lost_edits:
+            points = " ".join(edit.message for edit in lost)
+            raise IngestionError(
+                f"This re-read would lose changes you made by hand. {points} "
+                "Tick to confirm that these changes will be lost."
+            )
+
+    config.ensure_dirs()
+    raw_dest = config.imports_dir / preview.file_sha256
+    if not raw_dest.exists():
+        raw_dest.write_bytes(raw_bytes)
+    return outcome.result
+
+
+__all__ = [
+    "HoldingChange",
+    "LostEdit",
+    "RereadContext",
+    "commit_reread_import",
+    "reread_import_preview",
+    "state_fingerprint",
+]

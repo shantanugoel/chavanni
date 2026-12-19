@@ -11,7 +11,7 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountOverrides, batchItems, committableItems, committing, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, mergedAccounts, missingPoints, panIdFor, panMap, previewing, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setBatchItems, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalChanged, totalRemoved, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountOverrides, batchItems, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewing, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAccountOverrides, setBatchItems, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setPanMap, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   return (
             <div className="cv-card p-4 sm:p-5 space-y-4 border-[var(--cv-rule-strong)]">
               <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--cv-rule)]">
@@ -49,17 +49,12 @@ export const InboxPreview: React.FC<{
                         , <span className="font-semibold">↺ {totalSkippedBefore} skipped before</span>
                       </>
                     ) : null}
-                    {totalChanged > 0 ? (
-                      <>
-                        , <span className="text-[var(--cv-accent)] font-semibold">~ {totalChanged} changed</span>
-                      </>
-                    ) : null}
-                    {totalRemoved > 0 ? (
-                      <>
-                        , <span className="text-[var(--cv-loss)] font-semibold">− {totalRemoved} removed</span>
-                      </>
-                    ) : null}
                     , {totalSnaps} closing snapshots
+                    {rereadNothingChanges
+                      ? " · Nothing changes"
+                      : rereadHasChanges
+                      ? " · holdings change"
+                      : ""}
                     {failedPreviewCount > 0 ? ` · ${failedPreviewCount} failed to parse` : ""}
                   </p>
                 </div>
@@ -80,10 +75,29 @@ export const InboxPreview: React.FC<{
                       </ul>
                     </div>
                   )}
+                  {lostEditMessages.length > 0 && (
+                    <label className="max-w-[260px] flex items-start gap-2 text-[12px] p-2 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)]">
+                      <input
+                        type="checkbox"
+                        checked={confirmLostEdits}
+                        onChange={(e) => setConfirmLostEdits(e.target.checked)}
+                        aria-label="Confirm that the listed hand edits or deletions will be lost"
+                        className="mt-0.5"
+                      />
+                      <span>
+                        I understand {lostEditMessages.length} change
+                        {lostEditMessages.length === 1 ? "" : "s"} I made by hand will be lost
+                      </span>
+                    </label>
+                  )}
                   <button
                     type="button"
                     disabled={
-                      committableItems.length === 0 || committing || previewing || missingPoints.length > 0
+                      committableItems.length === 0 ||
+                      committing ||
+                      previewing ||
+                      missingPoints.length > 0 ||
+                      needsLostEditConfirmation
                     }
                     onClick={handleCommit}
                     className="px-4 py-2 rounded-[6px] bg-[var(--cv-accent)] hover:bg-[var(--cv-accent-hover)] text-[var(--cv-accent-ink)] text-[13px] font-semibold disabled:opacity-50 transition-colors"
@@ -94,8 +108,14 @@ export const InboxPreview: React.FC<{
                         : "Nothing to commit"
                       : missingPoints.length > 0
                       ? `Fix ${missingPoints.length} missing point${missingPoints.length === 1 ? "" : "s"} first`
+                      : needsLostEditConfirmation
+                      ? `Confirm ${lostEditMessages.length} lost change${lostEditMessages.length === 1 ? "" : "s"} first`
                       : committing
                       ? "Committing…"
+                      : rereadNothingChanges
+                      ? "Commit re-read (nothing changes)"
+                      : rereadHasChanges && totalCommitCount === 0
+                      ? "Commit changes"
                       : committableItems.length > 1
                       ? `Commit ${committableItems.length} files (${totalCommitCount} txns)`
                       : `Commit ${totalCommitCount} transaction${totalCommitCount === 1 ? "" : "s"}`}
@@ -316,9 +336,7 @@ export const InboxPreview: React.FC<{
                               {prev.question_count > 0 ? `, ? ${prev.question_count} to answer` : ""}
                               {(prev.skipped_before_count ?? 0) > 0
                                 ? `, ↺ ${prev.skipped_before_count} skipped before`
-                                : ""}
-                              {(prev.changed_count ?? 0) > 0 ? `, ~ ${prev.changed_count} changed` : ""}
-                              {(prev.removed_count ?? 0) > 0 ? `, − ${prev.removed_count} removed` : ""}, ={" "}
+                                : ""}, ={" "}
                               {prev.duplicate_count} dup, ! {prev.conflict_count} conflict
                             </span>
                           )}

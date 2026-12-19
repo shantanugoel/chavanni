@@ -403,13 +403,17 @@ def _do_import(conn, cfg, spec, name, how, reparse, decided, check=None):  # typ
         if preview_mode == "confirmed":
             probe = preview_import(conn, raw, name, force_reparse=reparse)
             confirmations = {a.account_key: spec["pan"] for a in probe.unconfirmed_accounts}
-        prev = preview_import(conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse)
-        if check is not None:
-            check(prev)
         link = None
         if spec["link"]:
             demat = conn.execute("SELECT id FROM accounts WHERE external_id = ?", (DEMAT,)).fetchone()
-            link = {a.account_key: int(demat["id"]) for a in prev.unconfirmed_accounts}
+            probe_link = preview_import(conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse)
+            link = {a.account_key: int(demat["id"]) for a in probe_link.unconfirmed_accounts}
+        prev = preview_import(
+            conn, raw, name, pan_confirmations=confirmations, force_reparse=reparse,
+            account_overrides=link,
+        )
+        if check is not None:
+            check(prev)
         resolutions = {}
         for d in prev.diff_events:
             if d.status == "conflict":

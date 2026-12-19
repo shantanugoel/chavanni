@@ -49,7 +49,7 @@ from chavanni.core.ingest.models import CommitBlockedError, IngestionError
 from chavanni.core.ingest.pipeline import commit_import, preview_import_with_auto_unlock
 from chavanni.core.ingest.pipeline.common import commit_blockers
 from chavanni.core.jobs import JOBS, run_job
-from chavanni.core.log_redaction import redact_pans, uvicorn_log_config
+from chavanni.core.log_redaction import redact_pans, redact_pans_keep_example, uvicorn_log_config
 from chavanni.core.permissions import harden_permissions, restrict_process_umask
 from chavanni.core.scheduler import run_scheduler_loop
 from chavanni.core.secrets import list_secret_names, mask_pan, set_secret
@@ -745,7 +745,7 @@ def _run_command(
                         )
                     )
             for d in prev.diff_events:
-                if d.status in ("settles", "question", "skipped_before", "changed", "removed") or (
+                if d.status in ("settles", "question") or (
                     d.skipped_before
                     or (d.status == "duplicate" and "split" in d.reason.lower())
                 ):
@@ -774,7 +774,7 @@ def _run_command(
             if missing:
                 print("Missing before commit:")
                 for point in missing:
-                    print(redact_pans(f"  - {point}"))
+                    print(redact_pans_keep_example(f"  - {point}"))
             if args.commit:
                 res = commit_import(
                     conn,
@@ -806,7 +806,7 @@ def _run_command(
         except CommitBlockedError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)
             for point in exc.missing:
-                print(redact_pans(f"  - {point}"), file=sys.stderr)
+                print(redact_pans_keep_example(f"  - {point}"), file=sys.stderr)
             raise SystemExit(1) from exc
         except IngestionError as exc:
             print(f"Import failed: {exc}", file=sys.stderr)

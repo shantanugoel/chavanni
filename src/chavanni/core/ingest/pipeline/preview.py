@@ -22,7 +22,6 @@ from chavanni.core.ingest import parsers as parser_registry
 from chavanni.core.ingest.accounts import clean_account_overrides, clean_confirmations
 from chavanni.core.ingest.conflicts import (
     active_ledger_fingerprint,
-    event_matches_ledger_row,
     incoming_fingerprint,
 )
 from chavanni.core.ingest.depository import (
@@ -248,7 +247,6 @@ def preview_import(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
-    reread_import_id: int | None = None,
 ) -> ImportPreview:
     """Pure read-only preview: classifies +New, =Duplicate, !Conflict and PAN confirmations."""
     confirmations = clean_confirmations(pan_confirmations)
@@ -271,7 +269,6 @@ def preview_import(
         force_reparse=force_reparse,
         pan_confirmations=confirmations,
         account_overrides=account_overrides,
-        reread_import_id=reread_import_id,
     )
 
 
@@ -285,7 +282,6 @@ def preview_statement(
     pan_confirmations: Mapping[str, str] | None = None,
     ask_depository: bool = True,
     account_overrides: Mapping[str, int] | None = None,
-    reread_import_id: int | None = None,
 ) -> ImportPreview:
     """Preview an already parsed statement. Undo replays stored statements through this.
 
@@ -295,29 +291,16 @@ def preview_statement(
     confirmations = clean_confirmations(pan_confirmations)
     warnings = list(parsed.warnings)
 
-    if reread_import_id is not None:
-        existing_file = conn.execute(
-            "SELECT id, status, sha256 FROM import_files WHERE id = ?", (reread_import_id,)
-        ).fetchone()
-        if existing_file is None:
-            raise IngestionError(f"Import #{reread_import_id} was not found.")
-        if existing_file["sha256"] != file_sha:
-            raise IngestionError(
-                f"The saved file for import #{reread_import_id} does not match its recorded hash. "
-                "It was not previewed."
-            )
-        already_imported = False
-    else:
-        existing_file = conn.execute(
-            """
-            SELECT id, status FROM import_files
-            WHERE sha256 = ? AND parser_version = ?
-            """,
-            (file_sha, parsed.parser_version),
-        ).fetchone()
-        already_imported = bool(
-            existing_file is not None and existing_file["status"] == "committed" and not force_reparse
-        )
+    existing_file = conn.execute(
+        """
+        SELECT id, status FROM import_files
+        WHERE sha256 = ? AND parser_version = ?
+        """,
+        (file_sha, parsed.parser_version),
+    ).fetchone()
+    already_imported = bool(
+        existing_file is not None and existing_file["status"] == "committed" and not force_reparse
+    )
 
     overrides = clean_account_overrides(conn, account_overrides)
     acc_by_key = {a.account_key: a for a in parsed.accounts}
@@ -329,42 +312,6 @@ def preview_statement(
     effective_pan_by_key = matching.effective_pan_by_key
     account_pans = matching.account_pans
     secondary_joint_keys = matching.secondary_joint_keys
-
-    previous_rows: dict[int, sqlite3.Row] = {}
-    previous_seqs: dict[int, int] = {}
-    previous_file_id = reread_import_id
-    if previous_file_id is not None:
-        for prow in conn.execute(
-            """
-            SELECT le.*, i.isin AS inst_isin, i.ticker AS inst_ticker,
-                   i.name AS inst_name, i.kind AS inst_kind,
-                   a.kind AS acc_kind, a.institution AS acc_institution,
-                   a.external_id AS acc_external_id
-            FROM ledger_events le
-            JOIN instruments i ON i.id = le.instrument_id
-            JOIN accounts a ON a.id = le.account_id
-            WHERE le.import_file_id = ? AND le.event_type != 'REVERSAL'
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events rev
-                  WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-              )
-            ORDER BY le.id
-            """,
-            (previous_file_id,),
-        ):
-            origin = str(prow["origin"] or "")
-            if not origin.startswith("c") or ":" not in origin:
-                continue
-            seq_text, row_text = origin[1:].split(":", 1)
-            try:
-                seq_num = int(seq_text)
-                row_num = int(row_text)
-            except ValueError:
-                continue
-            old_seq = previous_seqs.get(row_num)
-            if old_seq is None or (seq_num, int(prow["id"])) > (old_seq, int(previous_rows[row_num]["id"])):
-                previous_rows[row_num] = prow
-                previous_seqs[row_num] = seq_num
 
     if parsed.source_kind == "zerodha_tradebook" and parsed.instruments:
         demat_overlap_names: list[str] = []
@@ -408,7 +355,6 @@ def preview_statement(
         acc = acc_by_key[ev.account_key]
         inst = parsed.instruments[ev.instrument_key]
         acc_label = f"{acc.institution} · {acc.external_id}"
-        old_row = previous_rows.pop(row_idx, None)
 
         if ev.account_key in secondary_joint_keys:
             diff_events.append(
@@ -479,30 +425,8 @@ def preview_statement(
             )
             continue
 
-        previous_event_id: int | None = None
         covering_duplicate = False
-        if old_row is not None:
-            old_inst_row = _find_existing_instrument(conn, inst)
-            same_as_old = event_matches_ledger_row(
-                ev,
-                old_row,
-                instrument_id=int(old_inst_row["id"]) if old_inst_row is not None else None,
-                account_id=acc_id,
-            )
-            if same_as_old:
-                status = "duplicate"
-                held_id = int(old_row["id"])
-                reason = f"Matches existing ledger event #{held_id} (unchanged in this file)"
-                reason = _epf_duplicate_reason(conn, ev, held_id, reason)
-            else:
-                status = "changed"
-                previous_event_id = int(old_row["id"])
-                reason = (
-                    f"Changed since this file was imported; replaces ledger event "
-                    f"#{old_row['id']}."
-                )
-
-        if old_row is None and acc_id is not None:
+        if acc_id is not None:
             ckey = (parsed.source_kind, acc_id, ev.dedup_key)
             if ckey not in dedup_cache:
                 dedup_cache[ckey] = _active_events_for_dedup(
@@ -512,7 +436,7 @@ def preview_statement(
             if ev.occurrence_index < len(active_matches):
                 status = "duplicate"
                 held_id = int(active_matches[ev.occurrence_index]["id"])
-                reason = f"Matches existing ledger event #{held_id}"
+                reason = f"Matches existing ledger event #{held_id}."
                 reason = _epf_duplicate_reason(conn, ev, held_id, reason)
             else:
                 if ckey not in suppressed_cache:
@@ -527,8 +451,7 @@ def preview_statement(
             ev.detail.get("opening_balance_only") or ev.detail.get("demat_opening_balance")
         )
         if (
-            old_row is None
-            and status == "new"
+            status == "new"
             and eff_pan
             and inst_row is not None
             and not is_opening_only
@@ -552,8 +475,7 @@ def preview_statement(
                 )
         clashing: list[int] = []
         if (
-            old_row is None
-            and status == "new"
+            status == "new"
             and acc_id is not None
             and inst_row is not None
             and not is_opening_only
@@ -573,8 +495,7 @@ def preview_statement(
         # Depository rows are settled against broker trades by the settlement rule, not matched
         # row by row here (issue #14).
         if (
-            old_row is None
-            and status in ("new", "conflict")
+            status in ("new", "conflict")
             and eff_pan
             and inst_row is not None
             and not is_opening_only
@@ -631,7 +552,6 @@ def preview_statement(
                 clashing_event_ids=tuple(clashing),
                 held_duplicate=status == "duplicate" and not covering_duplicate,
                 held_event_id=held_id,
-                previous_event_id=previous_event_id,
                 skipped_before=skipped_before_flag,
             )
         )
@@ -648,63 +568,6 @@ def preview_statement(
                     instrument_kind=inst.kind,
                 )
             )
-
-    for old_row_idx, old_row in sorted(previous_rows.items()):
-        try:
-            old_detail = json.loads(str(old_row["detail"] or "{}"))
-        except json.JSONDecodeError:
-            old_detail = {}
-        if not isinstance(old_detail, dict):
-            old_detail = {}
-        old_inst_key = str(old_row["inst_isin"] or "")
-        if not old_inst_key:
-            old_inst_key = (
-                f"{str(old_row['inst_kind']).upper()}:{old_row['inst_ticker'] or old_row['inst_name']}"
-            )
-        old_acc_key = f"{old_row['acc_kind']}:{old_row['acc_institution']}:{old_row['acc_external_id']}"
-        removed_event = ParsedEvent(
-            account_key=old_acc_key,
-            instrument_key=old_inst_key,
-            event_type=str(old_row["event_type"]),
-            trade_date=date.fromisoformat(str(old_row["trade_date"])),
-            settle_date=(
-                date.fromisoformat(str(old_row["settle_date"])) if old_row["settle_date"] else None
-            ),
-            quantity=Decimal(str(old_row["quantity"])),
-            price=Decimal(str(old_row["price"])),
-            amount=Decimal(str(old_row["amount"])),
-            fees=Decimal(str(old_row["fees"])),
-            currency=str(old_row["currency"]),
-            dedup_key=str(old_row["dedup_key"] or ""),
-            occurrence_index=int(old_row["occurrence_index"] or 0),
-            detail=old_detail,
-        )
-        diff_events.append(
-            DiffEvent(
-                status="removed",
-                reason=(
-                    f"No longer in this file after reading it again; removes ledger event "
-                    f"#{old_row['id']}."
-                ),
-                account_key=old_acc_key,
-                account_label=f"{old_row['acc_institution']} · {old_row['acc_external_id']}",
-                instrument_key=old_inst_key,
-                instrument_name=str(old_row["inst_name"]),
-                isin=old_row["inst_isin"],
-                event_type=removed_event.event_type,
-                trade_date=removed_event.trade_date,
-                quantity=removed_event.quantity,
-                price=removed_event.price,
-                amount=removed_event.amount,
-                fees=removed_event.fees,
-                dedup_key=removed_event.dedup_key,
-                occurrence_index=removed_event.occurrence_index,
-                event=removed_event,
-                row_index=old_row_idx,
-                conflicting_event_id=None,
-                previous_event_id=int(old_row["id"]),
-            )
-        )
 
     filtered_snapshots = []
     ignored_snap_count = 0
@@ -760,7 +623,6 @@ def preview_statement(
         ask_depository=ask_depository,
         account_overrides=overrides,
         confirmations=confirmations,
-        reread_import_id=reread_import_id,
     )
 
     safe_diff_events = [
@@ -803,7 +665,7 @@ def preview_statement(
         warnings=[redact_pans(w) for w in warnings],
         settled_depository=safe_settled,
         depository_groups=safe_groups,
-        reread_import_id=reread_import_id,
+        account_overrides=dict(overrides),
     )
 
 def _dry_run_import(
@@ -910,7 +772,6 @@ def _preview_depository_groups(
     ask_depository: bool = True,
     account_overrides: Mapping[str, int] | None = None,
     confirmations: Mapping[str, str] | None = None,
-    reread_import_id: int | None = None,
 ) -> tuple[list[SettledDepositoryRow], list[DepositoryGroupPreview], list[DiffEvent]]:
     """Run the real import transaction (add, then skip) inside savepoints and roll back."""
     if not ask_depository and not any(_is_depository_event(r.event) for r in incoming_rows):
@@ -930,7 +791,7 @@ def _preview_depository_groups(
         warnings=list(warnings),
         settled_depository=[],
         depository_groups=[],
-        reread_import_id=reread_import_id,
+        account_overrides=dict(account_overrides or {}),
     )
     as_of = today_ist()
     potential: dict[str, tuple[str, int | None]] = {}
@@ -1410,7 +1271,6 @@ def preview_import_with_auto_unlock(
     force_reparse: bool = False,
     pan_confirmations: Mapping[str, str] | None = None,
     account_overrides: Mapping[str, int] | None = None,
-    reread_import_id: int | None = None,
 ) -> ImportPreview:
     """Run preview_import, automatically trying saved cas_password* secrets on PasswordRequiredError."""
     try:
@@ -1423,7 +1283,6 @@ def preview_import_with_auto_unlock(
             force_reparse=force_reparse,
             pan_confirmations=pan_confirmations,
             account_overrides=account_overrides,
-            reread_import_id=reread_import_id,
         )
     except PasswordRequiredError as first_exc:
         if password or not (filename.lower().endswith(".pdf") or raw_bytes.lstrip()[:5] == b"%PDF-"):
@@ -1446,7 +1305,6 @@ def preview_import_with_auto_unlock(
                     force_reparse=force_reparse,
                     pan_confirmations=pan_confirmations,
                     account_overrides=account_overrides,
-                    reread_import_id=reread_import_id,
                 )
                 prev_unlocked.warnings.append(f"Unlocked using saved secret '{sname}'.")
                 return prev_unlocked
@@ -1454,52 +1312,4 @@ def preview_import_with_auto_unlock(
                 continue
         raise first_exc
 
-
-def reread_import_preview(
-    conn: sqlite3.Connection,
-    config: Config,
-    import_file_id: int,
-    *,
-    password: str | None = None,
-    source_kind: str | None = None,
-    pan_confirmations: Mapping[str, str] | None = None,
-    account_overrides: Mapping[str, int] | None = None,
-) -> tuple[ImportPreview, bytes]:
-    """Preview an imported file again from the raw bytes saved in the imports folder."""
-    row = conn.execute(
-        "SELECT id, sha256, filename, status FROM import_files WHERE id = ?",
-        (import_file_id,),
-    ).fetchone()
-    if row is None:
-        raise IngestionError(f"Import #{import_file_id} was not found.")
-    saved = config.imports_dir / str(row["sha256"])
-    if saved.is_symlink():
-        raise IngestionError(
-            f"The saved file for import #{import_file_id} ({row['filename']}) is a symbolic link; "
-            "it was not read."
-        )
-    if not saved.is_file():
-        raise IngestionError(
-            f"The saved file for import #{import_file_id} ({row['filename']}) is no longer in the "
-            "imports folder. Upload the file again to preview it."
-        )
-    raw_bytes = saved.read_bytes()
-    if hashlib.sha256(raw_bytes).hexdigest() != str(row["sha256"]):
-        raise IngestionError(
-            f"The saved file for import #{import_file_id} ({row['filename']}) has changed since it "
-            "was imported (its hash differs). Upload the file again to preview it."
-        )
-    preview = preview_import_with_auto_unlock(
-        conn,
-        config,
-        raw_bytes,
-        str(row["filename"]),
-        password=password,
-        source_kind=source_kind,
-        force_reparse=True,
-        pan_confirmations=pan_confirmations,
-        account_overrides=account_overrides,
-        reread_import_id=int(import_file_id),
-    )
-    return preview, raw_bytes
 

@@ -24,9 +24,36 @@ export interface UnknownFileDetail {
   file_kind_label: string;
   brand: string | null;
   columns: string[];
-  sheet_names: string[];
+  other_columns?: number;
   supported_formats: SupportedFormatDetail[];
   recommended_downloads: SupportedFormatDetail[];
+}
+
+export interface LostEditDetail {
+  kind: string;
+  instrument: string;
+  account: string;
+  message: string;
+}
+
+export interface HoldingChangeDetail {
+  person: string;
+  account: string;
+  name: string;
+  units_before: string;
+  units_after: string;
+}
+
+export interface RereadDetail {
+  import_file_id: number;
+  undo_decisions: UndoDecisionDto[];
+  lost_edits: LostEditDetail[];
+  holding_changes: HoldingChangeDetail[];
+  nothing_changes: boolean;
+  starting_pan_confirmations: Record<string, string>;
+  starting_account_overrides: Record<string, number>;
+  starting_conflict_resolutions: Record<string, string>;
+  starting_depository_answers: Record<string, string>;
 }
 
 export interface CommitBlockedDetail {
@@ -74,7 +101,7 @@ export function commitMissingPoints(
   if (!prev || prev.already_imported || item.commitResult) return [];
   const missing: string[] = [];
   for (const acc of prev.unconfirmed_accounts) {
-    if (acc.is_secondary_joint_copy || acc.account_key in accountOverrides) continue;
+    if (acc.is_secondary_joint_copy) continue;
     const val = (panMap[acc.account_key] || "").trim().toUpperCase();
     if (val) {
       if (!PAN_PATTERN.test(val)) {
@@ -84,7 +111,9 @@ export function commitMissingPoints(
       }
       continue;
     }
-    if (acc.pan_required) {
+    const linked = acc.account_key in accountOverrides;
+    if (linked && !acc.linked_account_without_pan) continue;
+    if (acc.pan_required || acc.linked_account_without_pan) {
       missing.push(
         acc.pan_required_message || `Choose a PAN for ${acc.institution} · ${acc.external_id}.`
       );
@@ -157,8 +186,6 @@ export type DiffFilter =
   | "question"
   | "conflict"
   | "skipped_before"
-  | "changed"
-  | "removed"
   | "duplicate";
 
 export interface InboxPageProps {
@@ -181,6 +208,7 @@ export interface InboxPageProps {
     conflictResolutions: Record<number, string>,
     depositoryAnswers: Record<string, string>,
     accountOverrides: Record<string, number>,
+    confirmLostEdits?: boolean,
     skipRefresh?: boolean
   ) => Promise<{
     inserted_events: number;

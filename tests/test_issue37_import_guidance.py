@@ -19,9 +19,6 @@ from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.file_guidance import UnknownFileError
 from chavanni.core.ingest.models import (
-    ParsedAccount,
-    ParsedEvent,
-    ParsedInstrument,
     ParsedStatement,
 )
 from chavanni.core.ingest.pipeline import commit_import, preview_import
@@ -197,17 +194,14 @@ def test_groww_xlsx_gives_guidance_masks_personal_numbers_and_hides_rows(tmp_pat
     info = excinfo.value.info
     assert info.kind == "excel"
     assert info.brand == "Groww"
-    joined = json.dumps(list(info.columns))
-    assert "Order Date" in info.columns
-    assert "ABCDE1234F" not in joined
-    assert "9876543210" not in joined
-    assert "******234F" in joined
-    assert "******3210" in joined
+    assert info.columns == ("Order Date", "Order ID", "Stock Name", "Quantity")
+    assert info.other_columns == 2
     text = str(excinfo.value)
     assert "GRW-XLSX-ONE" not in text
     assert "Made Up Motors" not in text
     assert "9876543210" not in text
     assert "ABCDE1234F" not in text
+    assert "Groww Orders" not in text
     conn.close()
 
 
@@ -596,7 +590,7 @@ def test_skipped_conflict_export_included_in_archive_round_trip(tmp_path: Path) 
 # --------------------------------------------------------------------------------------
 
 
-def test_reread_stored_file_preview_commit_new_and_changed_rows(tmp_path: Path) -> None:
+def test_reread_stored_file_preview_commit_and_unchanged_state(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     raw = zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1600.00", "A1"))
     p1 = preview_import(conn, raw, "a.csv")
@@ -608,162 +602,65 @@ def test_reread_stored_file_preview_commit_new_and_changed_rows(tmp_path: Path) 
         again = client.post(f"/api/imports/{res.import_file_id}/reread", headers=ORIGIN)
         assert again.status_code == 200, again.text
         body = again.json()
-        assert body["reread_import_id"] == res.import_file_id
+        assert body["reread"]["nothing_changes"] is True
+        assert body["reread"]["holding_changes"] == []
         assert body["already_imported"] is False
-        assert body["duplicate_count"] == 1
-        assert body["new_count"] == 0
         done = client.post(
             "/api/imports/commit",
-            json={
-                "preview_token": body["preview_token"],
-                "pan_confirmations": {u["account_key"]: PAN for u in body["unconfirmed_accounts"]},
-            },
+            json={"preview_token": body["preview_token"]},
             headers=ORIGIN,
         )
         assert done.status_code == 200, done.text
-        assert done.json()["import_file_id"] == res.import_file_id
-        assert done.json()["inserted_events"] == 0
-    assert conn.execute("SELECT count(*) FROM ledger_events WHERE event_type != 'REVERSAL'").fetchone()[0] == 1
-    assert conn.execute("SELECT count(*) FROM import_files").fetchone()[0] == 1
-
-    # Simulate a parser fix: same stored bytes now produce a changed row and a new row.
-    original_account_key = p1.accounts[0].account_key
-    original_external_id = p1.accounts[0].external_id
-    fixed_statement = ParsedStatement(
-        source_kind="zerodha_tradebook",
-        parser_version="zerodha-v3",
-        accounts=[
-            ParsedAccount(
-                account_key=original_account_key,
-                kind="demat",
-                institution="Zerodha",
-                external_id=original_external_id,
-                detected_pan=None,
-            )
-        ],
-        instruments={
-            REL: ParsedInstrument(
-                instrument_key=REL,
-                kind="equity",
-                isin=REL,
-                amfi_code=None,
-                ticker="RELIANCE",
-                exchange="NSE",
-                name="Reliance Industries Ltd",
-            ),
-            INFY: ParsedInstrument(
-                instrument_key=INFY,
-                kind="equity",
-                isin=INFY,
-                amfi_code=None,
-                ticker="INFY",
-                exchange="NSE",
-                name="Infosys Ltd",
-            ),
-        },
-        events=[
-            ParsedEvent(
-                account_key=original_account_key,
-                instrument_key=REL,
-                event_type="BUY",
-                trade_date=__import__("datetime").date(2026, 4, 10),
-                settle_date=None,
-                quantity=Decimal("10"),
-                price=Decimal("1605.00"),
-                amount=Decimal("16050.00"),
-                fees=Decimal("18.00"),
-                dedup_key=p1.diff_events[0].dedup_key,
-                occurrence_index=0,
-                detail={"trade_id": "A1"},
-            ),
-            ParsedEvent(
-                account_key=original_account_key,
-                instrument_key=INFY,
-                event_type="BUY",
-                trade_date=__import__("datetime").date(2026, 4, 12),
-                settle_date=None,
-                quantity=Decimal("5"),
-                price=Decimal("1800.00"),
-                amount=Decimal("9000.00"),
-                fees=Decimal("0"),
-                dedup_key="new-key",
-                occurrence_index=0,
-                detail={"trade_id": "A2"},
-            ),
-        ],
-        snapshots=[],
-    )
-    with patch("chavanni.core.ingest.pipeline.preview.detect_and_parse", return_value=fixed_statement):
-        prev_fixed = preview_import(
-            conn, raw, "a.csv", reread_import_id=res.import_file_id, force_reparse=True
-        )
-    statuses = [d.status for d in prev_fixed.diff_events]
-    assert statuses[0] == "changed"
-    assert statuses[1] == "new"
-    assert prev_fixed.changed_count == 1
-    assert prev_fixed.new_count == 1
-    assert prev_fixed.duplicate_count == 0
-    with client_for(cfg, conn) as client:
-        # Re-run through the API path with the same parser result.
-        with patch(
-            "chavanni.core.ingest.pipeline.preview.detect_and_parse", return_value=fixed_statement
-        ):
-            r = client.post(f"/api/imports/{res.import_file_id}/reread", headers=ORIGIN)
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert body["changed_count"] == 1
-        assert body["new_count"] == 1
-        done = client.post(
-            "/api/imports/commit",
-            json={"preview_token": body["preview_token"], "pan_confirmations": {u["account_key"]: PAN for u in body["unconfirmed_accounts"]}},
-            headers=ORIGIN,
-        )
-        assert done.status_code == 200, done.text
-        assert done.json()["import_file_id"] == res.import_file_id
-    active = conn.execute(
-        "SELECT count(*) FROM ledger_events le WHERE le.event_type != 'REVERSAL' AND NOT EXISTS "
-        "(SELECT 1 FROM ledger_events r WHERE r.event_type='REVERSAL' AND r.related_event_id=le.id)"
-    ).fetchone()[0]
-    assert active == 2
+    assert conn.execute(
+        "SELECT count(*) FROM ledger_events WHERE event_type != 'REVERSAL' AND NOT EXISTS "
+        "(SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = ledger_events.id)"
+    ).fetchone()[0] == 1
     assert units(conn, REL) == Decimal("10")
-    assert units(conn, INFY) == Decimal("5")
-    # The changed row replaced the old one; the old row is reversed not deleted.
-    assert conn.execute("SELECT count(*) FROM ledger_events WHERE event_type = 'REVERSAL'").fetchone()[0] >= 1
+    # A missing or changed stored file is refused clearly.
+    with client_for(cfg, conn) as client:
+        stored.write_bytes(b"different bytes")
+        bad_hash = client.post(f"/api/imports/{res.import_file_id}/reread", headers=ORIGIN)
+        assert bad_hash.status_code == 400
+        stored.unlink()
+        gone = client.post(f"/api/imports/{res.import_file_id}/reread", headers=ORIGIN)
+        assert gone.status_code == 400
     conn.close()
 
 
-def test_skipped_before_can_be_changed_to_keep_both(tmp_path: Path) -> None:
+def test_skipped_before_can_be_changed_to_keep_both_through_reread(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     first = zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1600.00", ""))
-    overlapping = zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1650.00", "B1"))
+    overlapping = zerodha(
+        ("RELIANCE", REL, "2026-04-10", "buy", "10", "1650.00", "B1"),
+        ("INFY", INFY, "2026-04-12", "buy", "5", "1800.00", "B2"),
+    )
     p1 = preview_import(conn, first, "a.csv")
     commit_import(conn, cfg, p1, first, pan_confirmations={u.account_key: PAN for u in p1.unconfirmed_accounts})
     p2 = preview_import(conn, overlapping, "b.csv")
     res_b = commit_import(
-        conn,
-        cfg,
-        p2,
-        overlapping,
+        conn, cfg, p2, overlapping,
         pan_confirmations={u.account_key: PAN for u in p2.unconfirmed_accounts},
     )
-    # Read the same imported file again, where the skipped row can be changed.
-    p3 = preview_import(
-        conn, overlapping, "b.csv", reread_import_id=res_b.import_file_id, force_reparse=True
-    )
-    row = next(d for d in p3.diff_events if d.event_type == "BUY")
-    assert row.status == "conflict" and row.skipped_before is True
-    commit_import(
-        conn,
-        cfg,
-        p3,
-        overlapping,
-        pan_confirmations={u.account_key: PAN for u in p3.unconfirmed_accounts},
-        conflict_resolutions={row.row_index: "keep_both"},
-        force_reparse=True,
-    )
+    with client_for(cfg, conn) as client:
+        prev = client.post(f"/api/imports/{res_b.import_file_id}/reread", headers=ORIGIN)
+        assert prev.status_code == 200, prev.text
+        body = prev.json()
+        conflict = next(d for d in body["diff_events"] if d["instrument_key"] == REL)
+        assert conflict["status"] == "conflict"
+        starting = body["reread"]["starting_conflict_resolutions"]
+        assert starting[str(conflict["row_index"])] == "skip"
+        done = client.post(
+            "/api/imports/commit",
+            json={
+                "preview_token": body["preview_token"],
+                "conflict_resolutions": {str(conflict["row_index"]): "keep_both"},
+            },
+            headers=ORIGIN,
+        )
+        assert done.status_code == 200, done.text
     assert units(conn, REL) == Decimal("20")
+    assert units(conn, INFY) == Decimal("5")
     assert conn.execute("SELECT count(*) FROM skipped_conflicts").fetchone()[0] == 0
-    # With both rows held, the conflict is different and asked again.
     different = zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1660.00", "E1"))
     p4 = preview_import(conn, different, "d.csv")
     row4 = next(d for d in p4.diff_events if d.instrument_key == REL)
@@ -771,7 +668,7 @@ def test_skipped_before_can_be_changed_to_keep_both(tmp_path: Path) -> None:
     conn.close()
 
 
-def test_reread_removed_row_reverses_it(tmp_path: Path) -> None:
+def test_reread_with_nothing_parsed_removes_the_old_rows(tmp_path: Path) -> None:
     cfg, conn = setup(tmp_path)
     raw = zerodha(("RELIANCE", REL, "2026-04-10", "buy", "10", "1600.00", ""))
     p1 = preview_import(conn, raw, "a.csv")
@@ -785,16 +682,15 @@ def test_reread_removed_row_reverses_it(tmp_path: Path) -> None:
         snapshots=[],
     )
     with patch("chavanni.core.ingest.pipeline.preview.detect_and_parse", return_value=empty_statement):
-        prev = preview_import(conn, raw, "a.csv", reread_import_id=res.import_file_id, force_reparse=True)
-    assert prev.removed_count == 1
-    assert prev.diff_events[0].status == "removed"
-    with patch("chavanni.core.ingest.pipeline.preview.detect_and_parse", return_value=empty_statement):
         with client_for(cfg, conn) as client:
             r = client.post(f"/api/imports/{res.import_file_id}/reread", headers=ORIGIN)
             assert r.status_code == 200, r.text
+            body = r.json()
+            change = body["reread"]["holding_changes"][0]
+            assert (change["units_before"], change["units_after"]) == ("10", "0")
             done = client.post(
                 "/api/imports/commit",
-                json={"preview_token": r.json()["preview_token"]},
+                json={"preview_token": body["preview_token"]},
                 headers=ORIGIN,
             )
             assert done.status_code == 200, done.text
@@ -1041,5 +937,5 @@ def test_epf_csv_reimport_with_split_says_what_happens_and_how_to_add_it(tmp_pat
 
 def test_docs_tax_rules_corrects_later_epf_interest_sentence() -> None:
     text = (Path(__file__).resolve().parents[1] / "docs" / "tax-rules.md").read_text(encoding="utf-8")
-    assert "new contribution does not make later interest known" in text
-    assert "later interest stays unknown until a contribution or opening balance is on record" not in text
+    assert "a new contribution does not make later interest known" in text
+    assert "unless the fund already holds an unknown credit" in text

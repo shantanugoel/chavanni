@@ -61,6 +61,73 @@ export const InboxPreviewItem: React.FC<{
                             </div>
                           )}
 
+                          {prev?.reread && (
+                            <div className="p-2.5 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] text-[12px] space-y-2">
+                              <div className="font-semibold">
+                                Read this file again: undo this import, then import the saved file.
+                              </div>
+                              {prev.reread.nothing_changes ? (
+                                <div className="font-semibold text-[var(--cv-gain)]">Nothing changes.</div>
+                              ) : prev.reread.holding_changes.length > 0 ? (
+                                <div className="overflow-x-auto">
+                                  <table className="cv-ledger-table">
+                                    <thead>
+                                      <tr>
+                                        <th>Person</th>
+                                        <th>Account</th>
+                                        <th>Holding</th>
+                                        <th className="num">Units before</th>
+                                        <th className="num">Units after</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {prev.reread.holding_changes.map((c, idx) => (
+                                        <tr key={`${c.person}-${c.account}-${c.name}-${idx}`}>
+                                          <td>{c.person}</td>
+                                          <td>{c.account}</td>
+                                          <td className="font-semibold">{c.name}</td>
+                                          <td className="num">{c.units_before}</td>
+                                          <td className="num">{c.units_after}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              ) : (
+                                <div className="text-[var(--cv-ink-muted)]">
+                                  Units before and after are the same for every holding; rows or statement balances change.
+                                </div>
+                              )}
+                              {prev.reread.undo_decisions.length > 0 && (
+                                <div className="space-y-1">
+                                  <div className="font-semibold">
+                                    Undo will decide these for you because nobody was asked:
+                                  </div>
+                                  <ul className="list-disc pl-5 space-y-0.5">
+                                    {prev.reread.undo_decisions.map((d, idx) => (
+                                      <li key={`${d.import_file_id}-${idx}`}>
+                                        {d.what_was_done}{" "}
+                                        <span className="text-[var(--cv-ink-muted)]">{d.if_wrong}</span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {prev.reread.lost_edits.length > 0 && (
+                                <div className="p-2 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] space-y-1">
+                                  <div className="font-semibold">
+                                    These changes you made by hand will be lost:
+                                  </div>
+                                  <ul className="list-disc pl-5 space-y-0.5">
+                                    {prev.reread.lost_edits.map((edit, idx) => (
+                                      <li key={idx}>{edit.message}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {prev && (
                             <div className="space-y-2">
                               <div className="flex max-w-full flex-wrap items-center gap-0.5 border border-[var(--cv-rule)] rounded-[6px] bg-[var(--cv-surface)] p-0.5 text-[11px]">
@@ -81,12 +148,6 @@ export const InboxPreviewItem: React.FC<{
                                             `↺ Skipped before (${prev.skipped_before_count ?? 0})`,
                                           ],
                                         ] as const)
-                                      : []),
-                                    ...((prev.changed_count ?? 0) > 0
-                                      ? ([["changed", `~ Changed (${prev.changed_count ?? 0})`]] as const)
-                                      : []),
-                                    ...((prev.removed_count ?? 0) > 0
-                                      ? ([["removed", `− Removed (${prev.removed_count ?? 0})`]] as const)
                                       : []),
                                     ["conflict", `! Conflicts (${prev.conflict_count})`],
                                     ["duplicate", `= Duplicates (${prev.duplicate_count})`],
@@ -240,10 +301,6 @@ export const InboxPreviewItem: React.FC<{
                                                   ? "border-[var(--cv-rule-strong)] bg-[var(--cv-surface-sunken)] text-[var(--cv-ink-muted)]"
                                                   : d.status === "new"
                                                   ? "border-[var(--cv-gain)] bg-[var(--cv-gain-soft)] text-[var(--cv-gain)]"
-                                                  : d.status === "changed"
-                                                  ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
-                                                  : d.status === "removed"
-                                                  ? "border-[var(--cv-loss)] bg-[var(--cv-surface-sunken)] text-[var(--cv-loss)]"
                                                   : d.status === "settles"
                                                   ? "border-[var(--cv-accent)] bg-[var(--cv-accent-soft)] text-[var(--cv-accent)]"
                                                   : d.status === "conflict" || d.status === "question"
@@ -257,10 +314,6 @@ export const InboxPreviewItem: React.FC<{
                                                 ? "Already counted"
                                                 : d.status === "new"
                                                 ? "+ New"
-                                                : d.status === "changed"
-                                                ? "~ Changed"
-                                                : d.status === "removed"
-                                                ? "− Removed"
                                                 : d.status === "settles"
                                                 ? "≈ Settles trades"
                                                 : d.status === "question"

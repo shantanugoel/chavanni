@@ -13,11 +13,6 @@ export const UnknownFileGuidance: React.FC<{ info: UnknownFileDetail }> = ({ inf
           ? `This looks like a ${info.brand} export (${info.file_kind_label.toLowerCase()}).`
           : `Chavanni can't read this ${info.file_kind_label.toLowerCase()} yet.`}
       </div>
-      {info.sheet_names.length > 0 && (
-        <div className="text-[var(--cv-ink-muted)]">
-          Sheets: {info.sheet_names.join(", ")}
-        </div>
-      )}
       {info.columns.length > 0 ? (
         <div>
           <div className="font-semibold">Columns found</div>
@@ -30,10 +25,15 @@ export const UnknownFileGuidance: React.FC<{ info: UnknownFileDetail }> = ({ inf
                 {col}
               </span>
             ))}
+            {(info.other_columns ?? 0) > 0 && (
+              <span className="px-1.5 py-0.5 text-[11px] text-[var(--cv-ink-muted)]">
+                and {info.other_columns} other{info.other_columns === 1 ? "" : "s"}
+              </span>
+            )}
           </div>
         </div>
       ) : (
-        <div className="text-[var(--cv-ink-muted)]">No table columns were found.</div>
+        <div className="text-[var(--cv-ink-muted)]">No column headings were found.</div>
       )}
       <div>
         <div className="font-semibold">Supported formats</div>

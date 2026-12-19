@@ -149,7 +149,8 @@ def clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str
     for acc_k, pan_val in confirmations.items():
         if not PAN_RE.match(pan_val):
             raise IngestionError(
-                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. Expected e.g. ABCDE1234F."
+                f"Invalid PAN format '{mask_pan(pan_val)}' for {acc_k}. "
+                "Enter a valid PAN, for example ABCDE1234F."
             )
     return confirmations
 
@@ -208,6 +209,22 @@ def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlit
     return None
 
 
+def _sqlite_id(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        number = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            return None
+        number = int(value)
+    else:
+        return None
+    if not -(1 << 63) <= number <= (1 << 63) - 1:
+        return None
+    return number
+
+
 def clean_account_overrides(
     conn: sqlite3.Connection, account_overrides: Mapping[str, int] | None
 ) -> dict[str, int]:
@@ -216,7 +233,9 @@ def clean_account_overrides(
     for acc_k, target_id in (account_overrides or {}).items():
         if target_id is None:
             continue
-        tid = int(target_id)
+        tid = _sqlite_id(target_id)
+        if tid is None:
+            raise IngestionError(f"Invalid account override id {target_id} for {acc_k}.")
         row = conn.execute(
             "SELECT id FROM accounts WHERE id = ? AND status = 'active'", (tid,)
         ).fetchone()
@@ -224,6 +243,37 @@ def clean_account_overrides(
             raise IngestionError(f"Invalid account override id {tid} for {acc_k}.")
         cleaned[str(acc_k)] = tid
     return cleaned
+
+
+def validate_linked_account_pans(
+    conn: sqlite3.Connection,
+    accounts: list[ParsedAccount],
+    overrides: Mapping[str, int],
+    confirmations: Mapping[str, str] | None = None,
+) -> None:
+    """A file that names a PAN can't be linked to an account of another person."""
+    by_key = {acc.account_key: acc for acc in accounts}
+    for acc_key, target_id in overrides.items():
+        acc = by_key.get(acc_key)
+        if acc is None:
+            continue
+        row = conn.execute(
+            "SELECT owner_pan, institution, external_id FROM accounts WHERE id = ?",
+            (target_id,),
+        ).fetchone()
+        if row is None or row["owner_pan"] is None:
+            continue
+        named_pan = (confirmations or {}).get(acc_key) or acc.detected_pan
+        if not named_pan:
+            continue
+        target_pan = str(row["owner_pan"])
+        if named_pan.strip().upper() != target_pan.upper():
+            raise IngestionError(
+                f"The file names PAN {mask_pan(named_pan)}, but the linked account "
+                f"{row['institution']} · {row['external_id']} belongs to PAN "
+                f"{mask_pan(target_pan)}. Link an account of the same person, or clear the "
+                "linked account's PAN first."
+            )
 
 
 def resolve_account(
@@ -281,6 +331,7 @@ def match_accounts(
 ) -> AccountMatching:
     """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
     overrides = clean_account_overrides(conn, account_overrides)
+    validate_linked_account_pans(conn, list(parsed.accounts), overrides, confirmations)
     known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
     assumed_pan = known_pans[0] if len(known_pans) == 1 else None
     unconfirmed: list[UnconfirmedAccount] = []
@@ -302,7 +353,8 @@ def match_accounts(
                 row["external_id"],
             )
             is_secondary = False
-            needs_conf = False
+            linked_no_pan = existing_pan is None
+            needs_conf = linked_no_pan
             effective_pan = existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
             account_pans[acc.account_key] = effective_pan
             effective_pan_by_key[acc.account_key] = effective_pan
@@ -317,6 +369,8 @@ def match_accounts(
                     holding_pattern=acc.holding_pattern,
                     needs_confirmation=needs_conf,
                     is_secondary_joint_copy=is_secondary,
+                    confirmed_pan=confirmations.get(acc.account_key),
+                    linked_account_without_pan=linked_no_pan,
                 )
             )
             continue
@@ -368,6 +422,7 @@ def match_accounts(
                 holding_pattern=acc.holding_pattern,
                 needs_confirmation=needs_conf,
                 is_secondary_joint_copy=is_secondary,
+                confirmed_pan=confirmations.get(acc.account_key),
             )
         )
 

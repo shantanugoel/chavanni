@@ -100,7 +100,7 @@ describe("UnknownFileGuidance", () => {
           file_kind_label: "CSV file",
           brand: "Groww",
           columns: ["Order Date", "Account ******234F"],
-          sheet_names: [],
+          other_columns: 2,
           supported_formats: [
             { name: "Chavanni CSV", format: "CSV", download: "Download the template" },
           ],
@@ -114,6 +114,7 @@ describe("UnknownFileGuidance", () => {
     expect(text).toContain("Groww");
     expect(text).toContain("Order Date");
     expect(text).toContain("Account ******234F");
+    expect(text).toContain("and 2 others");
     expect(text).toContain("Chavanni CSV");
     expect(text).toContain("Download the template");
   });
