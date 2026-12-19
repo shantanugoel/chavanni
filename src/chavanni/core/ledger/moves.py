@@ -131,14 +131,14 @@ class EventPairMatches:
         return set(self.out_to_in) | set(self.in_to_out)
 
 
-def _row_words(ev: LedgerEvent) -> str:
+def row_words(ev: LedgerEvent) -> str:
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     return " ".join(
         str(detail.get(key) or "") for key in ("description", "narration", "transfer_reason")
     ).strip()
 
 
-def _move_row_blocked(ev: LedgerEvent) -> bool:
+def move_row_blocked(ev: LedgerEvent) -> bool:
     """A row whose own fields or words say it is not a plain own-account transfer."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     if detail.get("merger") or detail.get("transfer_reason") or detail.get("cas_reversal"):
@@ -147,7 +147,7 @@ def _move_row_blocked(ev: LedgerEvent) -> bool:
         return True
     if is_market_sale(ev.event_type, detail) or classify_narration(detail) == KIND_MARKET:
         return True
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MOVE_BLOCKED_WORDS_RE.search(text))
 
 
@@ -159,12 +159,12 @@ def _merger_row_blocked(ev: LedgerEvent) -> bool:
         return True
     if is_market_sale(ev.event_type, detail) or classify_narration(detail) == KIND_MARKET:
         return True
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MERGER_BLOCKED_WORDS_RE.search(text))
 
 
 def _says_merger(ev: LedgerEvent) -> bool:
-    text = _row_words(ev)
+    text = row_words(ev)
     return bool(text and _MERGER_TEXT_RE.search(text))
 
 
@@ -187,19 +187,22 @@ def _match_quantity(ev: LedgerEvent) -> Decimal:
 
 
 def _corporate_action_between(
-    ledger: Ledger, instrument_ids: Iterable[int], out_date: date, in_date: date
+    ledger: Ledger,
+    instrument_ids: Iterable[int],
+    out_date: date,
+    in_date: date,
 ) -> bool:
     for iid in set(instrument_ids):
         for ca in ledger.corporate_actions.get(iid, ()):
             if (
-                ca.action_kind in ("SPLIT", "BONUS", "DEMERGER")
+                ca.action_kind in ("SPLIT", "BONUS", "MERGER", "DEMERGER")
                 and out_date < ca.ex_date <= in_date
             ):
                 return True
     return False
 
 
-def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account) -> bool:
+def counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Account) -> bool:
     for ev, other in ((lev, racc), (rev, lacc)):
         detail = ev.detail if isinstance(ev.detail, dict) else {}
         raw = detail.get("counter_bo_id")
@@ -210,7 +213,7 @@ def _counterparty_ok(lev: LedgerEvent, lacc: Account, rev: LedgerEvent, racc: Ac
     return True
 
 
-def _mutual_unique(
+def mutual_unique(
     outs: list[tuple[LedgerEvent, Account]],
     ins: list[tuple[LedgerEvent, Account]],
     accepts,
@@ -246,9 +249,9 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
             continue
         if _match_quantity(ev) <= ZERO:
             continue
-        if ev.event_type == "TRANSFER_OUT" and not _move_row_blocked(ev):
+        if ev.event_type == "TRANSFER_OUT" and not move_row_blocked(ev):
             outs.append((ev, acc))
-        elif ev.event_type == "TRANSFER_IN" and not _move_row_blocked(ev):
+        elif ev.event_type == "TRANSFER_IN" and not move_row_blocked(ev):
             ins.append((ev, acc))
 
     def accepts(
@@ -256,21 +259,20 @@ def match_own_transfers(ledger: Ledger, cutoff: date | None = None) -> EventPair
     ) -> bool:
         if not lacc.owner_pan or lacc.owner_pan != racc.owner_pan:
             return False
-        if lev.account_id == rev.account_id or lev.instrument_id != rev.instrument_id:
+        if lev.account_id == rev.account_id:
             return False
-        if _match_quantity(lev) != _match_quantity(rev):
+        if lev.instrument_id != rev.instrument_id or _match_quantity(lev) != _match_quantity(rev):
             return False
-        if lev.trade_date > rev.trade_date:
+        out_day, in_day = lev.printed_date or lev.trade_date, rev.printed_date or rev.trade_date
+        if not 0 <= (in_day - out_day).days <= OWN_TRANSFER_MATCH_DAYS:
             return False
-        if (rev.trade_date - lev.trade_date).days > OWN_TRANSFER_MATCH_DAYS:
+        if not counterparty_ok(lev, lacc, rev, racc):
             return False
-        if not _counterparty_ok(lev, lacc, rev, racc):
-            return False
-        if _corporate_action_between(ledger, (lev.instrument_id,), lev.trade_date, rev.trade_date):
-            return False
-        return True
+        return not _corporate_action_between(
+            ledger, (lev.instrument_id,), lev.trade_date, rev.trade_date
+        )
 
-    pairs = _mutual_unique(outs, ins, accepts)
+    pairs = mutual_unique(outs, ins, accepts)
     result = EventPairMatches(
         out_to_in=pairs,
         in_to_out={in_id: out_id for out_id, in_id in pairs.items()},
@@ -390,7 +392,7 @@ def match_fund_mergers(ledger: Ledger, cutoff: date | None = None) -> EventPairM
             return False
         return True
 
-    pairs = _mutual_unique(outs, ins, accepts)
+    pairs = mutual_unique(outs, ins, accepts)
     pairs = _drop_cycle_mergers(pairs, events_by_id)
     result = EventPairMatches(
         out_to_in=pairs,
@@ -466,6 +468,11 @@ def lot_queue_date(lot: OpenLot) -> date:
     return lot.queue_date or lot.acq_date
 
 
+def lot_order_key(lot: OpenLot) -> tuple[object, ...]:
+    """Queue order: by queue date, then by the original lot's key through actions and moves."""
+    return (lot_queue_date(lot), lot.fifo_key or (lot.acq_date, 0, lot.lot_id))
+
+
 _GIFT_WORDS_RE = re.compile(r"\b(?:gift|transmission)\b", re.IGNORECASE)
 
 
@@ -473,11 +480,11 @@ def acquisition_transfer_rules(ev: LedgerEvent) -> tuple[str, ...]:
     """Tax rules that explain how an acquisition row's units arrived."""
     detail = ev.detail if isinstance(ev.detail, dict) else {}
     reason = detail.get("transfer_reason")
-    if reason in ("gift", "transmission") or _GIFT_WORDS_RE.search(_row_words(ev)):
+    if reason in ("gift", "transmission") or _GIFT_WORDS_RE.search(row_words(ev)):
         return ("gift_or_inheritance",)
     if ev.event_type == "SWITCH_IN_MERGER" or (
         ev.event_type == "TRANSFER_IN"
-        and (detail.get("merger") or _MERGER_TEXT_RE.search(_row_words(ev)))
+        and (detail.get("merger") or _MERGER_TEXT_RE.search(row_words(ev)))
     ):
         return ("fund_scheme_merger",)
     if ev.event_type == "TRANSFER_IN":
@@ -512,6 +519,7 @@ class CarriedSlice:
     origin_event_id: int
     transfer_rule_ids: tuple[str, ...]
     statement_bonus_credit_id: int | None
+    fifo_key: tuple[object, ...] = ()
 
     @classmethod
     def from_match(
@@ -552,6 +560,7 @@ class CarriedSlice:
             ),
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
+            fifo_key=getattr(m, "fifo_key", ()),
         )
 
 
@@ -804,20 +813,32 @@ def carried_incoming_lots(
                 statement_bonus_credit_id=(
                     sl.statement_bonus_credit_id if sl is not None else None
                 ),
+                fifo_key=(sl.fifo_key if sl is not None else ()),
                 queue_date=ev.trade_date,
             )
         )
+    _keep_senders_order(new_lots)
     return new_lots
 
 
+def _keep_senders_order(lots: Sequence[OpenLot]) -> None:
+    """The parts of one move leave the receiver in the order in which they left the sender."""
+    keys = [lot.fifo_key or (lot.acq_date, 0, lot.lot_id) for lot in lots]
+    if keys != sorted(keys):
+        for idx, lot in enumerate(lots):
+            lot.fifo_key = (*min(keys), idx)
 
 
 def order_replay_groups(
     pool_groups: Mapping[tuple, list],
     matches: EventPairMatches,
     events_by_id: Mapping[int, LedgerEvent],
+    corporate_action_edges: Sequence[tuple[int, int]] = (),
 ) -> list[tuple]:
-    """Order (instrument, owner) groups so a source scheme replays before its destination."""
+    """Order (instrument, owner) groups so a source scheme (fund merger or NPS scheme change)
+    replays before its destination, and a share merger or demerger replays the old instrument
+    before the resulting company.
+    """
     gkey_for_pair: dict[tuple[int, int], tuple] = {}
     for gkey, entries in pool_groups.items():
         for _pkey, keys in entries:
@@ -834,6 +855,15 @@ def order_replay_groups(
         dst = gkey_for_pair.get((in_ev.account_id, in_ev.instrument_id))
         if src is not None and dst is not None and src != dst:
             deps[src].add(dst)
+    groups_by_instrument: dict[int, list[tuple]] = defaultdict(list)
+    for gkey in pool_groups:
+        if isinstance(gkey, tuple) and gkey and isinstance(gkey[0], int):
+            groups_by_instrument[gkey[0]].append(gkey)
+    for source_iid, target_iid in corporate_action_edges:
+        for src in groups_by_instrument.get(int(source_iid), ()):
+            for dst in groups_by_instrument.get(int(target_iid), ()):
+                if src != dst:
+                    deps[src].add(dst)
     order = list(pool_groups.keys())
     pos = {g: i for i, g in enumerate(order)}
     indeg = {g: 0 for g in order}

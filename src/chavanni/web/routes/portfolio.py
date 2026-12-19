@@ -41,6 +41,12 @@ from chavanni.core.ledger.fmv_2018 import (
     fmv_2018_source_label,
     format_fmv_value,
 )
+from chavanni.core.ledger.isin_history import (
+    clean_isin,
+    instrument_group_ids,
+    isin_map,
+    resolve_isin_row,
+)
 from chavanni.core.ledger.models import (
     ZERO,
     is_etf_instrument,
@@ -188,6 +194,13 @@ def _draft_from(body: CorporateActionRequest) -> corp_actions.ActionDraft:
             ratio_num=body.ratio_num,
             ratio_den=body.ratio_den,
             retained_cost_pct=body.retained_cost_pct,
+            new_cost_pct=body.new_cost_pct,
+            new_instrument_id=body.new_instrument_id,
+            new_isin=body.new_isin,
+            new_name=body.new_name,
+            cash_consideration=body.cash_consideration,
+            other_consideration=body.other_consideration,
+            consideration=body.consideration,
         )
     except corp_actions.CorporateActionError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -465,7 +478,7 @@ def get_holding_detail(
                     and acc.owner_pan == pan
                 )
             )
-            for ev in ledger.events
+            for ev in ledger.listed_events
         ):
             # Fully sold out with matched sales, or an emptied cash-ledger fund (EPF/PPF with
             # a full withdrawal): reachable so its events and tax class can still be opened.
@@ -520,7 +533,7 @@ def get_holding_detail(
         )
 
     evs_out: list[RecentEventDto] = []
-    for ev in reversed(ledger.events):
+    for ev in reversed(ledger.listed_events):
         if ev.instrument_id != instrument_id:
             continue
         ev = ledger.settlement_remainders.get(ev.id, ev)
@@ -793,7 +806,7 @@ def get_events(
     pan = _scope_pan(conn, pan_id)
     ledger = ledger_cache.get()
     out: list[RecentEventDto] = []
-    for ev in reversed(ledger.events):
+    for ev in reversed(ledger.listed_events):
         ev = ledger.settlement_remainders.get(ev.id, ev)
         acc = ledger.accounts[ev.account_id]
         inst = ledger.instruments[ev.instrument_id]
@@ -834,7 +847,7 @@ def patch_event(
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     ledger = load_ledger(conn)
-    shown = next((ev for ev in ledger.events if ev.id == event_id), None)
+    shown = next((ev for ev in ledger.listed_events if ev.id == event_id), None)
     patch_quantity = body.quantity
     patch_amount = body.amount
     display_units = None
@@ -905,7 +918,7 @@ def patch_event(
     updated = dict(updated)
     after = load_ledger(conn)
     updated_id = int(updated["id"])
-    fresh = next((ev for ev in after.events if ev.id == updated_id), None)
+    fresh = next((ev for ev in after.listed_events if ev.id == updated_id), None)
     source_event = after.memo.get("_source_events", {}).get(updated_id)
     ev = fresh or source_event
     if fresh is not None:
@@ -1123,7 +1136,7 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
 
                 inst = None
                 if body.isin:
-                    inst = conn.execute("SELECT id FROM instruments WHERE isin = ?", (body.isin.upper(),)).fetchone()
+                    inst = resolve_isin_row(conn, body.isin)
                 if inst is None and body.ticker:
                     inst = conn.execute(
                         "SELECT id FROM instruments WHERE ticker = ? AND kind = ?",
@@ -1264,11 +1277,32 @@ def update_corporate_action(
     row = conn.execute("SELECT * FROM corporate_actions WHERE id = ?", (action_id,)).fetchone()
     if row is None or row["retired_at"] is not None:
         raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+    old_detail = json.loads(row["detail"] or "{}")
+    merged_body = body.model_dump()
+    old_target_isin = None
+    if row["new_instrument_id"] is not None:
+        trow = conn.execute(
+            "SELECT isin FROM instruments WHERE id = ?", (row["new_instrument_id"],)
+        ).fetchone()
+        old_target_isin = trow["isin"] if trow is not None else None
+    if old_target_isin is None:
+        old_target_isin = old_detail.get("new_isin")
+    if merged_body.get("new_instrument_id") is None:
+        requested_isin = merged_body.get("new_isin")
+        if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
+            merged_body["new_instrument_id"] = row["new_instrument_id"]
+        else:
+            moved_to_new = merged_body.pop("new_instrument_id", None)
+            merged_body["new_instrument_id"] = moved_to_new
+    if merged_body.get("new_isin") is None:
+        merged_body["new_isin"] = old_detail.get("new_isin")
+    if merged_body.get("new_name") is None:
+        merged_body["new_name"] = old_detail.get("new_name")
     draft = _draft_from(
         CorporateActionRequest(
             instrument_id=row["instrument_id"],
             action_kind=row["action_kind"],
-            **body.model_dump(),
+            **merged_body,
         )
     )
     try:
@@ -1312,32 +1346,80 @@ def preview_corporate_action(
     conn: DbDep,
     pan_id: str | None = Query(default=None),
 ) -> CorporateActionPreviewResponse:
-    """Units and average cost per account before and after, by the same replay that saving uses."""
+    """Units and average cost before and after, by the same replay that saving uses.
+
+    The save runs inside a transaction that is always rolled back, so every refusal and every
+    figure come from the real save/replay path (issue #26, B4).
+    """
     cfg = get_config(request)
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    draft = _draft_from(body)
-    try:
-        corp_actions.require_events(conn, draft.instrument_id)
-        if body.replaces_id is not None:
-            old = conn.execute(
-                "SELECT instrument_id, action_kind FROM corporate_actions "
-                "WHERE id = ? AND retired_at IS NULL",
-                (body.replaces_id,),
+    replacing_id = body.replaces_id
+    if replacing_id is not None:
+        old = conn.execute(
+            "SELECT * FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
+            (replacing_id,),
+        ).fetchone()
+        if old is None:
+            raise HTTPException(
+                status_code=404, detail=f"Corporate action #{replacing_id} not found."
+            )
+        old_source = int(old["instrument_id"])
+        source_group = set(instrument_group_ids(conn, old_source))
+        body_group = set(instrument_group_ids(conn, int(body.instrument_id)))
+        same_inst = bool(source_group & body_group)
+        from_target = False
+        if not same_inst and old["new_instrument_id"] is not None:
+            target_group = set(instrument_group_ids(conn, int(old["new_instrument_id"])))
+            from_target = bool(target_group & body_group)
+        if not (same_inst or from_target) or str(old["action_kind"]).upper() != str(body.action_kind or "").strip().upper():
+            raise HTTPException(
+                status_code=400,
+                detail="An action's kind and instrument cannot be changed.",
+            )
+        payload = body.model_dump()
+        if from_target:
+            payload["instrument_id"] = old_source
+        old_detail = json.loads(old["detail"] or "{}")
+        old_target_isin = None
+        if old["new_instrument_id"] is not None:
+            trow = conn.execute(
+                "SELECT isin FROM instruments WHERE id = ?", (old["new_instrument_id"],)
             ).fetchone()
-            if old is None:
-                raise corp_actions.CorporateActionNotFound(f"Corporate action #{body.replaces_id} not found.")
-            if (old["instrument_id"], old["action_kind"]) != (draft.instrument_id, draft.action_kind):
-                raise corp_actions.CorporateActionError("An action's kind and instrument cannot be changed.")
-        corp_actions.check_no_clash(conn, draft, ignoring_id=body.replaces_id)
-        result = corp_actions.preview_action(
-            ledger_cache.get(),
-            instrument_id=draft.instrument_id,
-            draft=draft,
-            replacing_id=body.replaces_id,
-            pan=pan or None,
-        )
+            old_target_isin = trow["isin"] if trow is not None else None
+        if old_target_isin is None:
+            old_target_isin = old_detail.get("new_isin")
+        if payload.get("new_instrument_id") is None:
+            requested_isin = payload.get("new_isin")
+            if requested_isin in (None, "") or clean_isin(requested_isin) == clean_isin(old_target_isin):
+                payload["new_instrument_id"] = old["new_instrument_id"]
+        if payload.get("new_isin") is None:
+            payload["new_isin"] = old_detail.get("new_isin")
+        if payload.get("new_name") is None:
+            payload["new_name"] = old_detail.get("new_name")
+        body = CorporateActionPreviewRequest(**payload)
+    draft = _draft_from(body)
+    as_of = ledger_cache.get().as_of
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before_ledger = load_ledger(conn, as_of=as_of)
+            if replacing_id is not None:
+                saved_id = corp_actions.edit_action(conn, replacing_id, draft)
+            else:
+                saved_id = corp_actions.create_action(conn, draft)
+            after_ledger = load_ledger(conn, as_of=as_of)
+            result = corp_actions.preview_from_saved_change(
+                conn,
+                before_ledger,
+                after_ledger,
+                action_id=saved_id,
+                replaced_action_id=replacing_id,
+                pan=pan or None,
+            )
+        finally:
+            conn.execute("ROLLBACK")
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionConflict as exc:
@@ -1363,20 +1445,23 @@ def preview_corporate_action_delete(
     ledger_cache = get_ledger_cache(request)
     require_full_session(request, conn, cfg)
     pan = _scope_pan(conn, pan_id)
-    row = conn.execute(
-        "SELECT instrument_id FROM corporate_actions WHERE id = ? AND retired_at IS NULL",
-        (action_id,),
-    ).fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Corporate action #{action_id} not found.")
+    as_of = ledger_cache.get().as_of
     try:
-        result = corp_actions.preview_action(
-            ledger_cache.get(),
-            instrument_id=int(row["instrument_id"]),
-            draft=None,
-            replacing_id=action_id,
-            pan=pan or None,
-        )
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            before_ledger = load_ledger(conn, as_of=as_of)
+            corp_actions.delete_action(conn, action_id)
+            after_ledger = load_ledger(conn, as_of=as_of)
+            result = corp_actions.preview_from_saved_change(
+                conn,
+                before_ledger,
+                after_ledger,
+                action_id=None,
+                replaced_action_id=action_id,
+                pan=pan or None,
+            )
+        finally:
+            conn.execute("ROLLBACK")
     except corp_actions.CorporateActionNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except corp_actions.CorporateActionError as exc:
@@ -1438,8 +1523,23 @@ def search_instruments(
         return str(price)
 
     like = f"%{q.strip()}%"
+    qn = q.strip().upper()
+    # An old ISIN search finds the linked surviving instrument, one row only.
+    aliases = isin_map(conn)
+    alias_ids = sorted(
+        {
+            int(row["id"])
+            for code, row in aliases.items()
+            if qn and qn in code
+        }
+    )
+    alias_sql = ""
+    params: list[object] = [like, like, like, like]
+    if alias_ids:
+        alias_sql = " OR i.id IN (" + ",".join("?" for _ in alias_ids) + ")"
+        params.extend(alias_ids)
     rows = conn.execute(
-        """
+        f"""
         SELECT i.id, i.kind, i.isin, i.amfi_code, i.ticker, i.exchange, i.name, i.plan_type,
                i.category, i.sub_category, i.metadata,
                p.price AS latest_price, p.as_of AS price_as_of, p.source AS price_source
@@ -1450,11 +1550,18 @@ def search_instruments(
             ORDER BY q.as_of DESC LIMIT 1
         )
         WHERE i.kind != 'benchmark'
-          AND (? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?)
+          AND NOT EXISTS (
+              SELECT 1 FROM instrument_links l
+              WHERE l.old_instrument_id = i.id AND l.undone_at IS NULL
+          )
+          AND (
+              ? = '%%' OR i.name LIKE ? OR i.isin LIKE ? OR i.ticker LIKE ? OR i.amfi_code LIKE ?
+              {alias_sql}
+          )
         ORDER BY (CASE WHEN latest_price IS NOT NULL THEN 0 ELSE 1 END), i.name ASC
         LIMIT 25
         """,
-        (like, like, like, like, like),
+        (like, *params),
     ).fetchall()
     return [
         InstrumentSearchDto(

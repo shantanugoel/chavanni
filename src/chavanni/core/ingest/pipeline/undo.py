@@ -42,6 +42,7 @@ from chavanni.core.ingest.pipeline.common import (
 from chavanni.core.ingest.pipeline.preview import (
     preview_statement,
 )
+from chavanni.core.ledger.isin_history import instrument_group_ids
 from chavanni.core.ledger.mutations import (
     _save_ignored_instruments,
     delete_events,
@@ -73,8 +74,13 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
     for sql_file in sorted(migrations.MIGRATIONS_DIR.glob("*.sql")):
         for stmt in migrations.split_statements(sql_file.read_text(encoding="utf-8")):
             db.execute(stmt)
-    for table in ("pans", "accounts", "instruments", "app_settings"):
+    for table in ("pans", "accounts", "app_settings"):
         _copy_rows(conn, db, f"SELECT * FROM {table}", table)
+    # Instruments can point at each other (a merged old row names its successor); copy them
+    # without checking that order, then turn the check back on for the replay.
+    db.execute("PRAGMA foreign_keys = OFF")
+    _copy_rows(conn, db, "SELECT * FROM instruments", "instruments")
+    db.execute("PRAGMA foreign_keys = ON")
     _copy_rows(
         conn,
         db,
@@ -89,6 +95,9 @@ def _scratch_db(conn: sqlite3.Connection, scope: list[int]) -> sqlite3.Connectio
             _copy_rows(
                 conn, db, f"SELECT * FROM {table} WHERE instrument_id IN ({marks})", table, part
             )
+    db.execute("PRAGMA foreign_keys = OFF")
+    _copy_rows(conn, db, "SELECT * FROM instrument_links", "instrument_links")
+    db.execute("PRAGMA foreign_keys = ON")
     return db
 
 def _user_flags(reversal: sqlite3.Row) -> tuple[bool, bool] | None:
@@ -612,7 +621,9 @@ class _Replay:
 
     def _commit(self, c: _StoredCommit) -> None:
         full = c.statement
-        ids = c.instrument_ids
+        # Storage keeps the instrument each row was filed under, even while an ISIN link makes
+        # both read as one share (issue #26).
+        ids = {key: int(iid) for key, iid in c.instrument_ids.items()}
         keep = [i for i, e in enumerate(full.events) if ids[e.instrument_key] in self.scope]
         snapshots = [s for s in full.snapshots if ids[s.instrument_key] in self.scope]
         has_account_lists = (
@@ -1357,6 +1368,12 @@ def reverse_import_in_transaction(
         for r in conn.execute(q, (import_file_id,))
     }
     scope = _linked_change_scope(conn, scope)
+    # A linked ISIN group is one instrument when reading, so undo the whole group together and
+    # keep each row's own stored instrument id (issue #26).
+    expanded: set[int] = set()
+    for iid in scope:
+        expanded.update(instrument_group_ids(conn, int(iid)))
+    scope = expanded
     ids = sorted(scope)
     saved = {int(c["import_file_id"]) for c in commits}
     # A file with no rows at all (every row was a duplicate) is on no instrument to look at,

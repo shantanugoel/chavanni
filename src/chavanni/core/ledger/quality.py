@@ -32,6 +32,9 @@ PURCHASE_DATE_UNKNOWN = "purchase_date_unknown"
 SALE_PRICE_UNKNOWN = "sale_price_unknown"
 # A taxable sale larger than the units bought on or before its date (issue #15).
 UNMATCHED_DISPOSAL = "unmatched_disposal"
+# A merger or demerger whose other side is not counted in this view, or an old fund whose purchase
+# is represented by the merger credit (#26).
+CORPORATE_ACTION_SIDE = "corporate_action_side"
 # A transfer out (not a fund merger) recorded with no amount, so what the units were worth is not
 # known (issue #84).
 DISPOSAL_VALUE_UNKNOWN = "disposal_value_unknown"
@@ -42,9 +45,6 @@ PRICE_MISSING = "price_missing"
 NPS_TAX_UNSUPPORTED = "nps_tax_unsupported"
 # A scheme's own XIRR after a move between NPS schemes (the person/family totals count both sides).
 NPS_SCHEME_CHANGE = "nps_scheme_change"
-# A CAS merger row could not be linked to its old fund, and the app cannot tell whether the old
-# fund's purchase is already counted (several possible old funds).
-FUND_MERGER_UNLINKED = "fund_merger_unlinked"
 
 # Keys in `ledger_events.detail`.
 COST_KNOWN_KEY = "cost_known"
@@ -213,8 +213,8 @@ RETURN_LEFT_OUT_LABELS = {
     DISPOSAL_VALUE_UNKNOWN: "a transfer out has no known value",
     PRICE_MISSING: "a holding has no known price",
     UNMATCHED_DISPOSAL: "a sale has no matching earlier purchase",
+    CORPORATE_ACTION_SIDE: "a merger, demerger or ISIN change is counted on one side only",
     NPS_SCHEME_CHANGE: "units moved between NPS schemes",
-    FUND_MERGER_UNLINKED: "a fund merger is not linked to its old fund",
 }
 # Reasons that also leave an instrument out of TWR: the units left without a value, or with no
 # purchase behind them. An unknown cost is not one: TWR values those units at market.
@@ -224,7 +224,7 @@ TWR_LEFT_OUT_REASONS = frozenset(
         DISPOSAL_VALUE_UNKNOWN,
         PRICE_MISSING,
         UNMATCHED_DISPOSAL,
-        FUND_MERGER_UNLINKED,
+        CORPORATE_ACTION_SIDE,
     }
 )
 
@@ -450,16 +450,6 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         "/inbox",
         "Import tradebook",
     ),
-    FUND_MERGER_UNLINKED: ReasonSpec(
-        FUND_MERGER_UNLINKED,
-        "Merger not linked",
-        "The statement lists fund merger units whose old fund could not be linked to this one, "
-        "and more than one old fund could be the source. Returns leave this holding out rather "
-        "than guess which purchase already counts.",
-        UNKNOWN,
-        None,
-        None,
-    ),
     DISPOSAL_VALUE_UNKNOWN: ReasonSpec(
         DISPOSAL_VALUE_UNKNOWN,
         "Transfer value unknown",
@@ -506,6 +496,16 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         INCOMPLETE,
         "/holdings",
         "Add earlier purchase",
+    ),
+    CORPORATE_ACTION_SIDE: ReasonSpec(
+        CORPORATE_ACTION_SIDE,
+        "Merger or demerger side not counted",
+        "A merger, demerger or ISIN change turns one holding into another company's shares. "
+        "Returns need both sides in the same view; otherwise they are left out rather than "
+        "counting only one side.",
+        UNKNOWN,
+        None,
+        None,
     ),
     FMV_2018_MISSING: ReasonSpec(
         FMV_2018_MISSING,
@@ -693,7 +693,7 @@ REASON_ORDER: tuple[str, ...] = (
     DISPOSAL_VALUE_UNKNOWN,
     PRICE_MISSING,
     UNMATCHED_DISPOSAL,
-    FUND_MERGER_UNLINKED,
+    CORPORATE_ACTION_SIDE,
     NPS_TAX_UNSUPPORTED,
     FMV_2018_MISSING,
     UNITS_MISMATCH,
@@ -1323,17 +1323,44 @@ def fmv_2018_applies(
     return _scheme_basis_for_quality(ledger, instrument_id, acq_date) == "equity_oriented"
 
 
+def fmv_2018_value_for_instrument(ledger, instrument_id: int) -> tuple[Decimal, str | None] | None:
+    """(value per unit, source) for one stored instrument id, or None when it has no value.
+
+    Linked shares keep the value of the ISIN the share had on 31 Jan 2018, so a lot recorded
+    under the old ISIN must not fall back to the survivor's own value.
+    """
+    by_stored = ledger.memo.get("_fmv_2018_by_stored")
+    if isinstance(by_stored, dict):
+        return by_stored.get(int(instrument_id))
+    value = ledger.nav_2018.get(int(instrument_id))
+    if value is None:
+        return None
+    return value, ledger.nav_2018_source.get(int(instrument_id))
+
+
 def effective_fmv_2018_per_unit(
     ledger,
     instrument_id: int,
     *,
     fmv_2018_per_unit: Decimal | None = None,
     fmv_2018_carried: bool = False,
+    fmv_2018_source_instrument_id: int | None = None,
 ) -> Decimal | None:
-    """The 31-Jan-2018 value per unit of a lot: carried across a merger, else the instrument's."""
+    """The 31-Jan-2018 value per unit of a lot.
+
+    A carried value uses the carried per-unit figure (None = missing, never zero). Otherwise the
+    value belongs to the stored ISIN the share had on 31 Jan 2018 (`source_instrument_id`), not
+    necessarily the survivor it is read under after an ISIN link.
+    """
     if fmv_2018_carried:
         return fmv_2018_per_unit
-    return ledger.nav_2018.get(instrument_id)
+    lookup_id = (
+        int(fmv_2018_source_instrument_id)
+        if fmv_2018_source_instrument_id is not None
+        else int(instrument_id)
+    )
+    value = fmv_2018_value_for_instrument(ledger, lookup_id)
+    return value[0] if value is not None else None
 
 
 def fmv_2018_missing(
@@ -1344,6 +1371,7 @@ def fmv_2018_missing(
     *,
     fmv_2018_per_unit: Decimal | None = None,
     fmv_2018_carried: bool = False,
+    fmv_2018_source_instrument_id: int | None = None,
 ) -> bool:
     return fmv_2018_applies(ledger, instrument_id, acq_date, split_date) and (
         effective_fmv_2018_per_unit(
@@ -1351,6 +1379,7 @@ def fmv_2018_missing(
             instrument_id,
             fmv_2018_per_unit=fmv_2018_per_unit,
             fmv_2018_carried=fmv_2018_carried,
+            fmv_2018_source_instrument_id=fmv_2018_source_instrument_id,
         )
         is None
     )
@@ -1703,6 +1732,9 @@ def lot_quality(
         getattr(lot, "split_date", None),
         fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            lot, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -1791,6 +1823,36 @@ def event_reason_breakdowns(
                 cost_ids.setdefault(ev.instrument_id, set()).add(ev.id)
             if not facts.acquired_known:
                 date_ids.setdefault(ev.instrument_id, set()).add(ev.id)
+    merger_fraction_notes: dict[int, str] = {}
+    for m in rep.closed_matches:
+        if m.sale_price_known or m.sell_event_type != "MERGER":
+            continue
+        acc = ledger.accounts.get(m.account_id)
+        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
+            continue
+        if pan and acc.owner_pan != pan:
+            continue
+        inst = ledger.instruments.get(m.instrument_id)
+        if inst is None or not inst.matches_bucket(bucket):
+            continue
+        sale_ids.setdefault(m.instrument_id, set()).add(m.sell_event_id)
+        merger_fraction_notes[m.instrument_id] = (
+            "The merger gave less than one new share, so no new share was credited. Enter the "
+            "cash received for the fraction (if any) to work out the gain; until then the cost "
+            "and gain stay unknown and are not lost."
+        )
+    for eff in getattr(rep, "share_action_effects", ()) or ():
+        if (
+            eff.action_kind == "MERGER"
+            and eff.units_after <= _ZERO
+            and eff.dropped_units > _ZERO
+            and eff.new_instrument_id not in merger_fraction_notes
+        ):
+            merger_fraction_notes[eff.new_instrument_id] = (
+                "The merger gave less than one new share, so no new share was credited. Enter "
+                "the cash received for the fraction (if any) to work out the gain; until then "
+                "the cost and gain stay unknown and are not lost."
+            )
     unmatched_ids: dict[int, set[int]] = {}
     for ud in rep.unmatched_disposals:
         acc = ledger.accounts.get(ud.account_id)
@@ -1808,7 +1870,10 @@ def event_reason_breakdowns(
         item: dict[str, QualityReason] = {}
         if SALE_PRICE_UNKNOWN in code_set:
             item[SALE_PRICE_UNKNOWN] = make_reason(
-                SALE_PRICE_UNKNOWN, count=max(1, len(sale_ids.get(inst_id, ()))), value=None
+                SALE_PRICE_UNKNOWN,
+                count=max(1, len(sale_ids.get(inst_id, ()))),
+                value=None,
+                detail=merger_fraction_notes.get(inst_id),
             )
         if DISPOSAL_VALUE_UNKNOWN in code_set:
             item[DISPOSAL_VALUE_UNKNOWN] = make_reason(
@@ -1820,12 +1885,6 @@ def event_reason_breakdowns(
             item[UNMATCHED_DISPOSAL] = make_reason(
                 UNMATCHED_DISPOSAL,
                 count=max(1, len(unmatched_ids.get(inst_id, ()))),
-                value=None,
-            )
-        if FUND_MERGER_UNLINKED in code_set:
-            item[FUND_MERGER_UNLINKED] = make_reason(
-                FUND_MERGER_UNLINKED,
-                count=1,
                 value=None,
             )
         if COST_UNKNOWN in code_set and cost_ids.get(inst_id):
@@ -1958,6 +2017,9 @@ def holding_quality(
                 getattr(lot, "split_date", None),
                 fmv_2018_per_unit=getattr(lot, "fmv_2018_per_unit", None),
                 fmv_2018_carried=getattr(lot, "fmv_2018_carried", False),
+                fmv_2018_source_instrument_id=getattr(
+                    lot, "fmv_2018_source_instrument_id", None
+                ),
             )
         ]
         if fmv_lots:
@@ -1984,11 +2046,18 @@ def holding_quality(
             guessed = classification_guessed or cls.guessed or _is_guessed(lot)
             if guessed:
                 guessed_lots.append(lot)
+            fmv_note = (
+                "Not verified: how the 31-Jan-2018 value maps onto the new shares after a merger "
+                "or demerger is not stated in the law."
+                if "fmv_2018_merger_demerger" in (getattr(lot, "transfer_rule_ids", ()) or ())
+                else None
+            )
             if not nps_holding and (
                 lot.split_date is not None
+                or fmv_note is not None
                 or (note and not (guessed and _guess_only_note(note)))
             ):
-                split_lots.append((lot, note))
+                split_lots.append((lot, fmv_note or note))
         if guessed_lots:
             units = sum((lot.remaining_units for lot in guessed_lots), _ZERO)
             reasons.append(
@@ -2099,8 +2168,6 @@ def holding_quality(
             reasons.append(event_details[code])
         elif code == UNMATCHED_DISPOSAL and code in event_details:
             reasons.append(event_details[code])
-        elif code == FUND_MERGER_UNLINKED and code in event_details:
-            reasons.append(event_details[code])
         elif code == PRICE_MISSING:
             reasons.append(make_reason(PRICE_MISSING))
         elif code in (COST_UNKNOWN, PURCHASE_DATE_UNKNOWN):
@@ -2186,6 +2253,9 @@ def realized_row_quality(
         getattr(row, "split_date", None),
         fmv_2018_per_unit=getattr(row, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(row, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            row, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -2215,8 +2285,16 @@ def incomplete_row_quality(row, *, pan_id: str | None = None) -> Quality:
     # The bonus-stripping note says why this sale matters to the bonus units; it goes with the
     # first reason, because a left-out sale has no figure for the rule to change.
     bonus_note = getattr(row, "bonus_stripping_note", None)
+    sale_price_note = getattr(row, "sale_price_note", None)
+    first_detail = " ".join(
+        part for part in (sale_price_note, bonus_note) if part
+    ) or None
     reasons = [
-        make_reason(code, value=row.sale_consideration, detail=None if i else bonus_note)
+        make_reason(
+            code,
+            value=row.sale_consideration,
+            detail=first_detail if i == 0 else None,
+        )
         for i, code in enumerate(row.reasons)
     ]
     if _is_guessed(row):
@@ -2433,6 +2511,9 @@ def harvest_candidate_quality(
         getattr(cand, "split_date", None),
         fmv_2018_per_unit=getattr(cand, "fmv_2018_per_unit", None),
         fmv_2018_carried=getattr(cand, "fmv_2018_carried", False),
+        fmv_2018_source_instrument_id=getattr(
+            cand, "fmv_2018_source_instrument_id", None
+        ),
     ):
         reasons.append(
             make_reason(
@@ -2501,6 +2582,7 @@ def harvest_suggestion_quality(
             split_date,
             fmv_2018_per_unit=carried_fmv,
             fmv_2018_carried=carried_flag,
+            fmv_2018_source_instrument_id=source_inst,
         ):
             missing_fmv += 1
             if missing_source is None:

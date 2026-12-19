@@ -45,6 +45,7 @@ from chavanni.core.ledger.engine import (
     indian_fy,
     replay_lots,
 )
+from chavanni.core.ledger.isin_history import canonical_instrument_id, instrument_group_ids
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
@@ -124,6 +125,7 @@ _ITEM_RANK.update(
         "backup_damaged": len(REASON_ORDER) + 7,
         "backup_failed": len(REASON_ORDER) + 8,
         "backup_second_failed": len(REASON_ORDER) + 9,
+        "isin_link_suggestion": len(REASON_ORDER) + 10,
     }
 )
 
@@ -933,6 +935,192 @@ def _sort_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return sorted(items, key=key)
 
 
+_NAME_STOPWORDS = frozenset(
+    {"ltd", "limited", "the", "co", "company", "india", "inc", "plc", "corp", "corporation"}
+)
+
+
+def _name_tokens(value: str | None) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", (value or "").lower())
+        if token not in _NAME_STOPWORDS
+    }
+
+
+def _similar_names(old_name: str | None, old_ticker: str | None, new_name: str | None, new_ticker: str | None) -> bool:
+    """Whole-name or exact-ticker match only (never a shared word such as STEEL)."""
+    def norm_ticker(value: str | None) -> str:
+        text = (value or "").strip().upper()
+        return re.sub(r"(?:-EQ|-BE|\.NS|\.BO)$", "", text)
+
+    def norm_full(value: str | None) -> str:
+        return re.sub(r"[^a-z0-9]+", "", (value or "").lower())
+
+    ot, nt = norm_ticker(old_ticker), norm_ticker(new_ticker)
+    if ot and nt and ot == nt:
+        return True
+    for old in (old_name, old_ticker):
+        old_full = norm_full(old)
+        if not old_full:
+            continue
+        for new in (new_name, new_ticker):
+            if old_full == norm_full(new):
+                return True
+    return False
+
+
+def _isin_link_suggestion_items(
+    ledger: Ledger,
+    conn: sqlite3.Connection,
+    holdings,
+    *,
+    pan: str | None,
+    bucket: str | None,
+    pan_id: str | None,
+    limits: Mapping[str, int],
+    today: date,
+) -> list[dict[str, Any]]:
+    """Held shares that stopped getting prices while a similarly named new ISIN has candidates.
+
+    The price feed keeps only small hints (ISIN, ticker, name, date) for an ISIN not in use; no
+    price is stored or fetched for a share nobody holds. Nothing is linked until the user confirms.
+    """
+    out: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[int, int]] = set()
+    stale_holdings = []
+    for h in holdings:
+        if not h.isin or h.kind not in ("equity", "etf"):
+            continue
+        if len(instrument_group_ids(conn, int(h.instrument_id))) > 1:
+            continue
+        limit = int(limits.get("nse_bhavcopy", 4))
+        old_date = h.price_date
+        if old_date is not None and (today - old_date).days <= limit:
+            continue
+        stale_holdings.append((h, old_date, limit))
+    if not stale_holdings:
+        return out
+    candidate_rows = conn.execute(
+        """
+        SELECT c.isin, c.ticker, c.name, c.trade_date, c.kind, i.id AS instrument_id,
+               i.ticker AS inst_ticker, i.name AS inst_name, i.exchange, i.kind AS inst_kind
+        FROM price_feed_candidates c
+        JOIN instruments i ON i.isin = c.isin
+        ORDER BY c.isin, c.trade_date
+        """
+    ).fetchall()
+    candidates_by_isin: dict[str, dict[str, Any]] = {}
+    for r in candidate_rows:
+        code = str(r["isin"]).strip().upper()
+        item = candidates_by_isin.setdefault(
+            code,
+            {
+                "id": int(r["instrument_id"]),
+                "kind": str(r["inst_kind"] or r["kind"]),
+                "isin": code,
+                "ticker": str(r["inst_ticker"] or r["ticker"] or ""),
+                "name": str(r["inst_name"] or r["name"] or ""),
+                "exchange": r["exchange"],
+                "dates": [],
+            },
+        )
+        date_text = str(r["trade_date"] or "")
+        try:
+            parsed_date = date.fromisoformat(date_text)
+        except ValueError:
+            continue
+        if parsed_date not in item["dates"]:
+            item["dates"].append(parsed_date)
+    # An ISIN with its own transactions is in use, never a suggestion candidate.
+    in_use_ids = {
+        int(r[0])
+        for r in conn.execute(
+            """
+            SELECT DISTINCT le.instrument_id FROM ledger_events le
+            WHERE le.event_type <> 'REVERSAL'
+              AND NOT EXISTS (
+                  SELECT 1 FROM ledger_events r
+                  WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
+              )
+            """
+        )
+        if r[0] is not None
+    }
+    old_meta = {
+        int(r["id"]): (r["ticker"], r["name"])
+        for r in conn.execute("SELECT id, ticker, name FROM instruments")
+    }
+    for h, old_date, _limit in stale_holdings:
+        old_isin = str(h.isin).strip().upper()
+        old_ticker, old_name = old_meta.get(int(h.instrument_id), (None, h.name))
+        for code, c in candidates_by_isin.items():
+            if code == old_isin or c["kind"] != h.kind:
+                continue
+            if int(c["id"]) == int(h.instrument_id) or int(c["id"]) in in_use_ids:
+                continue
+            if not _similar_names(
+                old_name, old_ticker, str(c["name"]), str(c["ticker"])
+            ):
+                continue
+            if canonical_instrument_id(conn, int(c["id"])) == canonical_instrument_id(
+                conn, int(h.instrument_id)
+            ):
+                continue
+            if not c["dates"]:
+                continue
+            cand_date = max(c["dates"])
+            if old_date is not None and cand_date <= old_date:
+                continue
+            after = [d for d in c["dates"] if old_date is None or d > old_date]
+            changed_on = (min(after) if after else cand_date).isoformat()
+            pair = (int(h.instrument_id), int(c["id"]))
+            if pair in seen_pairs:
+                continue
+            seen_pairs.add(pair)
+            old_price_label = old_date.isoformat() if old_date is not None else "no price at all"
+            detail = (
+                f"{old_name} ({old_isin}) has price date {old_price_label}; "
+                f"{c['name']} ({code}) appears in the price file on {cand_date.isoformat()}."
+            )
+            person_key = _instrument_people_key(ledger, int(h.instrument_id), pan, pan_id)
+            link_params = {
+                "instrument": int(h.instrument_id),
+                "isin_link_old": old_isin,
+                "isin_link_old_id": int(h.instrument_id),
+                "isin_link_new": code,
+                "isin_link_new_id": int(c["id"]),
+                "isin_link_new_name": str(c["name"]),
+                "isin_link_on": changed_on,
+            }
+            if pan_id:
+                link_params["pan_id"] = pan_id
+            out.append(
+                _item(
+                    key=f"isin:{person_key}:{int(h.instrument_id)}:{int(c['id'])}",
+                    category="holding",
+                    code="isin_link_suggestion",
+                    label="Suggested ISIN link",
+                    state="incomplete",
+                    subject=h.name,
+                    subject_kind="instrument",
+                    count=1,
+                    value=h.market_value,
+                    explanation=(
+                        "This held share has had no new price for some days, while a share with "
+                        "the same name or exact ticker and a new ISIN now appears in the price "
+                        "file. If this is an ISIN change, link the old ISIN to the new instrument. "
+                        "Nothing is linked until you confirm."
+                    ),
+                    detail=detail,
+                    instrument_id=int(h.instrument_id),
+                    link_path="/holdings?" + urlencode(sorted(link_params.items())),
+                    link_label="Link old ISIN to new",
+                )
+            )
+    return out
+
+
 def build_data_health(
     ledger: Ledger,
     conn: sqlite3.Connection,
@@ -1346,6 +1534,14 @@ def build_data_health(
             )
             link_label = (override_label or spec.link_label) if link_path else None
             category = str(bucket_data["category"])
+            explanation = spec.explanation
+            bucket_detail = bucket_data["detail"]
+            if (
+                code == SALE_PRICE_UNKNOWN
+                and bucket_detail
+                and "fraction" in str(bucket_detail).lower()
+            ):
+                explanation = str(bucket_detail)
             items.append(
                 _item(
                     key=f"{category}:{code}:{person_part}:{inst_id}",
@@ -1357,8 +1553,8 @@ def build_data_health(
                     subject_kind="instrument",
                     count=count,
                     value=value,
-                    explanation=spec.explanation,
-                    detail=bucket_data["detail"],
+                    explanation=explanation,
+                    detail=bucket_detail,
                     instrument_id=inst_id,
                     link_path=link_path,
                     link_label=link_label,
@@ -1400,6 +1596,18 @@ def build_data_health(
                 )
             )
 
+        items.extend(
+            _isin_link_suggestion_items(
+                ledger,
+                conn,
+                holdings,
+                pan=pan,
+                bucket=bucket,
+                pan_id=pan_id,
+                limits=limits,
+                today=today,
+            )
+        )
         items.extend(source_items)
         items.extend(feed_items)
         items.extend(backup_items)

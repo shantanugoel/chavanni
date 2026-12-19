@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import quote
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 _SIDECARS = ("-wal", "-shm", "-journal")
 # How often, and how far apart, a read is tried again before a `-journal` counts as left over. A
 # writer in rollback-journal mode has one beside the database for a moment during every commit.
@@ -234,7 +234,22 @@ def run_read_only[T](
 
 @contextmanager
 def write_tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
-    """Execute a single atomic write transaction using BEGIN IMMEDIATE."""
+    """Execute a single atomic write transaction using BEGIN IMMEDIATE.
+
+    Inside an already-open transaction (a savepoint preview) a nested SAVEPOINT is used so the
+    caller can roll the whole preview back.
+    """
+    if conn.in_transaction:
+        conn.execute("SAVEPOINT chavanni_write")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK TO chavanni_write")
+            conn.execute("RELEASE chavanni_write")
+            raise
+        else:
+            conn.execute("RELEASE chavanni_write")
+        return
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
