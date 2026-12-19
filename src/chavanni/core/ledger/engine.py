@@ -1553,11 +1553,8 @@ def _share_units_for_account(
 
 
 def _fraction_note(dropped: Decimal, action_word: str) -> str:
-    with localcontext() as ctx:
-        ctx.prec = 40
-        text = format(dropped.normalize(), "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
+    shown = dropped.quantize(Decimal("0.0001"), rounding=ROUND_FLOOR)
+    text = format(shown.normalize(), "f") if shown else "Less than 0.0001"
     return (
         f"{text} of a share was left out of the {action_word}; the company normally pays cash "
         "for it. Chavanni does not know the amount and has not counted it."
@@ -2540,6 +2537,24 @@ The first four fields are credited units/lots only; the last is the value of sha
 earlier ex-date and credited later, valued alongside units from that ex-date on."""
 
 
+def connected_shares(ledger: Ledger, instrument_ids: Iterable[int]) -> set[int]:
+    """These shares and all that saved mergers and demergers join to them, in either direction."""
+    connected = set(instrument_ids)
+    joined: dict[int, set[int]] = defaultdict(set)
+    for iid, actions in ledger.corporate_actions.items():
+        for ca in actions:
+            if ca.action_kind in SHARE_CORPORATE_ACTION_KINDS and ca.new_instrument_id is not None:
+                joined[iid].add(int(ca.new_instrument_id))
+                joined[int(ca.new_instrument_id)].add(iid)
+    todo = list(connected)
+    while todo:
+        for other in joined.get(todo.pop(), ()):
+            if other in ledger.instruments and other not in connected:
+                connected.add(other)
+                todo.append(other)
+    return connected
+
+
 def replay_with_actions(
     ledger: Ledger,
     instrument_id: int,
@@ -2561,28 +2576,11 @@ def replay_with_actions(
     } | {
         int(iid) for iid in extra_instrument_ids if int(iid) in ledger.instruments
     }
-    connected = {instrument_id} | target_ids
-    changed = True
-    while changed:
-        changed = False
-        for iid, cas in ledger.corporate_actions.items():
-            for ca in cas:
-                if ca.action_kind not in SHARE_CORPORATE_ACTION_KINDS:
-                    continue
-                if ca.new_instrument_id is None:
-                    continue
-                src, dst = int(iid), int(ca.new_instrument_id)
-                if src in connected and dst in ledger.instruments and dst not in connected:
-                    connected.add(dst)
-                    changed = True
-                if dst in connected and src in ledger.instruments and src not in connected:
-                    connected.add(src)
-                    changed = True
-    included_ids = connected
+    connected = connected_shares(ledger, {instrument_id} | target_ids)
     raw_events: list[LedgerEvent] = []
     # The actions decide again which rows name a share that was replaced by then.
     for ev in ledger.listed_events:
-        if ev.instrument_id not in included_ids:
+        if ev.instrument_id not in connected:
             continue
         if ev.event_type == "OPENING_LOT" and ev.statement_units is not None:
             ev = replace(
@@ -3811,9 +3809,7 @@ def _replay_core(
     cp_out: dict[tuple[int, int], list[Checkpoint]] = {}
     cycle_action_ids, cycle_instrument_ids = _corporate_action_cycle_ids(ledger)
     matches = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
-    statement_action_mismatches: dict[int, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
-    for iid, kind_word, got, wanted in ledger.statement_action_records:
-        statement_action_mismatches[iid].append((kind_word, got, wanted))
+    statement_action_mismatches = list(ledger.statement_action_records)
     grouped_events: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
     for ev in ledger.events:
         if ev.trade_date > cutoff:
@@ -4765,8 +4761,10 @@ def _replay_core(
                                     if linked_action.new_instrument_id is not None
                                     else int(instrument_id)
                                 )
-                                statement_action_mismatches.setdefault(mismatch_key, []).append(
+                                statement_action_mismatches.append(
                                     (
+                                        aid,
+                                        mismatch_key,
                                         str(linked_action.action_kind).lower(),
                                         abs(ev.quantity),
                                         expected_here,
@@ -5388,12 +5386,7 @@ def _replay_core(
             sale_books, book_matches, books_by_person, companies, closed_matches, moves
         )
 
-    mismatch_rows = tuple(
-        (iid, kind_word, got, expected)
-        for iid, entries in statement_action_mismatches.items()
-        for kind_word, got, expected in entries
-    )
-    ledger.memo["_statement_action_mismatches"] = mismatch_rows
+    ledger.memo["_statement_action_mismatches"] = tuple(statement_action_mismatches)
     if cycle_instrument_ids:
         cycle_note = (
             "The merger/demerger actions between these companies form a circle, so this holding "
@@ -5437,7 +5430,6 @@ def _replay_core(
             statement_share_credit_linked_units=statement_share_credit_linked_units,
             statement_share_credit_remaining_units=statement_share_credit_remaining_units,
             statement_share_credit_totals_by_action=statement_share_credit_totals_by_action,
-            statement_action_mismatches=mismatch_rows,
         ),
         cp_out,
     )
@@ -6720,14 +6712,19 @@ def compute_reconcile(
                         return True
         return False
 
-    action_mismatches: dict[int, list[tuple[str, Decimal, Decimal]]] = defaultdict(list)
-    for iid, kind_word, got, expected in ledger.memo.get("_statement_action_mismatches", ()):
-        action_mismatches[int(iid)].append((str(kind_word), got, expected))
+    # One person's statement says nothing about the units of another.
+    action_mismatches: dict[tuple[object, int], list[tuple[str, Decimal, Decimal]]] = defaultdict(
+        list
+    )
+    for aid, iid, kind_word, got, expected in ledger.memo.get("_statement_action_mismatches", ()):
+        owner_key = ledger.accounts[aid].owner_pan or aid
+        action_mismatches[(owner_key, iid)].append((kind_word, got, expected))
     adjusted_rows: list[ReconcileRow] = []
     for row in rows:
-        if row.status in ("mismatch", "match") and row.instrument_id in action_mismatches:
+        row_key = (row.owner_pan or row.account_id, row.instrument_id)
+        if row.status in ("mismatch", "match") and row_key in action_mismatches:
             bits = []
-            for kind_word, got, expected in action_mismatches[row.instrument_id]:
+            for kind_word, got, expected in action_mismatches[row_key]:
                 bits.append(
                     f"the statement gives {_plain_decimal_text(got)} whole shares while the "
                     f"{kind_word} action gives {_plain_decimal_text(expected)}"

@@ -13,6 +13,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
 from chavanni.core.ledger.engine import (
+    connected_shares,
     fy_bounds,
     indian_fy,
     isin_for_sale,
@@ -636,6 +637,29 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             "indexation before 23 July 2024, which the app does not apply; the figure is an "
             "unindexed upper limit where that is valid (docs/tax-rules.md#section-112-ltcg)."
         )
+    same_day_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "speculative_same_day" in r.rule_ids
+    }
+    if same_day_sales:
+        m = len(same_day_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose lots "
+            "depend on same-day buy and sell matching (docs/tax-rules.md#intraday-speculative)."
+        )
+    undated_sales = {
+        r.sell_event_id
+        for r in rows
+        if r.term != "EXEMPT" and "holding_undated_units" in r.rule_ids
+    }
+    if undated_sales:
+        m = len(undated_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} sale{'' if m == 1 else 's'} whose units "
+            "depend on the order of older units with a missing purchase date "
+            "(docs/tax-rules.md#corporate-actions-and-transfers)."
+        )
     return " ".join(parts) if parts else None
 
 
@@ -1037,19 +1061,54 @@ def realized_gains(
         for m in rep.closed_matches
         if m.owner_pan == pan and m.order_uncertain
     }
-    # A sale after a same-day buy/sell match in the same account depends on that matching: the
-    # old lots are still there only because the same-day trade matched first.
-    first_speculative_day: dict[tuple[int, int], date] = {}
+    # A sale after a same-day buy/sell match of the same person's shares depends on that
+    # matching: the old lots are still there only because the same-day trade matched first.
+    # Same-day matching is not per account: one demat and one broker of a person are one FIFO
+    # queue, and an own transfer carries the lots. The dependence also carries through a saved
+    # merger/demerger (and a split with a new ISIN if the ids differ) in date order, old company
+    # to new company only, when the old share's first same-day day is on or before the ex-date.
+    first_speculative_day: dict[tuple[str, int], date] = {}
     for sm in rep.speculative_matches:
         if sm.owner_pan != pan:
             continue
-        key = (sm.account_id, sm.instrument_id)
+        key = (pan, sm.instrument_id)
         earlier = first_speculative_day.get(key)
         if earlier is None or sm.trade_date < earlier:
             first_speculative_day[key] = sm.trade_date
+    chained_speculative_day = dict(first_speculative_day)
+    actions: list[tuple[date, int, int, int]] = []
+    seen_actions: set[int] = set()
+    for actions_of_instrument in ledger.corporate_actions.values():
+        for ca in actions_of_instrument:
+            if ca.id in seen_actions:
+                continue
+            seen_actions.add(ca.id)
+            if (
+                ca.action_kind in ("MERGER", "DEMERGER", "SPLIT", "ISIN_CHANGE")
+                and ca.new_instrument_id is not None
+                and ca.instrument_id != ca.new_instrument_id
+            ):
+                actions.append((ca.ex_date, ca.id, ca.instrument_id, ca.new_instrument_id))
+    actions.sort()
+    # A circle of actions cannot loop forever: every write only lowers a day to an action's
+    # ex-date, so the fixed point is reached within a few passes over the saved actions.
+    for _ in range(len(actions) + 2):
+        changed = False
+        for ex_date, _aid, source_id, target_id in actions:
+            old_key = (pan, source_id)
+            old_day = chained_speculative_day.get(old_key)
+            if old_day is None or old_day > ex_date:
+                continue
+            new_key = (pan, target_id)
+            current = chained_speculative_day.get(new_key)
+            if current is None or ex_date < current:
+                chained_speculative_day[new_key] = ex_date
+                changed = True
+        if not changed:
+            break
 
-    def _same_day_matching_before(account_id: int, instrument_id: int, sell_date: date) -> bool:
-        first = first_speculative_day.get((account_id, instrument_id))
+    def _same_day_matching_before(instrument_id: int, sell_date: date) -> bool:
+        first = chained_speculative_day.get((pan, instrument_id))
         return first is not None and first <= sell_date
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
@@ -1181,7 +1240,7 @@ def realized_gains(
             if m.sell_event_id in order_sale_ids and "holding_undated_units" not in sp_rules_list:
                 sp_rules_list.append("holding_undated_units")
             if _same_day_matching_before(
-                m.account_id, m.instrument_id, m.sell_date
+                m.instrument_id, m.sell_date
             ) and "speculative_same_day" not in sp_rules_list:
                 sp_rules_list.append("speculative_same_day")
             if (
@@ -1301,7 +1360,7 @@ def realized_gains(
             ):
                 incomplete_rule_ids_list.append("holding_undated_units")
             if (
-                _same_day_matching_before(m.account_id, m.instrument_id, m.sell_date)
+                _same_day_matching_before(m.instrument_id, m.sell_date)
                 and "speculative_same_day" not in incomplete_rule_ids_list
             ):
                 incomplete_rule_ids_list.append("speculative_same_day")
@@ -1513,7 +1572,7 @@ def realized_gains(
         ):
             row_rule_ids.append("holding_undated_units")
         if (
-            _same_day_matching_before(m.account_id, m.instrument_id, m.sell_date)
+            _same_day_matching_before(m.instrument_id, m.sell_date)
             and "speculative_same_day" not in row_rule_ids
         ):
             row_rule_ids.append("speculative_same_day")
@@ -1806,7 +1865,7 @@ def _row_status(r: RealizedGainRow) -> str:
         return status
     if r.basis_source == SOURCE_GUESS:
         return "Complete" + _GUESSED_STATUS
-    if unverified_rule_note(r.rule_note) is not None:
+    if unverified_rule_note(r.rule_note) is not None or r.rule_evidence == "unverified":
         return "Complete, not verified"
     return "Complete, unsupported" if r.unsupported else "Complete"
 
@@ -2142,7 +2201,11 @@ def _bonus_action_can_apply(
     inst = ledger.instruments.get(instrument_id)
     if inst is None or not bonus_stripping_applies(inst.effective_kind, eval_date):
         return False
-    for ca in ledger.corporate_actions.get(instrument_id, ()):
+    for ca in (
+        ca
+        for iid in connected_shares(ledger, {instrument_id})
+        for ca in ledger.corporate_actions.get(iid, ())
+    ):
         if ca.action_kind != "BONUS" or ca.ex_date > eval_date:
             continue
         rec, _used_ex = effective_record_date(ca)
@@ -2355,29 +2418,25 @@ class _TrialEvaluator:
         pan_accounts = {
             aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan
         }
+        # Shares from a merger or demerger have their purchases in the other company's rows.
+        shares = connected_shares(ledger, {position.instrument_id})
         self.mini_events = [
             ev
             for ev in ledger.events
-            if ev.account_id in pan_accounts
-            and ev.instrument_id == position.instrument_id
+            if ev.account_id in pan_accounts and ev.instrument_id in shares
         ]
         if extra_events:
             extra = [
                 ev
                 for ev in extra_events
-                if ev.instrument_id == position.instrument_id
-                and ev.account_id in pan_accounts
+                if ev.instrument_id in shares and ev.account_id in pan_accounts
             ]
             accepted_ids = {ev.id for ev in extra}
             deduped = [
                 ev for ev in self.mini_events if ev.id not in accepted_ids
             ]
             self.mini_events = [*deduped, *extra]
-        self.actions = {
-            position.instrument_id: list(
-                ledger.corporate_actions.get(position.instrument_id, ())
-            )
-        }
+        self.actions = {iid: list(ledger.corporate_actions.get(iid, ())) for iid in shares}
 
     def _note(self, m: _TrialMetrics) -> None:
         pos = self.pos
@@ -2403,6 +2462,27 @@ class _TrialEvaluator:
         elif m.sale_long_gain > ZERO:
             pos.saw_long_non112a_gain = True
 
+    def _draft(self, *trial: LedgerEvent) -> Ledger:
+        return replace(
+            self.ledger,
+            events=[*self.mini_events, *trial],
+            corporate_actions=self.actions,
+            memo=dict(self.ledger.memo),
+        )
+
+    def lots(self) -> dict[int, object]:
+        """The position's lots by id, with the ids that the rows of a trial sale have.
+
+        Lots that a move, merger or demerger made get running numbers, which can mean another
+        lot in a replay of the whole ledger.
+        """
+        pos = self.pos
+        return {
+            lot.lot_id: lot
+            for lot in replay_lots(self._draft(), as_of=self.eval_date).open_lots
+            if (lot.account_id, lot.instrument_id) == (pos.account_id, pos.instrument_id)
+        }
+
     def run(self, qty: Decimal) -> tuple[_TrialMetrics, tuple[RealizedGainRow, ...]]:
         if qty in self.result_cache:
             return self.result_cache[qty]
@@ -2410,12 +2490,7 @@ class _TrialEvaluator:
             return self.state_metrics, ()
         pos = self.pos
         event = _trial_sale_event(pos, self.eval_date, qty, self.trial_event_id)
-        draft = replace(
-            self.ledger,
-            events=[*self.mini_events, event],
-            corporate_actions=self.actions,
-            memo=dict(self.ledger.memo),
-        )
+        draft = self._draft(event)
         rep = replay_lots(draft, as_of=self.eval_date)
         if any(
             m.sell_event_id == event.id and m.units > ZERO
@@ -3103,21 +3178,21 @@ def _actual_sequence(
     if not chosen:
         return [], [], []
     def replayed_rows(
-        instrument_id: int, trials: list[LedgerEvent]
+        shares: frozenset[int], trials: list[LedgerEvent]
     ) -> tuple[RealizedGainRow, ...]:
-        """This instrument's sales in the year with the trial sales added, for one person."""
+        """These shares' sales in the year with the trial sales added, for one person."""
         draft = replace(
             ledger,
             events=[
                 *(
                     ev
                     for ev in ledger.events
-                    if ev.account_id in pan_accounts and ev.instrument_id == instrument_id
+                    if ev.account_id in pan_accounts and ev.instrument_id in shares
                 ),
                 *trials,
             ],
             corporate_actions={
-                instrument_id: list(ledger.corporate_actions.get(instrument_id, ()))
+                iid: list(ledger.corporate_actions.get(iid, ())) for iid in shares
             },
             memo={},
         )
@@ -3125,16 +3200,21 @@ def _actual_sequence(
         return tuple(realized_gains(draft, fy, pan, replay=rep, _rows_only=True).rows)
 
     # Only a holding with a bonus in its nine-month window can change an earlier sale, and only of
-    # the same instrument. Those instruments are replayed; every other sale keeps its own rows.
+    # the same share or of one joined to it by a merger or demerger. Those are replayed together;
+    # every other sale keeps its own rows.
     pan_accounts = {aid for aid, acc in ledger.accounts.items() if acc.owner_pan == pan}
+    group_of = {
+        iid: frozenset(connected_shares(ledger, {iid}))
+        for iid in {opt.position.instrument_id for opt in chosen}
+    }
     replayed = {
-        opt.position.instrument_id
+        group_of[opt.position.instrument_id]
         for opt in chosen
         if opt.position.needs_exact or opt.position.full_invalid is not None
     }
-    trials: dict[int, list[LedgerEvent]] = {iid: [] for iid in replayed}
+    trials: dict[frozenset[int], list[LedgerEvent]] = {shares: [] for shares in replayed}
     raw = defaultdict(Decimal, base_raw)
-    counted = {iid: _raw_groups(list(replayed_rows(iid, []))) for iid in replayed}
+    counted = {shares: _raw_groups(list(replayed_rows(shares, []))) for shares in replayed}
     event_ids: list[int | None] = []
     next_id = max((ev.id for ev in ledger.events), default=0) + 1
     gains: list[tuple[Decimal, Decimal, Decimal]] = []
@@ -3142,28 +3222,28 @@ def _actual_sequence(
     prefix_gains: list[list[tuple[Decimal, Decimal, Decimal]]] = []
     before = base_metrics
     for opt in chosen:
-        iid = opt.position.instrument_id
-        if iid not in replayed:
+        shares = group_of[opt.position.instrument_id]
+        if shares not in replayed:
             for group, value in _raw_groups(list(opt.rows)).items():
                 raw[group] += value
             event_ids.append(None)
             gains.append(_sum_sale_gains(opt.rows))
         else:
             event_ids.append(next_id)
-            trials[iid].append(_trial_sale_event(opt.position, eval_date, opt.qty, next_id))
+            trials[shares].append(_trial_sale_event(opt.position, eval_date, opt.qty, next_id))
             next_id += 1
-            rows = replayed_rows(iid, trials[iid])
-            for group, value in counted[iid].items():
+            rows = replayed_rows(shares, trials[shares])
+            for group, value in counted[shares].items():
                 raw[group] -= value
-            counted[iid] = _raw_groups(list(rows))
-            for group, value in counted[iid].items():
+            counted[shares] = _raw_groups(list(rows))
+            for group, value in counted[shares].items():
                 raw[group] += value
             gains.append((ZERO, ZERO, ZERO))
             by_event: dict[int, list[RealizedGainRow]] = defaultdict(list)
             for row in rows:
                 by_event[row.sell_event_id].append(row)
             for k, (other, event_id) in enumerate(zip(chosen, event_ids, strict=False)):
-                if event_id is not None and other.position.instrument_id == iid:
+                if event_id is not None and other.position.instrument_id in shares:
                     gains[k] = _sum_sale_gains(tuple(by_event.get(event_id, ())))
         total, slab = _metrics_from_raw(raw, limit)
         after = _TrialMetrics(total_tax=total, slab_gain=slab)
@@ -3250,7 +3330,10 @@ def _ensure_fast_data(
         return
     pos.full_rows = rows
     _classify_position(pos, rows)
-    lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
+    if any(row.lot_id < 0 for row in rows):
+        lots_by_id = evaluator.lots()
+    else:
+        lots_by_id = {lot.lot_id: lot for lot in pos.prefix_lots}
     pos.fast_slices = _SliceData(
         rows,
         pos.step,
@@ -3529,7 +3612,6 @@ def tax_harvesting(
             acc_units[key] = max(acc_units.get(key, ZERO), blocked_units)
 
     trial_event_id = max((ev.id for ev in ledger.events), default=0) + 1
-    split_by_lot = {lot.lot_id: lot.split_date for lot in rep.open_lots}
     rate_pct = ltcg_112a_rate(fy)
 
     def fallback_exact(
@@ -3839,7 +3921,7 @@ def tax_harvesting(
             sold_lots=tuple(
                 (
                     r.acq_date,
-                    r.split_date if r.split_date is not None else split_by_lot.get(r.lot_id),
+                    r.split_date,
                     r.fmv_2018_per_unit,
                     r.fmv_2018_carried,
                     r.fmv_2018_source_instrument_id,

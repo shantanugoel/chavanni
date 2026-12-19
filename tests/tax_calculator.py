@@ -109,6 +109,7 @@ class Lot:
     unverified_transfer: bool = False
     bonus_affected: bool = False
     sgb_primary: bool = False
+    original_units: Decimal | None = None
 
 
 @dataclass
@@ -142,6 +143,8 @@ class Calculator:
     source_to_action: dict[str, str] = field(default_factory=dict)
     speculative_seen: set[tuple[str, str]] = field(default_factory=set)
     today_rows: list[dict] = field(default_factory=list)
+    # Units already marked in doubt, by (undated source lot, purchase lot) (issue #28 review B).
+    undated_marked: dict[tuple[int, int], Decimal] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for account in self.inputs.get("accounts", []):
@@ -243,6 +246,8 @@ class Calculator:
     # ----------------------------------------------------------------------------------------
 
     def _append_lot(self, lot: Lot) -> None:
+        if lot.original_units is None:
+            lot.original_units = lot.units
         queue = self.lots[(lot.account, lot.instrument)]
         # queue_date, then stable acquisition order; existing lots keep their order.
         queue.append(lot)
@@ -390,7 +395,7 @@ class Calculator:
                 if basis != "equity_oriented":
                     over12 = sell_date > add_months(hold_from, 12)
                     over24 = sell_date > add_months(hold_from, 24)
-                    if over12 and not over24:
+                    if over12 and not over24 and evidence == "Verified":
                         evidence = "Supported"
             else:
                 months = 36 if basis != "equity_oriented" else 12
@@ -630,28 +635,48 @@ class Calculator:
         row_start: int,
         completed_start: int,
     ) -> None:
-        """Undated units still held can have filled part of this sale (docs, decision 4)."""
+        """Mark what undated units still held could have filled, youngest purchase first.
+
+        The app caps the in-doubt units of any one purchase at the undated units' own count over
+        all its sales (docs/tax-rules.md, decision 4), so repeated sales cannot mark more units
+        of one purchase than the undated units that could have replaced them.
+        """
         if len(self.completed_rows) <= completed_start:
             return
-        undated = sum(
-            (
-                lot.units
-                for lot in self.lots[(account, instrument)]
-                if not lot.acquired_known and lot.units > ZERO
-            ),
-            ZERO,
-        )
-        if undated <= ZERO:
+        undated_lots = [
+            lot
+            for lot in self.lots[(account, instrument)]
+            if not lot.acquired_known and lot.units > ZERO
+        ]
+        if not undated_lots:
             return
-        for info in reversed(list(self.completed_rows[completed_start:])):
-            if undated <= ZERO:
-                break
-            row = info["row"]
-            orig_units = Decimal(str(row["units"]))
-            take_unknown = min(undated, orig_units)
+        completed = list(self.completed_rows[completed_start:])
+        allocations = [ZERO] * len(completed)
+        for source in undated_lots:
+            budget = source.units
+            cap = source.original_units or source.units
+            for idx in range(len(completed) - 1, -1, -1):
+                if budget <= ZERO:
+                    break
+                info = completed[idx]
+                row = info["row"]
+                orig_units = Decimal(str(row["units"]))
+                purchase = id(info["lot"])
+                done = self.undated_marked.get((id(source), purchase), ZERO)
+                take = min(budget, orig_units - allocations[idx], cap - done)
+                if take <= ZERO:
+                    continue
+                allocations[idx] += take
+                self.undated_marked[(id(source), purchase)] = done + take
+                budget -= take
+        for idx in range(len(completed) - 1, -1, -1):
+            take_unknown = allocations[idx]
             if take_unknown <= ZERO:
                 continue
-            idx = next(i for i, r in enumerate(self.rows) if r is row)
+            info = completed[idx]
+            row = info["row"]
+            orig_units = Decimal(str(row["units"]))
+            row_index = next(i for i, r in enumerate(self.rows) if r is row)
             if take_unknown == orig_units:
                 unknown_row = {
                     **row,
@@ -666,7 +691,7 @@ class Calculator:
                 }
                 for key in ("held_from", "loss_ignored", "cost_adjustment"):
                     unknown_row.pop(key, None)
-                self.rows[idx : idx + 1] = [unknown_row]
+                self.rows[row_index : row_index + 1] = [unknown_row]
                 self.completed_rows.remove(info)
                 if row in self.today_rows:
                     ti = self.today_rows.index(row)
@@ -703,20 +728,22 @@ class Calculator:
                     "gain": money_text(known_gain),
                     "evidence": "Unverified",
                 }
-                self.rows[idx : idx + 1] = [unknown_row, known_row]
+                self.rows[row_index : row_index + 1] = [unknown_row, known_row]
                 info["row"] = known_row
                 info["units"] = known_units
                 info["gain"] = known_gain
                 if row in self.today_rows:
                     ti = self.today_rows.index(row)
                     self.today_rows[ti : ti + 1] = [unknown_row, known_row]
-            undated -= take_unknown
 
     # ----------------------------------------------------------------------------------------
     # Corporate actions
     # ----------------------------------------------------------------------------------------
 
     def _apply_split(self, ca: dict) -> None:
+        # A split changes the units; past in-doubt marks are in old units (as the app clears its
+        # InDoubt counts after a split or bonus).
+        self.undated_marked.clear()
         ex_date = date.fromisoformat(str(ca["ex_date"]))
         num_s, den_s = str(ca["ratio"]).split(":", 1)
         num, den = Decimal(num_s), Decimal(den_s)
@@ -730,6 +757,7 @@ class Calculator:
                     lot.split_date = ex_date
 
     def _apply_bonus(self, ca: dict) -> None:
+        self.undated_marked.clear()
         ex_date = date.fromisoformat(str(ca["ex_date"]))
         allot = date.fromisoformat(str(ca["allotment_date"])) if ca.get("allotment_date") else None
         record = date.fromisoformat(str(ca["record_date"])) if ca.get("record_date") else None

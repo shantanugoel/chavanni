@@ -63,6 +63,7 @@ from chavanni.core.ledger.quality import (
     quality_payload,
     reason_label,
 )
+from chavanni.core.rounding import to_paisa
 
 CENT = Decimal("0.01")
 TENTH = Decimal("0.1")
@@ -1500,7 +1501,7 @@ def _compute_look_through(
 
 
 def _money_text(value: Decimal | None) -> str | None:
-    return f"{value:.2f}" if value is not None else None
+    return f"{to_paisa(value):.2f}" if value is not None else None
 
 
 def _pct_text(value: Decimal | None) -> str | None:
@@ -1516,10 +1517,10 @@ def lookthrough_payload(
         "coverage_description": lt.coverage_description,
         "stock_pct_base": lt.stock_pct_base,
         "total_value": _money_text(lt.total_value),
-        "covered_value": f"{lt.covered_value:.2f}",
-        "uncovered_value": f"{lt.uncovered_value:.2f}",
+        "covered_value": f"{to_paisa(lt.covered_value):.2f}",
+        "uncovered_value": f"{to_paisa(lt.uncovered_value):.2f}",
         "coverage_pct": _pct_text(lt.coverage_pct),
-        "not_in_shares_value": f"{lt.not_in_shares_value:.2f}",
+        "not_in_shares_value": f"{to_paisa(lt.not_in_shares_value):.2f}",
         "coverage_quality": quality_payload(lt.coverage_quality, pan_id=pan_id),
         "effective_stocks": str(lt.effective_stocks) if lt.effective_stocks is not None else None,
         "top_10_concentration_pct": _pct_text(lt.top_10_concentration_pct),
@@ -1529,9 +1530,9 @@ def lookthrough_payload(
                 "name": u.name,
                 "sector": u.sector,
                 "market_cap": u.market_cap,
-                "direct_value": f"{u.direct_value:.2f}",
-                "fund_value": f"{u.fund_value:.2f}",
-                "total_value": f"{u.total_value:.2f}",
+                "direct_value": f"{to_paisa(u.direct_value):.2f}",
+                "fund_value": f"{to_paisa(u.fund_value):.2f}",
+                "total_value": f"{to_paisa(u.total_value):.2f}",
                 "direct_pct": _pct_text(u.direct_pct),
                 "fund_pct": _pct_text(u.fund_pct),
                 "total_pct": _pct_text(u.total_pct),
@@ -1595,15 +1596,15 @@ def lookthrough_payload(
             for c in lt.overlap_matrix
         ],
         "asset_allocation": [
-            {"label": s.label, "value": f"{s.value:.2f}", "pct": _pct_text(s.pct)}
+            {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
             for s in lt.asset_allocation
         ],
         "sector_allocation": [
-            {"label": s.label, "value": f"{s.value:.2f}", "pct": _pct_text(s.pct)}
+            {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
             for s in lt.sector_allocation
         ],
         "market_cap_allocation": [
-            {"label": s.label, "value": f"{s.value:.2f}", "pct": _pct_text(s.pct)}
+            {"label": s.label, "value": f"{to_paisa(s.value):.2f}", "pct": _pct_text(s.pct)}
             for s in lt.market_cap_allocation
         ],
         "plan_audit": [
@@ -1612,12 +1613,12 @@ def lookthrough_payload(
                 "scheme_name": p.scheme_name,
                 "isin": p.isin,
                 "plan_type": p.plan_type,
-                "market_value": f"{p.market_value:.2f}",
+                "market_value": f"{to_paisa(p.market_value):.2f}",
                 "ter": str(p.ter) if p.ter is not None else None,
                 "estimated_annual_drag": _money_text(p.estimated_annual_drag),
             }
             for p in lt.plan_audit
         ],
-        "regular_plan_value": f"{lt.regular_plan_value:.2f}",
-        "estimated_annual_commission_drag": f"{lt.estimated_annual_commission_drag:.2f}",
+        "regular_plan_value": f"{to_paisa(lt.regular_plan_value):.2f}",
+        "estimated_annual_commission_drag": f"{to_paisa(lt.estimated_annual_commission_drag):.2f}",
     }

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tax_calculator import calculate
+from tax_calculator import calculate, money
 from test_tax_cases import (
     _canonical_totals,
     _rows_diff,
@@ -92,8 +92,202 @@ def _sale_dates(rng: random.Random, fy: str) -> list[str]:
     return sorted(rng.sample(choices, rng.randint(1, min(3, len(choices)))))
 
 
+def _make_undated_case(seed: int) -> dict:
+    """One dated purchase, undated statement units and several sales (issue #28 review B)."""
+    rng = random.Random(seed)
+    pan = "ABCDE1234F"
+    account_id = "demat"
+    undated = Decimal(rng.randint(5, 15))
+    sale_units = [undated + Decimal(rng.randint(1, 25)) for _ in range(3)]
+    buy_units = sum(sale_units, Decimal("0")) + Decimal(rng.randint(10, 50))
+    buy_date = date(2022, 1, 10) + timedelta(days=rng.randint(0, 700))
+    buy_price = Decimal(_rand_money(rng, 100, 1500))
+    account = {
+        "id": account_id,
+        "pan": pan,
+        "kind": "demat",
+        "institution": "CDSL",
+        "number": "1201",
+    }
+    instrument = {
+        "id": "INST",
+        "kind": "equity",
+        "name": f"Undated Shares {seed} Ltd",
+        "isin": f"INE200A{seed:05d}",
+        "facts": {"listed": True},
+    }
+    txs: list[dict] = [
+        {
+            "id": "b1",
+            "date": buy_date.isoformat(),
+            "account": account_id,
+            "instrument": "INST",
+            "type": "BUY",
+            "units": str(buy_units),
+            "amount": f"{buy_units * buy_price:.2f}",
+            "charges": "0.00",
+            "stt": _rand_money(rng, 0, 5),
+            "facts": {},
+        },
+        {
+            "id": "ob",
+            "date": "2024-05-01",
+            "account": account_id,
+            "instrument": "INST",
+            "type": "OPENING_BALANCE",
+            "units": str(undated),
+            "amount": "0.00",
+            "charges": "0.00",
+            "stt": "0.00",
+            "facts": {
+                "cost_known": False,
+                "acquired_known": False,
+                "acquired_on": None,
+            },
+        },
+    ]
+    for idx, (day, units) in enumerate(
+        zip(("2025-06-10", "2025-09-15", "2025-12-10"), sale_units, strict=True), start=1
+    ):
+        price = Decimal(_rand_money(rng, 100, 2000))
+        txs.append(
+            {
+                "id": f"s{idx}",
+                "date": day,
+                "account": account_id,
+                "instrument": "INST",
+                "type": "SELL",
+                "units": str(units),
+                "amount": f"{units * price:.2f}",
+                "charges": "0.00",
+                "stt": _rand_money(rng, 0, 5),
+                "facts": {},
+            }
+        )
+    return {
+        "id": f"random-undated-{seed}",
+        "title": f"Random undated-units sales {seed}",
+        "rules": ["section-112a-exemption"],
+        "financial_year": "2025-26",
+        "inputs": {
+            "people": [{"pan": pan, "name": "Random Person"}],
+            "accounts": [account],
+            "instruments": [instrument],
+            "transactions": txs,
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+
+
+def _make_moved_gold_case(seed: int) -> dict:
+    """A gold ETF bought in one demat, moved to another and sold 12-24 months later."""
+    rng = random.Random(seed)
+    pan = "ABCDE1234F"
+    buy_date = date(2023, 7, 1) + timedelta(days=rng.randint(0, 300))
+    out_date = buy_date + timedelta(days=25)
+    in_date = buy_date + timedelta(days=26)
+    sale_date = date(2025, 6, 15)
+    units = Decimal(rng.randint(50, 300))
+    buy_price = Decimal(_rand_money(rng, 100, 5000))
+    sale_price = Decimal(_rand_money(rng, 100, 6000))
+    return {
+        "id": f"random-moved-gold-{seed}",
+        "title": f"Random moved gold ETF {seed}",
+        "rules": ["holding-periods", "corporate-actions-and-transfers"],
+        "financial_year": "2025-26",
+        "inputs": {
+            "people": [{"pan": pan, "name": "Random Person"}],
+            "accounts": [
+                {
+                    "id": "demat_a",
+                    "pan": pan,
+                    "kind": "demat",
+                    "institution": "CDSL",
+                    "number": "1201",
+                },
+                {
+                    "id": "demat_b",
+                    "pan": pan,
+                    "kind": "demat",
+                    "institution": "NSDL",
+                    "number": "1202",
+                },
+            ],
+            "instruments": [
+                {
+                    "id": "GOLDETF",
+                    "kind": "etf",
+                    "name": f"Moved Gold ETF {seed}",
+                    "isin": f"INF200A{seed:05d}",
+                    "facts": {
+                        "listed": True,
+                        "amfi_category": "Other Scheme - Gold ETF",
+                    },
+                }
+            ],
+            "transactions": [
+                {
+                    "id": "t1",
+                    "date": buy_date.isoformat(),
+                    "account": "demat_a",
+                    "instrument": "GOLDETF",
+                    "type": "BUY",
+                    "units": str(units),
+                    "amount": f"{units * buy_price:.2f}",
+                    "charges": _rand_money(rng, 0, 80),
+                    "stt": _rand_money(rng, 0, 5),
+                    "facts": {},
+                },
+                {
+                    "id": "t2",
+                    "date": out_date.isoformat(),
+                    "account": "demat_a",
+                    "instrument": "GOLDETF",
+                    "type": "TRANSFER_OUT",
+                    "units": str(units),
+                    "amount": "0.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t3",
+                    "date": in_date.isoformat(),
+                    "account": "demat_b",
+                    "instrument": "GOLDETF",
+                    "type": "TRANSFER_IN",
+                    "units": str(units),
+                    "amount": "0.00",
+                    "charges": "0.00",
+                    "stt": "0.00",
+                    "facts": {},
+                },
+                {
+                    "id": "t4",
+                    "date": sale_date.isoformat(),
+                    "account": "demat_b",
+                    "instrument": "GOLDETF",
+                    "type": "SELL",
+                    "units": str(units),
+                    "amount": f"{units * sale_price:.2f}",
+                    "charges": _rand_money(rng, 0, 80),
+                    "stt": _rand_money(rng, 0, 5),
+                    "facts": {},
+                },
+            ],
+            "corporate_actions": [],
+        },
+        "expected": {"rows": [], "totals": {}},
+    }
+
+
 def make_random_case(seed: int) -> dict:
     """A valid equity/fund portfolio with FIFO lots, rates, losses and sometimes an action."""
+    if seed % 7 == 5:
+        return _make_undated_case(seed)
+    if seed % 7 == 6:
+        return _make_moved_gold_case(seed)
     rng = random.Random(seed)
     pan = "ABCDE1234F"
     kind = rng.choice(["equity", "equity", "equity", "etf", "mutual_fund"])
@@ -272,13 +466,6 @@ def make_random_case(seed: int) -> dict:
     }
 
 
-def _app_rows_without_evidence(rows: list[dict]) -> list[dict]:
-    out = []
-    for row in rows:
-        out.append({k: v for k, v in row.items() if k != "evidence"})
-    return out
-
-
 def test_calculator_matches_app_over_generated_portfolios(tmp_path: Path) -> None:
     for seed in range(SEEDS):
         case = make_random_case(seed)
@@ -286,8 +473,7 @@ def test_calculator_matches_app_over_generated_portfolios(tmp_path: Path) -> Non
         work = tmp_path / f"seed_{seed}"
         observed = observe_app(case, work, totals_keys=TOTAL_KEYS)
         shutil.rmtree(work, ignore_errors=True)
-        calc_rows = _app_rows_without_evidence(calc["rows"])
-        row_diff = _rows_diff(case["id"], calc_rows, observed["rows"])
+        row_diff = _rows_diff(case["id"], calc["rows"], observed["rows"])
         assert row_diff is None, f"seed {seed}\n{row_diff}\ninputs: {json.dumps(case['inputs'])}"
         expected_totals = {k: calc["totals"][k] for k in TOTAL_KEYS}
         actual_totals = _canonical_totals(observed["totals"], expected_totals)
@@ -573,3 +759,34 @@ def test_import_order_does_not_change_the_tax_result(tmp_path: Path) -> None:
         second = run_order([file_b, file_a])
         assert first == second, (seed, first, second)
 
+
+
+def test_random_portfolios_include_undated_repeated_sales_and_moved_gold_etf() -> None:
+    undated = make_random_case(5)
+    assert undated["id"] == "random-undated-5"
+    result = calculate(undated["inputs"], undated["financial_year"])
+    assert any(r.get("term") == "UNKNOWN" for r in result["rows"])
+    assert any(r.get("evidence") == "Verified" for r in result["rows"])
+    undated_units = Decimal(
+        next(t["units"] for t in undated["inputs"]["transactions"] if t["type"] == "OPENING_BALANCE")
+    )
+    unknown_units = sum(
+        (Decimal(r["units"]) for r in result["rows"] if r.get("term") == "UNKNOWN"),
+        Decimal("0"),
+    )
+    # Repeated sales cannot mark more units of one purchase than the undated units count.
+    assert Decimal("0") < unknown_units <= undated_units
+
+    moved = make_random_case(6)
+    assert moved["id"] == "random-moved-gold-6"
+    moved_result = calculate(moved["inputs"], moved["financial_year"])
+    assert len(moved_result["rows"]) == 1
+    row = moved_result["rows"][0]
+    assert row["section"] == "112" and row["rate_percent"] == "12.5"
+    assert row["evidence"] == "Unverified"
+
+
+def test_money_rounds_exact_half_paisa_up_on_both_sides() -> None:
+    assert money(Decimal("7.675")) == Decimal("7.68")
+    assert money(Decimal("-7.675")) == Decimal("-7.68")
+    assert money(Decimal("10111.565")) == Decimal("10111.57")

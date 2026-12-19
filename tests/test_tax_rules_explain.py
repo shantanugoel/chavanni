@@ -97,6 +97,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
         ),
         "holding_unlisted_pre_2024": ("verified", "the periods and the date of change"),
         "holding_unlisted_from_2024": ("verified", "the periods and the date of change"),
+        "holding_listed_unit_same_result": (
+            "verified",
+            "short-term at 12 months or less and long-term after more than 24 months",
+        ),
         "holding_undated_units": (
             "unverified",
             "showing that part of a sale as unknown because its FIFO order depends on a missing purchase date",
@@ -943,10 +947,14 @@ def test_holding_rule_matches_the_calculation_and_is_in_force_for_every_asset_an
                 else (
                     "holding_listed_unit_from_2024"
                     if d > add_months(acq, 12) and d <= add_months(acq, 24)
-                    else "holding_unlisted_from_2024"
+                    else "holding_listed_unit_same_result"
                 )
             ),
-            {"holding_listed_unit_pre_2024": 36, "holding_listed_unit_from_2024": 12},
+            {
+                "holding_listed_unit_pre_2024": 36,
+                "holding_listed_unit_from_2024": 12,
+                "holding_listed_unit_same_result": 12,
+            },
         ),
         (
             "unlisted-gold-fund",
@@ -1531,7 +1539,7 @@ def test_explain_table_all_asset_classes_dates_exchange_and_rule_dates_in_force(
                         assert "holding_listed_unit_from_2024" in d.rule_ids
                         assert d.rule_evidence == "supported"
                     else:
-                        assert "holding_unlisted_from_2024" in d.rule_ids
+                        assert "holding_listed_unit_same_result" in d.rule_ids
                         assert d.rule_evidence == "verified"
 
 
@@ -1630,3 +1638,10 @@ def test_loss_order_note_names_each_bucket_once() -> None:
     note = loss_set_off_note("2025-26")
     assert note.count("equity LTCG") == 1
     assert "equity LTCG s.112A, then lower rates" in note
+
+
+def test_listed_unit_same_result_rule_does_not_talk_about_unlisted_units() -> None:
+    rule = TAX_RULES["holding_listed_unit_same_result"]
+    assert "Unlisted" not in rule.sentence
+    assert "12 months or less" in rule.sentence
+    assert "more than 24 months" in rule.sentence
