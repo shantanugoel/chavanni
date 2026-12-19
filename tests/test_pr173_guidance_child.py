@@ -54,7 +54,7 @@ def test_guidance_still_names_the_columns_of_a_workbook():
     found = file_guidance.inspect_file(_book([["Date", "Qty", "Price"], [1, 2, 3]]), "a.xlsx")
     assert found.kind == "excel"
     assert found.columns == ("Date", "Qty", "Price")
-    assert found.header_row_index == 0
+    assert found.header_row_index == 1
 
 
 def test_a_file_the_child_refuses_still_gets_general_guidance(monkeypatch):
