@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import json
 import re
 import sqlite3
@@ -3983,506 +3982,6 @@ def _mark_sale_books(
     closed_matches[:] = [sl.match for book in sale_books for sl in book.slices]
 
 
-def _nps_carried_slices(
-    ledger: Ledger, cutoff: date, matches: EventPairMatches
-) -> dict[int, tuple[CarriedSlice, ...]]:
-    """Replay only NPS scheme changes in date order, once, to get the slices each carries (#138).
-
-    The normal replay processes one instrument at a time. NPS scheme changes move cost between
-    two instruments, and when a person changes back and forth a static instrument order would
-    need one full pass per change (up to 64, then the cost was lost; circles were slow). This
-    small pass keeps the same lot and cost rules for NPS rows, with all NPS events of a person
-    in date order, and gives the real replay the slices for every matched incoming row.
-    """
-    from chavanni.core.nps import is_nps_charge
-
-    nps_pairs = {
-        out_id: in_id
-        for out_id, in_id in matches.out_to_in.items()
-        if matches.kinds.get(out_id) == "nps_scheme_change"
-    }
-    if not nps_pairs:
-        return {}
-    grouped: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
-    for ev in ledger.events:
-        if ev.trade_date > cutoff:
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.status == "superseded" or acc.superseded_by is not None:
-            continue
-        inst = ledger.instruments.get(ev.instrument_id)
-        if inst is None or inst.kind != "nps":
-            continue
-        grouped[(ev.account_id, ev.instrument_id)].append(ev)
-    if not grouped:
-        return {in_id: () for in_id in nps_pairs.values()}
-    events_by_id = {ev.id: ev for ev in ledger.events}
-    # Date-by-day replay. Main's full replay settles a day by repeated passes over that day's
-    # rows; doing the same here keeps different-day changes in one pass and matches main where
-    # several changes fall on one day (#138).
-    fake_pool_groups = {key: [((key,), [key])] for key in grouped}
-    ordered_keys = order_replay_groups(fake_pool_groups, matches, events_by_id, ())
-    key_rank = {key: idx for idx, key in enumerate(ordered_keys)}
-    rank: dict[int, tuple[int, int]] = {}
-    ordered_events: list[LedgerEvent] = []
-    for key in ordered_keys:
-        evs = grouped[key]
-        evs.sort(key=_event_sort_key)
-        ordered = _ordered_replay_events(ledger, evs, matches, set())
-        for pos, ev in enumerate(ordered):
-            rank[ev.id] = (key_rank[key], pos)
-            ordered_events.append(ev)
-    by_date: dict[date, list[LedgerEvent]] = defaultdict(list)
-    for ev in ordered_events:
-        by_date[ev.trade_date].append(ev)
-    day_events_by_date = {
-        day: sorted(day_events, key=lambda ev: rank[ev.id])
-        for day, day_events in by_date.items()
-    }
-
-    def _day_has_dependency_cycle(day_events: list[LedgerEvent]) -> bool:
-        day_ids = {ev.id for ev in day_events}
-        edges: dict[int, set[int]] = {ev.id: set() for ev in day_events}
-        by_group: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
-        for ev in day_events:
-            by_group[(ev.account_id, ev.instrument_id)].append(ev)
-        for evs in by_group.values():
-            evs.sort(key=lambda ev: rank[ev.id])
-            for a, b in zip(evs, evs[1:], strict=False):
-                edges[a.id].add(b.id)
-        for out_id, in_id in nps_pairs.items():
-            if out_id in day_ids and in_id in day_ids:
-                edges[out_id].add(in_id)
-        indeg = {eid: 0 for eid in day_ids}
-        for targets in edges.values():
-            for target in targets:
-                indeg[target] += 1
-        ready = [eid for eid, deg in indeg.items() if deg == 0]
-        seen = 0
-        while ready:
-            eid = ready.pop()
-            seen += 1
-            for target in edges[eid]:
-                indeg[target] -= 1
-                if indeg[target] == 0:
-                    ready.append(target)
-        return seen != len(day_ids)
-
-    if any(_day_has_dependency_cycle(evs) for evs in day_events_by_date.values()):
-        ledger.memo["_nps_cyclic_day"] = True
-        mini_accounts = {
-            aid: acc
-            for aid, acc in ledger.accounts.items()
-            if any(key[0] == aid for key in grouped)
-        }
-        mini_instruments = {
-            iid: inst
-            for iid, inst in ledger.instruments.items()
-            if any(key[1] == iid for key in grouped)
-        }
-        mini_events = [ev for evs in grouped.values() for ev in evs]
-        mini = replace(
-            ledger,
-            accounts=mini_accounts,
-            instruments=mini_instruments,
-            events=mini_events,
-            corporate_actions={},
-            prices_by_inst={},
-            scheme_classes={},
-            nav_2018={},
-            snapshots=[],
-            statement_account_lists=(),
-            memo={},
-        )
-        preset: dict[int, tuple[CarriedSlice, ...]] | None = None
-        final_slices: dict[int, tuple[CarriedSlice, ...]] = {}
-        seen_presets: set[tuple[object, ...]] = set()
-        converged = False
-        for _pass in range(256):
-            fresh: dict[int, tuple[CarriedSlice, ...]] = {}
-            fallback_used = [False]
-            _replay_core(
-                mini,
-                cutoff,
-                None,
-                carry_moves=True,
-                preset_nps_slices=preset,
-                nps_slice_sink=fresh,
-                nps_fallback_used=fallback_used,
-            )
-            final_slices = fresh
-            if not fallback_used[0] or (preset is not None and fresh == preset):
-                converged = True
-                break
-            key = tuple((in_id, fresh.get(in_id, ())) for in_id in nps_pairs.values())
-            if key in seen_presets:
-                break
-            seen_presets.add(key)
-            preset = fresh
-        if converged:
-            return {in_id: final_slices.get(in_id, ()) for in_id in nps_pairs.values()}
-
-    lots_by_key: dict[tuple[int, int], deque[OpenLot]] = defaultdict(deque)
-    next_ids: list[int] = [-1]
-    pending_charge: dict[tuple[int, int], list[object]] = {}
-    carried: dict[int, list[CarriedSlice]] = {}
-    matched_out_ids = set(nps_pairs)
-    matched_in_ids = {in_id: out_id for out_id, in_id in nps_pairs.items()}
-
-    def add_lots(key: tuple[int, int], aid: int, new_lots: list[OpenLot]) -> None:
-        tmp = {aid: lots_by_key[key]}
-        _insert_lots(tmp, aid, new_lots, pooled_flag=False, has_dep=False)
-        lots_by_key[key] = tmp[aid]
-
-    for day in sorted(day_events_by_date):
-        day_events = day_events_by_date[day]
-        day_out_in = {
-            ev.id: nps_pairs[ev.id] for ev in day_events if ev.id in matched_out_ids
-        }
-        start_lots = copy.deepcopy(lots_by_key)
-        start_pending = copy.deepcopy(pending_charge)
-        start_next_ids = copy.deepcopy(next_ids)
-        start_carried = {in_id: list(slices) for in_id, slices in carried.items()}
-        # A non-converging same-day cycle falls back to an order that keeps the matched
-        # out before its in and only runs an outgoing row when its source has the units.
-        fallback_units: dict[tuple[int, int], Decimal] = {
-            key: sum((lot.remaining_units for lot in lots), ZERO)
-            for key, lots in start_lots.items()
-        }
-        fallback_remaining = list(day_events)
-        fallback_order: list[LedgerEvent] = []
-        fallback_scheduled_out: set[int] = set()
-        while fallback_remaining:
-            available: list[LedgerEvent] = []
-            for ev in fallback_remaining:
-                if ev.event_type in ACQUISITION_EVENTS:
-                    if ev.id in matched_in_ids:
-                        out_id = matched_in_ids[ev.id]
-                        if out_id not in fallback_scheduled_out:
-                            continue
-                    available.append(ev)
-                elif ev.event_type in DISPOSAL_EVENTS:
-                    key = (ev.account_id, ev.instrument_id)
-                    if fallback_units.get(key, ZERO) >= abs(ev.quantity):
-                        available.append(ev)
-            pick = min(
-                available or fallback_remaining, key=lambda ev: rank[ev.id]
-            )
-            fallback_remaining.remove(pick)
-            fallback_order.append(pick)
-            key = (pick.account_id, pick.instrument_id)
-            if pick.event_type in ACQUISITION_EVENTS:
-                fallback_units[key] = fallback_units.get(key, ZERO) + abs(pick.quantity)
-                if pick.id in matched_in_ids:
-                    fallback_scheduled_out.add(matched_in_ids[pick.id])
-            elif pick.event_type in DISPOSAL_EVENTS:
-                fallback_units[key] = max(
-                    ZERO, fallback_units.get(key, ZERO) - abs(pick.quantity)
-                )
-                if pick.id in matched_out_ids:
-                    fallback_scheduled_out.add(pick.id)
-        preset_day: dict[int, list[CarriedSlice]] | None = None
-        fresh_day: dict[int, list[CarriedSlice]] = {}
-        for _attempt in range(65):
-            lots_by_key = copy.deepcopy(start_lots)
-            pending_charge = copy.deepcopy(start_pending)
-            next_ids = copy.deepcopy(start_next_ids)
-            carried = {in_id: list(slices) for in_id, slices in start_carried.items()}
-            if preset_day is not None and _attempt < 64:
-                for in_id, slices in preset_day.items():
-                    carried[in_id] = list(slices)
-            processed_out: set[int] = set()
-            used_preset = False
-            current_events = fallback_order if _attempt == 64 else day_events
-            for ev in current_events:
-                if ev.event_type in ACQUISITION_EVENTS and ev.id in matched_in_ids:
-                    out_id = matched_in_ids[ev.id]
-                    out_ev = events_by_id.get(out_id)
-                    if (
-                        out_ev is not None
-                        and out_ev.trade_date == day
-                        and out_id not in processed_out
-                    ):
-                        used_preset = True
-                aid = ev.account_id
-                iid = ev.instrument_id
-                key = (aid, iid)
-                acc = ledger.accounts[aid]
-                owner_pan = acc.owner_pan
-                lots = lots_by_key[key]
-                if ev.event_type in ACQUISITION_EVENTS:
-                    if _is_statement_opening(ev):
-                        q_bal = _opening_q(ev)
-                        own_units = sum((lot.remaining_units for lot in lots), ZERO)
-                        qty = max(ZERO, q_bal - own_units)
-                        explained = q_bal - qty
-                        raw_statement_date = ev.detail.get("_statement_date")
-                        statement_original_date = None
-                        if raw_statement_date:
-                            try:
-                                statement_original_date = date.fromisoformat(str(raw_statement_date))
-                            except ValueError:
-                                statement_original_date = None
-                        if qty <= ZERO:
-                            continue
-                        facts_event = replace(
-                            ev,
-                            quantity=qty,
-                            statement_units=q_bal,
-                            statement_explained=explained,
-                        )
-                        amount = ev.amount
-                        fees = ev.fees
-                    else:
-                        qty = abs(ev.quantity)
-                        if qty <= ZERO:
-                            continue
-                        facts_event = ev
-                        amount = ev.amount
-                        fees = ev.fees
-                        statement_original_date = None
-                    facts = event_facts(ledger, facts_event)
-                    acq_date = acquisition_date(facts_event)
-                    if _is_statement_opening(ev) and not facts.acquired_known:
-                        acq_date = statement_original_date or ev.trade_date
-                    if ev.id in matched_in_ids:
-                        out_id = matched_in_ids[ev.id]
-                        out_ev = events_by_id.get(out_id)
-                        if out_ev is not None:
-                            new_lots = carried_incoming_lots(
-                                ledger,
-                                ev,
-                                instrument_id=iid,
-                                account_id=aid,
-                                owner_pan=owner_pan,
-                                qty=qty,
-                                amount=amount,
-                                fees=fees,
-                                facts=facts,
-                                acq_date=acq_date,
-                                split_date=None,
-                                out_ev=out_ev,
-                                out_qty=abs(out_ev.quantity),
-                                slices=carried.get(ev.id, ()),
-                                match_kind="nps_scheme_change",
-                                next_lot_id=next_ids,
-                            )
-                        else:
-                            new_lots = []
-                    else:
-                        new_lots = []
-                    if not new_lots:
-                        new_lots = [
-                            incoming_main_lot(
-                                ev,
-                                instrument_id=iid,
-                                account_id=aid,
-                                owner_pan=owner_pan,
-                                qty=qty,
-                                amount=amount,
-                                fees=fees,
-                                facts=facts,
-                                acq_date=acq_date,
-                                split_date=None,
-                                lot_id=ev.id,
-                                transfer_rule_ids=acquisition_transfer_rules(ev),
-                                statement_bonus_credit_id=None,
-                                recorded_on=statement_original_date,
-                                queue_by_credit=True,
-                            )
-                        ]
-                    if ev.event_type == "BUY" and key in pending_charge and new_lots:
-                        p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(key)
-                        first = new_lots[0]
-                        first.remaining_cost += p_cost
-                        first.remaining_fees += p_fees
-                        first.bonus_stripping_adjustment += p_adj
-                        if p_unknown and first.cost_known:
-                            first.cost_known = False
-                            first.cost_unknown_from_charge = True
-                            first.quality_note = _join_notes(
-                                first.quality_note, CHARGE_UNKNOWN_NOTE
-                            )
-                        first.unit_cost = (
-                            first.remaining_cost / first.remaining_units
-                            if first.remaining_units > ZERO
-                            else ZERO
-                        )
-                    add_lots(key, aid, new_lots)
-                elif ev.event_type in DISPOSAL_EVENTS:
-                    qty_to_close = abs(ev.quantity)
-                    if qty_to_close <= ZERO:
-                        continue
-                    charge_event = is_nps_charge(ev.detail)
-                    nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
-                    if ev.id in matched_out_ids:
-                        carried[nps_pairs[ev.id]] = []
-                        processed_out.add(ev.id)
-                    charge_carry_cost = ZERO
-                    charge_carry_fees = ZERO
-                    charge_carry_adj = ZERO
-                    charge_carry_unknown = False
-                    while qty_to_close > ZERO and lots:
-                        lot = lots[0]
-                        take = min(qty_to_close, lot.remaining_units)
-                        if take <= ZERO:
-                            lots.popleft()
-                            continue
-                        full_lot = take == lot.remaining_units
-                        source_bonus_note = lot.bonus_stripping_note
-                        if charge_event:
-                            if full_lot:
-                                charge_carry_cost += lot.remaining_cost
-                                charge_carry_fees += lot.remaining_fees
-                                charge_carry_adj += lot.bonus_stripping_adjustment
-                                if not lot.cost_known:
-                                    charge_carry_unknown = True
-                                lot.remaining_units = ZERO
-                                lot.remaining_cost = ZERO
-                                lot.remaining_fees = ZERO
-                                lot.bonus_stripping_adjustment = ZERO
-                                lots.popleft()
-                            else:
-                                lot.remaining_units -= take
-                                if lot.remaining_units > ZERO:
-                                    lot.unit_cost = lot.remaining_cost / lot.remaining_units
-                            cost_amt = ZERO
-                            acq_fee = ZERO
-                            adj_amt = ZERO
-                        elif full_lot:
-                            cost_amt = lot.remaining_cost
-                            acq_fee = lot.remaining_fees
-                            adj_amt = lot.bonus_stripping_adjustment
-                            lot.remaining_units = ZERO
-                            lot.remaining_cost = ZERO
-                            lot.remaining_fees = ZERO
-                            lot.bonus_stripping_adjustment = ZERO
-                            lots.popleft()
-                        else:
-                            frac = take / lot.remaining_units
-                            cost_amt = lot.remaining_cost * frac
-                            acq_fee = lot.remaining_fees * frac
-                            adj_amt = lot.bonus_stripping_adjustment * frac
-                            if nps_change_out:
-                                cost_amt = to_paisa(cost_amt)
-                                acq_fee = to_paisa(acq_fee)
-                                adj_amt = to_paisa(adj_amt)
-                                if cost_amt > lot.remaining_cost:
-                                    cost_amt = lot.remaining_cost
-                                if acq_fee > lot.remaining_fees:
-                                    acq_fee = lot.remaining_fees
-                                if adj_amt > lot.bonus_stripping_adjustment:
-                                    adj_amt = lot.bonus_stripping_adjustment
-                            lot.remaining_units -= take
-                            lot.remaining_cost -= cost_amt
-                            lot.remaining_fees -= acq_fee
-                            lot.bonus_stripping_adjustment -= adj_amt
-                            if adj_amt > ZERO and lot.bonus_stripping_note:
-                                lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
-                                    lot.bonus_stripping_note,
-                                    lot.bonus_stripping_adjustment,
-                                )
-                        if full_lot or adj_amt <= ZERO or not source_bonus_note:
-                            slice_bonus_note = source_bonus_note
-                        else:
-                            slice_bonus_note = updated_bonus_cost_adjustment_note(
-                                source_bonus_note, adj_amt
-                            )
-                        if nps_change_out and ev.id in matched_out_ids:
-                            fm = ClosedLotMatch(
-                                sell_event_id=ev.id,
-                                sell_event_type=ev.event_type,
-                                lot_id=lot.lot_id,
-                                lot_event_type=lot.event_type,
-                                account_id=aid,
-                                instrument_id=iid,
-                                owner_pan=owner_pan,
-                                acq_date=lot.acq_date,
-                                sell_date=ev.trade_date,
-                                units=take,
-                                cost_amount=cost_amt,
-                                allocated_acq_fees=acq_fee,
-                                sale_amount=ZERO,
-                                allocated_sell_fees=ZERO,
-                                stt=ZERO,
-                                is_sgb_primary=lot.is_sgb_primary,
-                                cost_known=lot.cost_known,
-                                acquired_known=lot.acquired_known,
-                                quality_note=lot.quality_note,
-                                sale_price_known=True,
-                                split_date=lot.split_date,
-                                bonus_action_id=lot.bonus_action_id,
-                                lot_account_id=lot.account_id,
-                                bonus_stripping_adjustment=adj_amt,
-                                bonus_stripping_note=slice_bonus_note,
-                                statement_bonus_credit_id=lot.statement_bonus_credit_id,
-                                fmv_2018_per_unit=lot.fmv_2018_per_unit,
-                                fmv_2018_carried=lot.fmv_2018_carried,
-                                fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
-                                origin_event_id=(
-                                    lot.origin_event_id
-                                    if lot.origin_event_id is not None
-                                    else lot.lot_id
-                                ),
-                                transfer_rule_ids=lot.transfer_rule_ids,
-                                fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
-                            )
-                            carried[nps_pairs[ev.id]].append(
-                                CarriedSlice.from_match(
-                                    fm,
-                                    full_lot=full_lot,
-                                    recorded_on=lot.recorded_on,
-                                    out_event_id=ev.id,
-                                )
-                            )
-                        qty_to_close -= take
-                    if charge_event and (
-                        charge_carry_cost != ZERO
-                        or charge_carry_fees != ZERO
-                        or charge_carry_adj != ZERO
-                        or charge_carry_unknown
-                    ):
-                        survivor = next(
-                            (held for held in lots if held.remaining_units > ZERO), None
-                        )
-                        if survivor is not None:
-                            survivor.remaining_cost += charge_carry_cost
-                            survivor.remaining_fees += charge_carry_fees
-                            survivor.bonus_stripping_adjustment += charge_carry_adj
-                            if charge_carry_unknown and survivor.cost_known:
-                                survivor.cost_known = False
-                                survivor.cost_unknown_from_charge = True
-                                survivor.quality_note = _join_notes(
-                                    survivor.quality_note, CHARGE_UNKNOWN_NOTE
-                                )
-                            survivor.unit_cost = (
-                                survivor.remaining_cost / survivor.remaining_units
-                            )
-                        else:
-                            prev = pending_charge.get(key, [ZERO, ZERO, ZERO, False])
-                            pending_charge[key] = [
-                                prev[0] + charge_carry_cost,
-                                prev[1] + charge_carry_fees,
-                                prev[2] + charge_carry_adj,
-                                bool(prev[3]) or charge_carry_unknown,
-                            ]
-            fresh_day = {
-                in_id: list(carried.get(in_id, ()))
-                for in_id in day_out_in.values()
-            }
-            if _attempt == 64 or not used_preset:
-                break
-            if preset_day is not None and fresh_day == preset_day:
-                break
-            preset_day = {in_id: list(slices) for in_id, slices in fresh_day.items()}
-        for in_id, slices in fresh_day.items():
-            carried[in_id] = list(slices)
-    return {
-        in_id: tuple(carried.get(in_id, ()))
-        for in_id in nps_pairs.values()
-    }
-
-
 def _split_opening_bonus_lots(
     ledger: Ledger,
     ev: LedgerEvent,
@@ -6410,66 +5909,6 @@ def _replay_core(
                     ),
                 )
 
-    nps_instruments = {
-        iid for iid, inst in ledger.instruments.items() if inst.kind == "nps"
-    }
-    if nps_instruments and ledger.memo.get("_nps_cyclic_day"):
-        # Same-day NPS scheme changes can form a cycle where one extra replay pass does not
-        # settle; keep the paid money in the NPS lots and recorded disposals, never lose or
-        # duplicate it (#138).
-        nps_internal_out = {
-            out_id
-            for out_id, in_id in matches.out_to_in.items()
-            if matches.kinds.get(out_id) == "nps_scheme_change"
-        }
-        nps_internal_in = {
-            matches.out_to_in[out_id] for out_id in nps_internal_out
-        }
-        expected_in = ZERO
-        for ev in ledger.events:
-            if (
-                ev.trade_date <= cutoff
-                and ev.instrument_id in nps_instruments
-                and ev.event_type in ACQUISITION_EVENTS
-                and ev.id not in nps_internal_in
-                and not ev.detail.get("nps_scheme_change")
-            ):
-                expected_in += ev.amount
-        nps_open = [
-            lot
-            for lot in open_lots
-            if lot.instrument_id in nps_instruments and lot.remaining_units > ZERO
-        ]
-        nps_sold = sum(
-            (
-                m.cost_amount
-                for m in closed_matches
-                if m.instrument_id in nps_instruments
-                and m.sell_event_id not in nps_internal_out
-            ),
-            ZERO,
-        )
-        held = sum((lot.remaining_cost for lot in nps_open), ZERO)
-        drift = expected_in - held - nps_sold
-        if abs(drift) > Decimal("0.05") and nps_open:
-            total_units = sum((lot.remaining_units for lot in nps_open), ZERO)
-            if total_units > ZERO:
-                allocated = ZERO
-                for idx, lot in enumerate(nps_open):
-                    if idx == len(nps_open) - 1:
-                        part = drift - allocated
-                    else:
-                        part = to_paisa(drift * lot.remaining_units / total_units)
-                        allocated += part
-                    lot.remaining_cost += part
-                    if lot.remaining_cost < ZERO:
-                        lot.remaining_cost = ZERO
-                    lot.unit_cost = (
-                        lot.remaining_cost / lot.remaining_units
-                        if lot.remaining_units > ZERO
-                        else ZERO
-                    )
-
     ledger.memo["_statement_action_mismatches"] = tuple(statement_action_mismatches)
     if cycle_instrument_ids:
         cycle_note = (
@@ -6518,6 +5957,11 @@ def _replay_core(
         cp_out,
     )
 
+# Each change of a whole NPS holding back to an earlier scheme needs one more pass. A subscriber
+# may change schemes only a few times a year, so this is far more than a lifetime of changes.
+NPS_REPLAY_PASSES = 400
+
+
 def _replay(
     ledger: Ledger,
     cutoff: date,
@@ -6529,31 +5973,37 @@ def _replay(
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
     plan = _build_statement_cut_plan(ledger, cutoff)
     schedule = dict(plan.schedule)
-    nps_preset = (
-        _nps_carried_slices(ledger, cutoff, move_matches(ledger, cutoff))
-        if carry_moves
-        else {}
-    )
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
-        pre_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        post_sink: dict[
-            tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-        ] = {}
-        rep, cp = _replay_core(
-            ledger,
-            cutoff,
-            checkpoints,
-            opening_adjustments=temp_adj,
-            cut_plan=plan,
-            schedule=schedule,
-            pre_boundary_sink=pre_sink,
-            post_boundary_sink=post_sink,
-            carry_moves=carry_moves,
-            preset_nps_slices=nps_preset,
-        )
+        preset: dict[int, tuple[CarriedSlice, ...]] | None = None
+        for _pass in range(NPS_REPLAY_PASSES):
+            pre_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            post_sink: dict[
+                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+            ] = {}
+            fresh: dict[int, tuple[CarriedSlice, ...]] = {}
+            fallback_used = [False]
+            rep, cp = _replay_core(
+                ledger,
+                cutoff,
+                checkpoints,
+                opening_adjustments=temp_adj,
+                cut_plan=plan,
+                schedule=schedule,
+                pre_boundary_sink=pre_sink,
+                post_boundary_sink=post_sink,
+                carry_moves=carry_moves,
+                preset_nps_slices=preset,
+                nps_slice_sink=fresh,
+                nps_fallback_used=fallback_used,
+            )
+            if not fallback_used[0]:
+                break
+            if preset is not None and fresh == preset:
+                break
+            preset = fresh
         refined = _refine_statement_cut_schedule(plan, schedule, pre_sink, post_sink)
         if refined == schedule:
             break
@@ -6593,7 +6043,7 @@ def _replay(
                 cut_plan=plan,
                 schedule=schedule,
                 carry_moves=carry_moves,
-                preset_nps_slices=nps_preset,
+                preset_nps_slices=preset,
                 forced_unknown=forced,
             )
     if opening_adjustments is not None:

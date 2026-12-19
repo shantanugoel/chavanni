@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -420,7 +420,8 @@ def _event_scope_reason_codes(
         facts = event_facts(ledger, ev)
         if twr:
             if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
-                if (
+                # The balance of an EPF, PPF or custom asset is its value; it has no price.
+                if ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS and (
                     price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
                     and price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
                 ):
@@ -779,6 +780,46 @@ def internal_return_event_ids(
     return internal
 
 
+def gifts_between_people(ledger: Ledger, cutoff: date) -> frozenset[int]:
+    """Both rows of every gift from one person in the ledger to another.
+
+    The family paid for these units once, when the first person bought them. A pair is the same
+    share, equal units, out on the day of the credit or up to three days before, and no other row
+    that fits either side. When the cost of any of the giver's units is unknown, that money was
+    never counted, so the gift stays as entered.
+    """
+    uncounted: set[tuple[str | None, int]] = set()
+    outs: list[LedgerEvent] = []
+    ins: dict[tuple[int, Decimal], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        acc = ledger.accounts.get(ev.account_id)
+        if ev.trade_date > cutoff or acc is None or acc.status == "superseded":
+            continue
+        if ev.event_type == "TRANSFER_OUT":
+            outs.append(ev)
+        elif ev.event_type == "TRANSFER_IN":
+            ins[(ev.instrument_id, abs(ev.quantity))].append(ev)
+        if ev.event_type in INFLOW_TYPES:
+            facts = event_facts(ledger, ev)
+            if not (facts.cost_known and facts.acquired_known):
+                uncounted.add((acc.owner_pan, ev.instrument_id))
+    fits: list[tuple[int, int]] = []
+    for out in outs:
+        owner = ledger.accounts[out.account_id].owner_pan
+        if (owner, out.instrument_id) in uncounted:
+            continue
+        for credit in ins.get((out.instrument_id, abs(out.quantity)), ()):
+            if (
+                ledger.accounts[credit.account_id].owner_pan != owner
+                and 0 <= (credit.trade_date - out.trade_date).days <= 3
+            ):
+                fits.append((out.id, credit.id))
+    seen = Counter(eid for pair in fits for eid in pair)
+    return frozenset(
+        eid for pair in fits if all(seen[side] == 1 for side in pair) for eid in pair
+    )
+
+
 def portfolio_cashflows(
     ledger: Ledger,
     *,
@@ -893,7 +934,10 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
     credit) is also valued at market on the day it arrives, not at the old cost, which would
     create a made-up gain when the cost is entered (#164).
     """
-    no_money_arrival = ev.event_type in NO_MONEY_ARRIVAL_TYPES
+    no_money_arrival = (
+        ev.event_type in NO_MONEY_ARRIVAL_TYPES
+        and ledger.instruments[ev.instrument_id].kind not in CASH_LEDGER_KINDS
+    )
     if no_money_arrival or not event_facts(ledger, ev).cost_known:
         pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
         if pt is None:

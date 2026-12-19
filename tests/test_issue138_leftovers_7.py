@@ -6,13 +6,14 @@ docs/tax-rules.md.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
-from ca_world import PAN_A, World
+from ca_world import PAN_A, PAN_B, World
 from chavanni.core import clock
 from chavanni.core.analytics.returns import (
     portfolio_cashflows,
@@ -765,6 +766,42 @@ def test_130_nps_changes_between_two_schemes_keep_cost_and_date() -> None:
     assert lot.cost_known and lot.acquired_known
 
 
+def test_nps_money_of_another_person_or_tier_never_changes_a_holding() -> None:
+    # Two accounts use the same two schemes; each has a circle of changes on one day.
+    contributions = [
+        (1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
+        (2, date(2025, 1, 1), "100", "2000", {"nps_contribution": True}),
+    ]
+    changes = [
+        (1, 2, date(2025, 2, 3), "40", "40", "c1"),
+        (2, 1, date(2025, 2, 3), "30", "30", "c2"),
+    ]
+
+    def lots_of(ledger: Ledger, account: int) -> list[tuple]:
+        return sorted(
+            (lot.instrument_id, lot.acq_date, lot.remaining_units, lot.remaining_cost, lot.cost_known)
+            for lot in replay_lots(ledger).open_lots
+            if lot.account_id == account and lot.remaining_units > 0
+        )
+
+    alone, _a, _b = _nps_ledger(contributions, changes)
+    both, _a, _b = _nps_ledger(contributions, changes)
+    both.accounts[2] = replace(both.accounts[1], id=2, external_id="110000000042", owner_pan=PAN_B)
+    both.pans[PAN_B] = PanInfo(PAN_B, "Other", False, "p2")
+    for ev in list(both.events):
+        detail = dict(ev.detail)
+        if "change_id" in detail:
+            detail["change_id"] = f"other-{detail['change_id']}"
+        both.events.append(
+            replace(ev, id=ev.id + 100, account_id=2, amount=ev.amount * 7, detail=detail,
+                    dedup_key=f"o{ev.id}")
+        )
+    both.events.sort(key=lambda ev: (ev.trade_date, ev.id))
+    expected = lots_of(alone, 1)
+    assert sum((row[3] for row in expected), D("0")) == D("3000")
+    assert lots_of(both, 1) == expected
+
+
 def test_nps_several_changes_on_one_day_keep_cost_and_units() -> None:
     contributions = [
         (1, date(2025, 1, 1), "100", "1000", {"nps_contribution": True}),
@@ -1126,6 +1163,67 @@ def test_monthly_cashflow_counts_entered_merger_cost_once(world: World) -> None:
     assert by_month["2026-02"]["inflow"] == "1000.00"
     assert by_month["2026-06"]["inflow"] == "0.00"
     assert by_month["2026-06"]["outflow"] == "0.00"
+
+
+def _gift_of_100(world: World, inst: int) -> None:
+    world.event(world.acc_a, inst, "TRANSFER_OUT", "2026-06-10", "100", "0")
+    world.event(
+        world.acc_b,
+        inst,
+        "TRANSFER_IN",
+        "2026-06-10",
+        "100",
+        "10000",
+        detail={
+            "cost_known": True,
+            "acquired_known": True,
+            "cost_entered_by_user": True,
+        },
+    )
+
+
+def _cashflow_in(world: World, pan: str | None = None) -> dict[str, str]:
+    query = f"?pan_id={world.pan_id(pan)}" if pan else ""
+    with world.client() as client:
+        ov = client.get(f"/api/overview{query}").json()
+    return {m["month_key"]: m["inflow"] for m in ov["monthly_cashflows"]}
+
+
+def test_family_cashflow_counts_a_gift_between_two_people_once(world: World) -> None:
+    inst = world.instrument()
+    world.buy(world.acc_a, inst, "2026-02-10", "100", "10000")
+    _gift_of_100(world, inst)
+    world.price(inst, "120", on=TODAY.isoformat())
+    family = _cashflow_in(world)
+    assert (family["2026-02"], family["2026-06"]) == ("10000.00", "0.00")
+    assert _cashflow_in(world, PAN_B)["2026-06"] == "10000.00"
+
+
+def test_family_cashflow_keeps_a_gift_whose_first_purchase_is_not_counted(world: World) -> None:
+    inst = world.instrument()
+    world.event(
+        world.acc_a, inst, "OPENING_LOT", "2026-02-10", "100", "0", detail={"cost_known": False}
+    )
+    _gift_of_100(world, inst)
+    assert _cashflow_in(world)["2026-06"] == "10000.00"
+
+
+@pytest.mark.parametrize(
+    ("kind", "isin", "opening", "interest", "pct"),
+    [("ppf", "PPF0001", "850000", "60350", "7.1"), ("custom", "GOLD0001", "100000", "5000", "5.0")],
+)
+def test_twr_counts_the_opening_balance_of_an_asset_without_a_price(
+    world: World, kind: str, isin: str, opening: str, interest: str, pct: str
+) -> None:
+    # One year from the opening balance to the interest: 60,350 / 850,000 = 7.1 %.
+    inst = world.instrument(kind, "Balance", isin)
+    known = {"cost_known": True, "acquired_known": True}
+    world.event(world.acc_a, inst, "OPENING_LOT", "2025-04-01", opening, opening, detail=known)
+    world.event(world.acc_a, inst, "INTEREST", "2026-04-01", interest, interest)
+    ledger = load_ledger(world.conn, as_of=date(2026, 4, 1))
+    res = twr_and_series(ledger, date(2025, 4, 1), date(2026, 4, 1))
+    assert res.twr_pct is not None
+    assert round(res.twr_pct, 1) == D(pct)
 
 
 # ----------------------------------------------------------------------------------------------

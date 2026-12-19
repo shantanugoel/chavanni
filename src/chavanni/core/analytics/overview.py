@@ -13,6 +13,7 @@ from chavanni.core.analytics.returns import (
     INFLOW_TYPES,
     OUTFLOW_TYPES,
     day_change_summary,
+    gifts_between_people,
     internal_return_event_ids,
     portfolio_totals,
     returns_left_out,
@@ -757,6 +758,8 @@ def compute_overview(
     internal_ids = internal_return_event_ids(
         ledger, today, pan=pan, bucket=bucket
     )
+    if pan is None:
+        internal_ids |= gifts_between_people(ledger, today)
     for ev in ledger.events:
         if ev.id in internal_ids:
             continue
