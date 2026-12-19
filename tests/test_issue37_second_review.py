@@ -14,6 +14,7 @@ import pytest
 from chavanni.core.ingest.file_guidance import inspect_file
 from chavanni.core.ingest.pipeline import (
     commit_import,
+    commit_reread_import,
     preview_import,
     reread_import_preview,
     reverse_import,
@@ -21,6 +22,7 @@ from chavanni.core.ingest.pipeline import (
 from chavanni.core.ledger.mutations import delete_events, edit_event, remove_instrument_events
 from test_issue37_import_guidance import (
     HDFC,
+    INFY,
     ORIGIN,
     PAN,
     REL,
@@ -313,7 +315,7 @@ def test_statements_with_and_without_a_value_can_be_read_again(tmp_path: Path) -
 
 
 # --------------------------------------------------------------------------------------
-# Third review: a deletion is followed to the row of the file it was made on
+# Third and fourth review: no deletion made by hand comes back without the tick
 # --------------------------------------------------------------------------------------
 
 
@@ -408,41 +410,86 @@ def test_deleted_row_of_another_file_stays_deleted_unless_this_file_skipped_its_
     _expect_tick(conn, cfg, other_id, "8", "18")
 
 
-@pytest.mark.parametrize("seed", [*range(10), 2418, 1888])
+def test_deleted_row_that_had_replaced_this_files_row_is_listed(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    first = _file_rows(("2026-05-04", "10", "100.00"), ("2026-05-20", "5", "100.00"))
+    first_id = _import(conn, cfg, first, "first.csv").import_file_id
+    second = _file_rows(("2026-05-04", "10", "110.00"), ("2026-05-25", "3", "100.00"))
+    _import(conn, cfg, second, "second.csv", conflict_resolutions={0: "replace_existing"})
+    delete_events(conn, [_id_of(conn, "10")])
+    _expect_tick(conn, cfg, first_id, "8", "18")
+
+
+@pytest.mark.parametrize("edit", [{"trade_date": "2026-05-06"}, {"price": "120.00"}])
+def test_deleted_row_is_listed_after_the_file_that_also_had_it_is_undone(
+    tmp_path: Path, edit: dict[str, str]
+) -> None:
+    cfg, conn = setup(tmp_path)
+    shared = ("2026-05-04", "10", "100.00")
+    may = _import(conn, cfg, _file_rows(shared, ("2026-05-20", "5", "100.00")), "may.csv")
+    mayjun = _import(conn, cfg, _file_rows(shared, ("2026-06-20", "3", "100.00")), "mayjun.csv")
+    edit_event(conn, _id_of(conn, "10"), **edit)
+    delete_events(conn, [_id_of(conn, "10")])
+    reverse_import(conn, may.import_file_id)
+    _expect_tick(conn, cfg, mayjun.import_file_id, "3", "13")
+
+
+@pytest.mark.parametrize("seed", range(12))
 def test_no_deleted_row_comes_back_without_being_listed(tmp_path: Path, seed: int) -> None:
-    """Random edits and deletions on two overlapping files; the test follows each row itself."""
+    """Random files that overlap, answers, edits, deletions and undo; one stock per trade.
+
+    Every trade has a stock of its own, so the test needs no matching either: a deleted stock
+    that has units again after the re-read must have been listed.
+    """
     rng = random.Random(seed)
     cfg, conn = setup(tmp_path)
-    pool = [(f"2026-04-{d:02d}", str(q), "100.00") for d, q in ((1, 7), (1, 11), (2, 13), (3, 17))]
+    isins = {REL: "RELIANCE", HDFC: "HDFCBANK", INFY: "INFY"}
+    quantities = [(REL, "3"), (HDFC, "5"), (INFY, "7")]
+    pool = [(isin, f"2026-04-{d:02d}", q) for d, (isin, q) in enumerate(quantities, start=1)]
     imports = []
-    for name in ("a.csv", "b.csv"):
-        rows = [(d, q, rng.choice([p, "110.00"])) for d, q, p in rng.sample(pool, rng.randint(2, 4))]
-        imports.append(_import(conn, cfg, _file_rows(*rows), name).import_file_id)
-    live = {
-        int(r["id"]): (r["trade_date"], r["quantity"])
-        for r in conn.execute("SELECT * FROM ledger_events")
-    }
-    deleted = set()
-    for _ in range(rng.randint(1, 5)):
-        if not live:
+    for name in ("a.csv", "b.csv", "c.csv"):
+        rows = [
+            (isins[isin], isin, day, "buy", q, rng.choice(["100.00", "110.00"]), "")
+            for isin, day, q in rng.sample(pool, rng.randint(2, 3))
+        ]
+        raw = zerodha(*rows)
+        prev = preview_import(conn, raw, name)
+        answers = {
+            d.row_index: rng.choice(["skip", "keep_both", "replace_existing"])
+            for d in prev.diff_events
+            if d.status == "conflict"
+        }
+        if prev.already_imported:
+            continue
+        imports.append(_import(conn, cfg, raw, name, conflict_resolutions=answers).import_file_id)
+    active = (
+        "SELECT le.id FROM ledger_events le WHERE le.event_type = 'BUY' AND NOT EXISTS ("
+        "SELECT 1 FROM ledger_events r WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id)"
+    )
+    for _ in range(rng.randint(2, 7)):
+        ids = [int(r[0]) for r in conn.execute(active)]
+        if not ids:
             break
-        event_id = rng.choice(sorted(live))
-        first = live.pop(event_id)
-        if rng.random() < 0.5:
+        if rng.random() < 0.4:
             day, price = rng.randint(1, 9), str(rng.randint(200, 10**6))
-            edit_event(conn, event_id, trade_date=f"2026-04-{day:02d}", price=price)
-            newest = "SELECT MAX(id) FROM ledger_events WHERE event_type = 'BUY'"
-            live[int(conn.execute(newest).fetchone()[0])] = first
+            edit_event(conn, rng.choice(ids), trade_date=f"2026-04-{day:02d}", price=price)
         else:
-            delete_events(conn, [event_id])
-            deleted.add(first)
-    prev, _raw, context = reread_import_preview(conn, cfg, rng.choice(imports))
-    comes_back = {
-        (d.event.trade_date.isoformat(), str(d.event.quantity))
-        for d in prev.diff_events
-        if d.status == "new"
-    } & deleted
-    listed = [e for e in context.lost_edits if e.kind == "delete"]
-    assert len(listed) >= len(comes_back), (seed, comes_back, listed)
-    if not deleted:
-        assert listed == []
+            delete_events(conn, [rng.choice(ids)])
+    if len(imports) > 1 and rng.random() < 0.5:
+        reverse_import(conn, imports.pop(rng.randrange(len(imports))))
+    reread_id = rng.choice(imports)
+    before = {isin: units(conn, isin) for isin in isins}
+    _prev, raw, context = reread_import_preview(conn, cfg, reread_id)
+    listed = {e.instrument for e in context.lost_edits if e.kind == "delete"}
+    commit_reread_import(conn, cfg, _prev, raw, context, confirm_lost_edits=True)
+    hand_deleted = {
+        r[0]
+        for r in conn.execute(
+            "SELECT i.name FROM ledger_events rev JOIN instruments i ON i.id = rev.instrument_id "
+            "WHERE json_extract(rev.detail, '$.user_deleted') = 1"
+        )
+    }
+    for isin, name in isins.items():
+        if name in hand_deleted and units(conn, isin) > before[isin]:
+            assert name in listed, (seed, name)
+    assert listed <= hand_deleted

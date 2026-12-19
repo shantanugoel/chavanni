@@ -2,7 +2,7 @@ import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff } from "lucide-rea
 import React from "react";
 import { maskPan, panOptionLabel } from "../../lib/pan";
 import type { InboxImportState } from "../../hooks/useInboxImport";
-import type { AccountDto, PanDto } from "../../lib/inbox";
+import { cardKey, type AccountDto, type PanDto } from "../../lib/inbox";
 import { InboxPreviewItem } from "./InboxPreviewItem";
 import { sourceKindLabel } from "../../lib/sourceLabels";
 
@@ -129,10 +129,11 @@ export const InboxPreview: React.FC<{
                   <h3 className="text-[13px] font-semibold">Whose account is this?</h3>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {mergedAccounts.map((acc) => {
-                      const isCustom = !!customPanAccounts[acc.account_key] || pans.length === 0;
+                      const key = cardKey(acc);
+                      const isCustom = !!customPanAccounts[key] || pans.length === 0;
                       return (
                         <div
-                          key={acc.account_key}
+                          key={key}
                           className="p-3 rounded-[6px] border border-[var(--cv-rule)] bg-[var(--cv-surface)] space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -151,20 +152,20 @@ export const InboxPreview: React.FC<{
                             {!isCustom ? (
                               <select
                                 aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
-                                value={panIdFor(panMap[acc.account_key] || "")}
+                                value={panIdFor(panMap[key] || "")}
                                 onChange={(e) => {
                                   if (e.target.value === "__custom__") {
                                     setCustomPanAccounts((p) => ({
                                       ...p,
-                                      [acc.account_key]: true,
+                                      [key]: true,
                                     }));
-                                    void repreviewWithPanMap(choosePan(acc.account_key, ""));
+                                    void repreviewWithPanMap(choosePan(key, ""));
                                   } else {
                                     const chosen = pans.find(
                                       (p) => p.pan_id === e.target.value
                                     );
                                     void repreviewWithPanMap(
-                                      choosePan(acc.account_key, chosen?.pan ?? "")
+                                      choosePan(key, chosen?.pan ?? "")
                                     );
                                   }
                                 }}
@@ -182,27 +183,27 @@ export const InboxPreview: React.FC<{
                               <div className="flex items-center gap-1">
                                 <input
                                   type={
-                                    !privacy && revealedPanInputs[acc.account_key]
+                                    !privacy && revealedPanInputs[key]
                                       ? "text"
                                       : "password"
                                   }
                                   aria-label={`PAN for ${acc.institution} ${acc.external_id}`}
                                   autoComplete="off"
-                                  value={panMap[acc.account_key] || ""}
+                                  value={panMap[key] || ""}
                                   onChange={(e) =>
-                                    choosePan(acc.account_key, e.target.value.toUpperCase())
+                                    choosePan(key, e.target.value.toUpperCase())
                                   }
                                   onBlur={() => void repreviewWithPanMap(panMap)}
                                   placeholder="ABCDE1234F"
                                   className="w-28 px-2 py-1 rounded-[5px] border border-[var(--cv-rule-strong)] bg-[var(--cv-surface-raised)] font-mono-code text-[12px]"
                                 />
-                                {(privacy || !revealedPanInputs[acc.account_key]) &&
-                                  (panMap[acc.account_key] || "").length >= 4 && (
+                                {(privacy || !revealedPanInputs[key]) &&
+                                  (panMap[key] || "").length >= 4 && (
                                     <span
                                       className="font-mono-code text-[11px] text-[var(--cv-ink-muted)]"
                                       aria-label="PAN hidden"
                                     >
-                                      {maskPan(panMap[acc.account_key])}
+                                      {maskPan(panMap[key])}
                                     </span>
                                   )}
                                 {!privacy && (
@@ -211,17 +212,17 @@ export const InboxPreview: React.FC<{
                                     onClick={() =>
                                       setRevealedPanInputs((r) => ({
                                         ...r,
-                                        [acc.account_key]: !r[acc.account_key],
+                                        [key]: !r[key],
                                       }))
                                     }
                                     className="inline-flex items-center justify-center w-5 h-5 rounded-[4px] text-[var(--cv-ink-muted)] hover:text-[var(--cv-ink)] hover:bg-[var(--cv-surface-sunken)]"
                                     aria-label={
-                                      revealedPanInputs[acc.account_key] ? "Hide PAN" : "Reveal PAN"
+                                      revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"
                                     }
-                                    aria-pressed={!!revealedPanInputs[acc.account_key]}
-                                    title={revealedPanInputs[acc.account_key] ? "Hide PAN" : "Reveal PAN"}
+                                    aria-pressed={!!revealedPanInputs[key]}
+                                    title={revealedPanInputs[key] ? "Hide PAN" : "Reveal PAN"}
                                   >
-                                    {revealedPanInputs[acc.account_key] ? (
+                                    {revealedPanInputs[key] ? (
                                       <EyeOff size={12} aria-hidden />
                                     ) : (
                                       <Eye size={12} aria-hidden />
@@ -234,7 +235,7 @@ export const InboxPreview: React.FC<{
                                     onClick={() =>
                                       setCustomPanAccounts((p) => ({
                                         ...p,
-                                        [acc.account_key]: false,
+                                        [key]: false,
                                       }))
                                     }
                                     className="text-[11px] text-[var(--cv-accent)] hover:underline"
@@ -250,10 +251,10 @@ export const InboxPreview: React.FC<{
                             <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--cv-ink-muted)]">
                               <span>Link to existing account</span>
                               <select
-                                value={accountOverrides[acc.account_key] ?? ""}
+                                value={accountOverrides[key] ?? ""}
                                 onChange={(e) =>
                                   linkAccount(
-                                    acc.account_key,
+                                    key,
                                     accounts.find((a) => a.id === Number(e.target.value)) ?? null
                                   )
                                 }

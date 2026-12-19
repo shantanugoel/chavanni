@@ -92,6 +92,29 @@ export interface BatchItem {
 
 export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;
 
+type PreviewAccount = ImportPreviewResponse["unconfirmed_accounts"][number];
+
+/**
+ * One account card per account and person: two files can use the same account name for two people,
+ * so the PAN in the file is part of the key.
+ */
+export function cardKey(acc: Pick<PreviewAccount, "account_key" | "detected_pan">): string {
+  return acc.detected_pan ? `${acc.account_key}|${acc.detected_pan}` : acc.account_key;
+}
+
+/** The choices for the accounts of one file, by the account key the server knows. */
+export function choicesForFile<T>(
+  preview: ImportPreviewResponse,
+  byCard: Record<string, T>
+): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const acc of preview.unconfirmed_accounts) {
+    const value = byCard[cardKey(acc)];
+    if (value) out[acc.account_key] = value;
+  }
+  return out;
+}
+
 /** The missing points shown next to Commit: the same sentences the server returns in its 400. */
 export function commitMissingPoints(
   item: BatchItem,
@@ -103,7 +126,7 @@ export function commitMissingPoints(
   const missing: string[] = [];
   for (const acc of prev.unconfirmed_accounts) {
     if (acc.is_secondary_joint_copy) continue;
-    const val = (panMap[acc.account_key] || "").trim().toUpperCase();
+    const val = (panMap[cardKey(acc)] || "").trim().toUpperCase();
     if (val) {
       if (!PAN_PATTERN.test(val)) {
         missing.push(
@@ -112,7 +135,7 @@ export function commitMissingPoints(
       }
       continue;
     }
-    const linked = acc.account_key in accountOverrides;
+    const linked = cardKey(acc) in accountOverrides;
     if (linked && !acc.linked_account_without_pan) continue;
     if (acc.pan_required || acc.linked_account_without_pan) {
       missing.push(

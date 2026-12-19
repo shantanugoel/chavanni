@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -262,28 +262,21 @@ def _edit_effects(conn: sqlite3.Connection) -> dict[int, LostEdit]:
 
 
 def _deletions_at_risk(
-    conn: sqlite3.Connection, import_file_id: int
+    conn: sqlite3.Connection, before: _LedgerView, after: _LedgerView
 ) -> tuple[LostEdit, ...]:
-    """Rows deleted by hand (one by one or with the whole holding) that the file can bring back.
+    """Hand deletions in every instrument to which the re-read adds a row or changes the units.
 
-    A row keeps its origin: `c<commit>:<row>` from a file, `e<n>` after an edit. Each deleted row
-    is followed through its edits to the row it was at first. The file can bring it back when that
-    is a row of this import, or the row for which a conflicting row of this import was skipped.
-    (A deleted row of another file with the same contents stays deleted: it is a duplicate.)
+    Which deleted row a row of the file "is" can't always be told (edits, conflicts answered
+    another way, undone files, a parser that now reads the row differently). So nothing is
+    matched: a deletion by hand, of a row or of the whole holding, can only be lost where the
+    re-read adds something, and there it is listed.
     """
-    edited_from = {
-        f"e{r['seq']}": r["origin"]
-        for r in conn.execute(
-            "SELECT seq, json_extract(content, '$.origin') AS origin FROM user_actions "
-            "WHERE kind = 'edit'"
-        )
-    }
-    own = {f"c{r['seq']}" for r in _saved_commit_rows(conn, import_file_id)}
-    kept_instead = {
-        r[0]
-        for r in conn.execute(
-            "SELECT ledger_origin FROM skipped_conflicts WHERE import_file_id = ?", (import_file_id,)
-        )
+    changed = set(_rows(after) - _rows(before))
+    risky = {instrument for _account, instrument, *_row in changed}
+    risky |= {
+        key[1]
+        for key in before.units.keys() | after.units.keys()
+        if before.units.get(key, Decimal("0")) != after.units.get(key, Decimal("0"))
     }
     found: dict[str, LostEdit] = {}
     for row in conn.execute(
@@ -294,28 +287,25 @@ def _deletions_at_risk(
         ORDER BY le.id
         """
     ):
-        origin, seen = row["origin"], set()
-        while origin is not None and origin not in seen:
-            if origin.split(":")[0] in own or origin in kept_instead:
-                break
-            seen.add(origin)
-            origin = edited_from.get(origin)
-        else:
+        if int(row["instrument_id"]) not in risky:
             continue
         instrument, account = _account_instrument_text(
             conn, int(row["account_id"]), int(row["instrument_id"])
         )
-        found[origin] = LostEdit(
-            kind="delete",
-            instrument=instrument,
-            account=account,
-            message=(
-                f"You deleted {instrument} in {account} on {row['trade_date']} "
-                f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
-                "Reading the file again can bring it back."
-            ),
+        message = (
+            f"You deleted {instrument} in {account} on {row['trade_date']} "
+            f"(quantity {plain_units(Decimal(str(row['quantity'])))}). "
+            "Reading the file again can bring it back."
+        )
+        found[message] = LostEdit(
+            kind="delete", instrument=instrument, account=account, message=message
         )
     return tuple(found.values())
+
+
+def _rows(view: _LedgerView) -> Counter[tuple[object, ...]]:
+    """The active rows without their details, which a newer parser can add to."""
+    return Counter((*key, *row[:-1]) for key, rows in view.events.items() for row in rows)
 
 
 def _holding_changes(before: _LedgerView, after: _LedgerView) -> tuple[HoldingChange, ...]:
@@ -519,7 +509,6 @@ def reread_import_preview(
 
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        deletions = _deletions_at_risk(conn, import_file_id)
         undo_result = reverse_import_in_transaction(conn, import_file_id, now=now)
 
         preview = preview_import_with_auto_unlock(
@@ -577,7 +566,9 @@ def reread_import_preview(
                     record=True,
                 )
             after_view = _ledger_view(conn)
-            lost_edits = _lost_edits(conn, before_edit) + deletions
+            lost_edits = _lost_edits(conn, before_edit) + _deletions_at_risk(
+                conn, before_view, after_view
+            )
             holding_changes = _holding_changes(before_view, after_view)
             nothing_changes = before_view.semantic() == after_view.semantic()
         except BaseException:
@@ -663,7 +654,6 @@ def commit_reread_import(
             )
         before_view = _ledger_view(conn)
         before_edit = _edit_effects(conn)
-        deletions = _deletions_at_risk(conn, context.import_file_id)
         reverse_import_in_transaction(conn, context.import_file_id, now=now)
         outcome = _import_transaction(
             conn,
@@ -682,7 +672,7 @@ def commit_reread_import(
                 "Commit refused: with these answers the units would differ from the preview. "
                 "Preview the file again with the same answers."
             )
-        lost = _lost_edits(conn, before_edit) + deletions
+        lost = _lost_edits(conn, before_edit) + _deletions_at_risk(conn, before_view, after_view)
         if lost and not confirm_lost_edits:
             points = " ".join(edit.message for edit in lost)
             raise IngestionError(

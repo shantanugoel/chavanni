@@ -53,30 +53,71 @@ async function opened(detected: string | null) {
 
 describe("linking a file to an existing account", () => {
   it("brings back the PAN of the file when the link is taken back", async () => {
+    const card = `${KEY}|${ASHA}`;
     const { hook, sentPan } = await opened(ASHA);
-    expect(hook.result.current.panMap[KEY]).toBe(ASHA);
+    expect(hook.result.current.panMap[card]).toBe(ASHA);
 
-    await act(async () => hook.result.current.linkAccount(KEY, { id: 7, owner_pan: RAVI }));
-    await act(async () => hook.result.current.linkAccount(KEY, { id: 8, owner_pan: RAVI }));
-    expect(hook.result.current.accountOverrides).toEqual({ [KEY]: 8 });
+    await act(async () => hook.result.current.linkAccount(card, { id: 7, owner_pan: RAVI }));
+    await act(async () => hook.result.current.linkAccount(card, { id: 8, owner_pan: RAVI }));
+    expect(hook.result.current.accountOverrides).toEqual({ [card]: 8 });
     expect(sentPan()).toBe(RAVI);
 
-    await act(async () => hook.result.current.linkAccount(KEY, null));
+    await act(async () => hook.result.current.linkAccount(card, null));
     expect(hook.result.current.accountOverrides).toEqual({});
-    expect(hook.result.current.panMap[KEY]).toBe(ASHA);
+    expect(hook.result.current.panMap[card]).toBe(ASHA);
     expect(sentPan()).toBe(ASHA);
   });
 
   it("asks for the PAN again when the file has none, and keeps one picked while linked", async () => {
+    const card = KEY;
     const { hook, sentPan } = await opened(null);
-    await act(async () => hook.result.current.linkAccount(KEY, { id: 7, owner_pan: RAVI }));
-    await act(async () => hook.result.current.linkAccount(KEY, null));
-    expect(hook.result.current.panMap[KEY]).toBe("");
+    await act(async () => hook.result.current.linkAccount(card, { id: 7, owner_pan: RAVI }));
+    await act(async () => hook.result.current.linkAccount(card, null));
+    expect(hook.result.current.panMap[card]).toBe("");
     expect(sentPan()).toBeUndefined();
 
-    await act(async () => hook.result.current.linkAccount(KEY, { id: 7, owner_pan: RAVI }));
-    act(() => void hook.result.current.choosePan(KEY, ASHA));
-    await act(async () => hook.result.current.linkAccount(KEY, null));
-    expect(hook.result.current.panMap[KEY]).toBe(ASHA);
+    await act(async () => hook.result.current.linkAccount(card, { id: 7, owner_pan: RAVI }));
+    act(() => void hook.result.current.choosePan(card, ASHA));
+    await act(async () => hook.result.current.linkAccount(card, null));
+    expect(hook.result.current.panMap[card]).toBe(ASHA);
+  });
+});
+
+describe("two files with the same account name for two people", () => {
+  it("shows two cards and sends each file with its own PAN", async () => {
+    const onPreview = vi.fn(async (form: FormData) =>
+      previewOf((form.get("file") as File).name === "asha.csv" ? ASHA : RAVI)
+    );
+    const onCommit = vi.fn(async (..._args: unknown[]) => ({
+      inserted_events: 1,
+      skipped_duplicates: 0,
+      inserted_snapshots: 0,
+    }));
+    const hook = renderHook(() =>
+      useInboxImport({
+        onPreview,
+        onCommit,
+        onBatchComplete: vi.fn(),
+        onRereadImport: vi.fn(),
+        pans,
+      } as unknown as Parameters<typeof useInboxImport>[0])
+    );
+    act(() =>
+      hook.result.current.addFiles([new File(["a"], "asha.csv"), new File(["bb"], "ravi.csv")])
+    );
+    await act(async () =>
+      hook.result.current.handlePreview({ preventDefault: () => {} } as React.FormEvent)
+    );
+    expect(hook.result.current.mergedAccounts.map((a) => a.detected_pan)).toEqual([ASHA, RAVI]);
+
+    // A link for one person's card isn't used for the other file.
+    await act(async () =>
+      hook.result.current.linkAccount(`${KEY}|${RAVI}`, { id: 9, owner_pan: RAVI })
+    );
+    await act(async () => hook.result.current.handleCommit());
+    expect(onCommit.mock.calls.map((c) => [c[1], c[5]])).toEqual([
+      [{ [KEY]: ASHA }, {}],
+      [{ [KEY]: RAVI }, { [KEY]: 9 }],
+    ]);
   });
 });

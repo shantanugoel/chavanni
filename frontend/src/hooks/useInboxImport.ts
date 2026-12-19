@@ -2,6 +2,8 @@ import React, { useRef, useState } from "react";
 import { ApiError } from "../lib/api";
 import {
   batchMissingPoints,
+  cardKey,
+  choicesForFile,
   fileId,
   type BatchItem,
   type DiffFilter,
@@ -95,15 +97,15 @@ export function useInboxImport({
         if (pw) fd.append("password", pw);
         if (sourceKind && item.rereadImportId == null) fd.append("source_kind", sourceKind);
         const confs: Record<string, string> = {};
-        for (const acc of current.unconfirmed_accounts) {
-          const val = (nextPanMap[acc.account_key] || "").trim().toUpperCase();
-          if (val) confs[acc.account_key] = val;
+        for (const [key, pan] of Object.entries(choicesForFile(current, nextPanMap))) {
+          if (pan.trim()) confs[key] = pan.trim().toUpperCase();
         }
+        const links = choicesForFile(current, nextOverrides);
         if (Object.keys(confs).length > 0) {
           fd.append("pan_confirmations", JSON.stringify(confs));
         }
-        if (Object.keys(nextOverrides).length > 0) {
-          fd.append("account_overrides", JSON.stringify(nextOverrides));
+        if (Object.keys(links).length > 0) {
+          fd.append("account_overrides", JSON.stringify(links));
         }
         if (item.rereadImportId != null) {
           fd.append("use_saved_choices", "false");
@@ -303,12 +305,12 @@ export function useInboxImport({
           const res = await onPreview(fd);
 
           for (const acc of res.unconfirmed_accounts) {
-            if (!(acc.account_key in nextPanMap)) {
+            if (!(cardKey(acc) in nextPanMap)) {
               const candidate =
                 acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : "");
-              nextPanMap[acc.account_key] = candidate;
+              nextPanMap[cardKey(acc)] = candidate;
               if (candidate && !pans.some((p) => p.pan === candidate)) {
-                nextCustomPan[acc.account_key] = true;
+                nextCustomPan[cardKey(acc)] = true;
               }
             }
           }
@@ -381,9 +383,9 @@ export function useInboxImport({
       const nextCustomPan: Record<string, boolean> = {};
       for (const acc of res.unconfirmed_accounts) {
         const candidate = acc.confirmed_pan || acc.existing_pan || acc.detected_pan || "";
-        nextPanMap[acc.account_key] = candidate;
+        nextPanMap[cardKey(acc)] = candidate;
         if (candidate && !pans.some((p) => p.pan === candidate)) {
-          nextCustomPan[acc.account_key] = true;
+          nextCustomPan[cardKey(acc)] = true;
         }
       }
       const savedResolutions = (res.reread?.starting_conflict_resolutions ?? {}) as Record<
@@ -421,7 +423,14 @@ export function useInboxImport({
       setExpandedIds({ [id]: true });
       setPanMap(nextPanMap);
       setCustomPanAccounts(nextCustomPan);
-      setAccountOverrides({ ...(res.reread?.starting_account_overrides ?? {}) });
+      const savedLinks = (res.reread?.starting_account_overrides ?? {}) as Record<string, number>;
+      setAccountOverrides(
+        Object.fromEntries(
+          res.unconfirmed_accounts
+            .filter((acc) => acc.account_key in savedLinks)
+            .map((acc) => [cardKey(acc), savedLinks[acc.account_key]])
+        )
+      );
       setPanBeforeLink({});
       setConfirmLostEdits(false);
       setDiffFilter({});
@@ -464,11 +473,11 @@ export function useInboxImport({
         try {
           const res = await onCommit(
             item.preview.preview_token,
-            panMap,
+            choicesForFile(item.preview, panMap),
             false,
             item.conflictResolutions,
             item.depositoryAnswers,
-            accountOverrides,
+            choicesForFile(item.preview, accountOverrides),
             confirmLostEdits,
             true
           );
@@ -541,8 +550,8 @@ export function useInboxImport({
     for (const item of batchItems) {
       if (!item.preview) continue;
       for (const acc of item.preview.unconfirmed_accounts) {
-        if (!byKey.has(acc.account_key)) {
-          byKey.set(acc.account_key, acc);
+        if (!byKey.has(cardKey(acc))) {
+          byKey.set(cardKey(acc), acc);
         }
       }
     }
