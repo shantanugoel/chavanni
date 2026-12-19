@@ -35,6 +35,7 @@ from chavanni.core.clock import today_ist
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_ro, connect_rw
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES
+from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.corporate_actions import units_text
 from chavanni.core.ledger.engine import (
@@ -179,6 +180,24 @@ def restrict_ledger(ledger: Ledger, allowed_pans: set[str]) -> Ledger:
         snapshots=[sn for sn in ledger.snapshots if sn.account_id in accounts],
         import_coverage=coverage,
         import_latest_dates=latest_imports,
+        account_links={
+            # None is the stored answer "a demat that isn't in Chavanni".
+            k: v
+            for k, v in ledger.account_links.items()
+            if k in accounts and (v is None or v in accounts)
+        },
+        source_events={
+            eid: ev for eid, ev in ledger.source_events.items() if ev.account_id in accounts
+        },
+        settlement_matches={
+            eid: match
+            for eid, match in ledger.settlement_matches.items()
+            if (row := ledger.source_events.get(eid)) is None or row.account_id in accounts
+        },
+        link_resolution=ledger.link_resolution,
+        instrument_links=ledger.instrument_links,
+        instrument_isins=ledger.instrument_isins,
+        fmv_2018_by_stored=ledger.fmv_2018_by_stored,
         memo={_RESTRICTED_KEY: True},
     )
 
@@ -847,6 +866,7 @@ def create_mcp_server(
             ledger = _ledger(conn)
         finally:
             conn.close()
+        links = account_links(ledger)
         out = []
         for p in _ordered_pans(ledger):
             info = ledger.pans[p]
@@ -872,6 +892,36 @@ def create_mcp_server(
                             "institution": a.institution,
                             "external_id": (
                                 mask_pran(a.external_id) if a.kind == "nps" else a.external_id
+                            ),
+                            **(
+                                {
+                                    "settles_into_account_id": links.info(a.id).demat_id,
+                                    "settles_into_label": (
+                                        "A demat that isn't in Chavanni"
+                                        if links.info(a.id).source == "outside"
+                                        else links.label(links.info(a.id).demat_id)
+                                        if links.info(a.id).demat_id is not None
+                                        else None
+                                    ),
+                                    "settles_into_source": links.info(a.id).source,
+                                    "demat_choices": [
+                                        {"account_id": cid, "label": links.label(cid)}
+                                        for cid in links.holder_demats(a.id)
+                                    ],
+                                    "stored_link_account_id": ledger.account_links.get(a.id),
+                                    "stored_link_outside_demat": bool(
+                                        a.id in ledger.account_links
+                                        and ledger.account_links[a.id] is None
+                                    ),
+                                    "proven_link_account_id": links.proven_demat(a.id),
+                                    "proven_link_label": (
+                                        links.label(proven)
+                                        if (proven := links.proven_demat(a.id)) is not None
+                                        else None
+                                    ),
+                                }
+                                if account_role(a) == "broker"
+                                else {}
                             ),
                         }
                         for a in accs

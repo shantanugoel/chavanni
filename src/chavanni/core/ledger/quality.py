@@ -499,6 +499,8 @@ FMV_2018_MISSING = "fmv_2018_missing"
 UNITS_MISMATCH = "units_mismatch"
 # A term or tax reading the docs mark "not verified" (split shares, SGB term, ...).
 HOLDING_PERIOD_UNVERIFIED = "holding_period_unverified"
+# A sale whose purchases may come from another demat while a broker's demat link is unknown (#154).
+DEMAT_LINK_UNVERIFIED = "demat_link_unverified"
 # An SGB redemption whose maturity/issue date is not recorded, so exemption cannot be decided.
 SGB_MATURITY_UNKNOWN = "sgb_maturity_unknown"
 # A tax rule the app does not compute (for example indexation before 23 July 2024) (#23).
@@ -673,6 +675,15 @@ _REASON_SPECS: dict[str, ReasonSpec] = {
         None,
         None,
     ),
+    DEMAT_LINK_UNVERIFIED: ReasonSpec(
+        DEMAT_LINK_UNVERIFIED,
+        "Demat link not known",
+        "A sale or held lot may have used shares from another demat because the broker's demat "
+        "is not known. Choose the demat of the broker in Settings so the right purchases are used.",
+        ESTIMATED,
+        "/settings?tab=family",
+        "Choose the demat",
+    ),
     SGB_MATURITY_UNKNOWN: ReasonSpec(
         SGB_MATURITY_UNKNOWN,
         "SGB issue or maturity date unknown",
@@ -827,6 +838,7 @@ REASON_ORDER: tuple[str, ...] = (
     PRICE_STALE,
     CLASSIFICATION_GUESSED,
     HOLDING_PERIOD_UNVERIFIED,
+    DEMAT_LINK_UNVERIFIED,
     SGB_MATURITY_UNKNOWN,
     TAX_RULE_UNSUPPORTED,
     EPF_EMPLOYEE_AMOUNT_MISSING,
@@ -857,13 +869,16 @@ def reason_spec(code: str) -> ReasonSpec:
 # the frontend. A row/lot carries all of its own reasons; totals take only the reasons here.
 # ----------------------------------------------------------------------------------------------
 _NET_VALUE_CODES = frozenset({PRICE_MISSING, PRICE_STALE, UNITS_MISMATCH, SGB_PRICE_ESTIMATED})
-_COST_CODES = frozenset({COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, SEGREGATION_COST_UNVERIFIED})
+_COST_CODES = frozenset(
+    {COST_UNKNOWN, PROVIDENT_INVESTED_UNKNOWN, DEMAT_LINK_UNVERIFIED, SEGREGATION_COST_UNVERIFIED}
+)
 # Invested is the cost of what net worth and the gain count, so a holding with no price is left out.
 _INVESTED_CODES = _COST_CODES | frozenset({PRICE_MISSING})
 _GAIN_CODES = frozenset(
     {
         COST_UNKNOWN,
         PROVIDENT_INVESTED_UNKNOWN,
+        DEMAT_LINK_UNVERIFIED,
         PRICE_MISSING,
         PRICE_STALE,
         UNITS_MISMATCH,
@@ -879,6 +894,7 @@ _REALIZED_CODES = frozenset(
         COST_UNKNOWN,
         PURCHASE_DATE_UNKNOWN,
         BONUS_STRIPPING,
+        DEMAT_LINK_UNVERIFIED,
         SEGREGATION_COST_UNVERIFIED,
         SGB_MATURITY_UNKNOWN,
         TAX_RULE_UNSUPPORTED,
@@ -1122,6 +1138,17 @@ def _figure_note(
     # An estimated figure counts everything, so it has no "left out" sentence.
     if figure and figure in _FIGURE_LEFTOUT_SENTENCE and state in (INCOMPLETE, UNKNOWN):
         sentence = _FIGURE_LEFTOUT_SENTENCE[figure]
+        if figure in ("realized_gains", "tax_totals") and any(
+            r.code == DEMAT_LINK_UNVERIFIED for r in reasons
+        ):
+            sentence = (
+                "These tax totals count sales whose broker's demat is not known; "
+                "sales whose cost, date or price is unknown are left out, and the tax shown "
+                "is an estimate until they are resolved."
+                if figure == "tax_totals"
+                else "Realized gains count sales whose broker's demat is not known; "
+                "sales whose cost, date or price is unknown are left out."
+            )
         body = f"{body} {sentence}" if body else sentence
     if state == UNKNOWN:
         if figure_known or not reasons:
@@ -1459,7 +1486,7 @@ def fmv_2018_value_for_instrument(ledger, instrument_id: int) -> tuple[Decimal, 
     Linked shares keep the value of the ISIN the share had on 31 Jan 2018, so a lot recorded
     under the old ISIN must not fall back to the survivor's own value.
     """
-    by_stored = ledger.memo.get("_fmv_2018_by_stored")
+    by_stored = ledger.fmv_2018_by_stored or ledger.memo.get("_fmv_2018_by_stored")
     if isinstance(by_stored, dict):
         return by_stored.get(int(instrument_id))
     value = ledger.nav_2018.get(int(instrument_id))
@@ -1922,6 +1949,18 @@ def lot_quality(
                 detail=SEGREGATION_COST_NOTE,
             )
         )
+    if link_note := getattr(lot, "link_note", None):
+        account_id = getattr(lot, "link_account_id", None)
+        link = "/settings?tab=family" + (f"&account={account_id}" if account_id else "")
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                value=value,
+                detail=link_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
+        )
     return build_quality(
         reasons,
         pan_id=pan_id,
@@ -2294,6 +2333,24 @@ def holding_quality(
             value=units * price if price is not None else None,
         )
 
+    link_note = getattr(h, "demat_link_note", None)
+    if link_note:
+        link_account_id = getattr(h, "demat_link_account_id", None)
+        link = "/settings?tab=family" + (
+            f"&account={link_account_id}" if link_account_id else ""
+        )
+        link_lots = [lot for lot in lots if getattr(lot, "link_note", None)]
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                count=max(1, len(link_lots)),
+                value=market_value,
+                detail=link_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
+        )
+
     # Price reasons: missing only when there is no price at all; an old price is old, not missing.
     if price is None and market_value is None and (h.units > _ZERO or getattr(h, "pending_bonus_units", _ZERO) > _ZERO):
         reasons.append(make_reason(PRICE_MISSING))
@@ -2392,6 +2449,9 @@ def _split_notes(row) -> tuple[str | None, str | None]:
     """A row's note about its term or class, and its bonus-stripping note (`rule_note` joins both)."""
     bonus = getattr(row, "bonus_stripping_note", None)
     note = unverified_rule_note(getattr(row, "rule_note", None))
+    demat = getattr(row, "demat_link_note", None)
+    if note and demat:
+        note = note.replace(demat, "").strip() or None
     if note and bonus:
         note = note.removesuffix(bonus).strip() or None
     return note, bonus
@@ -2412,6 +2472,19 @@ def realized_row_quality(
     elif rule_note:
         reasons.append(
             make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
+        )
+    demat_note = getattr(row, "demat_link_note", None)
+    if demat_note:
+        account_id = getattr(row, "demat_link_account_id", None)
+        link = "/settings?tab=family" + (f"&account={account_id}" if account_id else "")
+        reasons.append(
+            make_reason(
+                DEMAT_LINK_UNVERIFIED,
+                value=value,
+                detail=demat_note,
+                link_path=link,
+                link_label="Choose the demat",
+            )
         )
     if bonus_note:
         _add_bonus_stripping(reasons, {bonus_note}, value=value)
@@ -2748,9 +2821,20 @@ def harvest_suggestion_quality(
             make_reason(CLASSIFICATION_GUESSED, value=value, detail=rule_note)
         )
     elif rule_note:
-        reasons.append(
-            make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
-        )
+        if "another demat" in rule_note.lower():
+            reasons.append(
+                make_reason(
+                    DEMAT_LINK_UNVERIFIED,
+                    value=value,
+                    detail=rule_note,
+                    link_path="/settings?tab=family",
+                    link_label="Choose the demat",
+                )
+            )
+        else:
+            reasons.append(
+                make_reason(HOLDING_PERIOD_UNVERIFIED, value=value, detail=rule_note)
+            )
     bonus_note = getattr(suggestion, "bonus_stripping_note", None)
     bonus_adjustment = getattr(suggestion, "bonus_stripping_adjustment", None)
     if bonus_note or bonus_adjustment:

@@ -32,6 +32,7 @@ from chavanni.core.db.full_backup import (
 )
 from chavanni.core.ingest.accounts import normalize_account_name
 from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ledger.account_links import set_account_link
 from chavanni.core.ledger.mutations import (
     list_ignored_instruments,
     remove_ignored_instrument,
@@ -63,6 +64,8 @@ from chavanni.web.routes.common import (
     get_real_config,
 )
 from chavanni.web.schemas import (
+    AccountLinkResponse,
+    AccountLinkUpdateRequest,
     BackupFileDto,
     IgnoredInstrumentDto,
     McpTokenCreatedResponse,
@@ -85,6 +88,7 @@ from chavanni.web.schemas import (
     SessionDto,
     SettingsSummaryResponse,
     SignOutOthersResponse,
+    SqliteId,
 )
 
 log = logging.getLogger(__name__)
@@ -331,6 +335,48 @@ def reassign_account_pan(
             else "Account PAN updated."
         ),
     }
+
+
+@router.put(
+    "/api/settings/accounts/{account_id}/link",
+    response_model=AccountLinkResponse,
+    tags=["settings"],
+)
+def put_account_link(
+    account_id: SqliteId,
+    body: AccountLinkUpdateRequest,
+    request: Request,
+    conn: DbDep,
+) -> AccountLinkResponse:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    outside = body.outside_demat or body.holds_in_account_id == "outside"
+    if outside and body.holds_in_account_id not in (None, "outside"):
+        raise HTTPException(
+            status_code=400,
+            detail="Choose either a demat account or a demat outside Chavanni, not both.",
+        )
+    target = (
+        None
+        if outside or body.holds_in_account_id is None
+        else int(body.holds_in_account_id)
+    )
+    try:
+        result = set_account_link(conn, account_id, target, outside=outside)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return AccountLinkResponse(
+        account_id=int(result["account_id"]),
+        holds_in_account_id=result["holds_in_account_id"],
+        outside_demat=bool(result.get("outside_demat", False)),
+        message=(
+            "Broker account set to a demat outside Chavanni."
+            if result.get("outside_demat")
+            else "Broker account link updated."
+            if result["holds_in_account_id"] is not None
+            else "Broker account link removed."
+        ),
+    )
 
 
 @router.get("/api/settings/mcp-tokens", response_model=list[McpTokenDto], tags=["settings"])

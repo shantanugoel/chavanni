@@ -11,8 +11,8 @@ clear the entries. When `data_version` changes, a fingerprint of exactly the tab
 reads is compared: the entries are cleared only when that content changed.
 
 Tables whose content can change a cached ledger result (all read by `load_ledger`):
-`pans`, `accounts`, `instruments`, `ledger_events`, `corporate_actions`, `prices`,
-`scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
+`pans`, `accounts`, `account_links`, `instruments`, `ledger_events`, `corporate_actions`,
+`prices`, `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
 `mf_portfolio_holdings`, `statement_account_lists`, `instrument_links`.
 """
 
@@ -36,6 +36,7 @@ _MAX_ENTRIES = 4
 # Exactly the tables load_ledger() reads. Keep sorted for a stable fingerprint.
 RESULT_TABLES: tuple[str, ...] = (
     "accounts",
+    "account_links",
     "corporate_actions",
     "import_files",
     "instruments",
@@ -79,6 +80,7 @@ def _fingerprint(conn: sqlite3.Connection) -> bytes:
     priced_p = tuple(priced)
     h = hashlib.sha256()
     _hash_query(h, conn, "accounts", 'SELECT * FROM "accounts" ORDER BY rowid', ())
+    _hash_query(h, conn, "account_links", 'SELECT * FROM "account_links" ORDER BY rowid', ())
     _hash_query(
         h, conn, "corporate_actions",
         f'SELECT * FROM "corporate_actions" WHERE instrument_id IN {loaded_in} ORDER BY rowid',

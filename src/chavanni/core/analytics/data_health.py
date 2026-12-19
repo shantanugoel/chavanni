@@ -49,6 +49,7 @@ from chavanni.core.ledger.isin_history import canonical_instrument_id, instrumen
 from chavanni.core.ledger.models import ZERO, ImportCoverage, Ledger
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    DEMAT_LINK_UNVERIFIED,
     DISCLOSURE_INVALID,
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
@@ -132,7 +133,9 @@ _ITEM_RANK.update(
 BACKUP_DAILY_RE = re.compile(r"^chavanni-(\d{4}-\d{2}-\d{2})\.db$")
 BACKUP_MAX_AGE_DAYS = 7
 # Reasons that are about the sale itself: a held lot never adds to them.
-_DISPOSAL_REASONS = frozenset({UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN})
+_DISPOSAL_REASONS = frozenset(
+    {UNMATCHED_DISPOSAL, SALE_PRICE_UNKNOWN, DISPOSAL_VALUE_UNKNOWN}
+)
 _BACKUP_CACHE_LOCK = threading.Lock()
 _BACKUP_CHECK_CACHE: dict[tuple[str, int, int], bool] = {}
 
@@ -1253,6 +1256,9 @@ def build_data_health(
             for h in holdings
             if h.instrument_id not in with_lots and not h.acquired_known
         },
+        DEMAT_LINK_UNVERIFIED: {
+            lot.instrument_id for lot in open_lots if getattr(lot, "link_note", None)
+        },
     }
 
     for h in holdings:
@@ -1536,6 +1542,37 @@ def build_data_health(
             category = str(bucket_data["category"])
             explanation = spec.explanation
             bucket_detail = bucket_data["detail"]
+            if code == DEMAT_LINK_UNVERIFIED and bucket_data["sales"]:
+                sale_events = {ev.id: ev for ev in ledger.events}
+                dates = sorted(
+                    {
+                        sale_events[sid].trade_date.isoformat()
+                        for sid in bucket_data["sales"]
+                        if sid in sale_events
+                    }
+                )
+                if dates:
+                    labels = sorted(
+                        {
+                            format_account_label(
+                                ledger.accounts[sale_events[sid].account_id].institution,
+                                ledger.accounts[sale_events[sid].account_id].external_id,
+                                ledger.accounts[sale_events[sid].account_id].kind,
+                            )
+                            for sid in bucket_data["sales"]
+                            if sid in sale_events
+                            and sale_events[sid].account_id in ledger.accounts
+                        }
+                    )
+                    where = f" ({', '.join(labels)})" if labels else ""
+                    prefix = "Sales on " + ", ".join(dates) + where + "."
+                    clean = str(bucket_detail or "").strip()
+                    clean = clean.removeprefix("Not verified: ")
+                    sentence = "This sale may have used shares from another demat."
+                    if clean.startswith(sentence):
+                        prefix = prefix[:-1] + " may have used shares from another demat."
+                        clean = clean[len(sentence) :].strip()
+                    bucket_detail = f"{prefix} {clean}".strip() if clean else prefix
             if (
                 code == SALE_PRICE_UNKNOWN
                 and bucket_detail

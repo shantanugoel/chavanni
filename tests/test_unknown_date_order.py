@@ -916,6 +916,7 @@ def test_bonus_example_after_entered_date_takes_old_and_bonus_units():
     ]
     assert sum(r.units for r in report.incomplete_rows) == D("4")
     open_lots = [lot for lot in rep.open_lots if lot.remaining_units > 0]
+    # One demat and one broker are main's single queue; its units stay as main has them.
     assert sorted((lot.account_id, lot.remaining_units, lot.remaining_cost) for lot in open_lots) == [
         (demat, D("5"), D("50"))
     ]

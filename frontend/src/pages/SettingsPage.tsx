@@ -31,6 +31,8 @@ export interface SettingsPageProps {
   dataMode?: "real" | "sample";
   /** Open a specific tab when arriving from a Data Health fix link. */
   initialSubTab?: "family" | "system" | "security" | "mcp";
+  /** Scroll to and focus one account's link choice when arriving from Data Health. */
+  initialAccountId?: number | null;
   onUpdatePreferences: (
     prefs: Record<string, string>,
     confirmBackupSecondDir?: boolean
@@ -44,6 +46,10 @@ export interface SettingsPageProps {
   onRevokeMcpToken: (id: number) => Promise<void>;
   onUpsertPan: (pan: string, label: string, isPrimary: boolean) => Promise<void>;
   onReassignAccountPan: (accountId: number, ownerPan: string) => Promise<void>;
+  onSetAccountLink: (
+    accountId: number,
+    dematAccountId: number | "outside" | null
+  ) => Promise<void>;
   /** Resolves to how many other sessions were signed out with the passkey. */
   onDeletePasskey: (id: number) => Promise<number>;
   onSignOutSession: (id: number) => Promise<void>;
@@ -84,6 +90,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   privacy,
   dataMode = "real",
   initialSubTab,
+  initialAccountId,
   summary,
   mcpTokens,
   passkeys,
@@ -97,6 +104,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onRevokeMcpToken,
   onUpsertPan,
   onReassignAccountPan,
+  onSetAccountLink,
   onDeletePasskey,
   onSignOutSession,
   onSignOutOtherSessions,
@@ -363,6 +371,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         <SettingsFamilyTab
           pans={pans}
           accounts={accounts}
+          focusAccountId={initialAccountId}
           privacy={privacy}
           panForm={panForm}
           setPanForm={setPanForm}
@@ -370,6 +379,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           setAcctPanDraft={setAcctPanDraft}
           onUpsertPan={onUpsertPan}
           onReassignAccountPan={onReassignAccountPan}
+          onSetAccountLink={onSetAccountLink}
           setErrMsg={setErrMsg}
           setStatusMsg={setStatusMsg}
         />

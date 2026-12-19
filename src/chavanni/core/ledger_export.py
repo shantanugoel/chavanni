@@ -53,6 +53,7 @@ from chavanni.core.ingest.models import (
     ParsedSnapshot,
 )
 from chavanni.core.ingest.parsers.chavanni_csv import ALLOWED_EVENT_TYPES, ALLOWED_KINDS
+from chavanni.core.ledger.account_links import account_role_of_fields
 from chavanni.core.ledger.corporate_actions import (
     MAX_RATIO_PART,
     MIN_RATIO_PART,
@@ -76,6 +77,7 @@ _ARCHIVE_INSTRUMENT_KINDS = ALLOWED_KINDS | {"benchmark"}
 _TABLE_ORDER: dict[str, str] = {
     "pans": "pan",
     "accounts": "id",
+    "account_links": "account_id",
     "instruments": "id",
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
@@ -101,6 +103,7 @@ _TABLE_ORDER: dict[str, str] = {
 _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "pans": ("pans.csv", TABLE_COLUMNS["pans.csv"]),
     "accounts": ("accounts.csv", TABLE_COLUMNS["accounts.csv"]),
+    "account_links": ("account_links.csv", TABLE_COLUMNS["account_links.csv"]),
     "instruments": ("instruments.csv", TABLE_COLUMNS["instruments.csv"]),
     "import_files": ("import_files.csv", TABLE_COLUMNS["import_files.csv"]),
     "import_file_coverage": (
@@ -705,6 +708,12 @@ def _convert_table(
                 "superseded_by": i("superseded_by", nullable=True),
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
+        elif table == "account_links":
+            rec = {
+                "account_id": i("account_id"),
+                "holds_in_account_id": i("holds_in_account_id", nullable=True),
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
+            }
         elif table == "instruments":
             kind = row["kind"]
             if kind not in _ARCHIVE_INSTRUMENT_KINDS:
@@ -999,7 +1008,15 @@ def _convert_table(
                 raise IngestionError(f"{file} line {index}: content_sha does not match content.")
             seq = i("seq")
             after = i("after_commit")
-            instrument_id = i("instrument_id")
+            instrument_id = i("instrument_id", nullable=True)
+            if kind == "link" and instrument_id is not None:
+                raise IngestionError(
+                    f"{file} line {index}: a link user action does not name an instrument."
+                )
+            if kind != "link" and instrument_id is None:
+                raise IngestionError(
+                    f"{file} line {index}: a user action must name an instrument."
+                )
             if (
                 action_checksum(seq, after, kind, instrument_id, row["content_sha"])
                 != row["checksum"]
@@ -1207,6 +1224,56 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
         if acc["superseded_by"] is not None and acc["superseded_by"] not in accounts:
             raise IngestionError(
                 "The ledger archive is damaged: an account names an unknown superseded_by."
+            )
+    account_rows = {r["id"]: r for r in tables["accounts"]}
+    seen_links: set[int] = set()
+    for link in tables["account_links"]:
+        broker = link["account_id"]
+        demat = link["holds_in_account_id"]
+        if broker not in accounts:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names an unknown broker account."
+            )
+        if broker in seen_links:
+            raise IngestionError(
+                "The ledger archive is damaged: a broker account has more than one link."
+            )
+        seen_links.add(broker)
+        b_row = account_rows[broker]
+        if account_role_of_fields(b_row["kind"], b_row["institution"], b_row["external_id"]) != "broker":
+            raise IngestionError(
+                "The ledger archive is damaged: an account link must start at a broker account."
+            )
+        if b_row["status"] != "active" or b_row["superseded_by"] is not None:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names a superseded or inactive account."
+            )
+        if demat is None:
+            if not b_row["owner_pan"]:
+                raise IngestionError(
+                    "The ledger archive is damaged: an account link must join accounts of the same holder."
+                )
+            continue
+        if demat not in accounts:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names an unknown demat account."
+            )
+        d_row = account_rows[demat]
+        if account_role_of_fields(d_row["kind"], d_row["institution"], d_row["external_id"]) != "demat":
+            raise IngestionError(
+                "The ledger archive is damaged: an account link must point to a demat account."
+            )
+        if broker == demat:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link joins an account to itself."
+            )
+        if d_row["status"] != "active" or d_row["superseded_by"] is not None:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link names a superseded or inactive account."
+            )
+        if not b_row["owner_pan"] or b_row["owner_pan"] != d_row["owner_pan"]:
+            raise IngestionError(
+                "The ledger archive is damaged: an account link must join accounts of the same holder."
             )
     for ev in tables["ledger_events"]:
         if ev["account_id"] not in accounts:
@@ -1709,6 +1776,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
     checks = (
         ("pans", ""),
         ("accounts", ""),
+        ("account_links", ""),
         ("ledger_events", ""),
         ("statement_snapshots", ""),
         ("statement_account_lists", ""),
@@ -1802,6 +1870,12 @@ def commit_ledger_export(
                         "UPDATE accounts SET superseded_by = ? WHERE id = ?",
                         (row["superseded_by"], row["id"]),
                     )
+            _insert_rows(
+                conn,
+                "account_links",
+                TABLE_COLUMNS["account_links.csv"],
+                tables["account_links"],
+            )
             instruments_rows = [dict(r) for r in tables["instruments"]]
             _insert_rows(conn, "instruments", TABLE_COLUMNS["instruments.csv"], instruments_rows)
             _insert_rows(conn, "import_files", TABLE_COLUMNS["import_files.csv"], tables["import_files"])

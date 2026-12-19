@@ -12,6 +12,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import today_ist
+from chavanni.core.ledger.account_links import account_links, account_role
 from chavanni.core.ledger.engine import (
     connected_shares,
     fy_bounds,
@@ -155,6 +156,9 @@ class RealizedGainRow:
     # Carried 31-Jan-2018 value facts (set across a fund merger; see OpenLot).
     fmv_2018_per_unit: Decimal | None = None
     fmv_2018_carried: bool = False
+    # A sale whose purchases may be from another demat while a broker link is unknown (#154).
+    demat_link_note: str | None = None
+    demat_link_account_id: int | None = None
     fmv_2018_source_instrument_id: int | None = None
 
 
@@ -710,29 +714,41 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
             for r, base in flagged
             if "lower of the nse and bse highs" in base.lower()
         }
-        other = sales - guessed - split - dual
+        demat = {
+            r.sell_event_id
+            for r, base in flagged
+            if getattr(r, "demat_link_note", None) and "another demat" in base.lower()
+        }
+        other = sales - guessed - split - dual - demat
         n = len(sales)
         sale_word = "sale" if n == 1 else "sales"
-        if guessed and not split and not other and not dual:
+        if demat and not guessed and not split and not dual and not other:
+            parts.append(
+                f"Not verified: the estimated tax counts {n} {sale_word} whose broker's demat is "
+                "not known (each sale has its own note). Choose the demat of the broker in Settings; "
+                "another demat can change the gain and term. "
+                "(docs/tax-rules.md#corporate-actions-and-transfers)"
+            )
+        elif guessed and not split and not other and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose fund class is a guess. "
                 "A gain uses the class with more tax; a loss after 12 months is counted under section "
                 "112. The tax-free room rests on the same reading. (docs/tax-rules.md#fund-classifier)"
             )
-        elif dual and not guessed and not split and not other:
+        elif dual and not guessed and not split and not other and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose 31-Jan-2018 value uses "
                 "the lower of the NSE and BSE highs (each sale has its own note). With the other "
                 "exchange's value the tax would be the same or lower. "
                 "(docs/tax-rules.md#grandfathering-31-jan-2018)"
             )
-        elif not guessed and not split and not dual:
+        elif not guessed and not split and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (each sale has its own note). With another reading the tax "
                 "could be higher, and any tax-free room smaller."
             )
-        elif not guessed and not dual:
+        elif not guessed and not dual and not demat:
             parts.append(
                 f"Not verified: the estimated tax counts {n} {sale_word} whose holding period no "
                 "official source settles (split shares; each sale has its own note). With another "
@@ -749,6 +765,8 @@ def _estimate_note(rows: list[RealizedGainRow], fy: str) -> str | None:
                 bits.append(
                     f"{len(dual)} whose 31-Jan-2018 value uses the lower of the NSE and BSE highs"
                 )
+            if demat:
+                bits.append(f"{len(demat)} whose broker's demat is not known")
             if other:
                 bits.append(f"{len(other)} whose holding period no official source settles")
             parts.append(
@@ -1151,6 +1169,19 @@ def _transfer_rule_ids(m) -> tuple[str, ...]:
     return tuple(getattr(m, "transfer_rule_ids", ()) or ())
 
 
+def _match_link(rep, m) -> tuple[str | None, int | None]:
+    """The demat-link note of a match, unless undated units keep their own mark (#154)."""
+    note = getattr(m, "link_note", None)
+    account = getattr(m, "link_account_id", None)
+    if note is None and not getattr(m, "order_uncertain", False):
+        linked = getattr(rep, "link_notes", {}).get(m.sell_event_id)
+        if linked is not None:
+            note, account = linked
+    if getattr(m, "order_uncertain", False):
+        return None, None
+    return note, account
+
+
 def _cost_source_for_match(m, *, grandfathered: bool = False, event=None) -> str:
     """Where a row's acquisition cost came from (#23 fix round)."""
     # Unknown first: a bonus lot whose cost cannot be worked out is unknown, never nil.
@@ -1266,18 +1297,57 @@ def realized_gains(
     }
     # A sale after a same-day buy/sell match of the same person's shares depends on that
     # matching: the old lots are still there only because the same-day trade matched first.
-    # Same-day matching is not per account: one demat and one broker of a person are one FIFO
-    # queue, and an own transfer carries the lots. The dependence also carries through a saved
-    # merger/demerger (and a split with a new ISIN if the ids differ) in date order, old company
-    # to new company only, when the old share's first same-day day is on or before the ex-date.
-    first_speculative_day: dict[tuple[str, int], date] = {}
+    # One demat and its linked brokers are one FIFO queue; a same-day trade in a demat known to be
+    # separate does not affect the other demat's sales. An own transfer carries the lots, so the
+    # dependency follows accounts joined by a matched move. The dependence also carries through a
+    # saved merger/demerger (and a split with a new ISIN if the ids differ) in date order, old
+    # company to new company only, when the old share's first same-day day is on or before the
+    # ex-date.
+    links = account_links(ledger)
+    parent: dict[tuple[str, int], tuple[str, int]] = {}
+
+    def nodes(aid: int) -> tuple[tuple[str, int], ...]:
+        acc = ledger.accounts.get(aid)
+        if acc is not None:
+            role = account_role(acc)
+            if role == "demat":
+                return (("demat", aid),)
+            if role == "broker":
+                demat = links.demat_of(aid)
+                if demat is not None:
+                    return (("demat", demat),)
+                possible = links.possible_demats(aid)
+                if possible:
+                    return tuple(("demat", d) for d in possible)
+        return (("account", aid),)
+
+    def root(key: tuple[str, int]) -> tuple[str, int]:
+        while parent.setdefault(key, key) != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    for mv in rep.matched_moves:
+        out_ev = events_by_id.get(mv.out_event_id)
+        in_ev = events_by_id.get(mv.in_event_id)
+        if out_ev is None or in_ev is None:
+            continue
+        out_nodes = [root(node) for node in nodes(out_ev.account_id)]
+        in_nodes = [root(node) for node in nodes(in_ev.account_id)]
+        for a in out_nodes:
+            for b in in_nodes:
+                if a != b:
+                    parent[b] = a
+
+    first_speculative_day: dict[tuple[str, int, tuple[str, int]], date] = {}
     for sm in rep.speculative_matches:
         if sm.owner_pan != pan:
             continue
-        key = (pan, sm.instrument_id)
-        earlier = first_speculative_day.get(key)
-        if earlier is None or sm.trade_date < earlier:
-            first_speculative_day[key] = sm.trade_date
+        for node in nodes(sm.account_id):
+            key = (pan, sm.instrument_id, root(node))
+            earlier = first_speculative_day.get(key)
+            if earlier is None or sm.trade_date < earlier:
+                first_speculative_day[key] = sm.trade_date
     chained_speculative_day = dict(first_speculative_day)
     actions: list[tuple[date, int, int, int]] = []
     seen_actions: set[int] = set()
@@ -1298,21 +1368,26 @@ def realized_gains(
     for _ in range(len(actions) + 2):
         changed = False
         for ex_date, _aid, source_id, target_id in actions:
-            old_key = (pan, source_id)
-            old_day = chained_speculative_day.get(old_key)
-            if old_day is None or old_day > ex_date:
-                continue
-            new_key = (pan, target_id)
-            current = chained_speculative_day.get(new_key)
-            if current is None or ex_date < current:
-                chained_speculative_day[new_key] = ex_date
-                changed = True
+            for (p_key, inst_id, group_key), old_day in list(chained_speculative_day.items()):
+                if p_key != pan or inst_id != source_id or old_day > ex_date:
+                    continue
+                new_key = (pan, target_id, group_key)
+                current = chained_speculative_day.get(new_key)
+                if current is None or ex_date < current:
+                    chained_speculative_day[new_key] = ex_date
+                    changed = True
         if not changed:
             break
 
-    def _same_day_matching_before(instrument_id: int, sell_date: date) -> bool:
-        first = chained_speculative_day.get((pan, instrument_id))
-        return first is not None and first <= sell_date
+    def _same_day_matching_before(
+        instrument_id: int, sell_date: date, account_id: int
+    ) -> bool:
+        for node in nodes(account_id):
+            key = (pan, instrument_id, root(node))
+            first = chained_speculative_day.get(key)
+            if first is not None and first <= sell_date:
+                return True
+        return False
 
     # See docs/tax-rules.md#intraday-speculative (issue #16): speculative/intraday matches are
     # reported in their own section and never enter any capital-gains row or total below.
@@ -1444,7 +1519,7 @@ def realized_gains(
             if m.sell_event_id in order_sale_ids and "holding_undated_units" not in sp_rules_list:
                 sp_rules_list.append("holding_undated_units")
             if _same_day_matching_before(
-                m.instrument_id, m.sell_date
+                m.instrument_id, m.sell_date, m.account_id
             ) and "speculative_same_day" not in sp_rules_list:
                 sp_rules_list.append("speculative_same_day")
             if (
@@ -1486,6 +1561,7 @@ def realized_gains(
                             if m.sell_event_type == "MERGER"
                             else SALE_PRICE_NOTE
                         ),
+                        _match_link(rep, m)[0],
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1565,7 +1641,7 @@ def realized_gains(
             ):
                 incomplete_rule_ids_list.append("holding_undated_units")
             if (
-                _same_day_matching_before(m.instrument_id, m.sell_date)
+                _same_day_matching_before(m.instrument_id, m.sell_date, m.account_id)
                 and "speculative_same_day" not in incomplete_rule_ids_list
             ):
                 incomplete_rule_ids_list.append("speculative_same_day")
@@ -1609,6 +1685,7 @@ def realized_gains(
                     reasons=reasons,
                     note=_join_notes(
                         m.quality_note,
+                        _match_link(rep, m)[0],
                         SGB_MATURITY_UNKNOWN_NOTE if sgb_missing else None,
                         m.bonus_stripping_note,
                     ),
@@ -1778,7 +1855,7 @@ def realized_gains(
         ):
             row_rule_ids.append("holding_undated_units")
         if (
-            _same_day_matching_before(m.instrument_id, m.sell_date)
+            _same_day_matching_before(m.instrument_id, m.sell_date, m.account_id)
             and "speculative_same_day" not in row_rule_ids
         ):
             row_rule_ids.append("speculative_same_day")
@@ -1789,6 +1866,7 @@ def realized_gains(
             or m.bonus_stripping_note
         ) and "bonus_stripping" not in row_rule_ids:
             row_rule_ids.append("bonus_stripping")
+        link_note, link_account_id = _match_link(rep, m)
         row_rule_ids_tuple = tuple(dict.fromkeys(row_rule_ids))
         row_cost_source = _cost_source_for_match(
             m, grandfathered=grandfathered, event=_origin_event(m, events_by_id)
@@ -1841,7 +1919,9 @@ def realized_gains(
                 assumptions=_assumptions_for(
                     row_rule_ids_tuple, row_cost_source, cost_assumption=cost_assumption
                 ),
-                rule_evidence=_row_evidence(row_rule_ids_tuple),
+                rule_evidence=(
+                    "unverified" if link_note else _row_evidence(row_rule_ids_tuple)
+                ),
                 unsupported=decision.unsupported,
                 upper_limit=decision.upper_limit,
                 unsupported_note=decision.unsupported_note,
@@ -1856,6 +1936,7 @@ def realized_gains(
                         else None
                     ),
                     user_value_note,
+                    link_note,
                     (
                         rule_sentence("fmv_2018_merger_demerger")
                         if "fmv_2018_merger_demerger" in row_rule_ids_tuple
@@ -1867,6 +1948,8 @@ def realized_gains(
                         else None
                     ),
                 ),
+                demat_link_note=link_note,
+                demat_link_account_id=link_account_id,
                 bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
                 bonus_stripping_unallocated_loss=to_paisa(m.bonus_stripping_unallocated_loss),
@@ -4161,7 +4244,11 @@ def tax_harvesting(
                 for r in rows
             ),
             rule_ids=tuple(rule_ids),
-            rule_evidence=_row_evidence(tuple(rule_ids)),
+            rule_evidence=(
+                "unverified"
+                if any(r.demat_link_note for r in rows)
+                else _row_evidence(tuple(rule_ids))
+            ),
             assumptions=tuple(assumptions),
             section_labels=tuple(section_labels),
         )

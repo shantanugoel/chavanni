@@ -135,6 +135,7 @@ from chavanni.web.routes.common import (
     schedule_price_refresh_if_needed,
 )
 from chavanni.web.schemas import (
+    AccountDematChoiceDto,
     AccountDto,
     BonusCreditPrefillDto,
     BulkDeleteEventsRequest,
@@ -238,27 +239,63 @@ def get_meta(request: Request, conn: DbDep) -> MetaResponse:
         )
         for r in conn.execute("SELECT * FROM pans ORDER BY is_primary DESC, label ASC")
     ]
+    from chavanni.core.ledger.account_links import account_links, account_role
     from chavanni.core.log_redaction import register_known_pran
 
+    ledger = get_ledger_cache(request).get()
+    links = account_links(ledger)
     account_rows = conn.execute(
         "SELECT * FROM accounts WHERE status = 'active' ORDER BY institution, external_id"
     ).fetchall()
     for r in account_rows:
         if r["kind"] == "nps":
             register_known_pran(r["external_id"])
-    accounts = [
-        AccountDto(
-            id=r["id"],
-            kind=r["kind"],
-            institution=r["institution"],
-            external_id=(
-                mask_pran(r["external_id"]) if r["kind"] == "nps" else r["external_id"]
-            ),
-            owner_pan=r["owner_pan"],
-            status=r["status"],
+    accounts = []
+    for r in account_rows:
+        model = ledger.accounts.get(int(r["id"]))
+        link_info = links.info(int(r["id"])) if model is not None else None
+        broker = model is not None and account_role(model) == "broker"
+        accounts.append(
+            AccountDto(
+                id=r["id"],
+                kind=r["kind"],
+                institution=r["institution"],
+                external_id=(
+                    mask_pran(r["external_id"]) if r["kind"] == "nps" else r["external_id"]
+                ),
+                owner_pan=r["owner_pan"],
+                status=r["status"],
+                settles_into_account_id=link_info.demat_id if broker and link_info else None,
+                settles_into_label=(
+                    "A demat that isn't in Chavanni"
+                    if broker and link_info and link_info.source == "outside"
+                    else links.label(link_info.demat_id)
+                    if broker and link_info and link_info.demat_id is not None
+                    else None
+                ),
+                settles_into_source=link_info.source if broker and link_info else None,
+                demat_choices=[
+                    AccountDematChoiceDto(account_id=a_id, label=links.label(a_id))
+                    for a_id in (links.holder_demats(int(r["id"])) if broker else ())
+                ],
+                stored_link_account_id=(
+                    ledger.account_links.get(int(r["id"])) if broker else None
+                ),
+                stored_link_outside_demat=bool(
+                    broker
+                    and int(r["id"]) in ledger.account_links
+                    and ledger.account_links[int(r["id"])] is None
+                ),
+                proven_link_account_id=(
+                    links.proven_demat(int(r["id"])) if broker else None
+                ),
+                proven_link_label=(
+                    links.label(proven)
+                    if broker and (proven := links.proven_demat(int(r["id"]))) is not None
+                    else None
+                ),
+            )
         )
-        for r in account_rows
-    ]
     today = today_ist()
     cur_fy = indian_fy(today)
     cur_yr = int(cur_fy.split("-")[0])
@@ -966,7 +1003,7 @@ def patch_event(
     after = load_ledger(conn)
     updated_id = int(updated["id"])
     fresh = next((ev for ev in after.listed_events if ev.id == updated_id), None)
-    source_event = after.memo.get("_source_events", {}).get(updated_id)
+    source_event = after.source_events.get(updated_id)
     ev = fresh or source_event
     if fresh is not None:
         return _event_dto(after, fresh)

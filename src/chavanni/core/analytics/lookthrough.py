@@ -378,8 +378,8 @@ def _lookthrough_isin(ledger: Ledger, isin: str | None) -> str | None:
     cache = ledger.memo.get("_lookthrough_isin_aliases")
     if not isinstance(cache, dict):
         cache = {}
-        resolution = ledger.memo.get("_link_resolution")
-        stored_isins = ledger.memo.get("_instrument_isins")
+        resolution = ledger.link_resolution or ledger.memo.get("_link_resolution")
+        stored_isins = ledger.instrument_isins or ledger.memo.get("_instrument_isins")
         if resolution is not None and isinstance(stored_isins, dict):
             for stored_id, code in stored_isins.items():
                 if not code:

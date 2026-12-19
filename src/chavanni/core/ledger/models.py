@@ -11,6 +11,7 @@ from typing import Any, NamedTuple
 
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
+    DEMAT_LINK_UNVERIFIED,
     PROVIDENT_INVESTED_UNKNOWN,
     PURCHASE_DATE_UNKNOWN,
     UNMATCHED_DISPOSAL,
@@ -521,6 +522,9 @@ class OpenLot:
     # True when a charge carried unknown cost onto this otherwise-known lot; the lot's own event
     # has its cost and date, so editing that event would not fix this unknown (issue #138).
     cost_unknown_from_charge: bool = False
+    # A held lot whose cost may depend on an unknown broker demat link (issue #154).
+    link_note: str | None = None
+    link_account_id: int | None = None
 
     @property
     def cost_with_fees(self) -> Decimal:
@@ -550,6 +554,8 @@ class OpenLot:
             out.append(COST_UNKNOWN)
         if not self.acquired_known:
             out.append(PURCHASE_DATE_UNKNOWN)
+        if self.link_note:
+            out.append(DEMAT_LINK_UNVERIFIED)
         return tuple(out)
 
     def unrealized_gain(self, market_value: Decimal | None) -> Decimal | None:
@@ -615,6 +621,10 @@ class ClosedLotMatch:
     # undated units (also when they were sold themselves): the date is entered there.
     order_uncertain: bool = False
     order_source_event_id: int | None = None
+    # A sale whose purchases may have come from another demat while a broker's demat link is
+    # unknown (issue #154). The sale stays a counted row, marked "not verified".
+    link_note: str | None = None
+    link_account_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -760,6 +770,20 @@ class Ledger:
     moved_rows: dict[int, LedgerEvent] = field(default_factory=dict)
     # (account, new share, kind of action, units in the statement, units expected), for Reconcile.
     statement_action_records: tuple[tuple[int, int, str, Decimal, Decimal], ...] = ()
+    # The person's own choice for a broker account (issue #154), broker -> demat id, or None for
+    # a demat that isn't in Chavanni (the broker's own queue).
+    account_links: dict[int, int | None] = field(default_factory=dict)
+    # Live source rows before depository settlement hid matched rows, by id, and the settlement
+    # matches (row event id -> RowMatch). Kept as real fields so copies of the ledger that clear
+    # `memo` still know which demat a broker's trades settled into.
+    source_events: dict[int, LedgerEvent] = field(default_factory=dict)
+    settlement_matches: dict[int, Any] = field(default_factory=dict)
+    # ISIN link resolution and the active links (issue #26), also kept as fields so copies that
+    # clear `memo` still follow linked shares.
+    link_resolution: Any = None
+    instrument_links: tuple[tuple[int, int, str], ...] = ()
+    instrument_isins: dict[int, str | None] = field(default_factory=dict)
+    fmv_2018_by_stored: dict[int, tuple[Decimal, str | None]] = field(default_factory=dict)
 
     @property
     def listed_events(self) -> list[LedgerEvent]:
@@ -862,6 +886,8 @@ class ReplayResult:
     statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
         default_factory=dict
     )
+    # sale event id -> (not verified note, broker account id) when a demat link is unknown (#154).
+    link_notes: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -919,6 +945,9 @@ class HoldingSummary:
     paid_unrealized_gain: Decimal | None = None
     paid_unrealized_gain_pct: Decimal | None = None
     bonus_stripping_note: str | None = None
+    # A held lot whose cost may depend on an unknown broker demat link (issue #154).
+    demat_link_note: str | None = None
+    demat_link_account_id: int | None = None
 
     @property
     def xirr_note(self) -> str | None:
@@ -935,6 +964,8 @@ class HoldingSummary:
             out.append(PURCHASE_DATE_UNKNOWN)
         if self.unmatched_sales:
             out.append(UNMATCHED_DISPOSAL)
+        if self.demat_link_note:
+            out.append(DEMAT_LINK_UNVERIFIED)
         return tuple(out)
 
 

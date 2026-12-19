@@ -506,7 +506,7 @@ def _lot_figures(
         "holding_days": decision.holding_days if decision else None,
         "holding_from": decision.holding_from.isoformat() if decision else None,
         "term_status": decision.term if decision else None,
-        "rule_note": _join_notes(rule_note, lot.bonus_stripping_note),
+        "rule_note": _join_notes(rule_note, lot.bonus_stripping_note, getattr(lot, "link_note", None)),
         "market_value": _s(mv),
         "unrealized_gain": _s(lot.unrealized_gain(mv)),
         "recorded_on": lot.recorded_on.isoformat() if lot.recorded_on else None,
