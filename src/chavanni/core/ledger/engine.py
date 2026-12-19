@@ -1079,6 +1079,8 @@ def acquisition_date(ev: LedgerEvent) -> date:
 
 
 _ORIGINAL_DATE_EVENTS = frozenset({"SWITCH_IN_MERGER", "TRANSFER_IN", "SEGREGATION", "OPENING_LOT"})
+# Parts of a whole number of new shares are kept to this many places; the last part takes the rest.
+_UNIT_PART = Decimal("1E-18")
 
 
 # Shares and ETFs are credited whole shares; funds keep fractions of a unit.
@@ -1507,48 +1509,28 @@ def _lot_fmv_total(
     return value[0] * lot.remaining_units, source
 
 
-def _allocate_whole_units(
-    eligible: Sequence[OpenLot], credited: Decimal
-) -> dict[int, Decimal]:
-    """Split `credited` units among lots in proportion to their units; never lose a unit."""
+def _share_out_units(eligible: Sequence[OpenLot], credited: Decimal) -> dict[int, Decimal]:
+    """Each purchase's part of the `credited` new units, in proportion to its old units.
+
+    The parts may be fractions of a share, as after a split: only the account as a whole is
+    credited in whole shares. No purchase is rounded away, so each keeps its own cost and date.
+    The parts add up to `credited` exactly; the last purchase takes what rounding leaves over.
+    """
+    ordered = sorted(
+        eligible, key=lambda lot: (lot.fifo_key or (lot.acq_date, 0, lot.lot_id), lot.lot_id)
+    )
     out: dict[int, Decimal] = {}
-    if credited <= ZERO or not eligible:
-        return out
-    total_old = sum((lot.remaining_units for lot in eligible), ZERO)
-    if total_old <= ZERO:
-        return out
-    parts: list[tuple[OpenLot, Decimal, Decimal]] = []
     with localcontext() as ctx:
         ctx.prec = 60
-        for lot in eligible:
-            raw = credited * lot.remaining_units / total_old
-            floor = raw.to_integral_value(rounding=ROUND_FLOOR)
-            parts.append((lot, floor, raw - floor))
-    allocated = sum((floor for _lot, floor, _frac in parts), ZERO)
-    remaining = credited - allocated
-    # Remainder units go to the oldest purchase first (binding FIFO tie rule).
-    order = sorted(
-        range(len(parts)),
-        key=lambda i: (
-            -parts[i][2],
-            parts[i][0].fifo_key or (parts[i][0].acq_date, 0, parts[i][0].lot_id),
-        ),
-    )
-    for idx in order:
-        if remaining <= ZERO:
-            break
-        lot, floor, frac = parts[idx]
-        if frac <= ZERO:
-            continue
-        out[lot.lot_id] = floor + ONE
-        remaining -= ONE
-    for lot, floor, _frac in parts:
-        if lot.lot_id not in out:
-            out[lot.lot_id] = floor
-    # If every lot had an exact share but rounding drift left a unit, give it to the oldest.
-    if remaining > ZERO:
-        oldest = min(eligible, key=lambda lot: (lot.acq_date, lot.lot_id))
-        out[oldest.lot_id] = out.get(oldest.lot_id, ZERO) + remaining
+        total_old = sum((lot.remaining_units for lot in ordered), ZERO)
+        left = credited
+        for lot in ordered[:-1]:
+            part = (credited * lot.remaining_units / total_old).quantize(
+                _UNIT_PART, rounding=ROUND_FLOOR
+            )
+            out[lot.lot_id] = part
+            left -= part
+        out[ordered[-1].lot_id] = left
     return out
 
 
@@ -1602,8 +1584,9 @@ def _apply_share_transition(
     """Move lots to the resulting company of a share merger, or create them for a demerger.
 
     Shares and ETFs are credited whole per account, rounded down on the account's total (as for
-    a bonus). Cost and fees are conserved to the paisa; the fraction's cost stays with the whole
-    shares, and no cash is invented for it. A merger that credits less than one share closes the
+    a bonus); each purchase keeps its own part of them, its cost and its date. Cost and fees are
+    conserved to the paisa; the fraction's cost stays with the whole shares, and no cash is
+    invented for it. A merger that credits less than one share closes the
     old lots as an unknown-price disposal instead of dropping their cost.
     """
     target_id = ca.new_instrument_id
@@ -1695,16 +1678,9 @@ def _apply_share_transition(
                 )
             )
             return
-        allocations = _allocate_whole_units(eligible, credited)
+        allocations = _share_out_units(eligible, credited)
         for lot in eligible:
             lots.remove(lot)
-        orphan_cost = ZERO
-        orphan_fees = ZERO
-        orphan_adj = ZERO
-        orphan_fmv = ZERO
-        orphan_has_fmv = False
-        orphan_rule_ids: list[str] = []
-        made_any = False
         new_total_units = ZERO
         target_source = _isin_instrument_on_reference(ledger, target_stored_id)
         for lot in sorted(eligible, key=lambda x: (x.acq_date, x.lot_id)):
@@ -1714,15 +1690,6 @@ def _apply_share_transition(
                 fmv_source = target_source
             else:
                 fmv_total, fmv_source = _lot_fmv_total(ledger, lot, source_instrument_id)
-            if units <= ZERO:
-                orphan_cost += lot.remaining_cost
-                orphan_fees += lot.remaining_fees
-                orphan_adj += lot.bonus_stripping_adjustment
-                if not before_reference and fmv_total is not None:
-                    orphan_fmv += fmv_total
-                    orphan_has_fmv = True
-                orphan_rule_ids.extend(lot.transfer_rule_ids)
-                continue
             fmv_unit = (
                 fmv_total / units if fmv_total is not None and units > ZERO else None
             )
@@ -1765,49 +1732,7 @@ def _apply_share_transition(
             produced_lots[(target_id, account_id)].append(
                 (ca.ex_date, new_lot, ca.id, source_instrument_id)
             )
-            made_any = True
             new_total_units += units
-        if made_any and (orphan_cost or orphan_fees or orphan_adj or orphan_fmv):
-            entries = produced_lots[(target_id, account_id)]
-            for idx in range(len(entries) - 1, -1, -1):
-                day, lot, aid, sid = entries[idx]
-                if aid == ca.id and sid == source_instrument_id and lot.account_id == account_id:
-                    cost_add = orphan_cost
-                    fee_add = orphan_fees
-                    adj_add = orphan_adj
-                    if (
-                        not before_reference
-                        and orphan_has_fmv
-                        and orphan_fmv
-                        and lot.fmv_2018_carried
-                        and lot.fmv_2018_per_unit is not None
-                    ):
-                        old_total = (
-                            lot.fmv_2018_per_unit * lot.remaining_units
-                            + orphan_fmv
-                        )
-                        lot = replace(
-                            lot,
-                            fmv_2018_per_unit=old_total / lot.remaining_units,
-                            fmv_2018_carried=True,
-                            transfer_rule_ids=tuple(
-                                dict.fromkeys(
-                                    (*lot.transfer_rule_ids, "fmv_2018_merger_demerger")
-                                )
-                            ),
-                        )
-                    new_cost = lot.remaining_cost + cost_add
-                    new_adj = lot.bonus_stripping_adjustment + adj_add
-                    lot = replace(
-                        lot,
-                        remaining_cost=new_cost,
-                        remaining_fees=lot.remaining_fees + fee_add,
-                        bonus_stripping_adjustment=new_adj,
-                        unit_cost=(new_cost + lot.remaining_fees + fee_add)
-                        / lot.remaining_units,
-                    )
-                    entries[idx] = (day, lot, aid, sid)
-                    break
         share_effects.append(
             ShareActionEffect(
                 action_id=ca.id,
@@ -1858,15 +1783,9 @@ def _apply_share_transition(
             )
         )
         return
-    allocations = _allocate_whole_units(eligible, credited)
+    allocations = _share_out_units(eligible, credited)
     new_total_units = ZERO
     new_cost_total = ZERO
-    orphan_cost = ZERO
-    orphan_fees = ZERO
-    orphan_adj = ZERO
-    orphan_fmv = ZERO
-    orphan_has_fmv = False
-    orphan_rule_ids: list[str] = []
     parent_source = _isin_instrument_on_reference(ledger, source_stored_id)
     child_source = _isin_instrument_on_reference(ledger, target_stored_id)
     for lot in sorted(eligible, key=lambda x: (x.acq_date, x.lot_id)):
@@ -1912,15 +1831,6 @@ def _apply_share_transition(
             lot.transfer_rule_ids = tuple(
                 dict.fromkeys((*lot.transfer_rule_ids, "fmv_2018_merger_demerger"))
             )
-        if units <= ZERO:
-            orphan_cost += new_cost
-            orphan_fees += new_fees
-            orphan_adj += new_adj
-            if not before_reference and new_fmv_total is not None:
-                orphan_fmv += new_fmv_total
-                orphan_has_fmv = True
-            orphan_rule_ids.extend(lot.transfer_rule_ids)
-            continue
         assert next_corporate_lot_id is not None
         new_id = next_corporate_lot_id[0]
         next_corporate_lot_id[0] -= 1
@@ -1975,44 +1885,6 @@ def _apply_share_transition(
         )
         new_total_units += units
         new_cost_total += new_cost + new_fees
-    new_cost_total += orphan_cost + orphan_fees
-    if orphan_cost or orphan_fees or orphan_adj or orphan_has_fmv:
-        entries = produced_lots[(target_id, account_id)]
-        for idx in range(len(entries) - 1, -1, -1):
-            day, lot, aid, sid = entries[idx]
-            if aid == ca.id and sid == source_instrument_id and lot.account_id == account_id:
-                new_cost_value = lot.remaining_cost + orphan_cost
-                new_fee_value = lot.remaining_fees + orphan_fees
-                new_adj_value = lot.bonus_stripping_adjustment + orphan_adj
-                if (
-                    not before_reference
-                    and orphan_has_fmv
-                    and orphan_fmv
-                    and lot.fmv_2018_carried
-                    and lot.fmv_2018_per_unit is not None
-                ):
-                    old_total = (
-                        lot.fmv_2018_per_unit * lot.remaining_units + orphan_fmv
-                    )
-                    lot = replace(
-                        lot,
-                        fmv_2018_per_unit=old_total / lot.remaining_units,
-                        fmv_2018_carried=True,
-                        transfer_rule_ids=tuple(
-                            dict.fromkeys(
-                                (*lot.transfer_rule_ids, "fmv_2018_merger_demerger")
-                            )
-                        ),
-                    )
-                lot = replace(
-                    lot,
-                    remaining_cost=new_cost_value,
-                    remaining_fees=new_fee_value,
-                    bonus_stripping_adjustment=new_adj_value,
-                    unit_cost=(new_cost_value / lot.remaining_units),
-                )
-                entries[idx] = (day, lot, aid, sid)
-                break
     share_effects.append(
         ShareActionEffect(
             action_id=ca.id,

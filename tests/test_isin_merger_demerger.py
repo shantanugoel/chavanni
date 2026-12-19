@@ -470,8 +470,11 @@ def test_demerger_splits_cost_to_the_paisa_and_keeps_dates(world: World) -> None
         (D(3), D("67.00"), date(2020, 1, 10)),
         (D(2), D("44.67"), date(2021, 1, 10)),
     ]
-    # 5 old at 1 for 5 gives 1 whole new share (rounded down); the fraction's cost stays on it.
-    assert child == [(D(1), D("55.00"), date(2020, 1, 10))]
+    # 5 old at 1 for 5 gives 1 whole new share; each purchase keeps its own part, cost and date.
+    assert child == [
+        (D("0.6"), D("33.00"), date(2020, 1, 10)),
+        (D("0.4"), D("22.00"), date(2021, 1, 10)),
+    ]
     assert sum(c for _u, c, _d in parent) + sum(c for _u, c, _d in child) == D("166.67")
     effects = [e for e in rep.share_action_effects if e.action_kind == "DEMERGER"]
     assert len(effects) == 1
