@@ -34,7 +34,7 @@ def test_every_fixture_detects_the_same_parser_with_a_reason_and_confidence(
 
 
 def test_odd_files_keep_their_parser_choice_and_errors() -> None:
-    detect = parser_registry.select_parser
+    detect = parser_registry.detect
     assert detect(b"%PDF-1.4", "statement.pdf", None).parser == "cas_pdf"
     assert detect(b"%PDF-1.4", "actually-a-csv.csv", None).parser == "cas_pdf"
     assert detect(b"PK\x03\x04", "book.xlsx", None).parser == "zerodha"
