@@ -17,6 +17,7 @@ from chavanni.core.ledger.engine import (
     acquisition_date,
     event_facts,
     latest_price,
+    price_after,
     price_on,
     replay_checkpoints,
     replay_lots,
@@ -55,6 +56,9 @@ INFLOW_TYPES = frozenset(
         "RSU_VEST",
     }
 )
+# Units that arrive without money moving on the row's day: a statement opening balance, a
+# transfer/gift credit or a fund-merger allotment. In TWR they enter at market value (#164).
+NO_MONEY_ARRIVAL_TYPES = frozenset({"OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER"})
 OUTFLOW_TYPES = frozenset(
     {
         "SELL",
@@ -415,7 +419,13 @@ def _event_scope_reason_codes(
     if ev.event_type in ACQUISITION_EVENTS:
         facts = event_facts(ledger, ev)
         if twr:
-            if not facts.cost_known and price_on(
+            if ev.event_type in NO_MONEY_ARRIVAL_TYPES and facts.cost_known:
+                if (
+                    price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
+                    and price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan) is None
+                ):
+                    codes.add(PRICE_MISSING)
+            elif not facts.cost_known and price_on(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan
             ) is None:
                 codes.add(COST_UNKNOWN)
@@ -753,6 +763,22 @@ def _events_for_instrument(ledger: Ledger, instrument_id: int) -> list[LedgerEve
     return idx.get(instrument_id, [])
 
 
+def internal_return_event_ids(
+    ledger: Ledger,
+    cutoff: date | None = None,
+    *,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> frozenset[int]:
+    """Event ids XIRR treats as internal (matched own transfers, fund mergers, NPS moves)."""
+    cut = cutoff or ledger.as_of
+    rep = _replay_for(ledger, cut)
+    _reasons, internal = _scope_return_reasons(
+        ledger, rep, cut, pan=pan, bucket=bucket, only_instrument=None, twr=False
+    )
+    return internal
+
+
 def portfolio_cashflows(
     ledger: Ledger,
     *,
@@ -867,14 +893,15 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
     credit) is also valued at market on the day it arrives, not at the old cost, which would
     create a made-up gain when the cost is entered (#164).
     """
-    old_date_arrival = (
-        ev.event_type in ("OPENING_LOT", "TRANSFER_IN")
-        and acquisition_date(ev) < ev.trade_date
-    )
-    if not event_facts(ledger, ev).cost_known or old_date_arrival:
+    no_money_arrival = ev.event_type in NO_MONEY_ARRIVAL_TYPES
+    if no_money_arrival or not event_facts(ledger, ev).cost_known:
         pt = price_on(ledger, ev.instrument_id, ev.trade_date, pan=pan)
+        if pt is None:
+            pt = price_after(ledger, ev.instrument_id, ev.trade_date, pan=pan)
         if pt is not None:
             return abs(ev.quantity) * pt.price
+        if no_money_arrival:
+            return ZERO
     return ev.amount + ev.fees
 
 
@@ -945,6 +972,8 @@ def _portfolio_values_on_dates(
             total_cost += known_cost
             if inst_id not in px_cache:
                 pt = price_on(ledger, inst_id, d, pan=pan)
+                if pt is None:
+                    pt = price_after(ledger, inst_id, d, pan=pan)
                 px_cache[inst_id] = pt.price if pt is not None else None
             px = px_cache[inst_id]
             total_val += valued_units * px if px is not None else cost

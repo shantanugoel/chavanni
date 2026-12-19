@@ -286,18 +286,16 @@ def statement_bonus_credit_action(
         candidates.append((order, action))
     if not candidates:
         return None, ZERO, credit_units, {}
-    # Match credits to bonuses so that the units fit: prefer the bonus whose open units equal
-    # this credit (after splits), then the oldest bonus still open. A bonus already fully
-    # explained by earlier credits is not open. (#138)
-    open_candidates: list[
-        tuple[tuple[date, date, date, int], CorporateAction, Fraction, Fraction, Fraction, Fraction]
-    ] = []
+    # Exact match only: when an open bonus's remaining units equal this credit exactly, the
+    # credit belongs to that bonus (oldest if several). In every other case keep main's matching
+    # unchanged (#138).
+    tolerance = Fraction(1, 10**8)
     credit_fraction = Fraction(credit_units)
+    exact: list[tuple[tuple[date, date, date, int], CorporateAction]] = []
     for order, action in candidates:
         credited_on = action.allotment_date or action.ex_date
         at_credit = _split_factor(action, actions, credit_date)
         at_effect = _split_factor(action, actions, min(credit_date, credited_on))
-        final = _split_factor(action, actions, credited_on)
         open_units = Fraction(0)
         seen_account = False
         for aid in (account_id, *broker_accounts):
@@ -311,14 +309,13 @@ def statement_bonus_credit_action(
                 open_units += units - used
         if not seen_account or open_units <= 0:
             continue
-        capacity = open_units * at_credit
-        open_candidates.append((order, action, at_credit, at_effect, final, capacity))
-    if not open_candidates:
-        return None, ZERO, credit_units, {}
-    tolerance = Fraction(1, 10**8)
-    exact = [c for c in open_candidates if abs(c[5] - credit_fraction) <= tolerance]
-    pool = exact or open_candidates
-    _, action, at_credit, at_effect, final, _capacity = min(pool, key=lambda item: item[0])
+        if abs(open_units * at_credit - credit_fraction) <= tolerance:
+            exact.append((order, action))
+    _, action = (min(exact, key=lambda item: item[0]) if exact else max(candidates, key=lambda item: item[0]))
+    credited_on = action.allotment_date or action.ex_date
+    at_credit = _split_factor(action, actions, credit_date)
+    at_effect = _split_factor(action, actions, min(credit_date, credited_on))
+    final = _split_factor(action, actions, credited_on)
     linked, remaining, compared = _claim_statement_credit(
         action=action,
         credit_units=credit_units,
@@ -420,7 +417,7 @@ def match_tax_outcome(
         split_date=match.split_date,
         gain=is_gain,
         guessed=guessed,
-        in_demat=account_holds_in_demat(ledger.accounts.get(match.account_id)),
+        in_demat=account_holds_in_demat(ledger.accounts.get(match.account_id), ledger, match.instrument_id),
     )
     cost_of_acq = actual_cost
     fmv_total: Decimal | None = None

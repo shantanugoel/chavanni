@@ -793,7 +793,8 @@ def test_switch_in_merger_with_ordinary_other_fund_purchase_stays_known(world: W
     left = returns_left_out(ledger, pan=PAN_A)
     assert "corporate_action_side" not in left.reasons.get(new, ())
     twr = twr_and_series(ledger, date(2024, 1, 1), date(2025, 6, 15), pan=PAN_A)
-    assert twr.twr_pct == D("0.0")
+    # The merger units arrive at market value on their arrival day (#164), not at the old cost.
+    assert twr.twr_pct == D("32.1")
 
 
 def test_switch_in_merger_flow_is_not_free_growth_in_twr(world: World) -> None:
@@ -827,8 +828,9 @@ def test_switch_in_merger_flow_is_not_free_growth_in_twr(world: World) -> None:
     world.price(new, "1.5", on="2025-06-15")
     ledger = load_ledger(world.conn, as_of=date(2025, 6, 15))
     twr = twr_and_series(ledger, date(2024, 1, 1), date(2025, 6, 15), pan=PAN_A)
-    # Value 1,000 -> 1,800 with a +800 arrival on the last day: (1,800 - 800) / 1,000 = 1.0.
-    assert twr.twr_pct == D("0.0")
+    # Value 1,000 -> 1,800 with a +300 market-value arrival on the last day (#164):
+    # (1,800 - 300) / 1,000 = 1.5, annualised 32.1%.
+    assert twr.twr_pct == D("32.1")
 
 
 # ---------------------------------------------------------------------------------------

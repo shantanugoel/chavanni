@@ -38,6 +38,7 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     NPS_TAX_UNSUPPORTED,
+    OPENING_BONUS_UNVERIFIED_NOTE,
     PURCHASE_DATE_UNKNOWN,
     SALE_PRICE_UNKNOWN,
     SGB_MATURITY_UNKNOWN,
@@ -1420,7 +1421,7 @@ def realized_gains(
             continue
 
         acc = ledger.accounts[m.account_id]
-        in_demat = account_holds_in_demat(acc)
+        in_demat = account_holds_in_demat(acc, ledger, m.instrument_id)
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
         basis = cls.basis
 
@@ -1849,6 +1850,11 @@ def realized_gains(
                     _note_with_guess(decision.not_verified_note, cls.source),
                     dual_listing_note,
                     m.bonus_stripping_note,
+                    (
+                        OPENING_BONUS_UNVERIFIED_NOTE
+                        if m.quality_note and OPENING_BONUS_UNVERIFIED_NOTE in m.quality_note
+                        else None
+                    ),
                     user_value_note,
                     (
                         rule_sentence("fmv_2018_merger_demerger")
@@ -4495,7 +4501,7 @@ def has_approaching_ltcg_lot(
             market_value=lot.remaining_units * pt.price if pt is not None else None,
             cost=lot.cost_with_fees if lot.cost_known else None,
             guessed=cls.guessed,
-            in_demat=account_holds_in_demat(ledger.accounts.get(lot.account_id)),
+            in_demat=account_holds_in_demat(ledger.accounts.get(lot.account_id), ledger, lot.instrument_id),
         )
         if decision is None:
             continue

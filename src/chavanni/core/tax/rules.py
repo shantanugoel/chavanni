@@ -947,9 +947,39 @@ def _join_notes(*notes: str | None) -> str | None:
     return " ".join(kept) if kept else None
 
 
-def account_holds_in_demat(account: object | None) -> bool:
-    """Whether an account is a securities/demat account (the form of holding is demat)."""
-    return getattr(account, "kind", None) in ("demat", "broker")
+_DEMAT_NUMBER_RE = re.compile(r"^(?:\d{16}|IN\d{14})$")
+
+
+def account_holds_in_demat(
+    account: object | None,
+    ledger: object | None = None,
+    instrument_id: int | None = None,
+) -> bool:
+    """Whether the form of holding is known to be demat.
+
+    An account of kind `demat` alone proves nothing: hand/CSV entries are filed that way too.
+    A real depository number (16 digits, or IN + 14 digits) or a CDSL/NSDL file row for this
+    bond proves it; otherwise the careful certificate reading is kept.
+    """
+    if account is None or getattr(account, "kind", None) not in ("demat", "broker"):
+        return False
+    from chavanni.core.ledger.quality import normalize_demat_id
+
+    if _DEMAT_NUMBER_RE.match(normalize_demat_id(str(getattr(account, "external_id", "") or ""))):
+        return True
+    if ledger is not None and instrument_id is not None:
+        account_id = getattr(account, "id", None)
+        for ev in getattr(ledger, "events", ()):
+            if ev.account_id != account_id or ev.instrument_id != instrument_id:
+                continue
+            detail = ev.detail if isinstance(ev.detail, dict) else {}
+            if (
+                ev.source_kind in ("cas_cdsl", "cas_nsdl", "cdsl_dpc9")
+                or detail.get("demat_opening_balance")
+                or detail.get("cdsl_depository_txn")
+            ):
+                return True
+    return False
 
 
 def _is_listed(
@@ -972,9 +1002,8 @@ def _is_listed(
     if kind == "sgb":
         if sell_event_type == "SELL" or lot_event_type == "BUY":
             return True
-        # A bond bought at issue and held in a demat account is known to be held in demat.
-        # An opening balance or transfer does not say how the bond was held or bought.
-        return lot_event_type == "SGB_ISSUE" and in_demat is True
+        # A real depository number or a CDSL/NSDL row proves the bond is held in demat.
+        return in_demat is True
     return False
 
 

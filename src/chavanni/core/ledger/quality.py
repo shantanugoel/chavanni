@@ -263,6 +263,11 @@ class AcquisitionFacts:
 KNOWN = AcquisitionFacts()
 _ZERO = Decimal("0")
 
+OPENING_BONUS_UNVERIFIED_NOTE = (
+    "A bonus falls between the purchase date and the statement, so some of these units "
+    "may be bonus units."
+)
+
 
 def is_opening_balance(detail: Mapping[str, object]) -> bool:
     return any(bool(detail.get(k)) for k in _OPENING_MARKERS)
@@ -400,19 +405,19 @@ def acquisition_facts(
     """
     bonus = is_bonus_credit(detail)
     transfer_like = event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER") and not bonus
-    zero_cash = amount + fees <= _ZERO
+    zero_amount = amount <= _ZERO
     if transfer_like:
         has_original_date = bool(detail.get(ACQUIRED_ON_KEY))
-        default_cost = has_original_date and not zero_cash
+        default_cost = has_original_date and not zero_amount
         default_acquired = has_original_date
     elif event_type == "SEGREGATION" and not bonus:
-        default_cost = not zero_cash
+        default_cost = not zero_amount
         # The purchase date belongs to the original units; without the original fund/date it
         # is unknown, never the segregation date.
         default_acquired = bool(detail.get(ACQUIRED_ON_KEY))
     else:
         # A purchase nobody priced is not a known zero cost unless it is a bonus (nil by law).
-        default_cost = not (zero_cash and not bonus)
+        default_cost = not (zero_amount and not bonus)
         default_acquired = True
     cost_known = detail.get(COST_KNOWN_KEY, default_cost) is not False
     acquired_known = detail.get(ACQUIRED_KNOWN_KEY, default_acquired) is not False
@@ -426,7 +431,7 @@ def acquisition_facts(
     elif event_type == "SEGREGATION":
         note = SEGREGATION_COST_NOTE
     elif event_type == "TRANSFER_IN" and (
-        (zero_cash and not bonus)
+        (zero_amount and not bonus)
         or detail.get("cdsl_depository_txn")
         or detail.get("transfer_reason")
     ):
@@ -1872,10 +1877,17 @@ def lot_quality(
             rule_note = ctx_note
     if guessed:
         reasons.append(make_reason(CLASSIFICATION_GUESSED, value=value))
+    opening_bonus_unverified = bool(
+        getattr(lot, "quality_note", None)
+        and OPENING_BONUS_UNVERIFIED_NOTE in str(lot.quality_note)
+    )
+    if opening_bonus_unverified and rule_note is None:
+        rule_note = OPENING_BONUS_UNVERIFIED_NOTE
     inst_lot = ledger.instruments.get(lot.instrument_id)
     nps_lot = inst_lot is not None and inst_lot.effective_kind == "nps"
     if not nps_lot and (
         getattr(lot, "split_date", None) is not None
+        or opening_bonus_unverified
         or (rule_note and not (guessed and _guess_only_note(rule_note)))
     ):
         reasons.append(
@@ -2174,12 +2186,19 @@ def holding_quality(
                 if "fmv_2018_merger_demerger" in (getattr(lot, "transfer_rule_ids", ()) or ())
                 else None
             )
+            opening_bonus_note = (
+                OPENING_BONUS_UNVERIFIED_NOTE
+                if getattr(lot, "quality_note", None)
+                and OPENING_BONUS_UNVERIFIED_NOTE in str(lot.quality_note)
+                else None
+            )
             if not nps_holding and (
                 lot.split_date is not None
                 or fmv_note is not None
+                or opening_bonus_note is not None
                 or (note and not (guessed and _guess_only_note(note)))
             ):
-                split_lots.append((lot, fmv_note or note))
+                split_lots.append((lot, fmv_note or opening_bonus_note or note))
         if guessed_lots:
             units = sum((lot.remaining_units for lot in guessed_lots), _ZERO)
             reasons.append(

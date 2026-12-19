@@ -1468,7 +1468,7 @@ def edit_event(
             new_cost_known = cost_known
         elif (
             (amt_changed or fees_changed or type_changed)
-            and amt_d + fees_d <= ZERO
+            and amt_d <= ZERO
             and not is_bonus_credit(new_detail)
         ):
             # An edit that turns the amount/fees to zero means cost unknown unless the user

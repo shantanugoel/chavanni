@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import sqlite3
@@ -74,6 +75,7 @@ from chavanni.core.ledger.quality import (
     ACQUIRED_ON_KEY,
     ENTERED_FOR_UNITS_KEY,
     KNOWN,
+    OPENING_BONUS_UNVERIFIED_NOTE,
     OPENING_PARTIAL_NOTE,
     SEGREGATION_COST_RULE_ID,
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
@@ -1317,14 +1319,6 @@ def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple
             dropped = remainder / den if remainder > ZERO else ZERO
             return credited, dropped
         return quotient, ZERO
-
-
-OPENING_BONUS_UNKNOWN_NOTE = (
-    "A bonus action falls between the purchase date entered for this statement balance and "
-    "the statement, but the number of units held before the bonus cannot be worked out from "
-    "the statement balance and the bonus ratio. The entered cost and date are kept unknown "
-    "until the purchase is entered as its own transaction or the bonus is checked."
-)
 
 
 def _fraction_decimal(value: Fraction, max_places: int = 8) -> Decimal | None:
@@ -4023,79 +4017,113 @@ def _nps_carried_slices(
     if not grouped:
         return {in_id: () for in_id in nps_pairs.values()}
     events_by_id = {ev.id: ev for ev in ledger.events}
-    group_order: dict[tuple[int, int], int] = {}
-    ordered_events: list[LedgerEvent] = []
+    # Date-by-day replay. Main's full replay settles a day by repeated passes over that day's
+    # rows; doing the same here keeps different-day changes in one pass and matches main where
+    # several changes fall on one day (#138).
+    fake_pool_groups = {key: [((key,), [key])] for key in grouped}
+    ordered_keys = order_replay_groups(fake_pool_groups, matches, events_by_id, ())
+    key_rank = {key: idx for idx, key in enumerate(ordered_keys)}
     rank: dict[int, tuple[int, int]] = {}
-    for gidx, (key, evs) in enumerate(sorted(grouped.items())):
+    ordered_events: list[LedgerEvent] = []
+    for key in ordered_keys:
+        evs = grouped[key]
         evs.sort(key=_event_sort_key)
         ordered = _ordered_replay_events(ledger, evs, matches, set())
-        group_order[key] = gidx
         for pos, ev in enumerate(ordered):
-            rank[ev.id] = (gidx, pos)
+            rank[ev.id] = (key_rank[key], pos)
             ordered_events.append(ev)
-    # Per-date dependency graph: each group's own order, and each scheme change out -> in.
     by_date: dict[date, list[LedgerEvent]] = defaultdict(list)
     for ev in ordered_events:
         by_date[ev.trade_date].append(ev)
-    day_order: dict[date, list[LedgerEvent]] = {}
-    for day, day_events in by_date.items():
-        nodes = {ev.id: ev for ev in day_events}
-        adj: dict[int, list[int]] = defaultdict(list)
-        indeg = {ev.id: 0 for ev in day_events}
+    day_events_by_date = {
+        day: sorted(day_events, key=lambda ev: rank[ev.id])
+        for day, day_events in by_date.items()
+    }
 
-        def add_edge(
-            u: int,
-            v: int,
-            *,
-            adj: dict[int, list[int]] = adj,
-            nodes: dict[int, LedgerEvent] = nodes,
-            indeg: dict[int, int] = indeg,
-        ) -> None:
-            if u == v or v in adj.get(u, ()) or u not in nodes or v not in nodes:
-                return
-            adj[u].append(v)
-            indeg[v] += 1
-
-        per_group: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
+    def _day_has_dependency_cycle(day_events: list[LedgerEvent]) -> bool:
+        day_ids = {ev.id for ev in day_events}
+        edges: dict[int, set[int]] = {ev.id: set() for ev in day_events}
+        by_group: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
         for ev in day_events:
-            per_group[(ev.account_id, ev.instrument_id)].append(ev)
-        for _key, evs in per_group.items():
-            evs.sort(key=lambda e: rank.get(e.id, (0, 0)))
+            by_group[(ev.account_id, ev.instrument_id)].append(ev)
+        for evs in by_group.values():
+            evs.sort(key=lambda ev: rank[ev.id])
             for a, b in zip(evs, evs[1:], strict=False):
-                add_edge(a.id, b.id)
+                edges[a.id].add(b.id)
         for out_id, in_id in nps_pairs.items():
-            if out_id in nodes and in_id in nodes:
-                add_edge(out_id, in_id)
-        import heapq
+            if out_id in day_ids and in_id in day_ids:
+                edges[out_id].add(in_id)
+        indeg = {eid: 0 for eid in day_ids}
+        for targets in edges.values():
+            for target in targets:
+                indeg[target] += 1
+        ready = [eid for eid, deg in indeg.items() if deg == 0]
+        seen = 0
+        while ready:
+            eid = ready.pop()
+            seen += 1
+            for target in edges[eid]:
+                indeg[target] -= 1
+                if indeg[target] == 0:
+                    ready.append(target)
+        return seen != len(day_ids)
 
-        ready = [
-            (rank.get(ev.id, (0, 0)), ev.id)
-            for ev in day_events
-            if indeg[ev.id] == 0
-        ]
-        heapq.heapify(ready)
-        out: list[LedgerEvent] = []
-        while len(out) < len(day_events):
-            if not ready:
-                break
-            _, eid = heapq.heappop(ready)
-            out.append(nodes[eid])
-            for nxt in adj.get(eid, ()):
-                indeg[nxt] -= 1
-                if indeg[nxt] == 0:
-                    heapq.heappush(ready, (rank.get(nxt, (0, 0)), nxt))
-        if len(out) < len(day_events):
-            done = {ev.id for ev in out}
-            out.extend(
-                sorted(
-                    (ev for ev in day_events if ev.id not in done),
-                    key=lambda ev: rank.get(ev.id, (0, 0)),
-                )
+    if any(_day_has_dependency_cycle(evs) for evs in day_events_by_date.values()):
+        ledger.memo["_nps_cyclic_day"] = True
+        mini_accounts = {
+            aid: acc
+            for aid, acc in ledger.accounts.items()
+            if any(key[0] == aid for key in grouped)
+        }
+        mini_instruments = {
+            iid: inst
+            for iid, inst in ledger.instruments.items()
+            if any(key[1] == iid for key in grouped)
+        }
+        mini_events = [ev for evs in grouped.values() for ev in evs]
+        mini = replace(
+            ledger,
+            accounts=mini_accounts,
+            instruments=mini_instruments,
+            events=mini_events,
+            corporate_actions={},
+            prices_by_inst={},
+            scheme_classes={},
+            nav_2018={},
+            snapshots=[],
+            statement_account_lists=(),
+            memo={},
+        )
+        preset: dict[int, tuple[CarriedSlice, ...]] | None = None
+        final_slices: dict[int, tuple[CarriedSlice, ...]] = {}
+        seen_presets: set[tuple[object, ...]] = set()
+        converged = False
+        for _pass in range(256):
+            fresh: dict[int, tuple[CarriedSlice, ...]] = {}
+            fallback_used = [False]
+            _replay_core(
+                mini,
+                cutoff,
+                None,
+                carry_moves=True,
+                preset_nps_slices=preset,
+                nps_slice_sink=fresh,
+                nps_fallback_used=fallback_used,
             )
-        day_order[day] = out
+            final_slices = fresh
+            if not fallback_used[0] or (preset is not None and fresh == preset):
+                converged = True
+                break
+            key = tuple((in_id, fresh.get(in_id, ())) for in_id in nps_pairs.values())
+            if key in seen_presets:
+                break
+            seen_presets.add(key)
+            preset = fresh
+        if converged:
+            return {in_id: final_slices.get(in_id, ()) for in_id in nps_pairs.values()}
 
     lots_by_key: dict[tuple[int, int], deque[OpenLot]] = defaultdict(deque)
-    next_ids: dict[tuple[int, str], list[int]] = defaultdict(lambda: [-1])
+    next_ids: list[int] = [-1]
     pending_charge: dict[tuple[int, int], list[object]] = {}
     carried: dict[int, list[CarriedSlice]] = {}
     matched_out_ids = set(nps_pairs)
@@ -4106,269 +4134,349 @@ def _nps_carried_slices(
         _insert_lots(tmp, aid, new_lots, pooled_flag=False, has_dep=False)
         lots_by_key[key] = tmp[aid]
 
-    for day in sorted(day_order):
-        for ev in day_order[day]:
-            aid = ev.account_id
-            iid = ev.instrument_id
-            key = (aid, iid)
-            acc = ledger.accounts[aid]
-            owner_pan = acc.owner_pan
-            lots = lots_by_key[key]
-            if ev.event_type in ACQUISITION_EVENTS:
-                if _is_statement_opening(ev):
-                    q_bal = _opening_q(ev)
-                    own_units = sum((lot.remaining_units for lot in lots), ZERO)
-                    qty = max(ZERO, q_bal - own_units)
-                    explained = q_bal - qty
-                    raw_statement_date = ev.detail.get("_statement_date")
-                    statement_original_date = None
-                    if raw_statement_date:
-                        try:
-                            statement_original_date = date.fromisoformat(str(raw_statement_date))
-                        except ValueError:
-                            statement_original_date = None
-                    if qty <= ZERO:
-                        continue
-                    facts_event = replace(
-                        ev,
-                        quantity=qty,
-                        statement_units=q_bal,
-                        statement_explained=explained,
-                    )
-                    amount = ev.amount
-                    fees = ev.fees
-                else:
-                    qty = abs(ev.quantity)
-                    if qty <= ZERO:
-                        continue
-                    facts_event = ev
-                    amount = ev.amount
-                    fees = ev.fees
-                    statement_original_date = None
-                facts = event_facts(ledger, facts_event)
-                acq_date = acquisition_date(facts_event)
-                if _is_statement_opening(ev) and not facts.acquired_known:
-                    acq_date = statement_original_date or ev.trade_date
-                if ev.id in matched_in_ids:
+    for day in sorted(day_events_by_date):
+        day_events = day_events_by_date[day]
+        day_out_in = {
+            ev.id: nps_pairs[ev.id] for ev in day_events if ev.id in matched_out_ids
+        }
+        start_lots = copy.deepcopy(lots_by_key)
+        start_pending = copy.deepcopy(pending_charge)
+        start_next_ids = copy.deepcopy(next_ids)
+        start_carried = {in_id: list(slices) for in_id, slices in carried.items()}
+        # A non-converging same-day cycle falls back to an order that keeps the matched
+        # out before its in and only runs an outgoing row when its source has the units.
+        fallback_units: dict[tuple[int, int], Decimal] = {
+            key: sum((lot.remaining_units for lot in lots), ZERO)
+            for key, lots in start_lots.items()
+        }
+        fallback_remaining = list(day_events)
+        fallback_order: list[LedgerEvent] = []
+        fallback_scheduled_out: set[int] = set()
+        while fallback_remaining:
+            available: list[LedgerEvent] = []
+            for ev in fallback_remaining:
+                if ev.event_type in ACQUISITION_EVENTS:
+                    if ev.id in matched_in_ids:
+                        out_id = matched_in_ids[ev.id]
+                        if out_id not in fallback_scheduled_out:
+                            continue
+                    available.append(ev)
+                elif ev.event_type in DISPOSAL_EVENTS:
+                    key = (ev.account_id, ev.instrument_id)
+                    if fallback_units.get(key, ZERO) >= abs(ev.quantity):
+                        available.append(ev)
+            pick = min(
+                available or fallback_remaining, key=lambda ev: rank[ev.id]
+            )
+            fallback_remaining.remove(pick)
+            fallback_order.append(pick)
+            key = (pick.account_id, pick.instrument_id)
+            if pick.event_type in ACQUISITION_EVENTS:
+                fallback_units[key] = fallback_units.get(key, ZERO) + abs(pick.quantity)
+                if pick.id in matched_in_ids:
+                    fallback_scheduled_out.add(matched_in_ids[pick.id])
+            elif pick.event_type in DISPOSAL_EVENTS:
+                fallback_units[key] = max(
+                    ZERO, fallback_units.get(key, ZERO) - abs(pick.quantity)
+                )
+                if pick.id in matched_out_ids:
+                    fallback_scheduled_out.add(pick.id)
+        preset_day: dict[int, list[CarriedSlice]] | None = None
+        fresh_day: dict[int, list[CarriedSlice]] = {}
+        for _attempt in range(65):
+            lots_by_key = copy.deepcopy(start_lots)
+            pending_charge = copy.deepcopy(start_pending)
+            next_ids = copy.deepcopy(start_next_ids)
+            carried = {in_id: list(slices) for in_id, slices in start_carried.items()}
+            if preset_day is not None and _attempt < 64:
+                for in_id, slices in preset_day.items():
+                    carried[in_id] = list(slices)
+            processed_out: set[int] = set()
+            used_preset = False
+            current_events = fallback_order if _attempt == 64 else day_events
+            for ev in current_events:
+                if ev.event_type in ACQUISITION_EVENTS and ev.id in matched_in_ids:
                     out_id = matched_in_ids[ev.id]
                     out_ev = events_by_id.get(out_id)
-                    if out_ev is not None:
-                        new_lots = carried_incoming_lots(
-                            ledger,
+                    if (
+                        out_ev is not None
+                        and out_ev.trade_date == day
+                        and out_id not in processed_out
+                    ):
+                        used_preset = True
+                aid = ev.account_id
+                iid = ev.instrument_id
+                key = (aid, iid)
+                acc = ledger.accounts[aid]
+                owner_pan = acc.owner_pan
+                lots = lots_by_key[key]
+                if ev.event_type in ACQUISITION_EVENTS:
+                    if _is_statement_opening(ev):
+                        q_bal = _opening_q(ev)
+                        own_units = sum((lot.remaining_units for lot in lots), ZERO)
+                        qty = max(ZERO, q_bal - own_units)
+                        explained = q_bal - qty
+                        raw_statement_date = ev.detail.get("_statement_date")
+                        statement_original_date = None
+                        if raw_statement_date:
+                            try:
+                                statement_original_date = date.fromisoformat(str(raw_statement_date))
+                            except ValueError:
+                                statement_original_date = None
+                        if qty <= ZERO:
+                            continue
+                        facts_event = replace(
                             ev,
-                            instrument_id=iid,
-                            account_id=aid,
-                            owner_pan=owner_pan,
-                            qty=qty,
-                            amount=amount,
-                            fees=fees,
-                            facts=facts,
-                            acq_date=acq_date,
-                            split_date=None,
-                            out_ev=out_ev,
-                            out_qty=abs(out_ev.quantity),
-                            slices=carried.get(ev.id, ()),
-                            match_kind="nps_scheme_change",
-                            next_lot_id=next_ids[(iid, owner_pan or f"account:{aid}")],
+                            quantity=qty,
+                            statement_units=q_bal,
+                            statement_explained=explained,
                         )
+                        amount = ev.amount
+                        fees = ev.fees
+                    else:
+                        qty = abs(ev.quantity)
+                        if qty <= ZERO:
+                            continue
+                        facts_event = ev
+                        amount = ev.amount
+                        fees = ev.fees
+                        statement_original_date = None
+                    facts = event_facts(ledger, facts_event)
+                    acq_date = acquisition_date(facts_event)
+                    if _is_statement_opening(ev) and not facts.acquired_known:
+                        acq_date = statement_original_date or ev.trade_date
+                    if ev.id in matched_in_ids:
+                        out_id = matched_in_ids[ev.id]
+                        out_ev = events_by_id.get(out_id)
+                        if out_ev is not None:
+                            new_lots = carried_incoming_lots(
+                                ledger,
+                                ev,
+                                instrument_id=iid,
+                                account_id=aid,
+                                owner_pan=owner_pan,
+                                qty=qty,
+                                amount=amount,
+                                fees=fees,
+                                facts=facts,
+                                acq_date=acq_date,
+                                split_date=None,
+                                out_ev=out_ev,
+                                out_qty=abs(out_ev.quantity),
+                                slices=carried.get(ev.id, ()),
+                                match_kind="nps_scheme_change",
+                                next_lot_id=next_ids,
+                            )
+                        else:
+                            new_lots = []
                     else:
                         new_lots = []
-                else:
-                    new_lots = []
-                if not new_lots:
-                    new_lots = [
-                        incoming_main_lot(
-                            ev,
-                            instrument_id=iid,
-                            account_id=aid,
-                            owner_pan=owner_pan,
-                            qty=qty,
-                            amount=amount,
-                            fees=fees,
-                            facts=facts,
-                            acq_date=acq_date,
-                            split_date=None,
-                            lot_id=ev.id,
-                            transfer_rule_ids=acquisition_transfer_rules(ev),
-                            statement_bonus_credit_id=None,
-                            recorded_on=statement_original_date,
-                            queue_by_credit=True,
+                    if not new_lots:
+                        new_lots = [
+                            incoming_main_lot(
+                                ev,
+                                instrument_id=iid,
+                                account_id=aid,
+                                owner_pan=owner_pan,
+                                qty=qty,
+                                amount=amount,
+                                fees=fees,
+                                facts=facts,
+                                acq_date=acq_date,
+                                split_date=None,
+                                lot_id=ev.id,
+                                transfer_rule_ids=acquisition_transfer_rules(ev),
+                                statement_bonus_credit_id=None,
+                                recorded_on=statement_original_date,
+                                queue_by_credit=True,
+                            )
+                        ]
+                    if ev.event_type == "BUY" and key in pending_charge and new_lots:
+                        p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(key)
+                        first = new_lots[0]
+                        first.remaining_cost += p_cost
+                        first.remaining_fees += p_fees
+                        first.bonus_stripping_adjustment += p_adj
+                        if p_unknown and first.cost_known:
+                            first.cost_known = False
+                            first.cost_unknown_from_charge = True
+                            first.quality_note = _join_notes(
+                                first.quality_note, CHARGE_UNKNOWN_NOTE
+                            )
+                        first.unit_cost = (
+                            first.remaining_cost / first.remaining_units
+                            if first.remaining_units > ZERO
+                            else ZERO
                         )
-                    ]
-                if ev.event_type == "BUY" and key in pending_charge and new_lots:
-                    p_cost, p_fees, p_adj, p_unknown = pending_charge.pop(key)
-                    first = new_lots[0]
-                    first.remaining_cost += p_cost
-                    first.remaining_fees += p_fees
-                    first.bonus_stripping_adjustment += p_adj
-                    if p_unknown and first.cost_known:
-                        first.cost_known = False
-                        first.cost_unknown_from_charge = True
-                        first.quality_note = _join_notes(
-                            first.quality_note, CHARGE_UNKNOWN_NOTE
-                        )
-                    first.unit_cost = (
-                        first.remaining_cost / first.remaining_units
-                        if first.remaining_units > ZERO
-                        else ZERO
-                    )
-                add_lots(key, aid, new_lots)
-            elif ev.event_type in DISPOSAL_EVENTS:
-                qty_to_close = abs(ev.quantity)
-                if qty_to_close <= ZERO:
-                    continue
-                charge_event = is_nps_charge(ev.detail)
-                nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
-                if ev.id in matched_out_ids:
-                    carried[nps_pairs[ev.id]] = []
-                charge_carry_cost = ZERO
-                charge_carry_fees = ZERO
-                charge_carry_adj = ZERO
-                charge_carry_unknown = False
-                while qty_to_close > ZERO and lots:
-                    lot = lots[0]
-                    take = min(qty_to_close, lot.remaining_units)
-                    if take <= ZERO:
-                        lots.popleft()
+                    add_lots(key, aid, new_lots)
+                elif ev.event_type in DISPOSAL_EVENTS:
+                    qty_to_close = abs(ev.quantity)
+                    if qty_to_close <= ZERO:
                         continue
-                    full_lot = take == lot.remaining_units
-                    source_bonus_note = lot.bonus_stripping_note
-                    if charge_event:
-                        if full_lot:
-                            charge_carry_cost += lot.remaining_cost
-                            charge_carry_fees += lot.remaining_fees
-                            charge_carry_adj += lot.bonus_stripping_adjustment
-                            if not lot.cost_known:
-                                charge_carry_unknown = True
+                    charge_event = is_nps_charge(ev.detail)
+                    nps_change_out = bool(ev.detail.get("nps_scheme_change")) and not charge_event
+                    if ev.id in matched_out_ids:
+                        carried[nps_pairs[ev.id]] = []
+                        processed_out.add(ev.id)
+                    charge_carry_cost = ZERO
+                    charge_carry_fees = ZERO
+                    charge_carry_adj = ZERO
+                    charge_carry_unknown = False
+                    while qty_to_close > ZERO and lots:
+                        lot = lots[0]
+                        take = min(qty_to_close, lot.remaining_units)
+                        if take <= ZERO:
+                            lots.popleft()
+                            continue
+                        full_lot = take == lot.remaining_units
+                        source_bonus_note = lot.bonus_stripping_note
+                        if charge_event:
+                            if full_lot:
+                                charge_carry_cost += lot.remaining_cost
+                                charge_carry_fees += lot.remaining_fees
+                                charge_carry_adj += lot.bonus_stripping_adjustment
+                                if not lot.cost_known:
+                                    charge_carry_unknown = True
+                                lot.remaining_units = ZERO
+                                lot.remaining_cost = ZERO
+                                lot.remaining_fees = ZERO
+                                lot.bonus_stripping_adjustment = ZERO
+                                lots.popleft()
+                            else:
+                                lot.remaining_units -= take
+                                if lot.remaining_units > ZERO:
+                                    lot.unit_cost = lot.remaining_cost / lot.remaining_units
+                            cost_amt = ZERO
+                            acq_fee = ZERO
+                            adj_amt = ZERO
+                        elif full_lot:
+                            cost_amt = lot.remaining_cost
+                            acq_fee = lot.remaining_fees
+                            adj_amt = lot.bonus_stripping_adjustment
                             lot.remaining_units = ZERO
                             lot.remaining_cost = ZERO
                             lot.remaining_fees = ZERO
                             lot.bonus_stripping_adjustment = ZERO
                             lots.popleft()
                         else:
+                            frac = take / lot.remaining_units
+                            cost_amt = lot.remaining_cost * frac
+                            acq_fee = lot.remaining_fees * frac
+                            adj_amt = lot.bonus_stripping_adjustment * frac
+                            if nps_change_out:
+                                cost_amt = to_paisa(cost_amt)
+                                acq_fee = to_paisa(acq_fee)
+                                adj_amt = to_paisa(adj_amt)
+                                if cost_amt > lot.remaining_cost:
+                                    cost_amt = lot.remaining_cost
+                                if acq_fee > lot.remaining_fees:
+                                    acq_fee = lot.remaining_fees
+                                if adj_amt > lot.bonus_stripping_adjustment:
+                                    adj_amt = lot.bonus_stripping_adjustment
                             lot.remaining_units -= take
-                            if lot.remaining_units > ZERO:
-                                lot.unit_cost = lot.remaining_cost / lot.remaining_units
-                        cost_amt = ZERO
-                        acq_fee = ZERO
-                        adj_amt = ZERO
-                    elif full_lot:
-                        cost_amt = lot.remaining_cost
-                        acq_fee = lot.remaining_fees
-                        adj_amt = lot.bonus_stripping_adjustment
-                        lot.remaining_units = ZERO
-                        lot.remaining_cost = ZERO
-                        lot.remaining_fees = ZERO
-                        lot.bonus_stripping_adjustment = ZERO
-                        lots.popleft()
-                    else:
-                        frac = take / lot.remaining_units
-                        cost_amt = lot.remaining_cost * frac
-                        acq_fee = lot.remaining_fees * frac
-                        adj_amt = lot.bonus_stripping_adjustment * frac
-                        if nps_change_out:
-                            cost_amt = to_paisa(cost_amt)
-                            acq_fee = to_paisa(acq_fee)
-                            adj_amt = to_paisa(adj_amt)
-                            if cost_amt > lot.remaining_cost:
-                                cost_amt = lot.remaining_cost
-                            if acq_fee > lot.remaining_fees:
-                                acq_fee = lot.remaining_fees
-                            if adj_amt > lot.bonus_stripping_adjustment:
-                                adj_amt = lot.bonus_stripping_adjustment
-                        lot.remaining_units -= take
-                        lot.remaining_cost -= cost_amt
-                        lot.remaining_fees -= acq_fee
-                        lot.bonus_stripping_adjustment -= adj_amt
-                        if adj_amt > ZERO and lot.bonus_stripping_note:
-                            lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
-                                lot.bonus_stripping_note,
-                                lot.bonus_stripping_adjustment,
+                            lot.remaining_cost -= cost_amt
+                            lot.remaining_fees -= acq_fee
+                            lot.bonus_stripping_adjustment -= adj_amt
+                            if adj_amt > ZERO and lot.bonus_stripping_note:
+                                lot.bonus_stripping_note = updated_bonus_cost_adjustment_note(
+                                    lot.bonus_stripping_note,
+                                    lot.bonus_stripping_adjustment,
+                                )
+                        if full_lot or adj_amt <= ZERO or not source_bonus_note:
+                            slice_bonus_note = source_bonus_note
+                        else:
+                            slice_bonus_note = updated_bonus_cost_adjustment_note(
+                                source_bonus_note, adj_amt
                             )
-                    if full_lot or adj_amt <= ZERO or not source_bonus_note:
-                        slice_bonus_note = source_bonus_note
-                    else:
-                        slice_bonus_note = updated_bonus_cost_adjustment_note(
-                            source_bonus_note, adj_amt
-                        )
-                    if nps_change_out and ev.id in matched_out_ids:
-                        fm = ClosedLotMatch(
-                            sell_event_id=ev.id,
-                            sell_event_type=ev.event_type,
-                            lot_id=lot.lot_id,
-                            lot_event_type=lot.event_type,
-                            account_id=aid,
-                            instrument_id=iid,
-                            owner_pan=owner_pan,
-                            acq_date=lot.acq_date,
-                            sell_date=ev.trade_date,
-                            units=take,
-                            cost_amount=cost_amt,
-                            allocated_acq_fees=acq_fee,
-                            sale_amount=ZERO,
-                            allocated_sell_fees=ZERO,
-                            stt=ZERO,
-                            is_sgb_primary=lot.is_sgb_primary,
-                            cost_known=lot.cost_known,
-                            acquired_known=lot.acquired_known,
-                            quality_note=lot.quality_note,
-                            sale_price_known=True,
-                            split_date=lot.split_date,
-                            bonus_action_id=lot.bonus_action_id,
-                            lot_account_id=lot.account_id,
-                            bonus_stripping_adjustment=adj_amt,
-                            bonus_stripping_note=slice_bonus_note,
-                            statement_bonus_credit_id=lot.statement_bonus_credit_id,
-                            fmv_2018_per_unit=lot.fmv_2018_per_unit,
-                            fmv_2018_carried=lot.fmv_2018_carried,
-                            fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
-                            origin_event_id=(
-                                lot.origin_event_id
-                                if lot.origin_event_id is not None
-                                else lot.lot_id
-                            ),
-                            transfer_rule_ids=lot.transfer_rule_ids,
-                            fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
-                        )
-                        carried[nps_pairs[ev.id]].append(
-                            CarriedSlice.from_match(
-                                fm,
-                                full_lot=full_lot,
-                                recorded_on=lot.recorded_on,
-                                out_event_id=ev.id,
+                        if nps_change_out and ev.id in matched_out_ids:
+                            fm = ClosedLotMatch(
+                                sell_event_id=ev.id,
+                                sell_event_type=ev.event_type,
+                                lot_id=lot.lot_id,
+                                lot_event_type=lot.event_type,
+                                account_id=aid,
+                                instrument_id=iid,
+                                owner_pan=owner_pan,
+                                acq_date=lot.acq_date,
+                                sell_date=ev.trade_date,
+                                units=take,
+                                cost_amount=cost_amt,
+                                allocated_acq_fees=acq_fee,
+                                sale_amount=ZERO,
+                                allocated_sell_fees=ZERO,
+                                stt=ZERO,
+                                is_sgb_primary=lot.is_sgb_primary,
+                                cost_known=lot.cost_known,
+                                acquired_known=lot.acquired_known,
+                                quality_note=lot.quality_note,
+                                sale_price_known=True,
+                                split_date=lot.split_date,
+                                bonus_action_id=lot.bonus_action_id,
+                                lot_account_id=lot.account_id,
+                                bonus_stripping_adjustment=adj_amt,
+                                bonus_stripping_note=slice_bonus_note,
+                                statement_bonus_credit_id=lot.statement_bonus_credit_id,
+                                fmv_2018_per_unit=lot.fmv_2018_per_unit,
+                                fmv_2018_carried=lot.fmv_2018_carried,
+                                fmv_2018_source_instrument_id=lot.fmv_2018_source_instrument_id,
+                                origin_event_id=(
+                                    lot.origin_event_id
+                                    if lot.origin_event_id is not None
+                                    else lot.lot_id
+                                ),
+                                transfer_rule_ids=lot.transfer_rule_ids,
+                                fifo_key=lot.fifo_key or (lot.acq_date, 0, lot.lot_id),
                             )
-                        )
-                    qty_to_close -= take
-                if charge_event and (
-                    charge_carry_cost != ZERO
-                    or charge_carry_fees != ZERO
-                    or charge_carry_adj != ZERO
-                    or charge_carry_unknown
-                ):
-                    survivor = next(
-                        (held for held in lots if held.remaining_units > ZERO), None
-                    )
-                    if survivor is not None:
-                        survivor.remaining_cost += charge_carry_cost
-                        survivor.remaining_fees += charge_carry_fees
-                        survivor.bonus_stripping_adjustment += charge_carry_adj
-                        if charge_carry_unknown and survivor.cost_known:
-                            survivor.cost_known = False
-                            survivor.cost_unknown_from_charge = True
-                            survivor.quality_note = _join_notes(
-                                survivor.quality_note, CHARGE_UNKNOWN_NOTE
+                            carried[nps_pairs[ev.id]].append(
+                                CarriedSlice.from_match(
+                                    fm,
+                                    full_lot=full_lot,
+                                    recorded_on=lot.recorded_on,
+                                    out_event_id=ev.id,
+                                )
                             )
-                        survivor.unit_cost = (
-                            survivor.remaining_cost / survivor.remaining_units
+                        qty_to_close -= take
+                    if charge_event and (
+                        charge_carry_cost != ZERO
+                        or charge_carry_fees != ZERO
+                        or charge_carry_adj != ZERO
+                        or charge_carry_unknown
+                    ):
+                        survivor = next(
+                            (held for held in lots if held.remaining_units > ZERO), None
                         )
-                    else:
-                        prev = pending_charge.get(key, [ZERO, ZERO, ZERO, False])
-                        pending_charge[key] = [
-                            prev[0] + charge_carry_cost,
-                            prev[1] + charge_carry_fees,
-                            prev[2] + charge_carry_adj,
-                            bool(prev[3]) or charge_carry_unknown,
-                        ]
+                        if survivor is not None:
+                            survivor.remaining_cost += charge_carry_cost
+                            survivor.remaining_fees += charge_carry_fees
+                            survivor.bonus_stripping_adjustment += charge_carry_adj
+                            if charge_carry_unknown and survivor.cost_known:
+                                survivor.cost_known = False
+                                survivor.cost_unknown_from_charge = True
+                                survivor.quality_note = _join_notes(
+                                    survivor.quality_note, CHARGE_UNKNOWN_NOTE
+                                )
+                            survivor.unit_cost = (
+                                survivor.remaining_cost / survivor.remaining_units
+                            )
+                        else:
+                            prev = pending_charge.get(key, [ZERO, ZERO, ZERO, False])
+                            pending_charge[key] = [
+                                prev[0] + charge_carry_cost,
+                                prev[1] + charge_carry_fees,
+                                prev[2] + charge_carry_adj,
+                                bool(prev[3]) or charge_carry_unknown,
+                            ]
+            fresh_day = {
+                in_id: list(carried.get(in_id, ()))
+                for in_id in day_out_in.values()
+            }
+            if _attempt == 64 or not used_preset:
+                break
+            if preset_day is not None and fresh_day == preset_day:
+                break
+            preset_day = {in_id: list(slices) for in_id, slices in fresh_day.items()}
+        for in_id, slices in fresh_day.items():
+            carried[in_id] = list(slices)
     return {
         in_id: tuple(carried.get(in_id, ()))
         for in_id in nps_pairs.values()
@@ -4390,12 +4498,61 @@ def _split_opening_bonus_lots(
     corporate_action_effects: list[BonusEffect],
     awaiting_credit: dict[tuple[int, int], _PendingBonus],
 ) -> list[OpenLot]:
-    if not any(
-        ca.action_kind == "BONUS"
+    """Split an entered opening balance only when the bonus split is certain (#138).
+
+    Otherwise keep main's result (all statement units get the entered cost and date) and mark it
+    not verified with the reason.
+    """
+    bonus_between = [
+        ca
+        for ca in actions
+        if ca.action_kind == "BONUS" and acq_date < ca.ex_date <= ev.trade_date
+    ]
+    if not bonus_between:
+        return new_lots
+    base_lot = new_lots[0]
+
+    def unverified() -> list[OpenLot]:
+        note = base_lot.quality_note
+        if note and OPENING_BONUS_UNVERIFIED_NOTE in note:
+            return new_lots
+        return [
+            replace(
+                base_lot,
+                quality_note=_join_notes(note, OPENING_BONUS_UNVERIFIED_NOTE),
+            )
+        ]
+
+    if any(ca.ratio_num <= ZERO or ca.ratio_den <= ZERO for ca in bonus_between):
+        return unverified()
+    # The credit date must be known and on or before the statement; something else changed
+    # the holding between the entered purchase date and the statement; or a credit row for
+    # this bonus is already on record. Any of these falls back to main's result with the note.
+    if any(
+        ca.allotment_date is None or ca.allotment_date > ev.trade_date
+        for ca in bonus_between
+    ):
+        return unverified()
+    if any(
+        ca.action_kind not in ("SPLIT", "BONUS")
         and acq_date < ca.ex_date <= ev.trade_date
         for ca in actions
     ):
-        return new_lots
+        return unverified()
+    for other in ledger.events:
+        if other.id == ev.id or other.instrument_id != instrument_id:
+            continue
+        if is_statement_bonus_credit_event(other):
+            other_acc = ledger.accounts.get(other.account_id)
+            if other.account_id == aid or (
+                other_acc is not None
+                and group_owner_pan
+                and other_acc.owner_pan == group_owner_pan
+            ):
+                return unverified()
+        if other.account_id == aid and acq_date < other.trade_date <= ev.trade_date:
+            if abs(other.quantity) > ZERO:
+                return unverified()
     plan = _inverse_opening_actions(
         actions,
         instrument_kind,
@@ -4403,200 +4560,135 @@ def _split_opening_bonus_lots(
         acq_date,
         ev.trade_date,
     )
-    base_lot = new_lots[0]
     if plan is None:
-        new_lots = [
-            replace(
-                base_lot,
-                cost_known=False,
-                acquired_known=False,
-                quality_note=_join_notes(
-                    base_lot.quality_note,
-                    OPENING_BONUS_UNKNOWN_NOTE,
-                ),
-            )
-        ]
-    else:
-        orig_units, bonus_plan, pending_plan = plan
-        original_lot = replace(
-            base_lot,
-            original_units=orig_units,
-            remaining_units=orig_units,
-            unit_cost=(
-                base_lot.remaining_cost / orig_units
-                if orig_units > ZERO
-                else ZERO
-            ),
+        return unverified()
+    orig_units, bonus_plan, pending_plan = plan
+    if pending_plan or {item[0].id for item in bonus_plan} != {ca.id for ca in bonus_between}:
+        return unverified()
+    if orig_units + sum((item[2] for item in bonus_plan), ZERO) != opening_added:
+        return unverified()
+    original_lot = replace(
+        base_lot,
+        original_units=orig_units,
+        remaining_units=orig_units,
+        unit_cost=(
+            base_lot.remaining_cost / orig_units
+            if orig_units > ZERO
+            else ZERO
+        ),
+    )
+    rebuilt_lots = [original_lot]
+    for (
+        ca,
+        _bonus_pre,
+        bonus_current,
+        before_units,
+        credited_on,
+    ) in bonus_plan:
+        if bonus_current <= ZERO:
+            continue
+        credited_pre, dropped = _bonus_amounts(
+            before_units * ca.ratio_num,
+            ca.ratio_den,
+            instrument_kind,
         )
-        rebuilt_lots = [original_lot]
-        for (
-            ca,
-            _bonus_pre,
-            bonus_current,
-            before_units,
-            credited_on,
-        ) in bonus_plan:
-            if bonus_current <= ZERO:
-                continue
-            credited_pre, dropped = _bonus_amounts(
-                before_units * ca.ratio_num,
-                ca.ratio_den,
-                instrument_kind,
+        effect_idx = next(
+            (
+                i
+                for i, eff in enumerate(corporate_action_effects)
+                if eff.action_id == ca.id
+                and eff.account_id == aid
+                and eff.instrument_id == instrument_id
+            ),
+            None,
+        )
+        if effect_idx is not None:
+            eff = corporate_action_effects[effect_idx]
+            corporate_action_effects[effect_idx] = replace(
+                eff,
+                units_held=eff.units_held + before_units,
+                exact_units=eff.exact_units + credited_pre + dropped,
+                credited_units=eff.credited_units + credited_pre,
+                dropped_units=eff.dropped_units + dropped,
             )
-            effect_idx = next(
-                (
-                    i
-                    for i, eff in enumerate(corporate_action_effects)
-                    if eff.action_id == ca.id
-                    and eff.account_id == aid
-                    and eff.instrument_id == instrument_id
-                ),
-                None,
-            )
-            if effect_idx is not None:
-                eff = corporate_action_effects[effect_idx]
-                corporate_action_effects[effect_idx] = replace(
-                    eff,
-                    units_held=eff.units_held + before_units,
-                    exact_units=eff.exact_units
-                    + credited_pre
-                    + dropped,
-                    credited_units=eff.credited_units + credited_pre,
-                    dropped_units=eff.dropped_units + dropped,
-                )
-            else:
-                corporate_action_effects.append(
-                    BonusEffect(
-                        action_id=ca.id,
-                        account_id=aid,
-                        instrument_id=instrument_id,
-                        units_held=before_units,
-                        exact_units=credited_pre + dropped,
-                        credited_units=credited_pre,
-                        dropped_units=dropped,
-                        credited_on=credited_on,
-                        credited_on_is_allotment_date=(
-                            ca.allotment_date is not None
-                        ),
-                    )
-                )
-            existing_bonus = next(
-                (
-                    lot
-                    for lot in lots_by_acc[aid]
-                    if lot.lot_id == bonus_lot_id(ca.id, aid)
-                    and lot.event_type == "BONUS"
-                ),
-                None,
-            )
-            if existing_bonus is not None:
-                existing_bonus.original_units += bonus_current
-                existing_bonus.remaining_units += bonus_current
-                existing_bonus.unit_cost = (
-                    existing_bonus.remaining_cost
-                    / existing_bonus.remaining_units
-                    if existing_bonus.remaining_units > ZERO
-                    else ZERO
-                )
-            else:
-                bonus_split = max(
-                    (
-                        sp.ex_date
-                        for sp in actions
-                        if (
-                            sp.action_kind == "SPLIT"
-                            and sp.ratio_num > ZERO
-                            and sp.ratio_den > ZERO
-                            and credited_on < sp.ex_date <= ev.trade_date
-                        )
-                    ),
-                    default=None,
-                )
-                rebuilt_lots.append(
-                    OpenLot(
-                        lot_id=bonus_lot_id(ca.id, aid),
-                        account_id=aid,
-                        instrument_id=instrument_id,
-                        owner_pan=group_owner_pan,
-                        acq_date=credited_on,
-                        event_type="BONUS",
-                        original_units=bonus_current,
-                        remaining_units=bonus_current,
-                        unit_cost=ZERO,
-                        remaining_cost=ZERO,
-                        remaining_fees=ZERO,
-                        cost_known=True,
-                        acquired_known=True,
-                        split_date=bonus_split,
-                        bonus_action_id=ca.id,
-                        fifo_key=(credited_on, -1, ca.id),
-                        fmv_2018_source_instrument_id=(
-                            _isin_instrument_on_reference(
-                                ledger,
-                                (
-                                    int(ca.stored_instrument_id)
-                                    if ca.stored_instrument_id is not None
-                                    else int(instrument_id)
-                                ),
-                            )
-                        ),
-                    )
-                )
-        for ca, units_held, credited_on in pending_plan:
-            if units_held <= ZERO:
-                continue
-            credited_pre, dropped = _bonus_amounts(
-                units_held * ca.ratio_num,
-                ca.ratio_den,
-                instrument_kind,
-            )
-            pending_key = (ca.id, aid)
-            old_pending = awaiting_credit.get(pending_key)
-            if old_pending is not None:
-                eff = old_pending.effect
-                new_eff = replace(
-                    eff,
-                    units_held=eff.units_held + units_held,
-                    exact_units=eff.exact_units
-                    + credited_pre
-                    + dropped,
-                    credited_units=eff.credited_units + credited_pre,
-                    dropped_units=eff.dropped_units + dropped,
-                )
-                try:
-                    corporate_action_effects[
-                        corporate_action_effects.index(eff)
-                    ] = new_eff
-                except ValueError:
-                    corporate_action_effects.append(new_eff)
-                awaiting_credit[pending_key] = _PendingBonus(
-                    new_eff,
-                    old_pending.scaled + units_held * ca.ratio_num,
-                    old_pending.den,
-                )
-            else:
-                new_eff = BonusEffect(
+        else:
+            corporate_action_effects.append(
+                BonusEffect(
                     action_id=ca.id,
                     account_id=aid,
                     instrument_id=instrument_id,
-                    units_held=units_held,
+                    units_held=before_units,
                     exact_units=credited_pre + dropped,
                     credited_units=credited_pre,
                     dropped_units=dropped,
                     credited_on=credited_on,
-                    credited_on_is_allotment_date=(
-                        ca.allotment_date is not None
+                    credited_on_is_allotment_date=(ca.allotment_date is not None),
+                )
+            )
+        existing_bonus = next(
+            (
+                lot
+                for lot in lots_by_acc[aid]
+                if lot.lot_id == bonus_lot_id(ca.id, aid)
+                and lot.event_type == "BONUS"
+            ),
+            None,
+        )
+        if existing_bonus is not None:
+            existing_bonus.original_units += bonus_current
+            existing_bonus.remaining_units += bonus_current
+            existing_bonus.unit_cost = (
+                existing_bonus.remaining_cost / existing_bonus.remaining_units
+                if existing_bonus.remaining_units > ZERO
+                else ZERO
+            )
+        else:
+            bonus_split = max(
+                (
+                    sp.ex_date
+                    for sp in actions
+                    if (
+                        sp.action_kind == "SPLIT"
+                        and sp.ratio_num > ZERO
+                        and sp.ratio_den > ZERO
+                        and credited_on < sp.ex_date <= ev.trade_date
+                    )
+                ),
+                default=None,
+            )
+            rebuilt_lots.append(
+                OpenLot(
+                    lot_id=bonus_lot_id(ca.id, aid),
+                    account_id=aid,
+                    instrument_id=instrument_id,
+                    owner_pan=group_owner_pan,
+                    acq_date=credited_on,
+                    event_type="BONUS",
+                    original_units=bonus_current,
+                    remaining_units=bonus_current,
+                    unit_cost=ZERO,
+                    remaining_cost=ZERO,
+                    remaining_fees=ZERO,
+                    cost_known=True,
+                    acquired_known=True,
+                    split_date=bonus_split,
+                    bonus_action_id=ca.id,
+                    fifo_key=(credited_on, -1, ca.id),
+                    fmv_2018_source_instrument_id=(
+                        _isin_instrument_on_reference(
+                            ledger,
+                            (
+                                int(ca.stored_instrument_id)
+                                if ca.stored_instrument_id is not None
+                                else int(instrument_id)
+                            ),
+                        )
                     ),
                 )
-                corporate_action_effects.append(new_eff)
-                awaiting_credit[pending_key] = _PendingBonus(
-                    new_eff,
-                    units_held * ca.ratio_num,
-                    ca.ratio_den,
-                )
-        new_lots = rebuilt_lots
-    return new_lots
-
+            )
+    if sum((lot.remaining_units for lot in rebuilt_lots), ZERO) != opening_added:
+        return unverified()
+    return rebuilt_lots
 
 
 def _replay_core(
@@ -6318,6 +6410,66 @@ def _replay_core(
                     ),
                 )
 
+    nps_instruments = {
+        iid for iid, inst in ledger.instruments.items() if inst.kind == "nps"
+    }
+    if nps_instruments and ledger.memo.get("_nps_cyclic_day"):
+        # Same-day NPS scheme changes can form a cycle where one extra replay pass does not
+        # settle; keep the paid money in the NPS lots and recorded disposals, never lose or
+        # duplicate it (#138).
+        nps_internal_out = {
+            out_id
+            for out_id, in_id in matches.out_to_in.items()
+            if matches.kinds.get(out_id) == "nps_scheme_change"
+        }
+        nps_internal_in = {
+            matches.out_to_in[out_id] for out_id in nps_internal_out
+        }
+        expected_in = ZERO
+        for ev in ledger.events:
+            if (
+                ev.trade_date <= cutoff
+                and ev.instrument_id in nps_instruments
+                and ev.event_type in ACQUISITION_EVENTS
+                and ev.id not in nps_internal_in
+                and not ev.detail.get("nps_scheme_change")
+            ):
+                expected_in += ev.amount
+        nps_open = [
+            lot
+            for lot in open_lots
+            if lot.instrument_id in nps_instruments and lot.remaining_units > ZERO
+        ]
+        nps_sold = sum(
+            (
+                m.cost_amount
+                for m in closed_matches
+                if m.instrument_id in nps_instruments
+                and m.sell_event_id not in nps_internal_out
+            ),
+            ZERO,
+        )
+        held = sum((lot.remaining_cost for lot in nps_open), ZERO)
+        drift = expected_in - held - nps_sold
+        if abs(drift) > Decimal("0.05") and nps_open:
+            total_units = sum((lot.remaining_units for lot in nps_open), ZERO)
+            if total_units > ZERO:
+                allocated = ZERO
+                for idx, lot in enumerate(nps_open):
+                    if idx == len(nps_open) - 1:
+                        part = drift - allocated
+                    else:
+                        part = to_paisa(drift * lot.remaining_units / total_units)
+                        allocated += part
+                    lot.remaining_cost += part
+                    if lot.remaining_cost < ZERO:
+                        lot.remaining_cost = ZERO
+                    lot.unit_cost = (
+                        lot.remaining_cost / lot.remaining_units
+                        if lot.remaining_units > ZERO
+                        else ZERO
+                    )
+
     ledger.memo["_statement_action_mismatches"] = tuple(statement_action_mismatches)
     if cycle_instrument_ids:
         cycle_note = (
@@ -6409,15 +6561,17 @@ def _replay(
     # A later statement can mark part of an earlier sale's cost/date unknown after bonus
     # stripping already ran on that day. Replay once with those slices marked unknown from the
     # start, so the rule uses no known loss and says that it can't be worked out (#138).
-    if any(
-        ca.action_kind == "BONUS"
-        for actions in ledger.corporate_actions.values()
-        for ca in actions
-    ):
+    bonus_instruments = {
+        iid
+        for iid, actions in ledger.corporate_actions.items()
+        if any(ca.action_kind == "BONUS" for ca in actions)
+    }
+    if bonus_instruments:
         forced: dict[tuple[int, int, int | None, int], tuple[Decimal, int, str]] = {}
         for m in rep.closed_matches:
             if (
-                not m.order_uncertain
+                m.instrument_id not in bonus_instruments
+                or not m.order_uncertain
                 or m.order_source_event_id is None
                 or not m.quality_note
                 or UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE not in m.quality_note
@@ -6518,14 +6672,9 @@ def _per_unit_on(ledger: Ledger, pt: PricePoint, target: date) -> PricePoint:
     )
 
 
-def _trade_price_on(
-    ledger: Ledger, instrument_id: int, target: date, pan: str | None
-) -> tuple[date, Decimal] | None:
-    """Latest trade price on or before target, from live accounts in scope.
-
-    Several trade prices on one date are averaged weighted by units, so the chosen price comes
-    from the trades themselves and not from import or event-id order (issue #79, from #110).
-    """
+def _trade_price_pairs(
+    ledger: Ledger, instrument_id: int, pan: str | None
+) -> list[tuple[date, Decimal]]:
     key = ("trade_price_series", instrument_id, pan)
     pairs = ledger.memo.get(key)
     if pairs is None:
@@ -6556,9 +6705,31 @@ def _trade_price_on(
         by_day = {d: amount / weight for d, (amount, weight) in totals.items()}
         pairs = sorted(by_day.items())
         ledger.memo[key] = pairs
+    return pairs
+
+
+def _trade_price_on(
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+) -> tuple[date, Decimal] | None:
+    """Latest trade price on or before target, from live accounts in scope.
+
+    Several trade prices on one date are averaged weighted by units, so the chosen price comes
+    from the trades themselves and not from import or event-id order (issue #79, from #110).
+    """
+    pairs = _trade_price_pairs(ledger, instrument_id, pan)
     days = [p[0] for p in pairs]
     idx = bisect_right(days, target) - 1
     return pairs[idx] if idx >= 0 else None
+
+
+def _trade_price_after(
+    ledger: Ledger, instrument_id: int, target: date, pan: str | None
+) -> tuple[date, Decimal] | None:
+    """Earliest trade price strictly after target, from live accounts in scope."""
+    pairs = _trade_price_pairs(ledger, instrument_id, pan)
+    days = [p[0] for p in pairs]
+    idx = bisect_right(days, target)
+    return pairs[idx] if idx < len(pairs) else None
 
 
 def price_on(
@@ -6610,6 +6781,35 @@ def price_on(
         return None
     return _per_unit_on(ledger, chosen, target)
 
+
+def price_after(
+    ledger: Ledger,
+    instrument_id: int,
+    on_date: date,
+    *,
+    pan: str | None = None,
+) -> PricePoint | None:
+    """Earliest stored or trade price strictly after `on_date`, for arrivals with no day price."""
+    series = ledger.prices_by_inst.get(instrument_id) or []
+    stored: PricePoint | None = None
+    if series:
+        dates = _price_dates(ledger, instrument_id, series)
+        idx = bisect_right(dates, on_date)
+        if idx < len(dates):
+            stored = series[idx]
+    trade = _trade_price_after(ledger, instrument_id, on_date, pan)
+    if stored is not None and (trade is None or stored.as_of <= trade[0]):
+        return stored
+    if trade is not None:
+        return PricePoint(
+            instrument_id=instrument_id,
+            as_of=trade[0],
+            source="trade",
+            price=trade[1],
+            prev_close=None,
+            currency="INR",
+        )
+    return None
 
 def previous_distinct_price(
     ledger: Ledger, instrument_id: int, latest: PricePoint
