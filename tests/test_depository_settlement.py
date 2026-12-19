@@ -1192,7 +1192,7 @@ def test_round3_xiv_b_two_demat_accounts_one_pan_routing_and_undo(env) -> None:
     assert h.cost_unknown_units == Decimal("5")
     rep = realized(conn)
     assert rep.excluded_sales_count == 1 and rep.incomplete_rows[0].units == Decimal("5")
-    assert rep.incomplete_rows[0].actual_cost == Decimal("5000.00")
+    assert rep.incomplete_rows[0].actual_cost is None
     assert all(r.status == "match" for r in reconcile(conn))
     reverse_import(conn, tb_id)
     assert units(conn, REL) == Decimal("10")

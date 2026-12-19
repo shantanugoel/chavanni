@@ -439,9 +439,10 @@ class OpenLot:
     # Date the lot is queued for FIFO selling: the credit date for TRANSFER_IN/SWITCH_IN_MERGER
     # lots (docs/tax-rules.md, Circular 768), otherwise as on main (`acq_date`).
     queue_date: date | None = None
-    # A known-date opening balance placed at its purchase date: corporate actions up to the
-    # statement that first showed the units are already inside its opening quantity (issue #129).
-    suppress_actions_until: date | None = None
+    # Old-queue place of a carried lot in its source pool (fix148b decision 4).
+    carried_order_early: int | None = None
+    carried_order_late: int | None = None
+    carried_origin_lot_id: int | None = None
     # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
     fifo_key: tuple[object, ...] = ()
     # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
@@ -559,6 +560,9 @@ class ClosedLotMatch:
     # cost, date and term are then unknown; `order_source_event_id` is the old lot to enter them on.
     order_uncertain: bool = False
     order_source_event_id: int | None = None
+    # Old-queue place ranks used when this slice is carried through a move (fix148b point 4).
+    order_early: int | None = None
+    order_late: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

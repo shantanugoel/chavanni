@@ -18,7 +18,7 @@ from decimal import (
     localcontext,
 )
 from fractions import Fraction
-from typing import cast
+from typing import Any, cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
@@ -83,11 +83,10 @@ from chavanni.core.ledger.quality import (
     is_unnumbered_folio,
 )
 from chavanni.core.ledger.sale_order import (
+    BONUS_BETWEEN_NOTE,
     SaleOrderRecorder,
-    apply_premarks,
     apply_sale_order,
-    has_order_candidates,
-    ledger_has_order_candidates,
+    split_marked_match,
 )
 from chavanni.core.ledger.scope import instruments_that_matter
 from chavanni.core.ledger.settlement import (
@@ -964,10 +963,6 @@ def _bonus_effect(
             lot.remaining_units
             for lot in lots
             if lot.acq_date < ca.ex_date
-            and not (
-                lot.suppress_actions_until is not None
-                and ca.ex_date <= lot.suppress_actions_until
-            )
         ),
         ZERO,
     )
@@ -1143,10 +1138,7 @@ def _apply_corporate_action(
             return
         factor = ca.ratio_num / ca.ratio_den
         for lot in lots:
-            if lot.acq_date < ca.ex_date and not (
-                lot.suppress_actions_until is not None
-                and ca.ex_date <= lot.suppress_actions_until
-            ):
+            if lot.acq_date < ca.ex_date:
                 lot.remaining_units *= factor
                 lot.original_units *= factor
                 lot.unit_cost = (
@@ -1160,10 +1152,7 @@ def _apply_corporate_action(
         if pct is None:
             return
         for lot in lots:
-            if lot.acq_date < ca.ex_date and not (
-                lot.suppress_actions_until is not None
-                and ca.ex_date <= lot.suppress_actions_until
-            ):
+            if lot.acq_date < ca.ex_date:
                 old_adj = lot.bonus_stripping_adjustment
                 lot.remaining_cost = lot.remaining_cost * pct
                 lot.remaining_fees = lot.remaining_fees * pct
@@ -2699,10 +2688,21 @@ def _replay_core(
     pre_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     post_boundary_sink: dict[tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]] | None = None,
     carry_moves: bool = True,
-    preinsert_openings: Mapping[int, Decimal] | None = None,
     apply_order: bool = True,
-    premark_marks: Mapping[tuple[int, int], Decimal] | None = None,
-    premark_sources: Mapping[int, int | None] | None = None,
+    premark_info: Mapping[
+        tuple[int, int],
+        tuple[
+            Decimal,
+            int | None,
+            str | None,
+            int | None,
+            int | None,
+            int | None,
+            int | None,
+        ],
+    ]
+    | None = None,
+    matched_demands: Mapping[int, tuple[Decimal, Decimal, Decimal, Decimal]] | None = None,
     preset_nps_slices: Mapping[int, Sequence[CarriedSlice]] | None = None,
     nps_slice_sink: dict[int, tuple[CarriedSlice, ...]] | None = None,
     nps_fallback_used: list[bool] | None = None,
@@ -3009,10 +3009,10 @@ def _replay_core(
             ledger.accounts[all_account_ids[0]].owner_pan if all_account_ids else None
         )
         owner_pan = group_owner_pan
+        accounts_held_in_group: set[int] = set()
         order_recorder = (
             SaleOrderRecorder(ledger, instrument_id, all_account_ids, cutoff)
             if apply_order
-            and has_order_candidates(ledger, all_account_ids, instrument_id, cutoff)
             else None
         )
         group_match_start = len(closed_matches)
@@ -3196,56 +3196,6 @@ def _replay_core(
                         )
                 transformed.append(ev)
             events_all = transformed
-        if preinsert_openings:
-            synthetic: list[LedgerEvent] = []
-            for ev in events_all:
-                if ev.id not in preinsert_openings or ev.event_type != "OPENING_LOT":
-                    continue
-                added = preinsert_openings[ev.id]
-                if added <= ZERO:
-                    continue
-                d0 = acquisition_date(ev)
-                if d0 >= ev.trade_date:
-                    continue
-                detail = dict(ev.detail) if isinstance(ev.detail, dict) else {}
-                for marker in (
-                    "opening_balance_only",
-                    "demat_opening_balance",
-                    "summary_cas",
-                    "replay_snapshot_balance",
-                    "listed_zero",
-                    "_statement_date",
-                ):
-                    detail.pop(marker, None)
-                detail[ACQUIRED_ON_KEY] = d0.isoformat()
-                detail[ACQUIRED_KNOWN_KEY] = True
-                adjusted_ev = replace(
-                    ev,
-                    quantity=added,
-                    statement_units=ev.statement_units
-                    if ev.statement_units is not None
-                    else abs(ev.quantity),
-                )
-                original_facts = event_facts(ledger, adjusted_ev)
-                detail[COST_KNOWN_KEY] = original_facts.cost_known
-                detail["_preinsert_opening"] = True
-                detail["_preinsert_until"] = ev.trade_date.isoformat()
-                detail["_preinsert_origin_id"] = ev.id
-                if original_facts.note:
-                    detail["_preinsert_note"] = original_facts.note
-                synthetic.append(
-                    replace(
-                        ev,
-                        id=-(3_000_000_000 + abs(ev.id)),
-                        trade_date=d0,
-                        quantity=added,
-                        statement_units=None,
-                        statement_explained=None,
-                        detail=detail,
-                        dedup_key=f"preinsert:{ev.id}",
-                    )
-                )
-            events_all.extend(synthetic)
         events_all = _ordered_replay_events(ledger, events_all, matches, same_day_ids)
         actions = [
             ca for ca in ledger.corporate_actions.get(instrument_id, []) if ca.ex_date <= cutoff
@@ -3386,9 +3336,6 @@ def _replay_core(
                             added_bal = max(ZERO, q_bal - own_units)
                             day_opening_decisions[ev.id] = (added_bal, q_bal - added_bal, q_bal)
                     opening_added, opening_explained, opening_q = day_opening_decisions[ev.id]
-                    if preinsert_openings and ev.id in preinsert_openings:
-                        opening_added = ZERO
-                        opening_explained = opening_q
                     if opening_adjustments is not None and ev.id > 0:
                         opening_adjustments[ev.id] = (opening_added, opening_explained)
                 if ev.event_type in ACQUISITION_EVENTS:
@@ -3538,11 +3485,10 @@ def _replay_core(
                                 queue_by_credit=carry_moves,
                             )
                         ]
-                    if ev.detail.get("_preinsert_opening"):
-                        origin_id = int(ev.detail["_preinsert_origin_id"])
-                        until = date.fromisoformat(str(ev.detail["_preinsert_until"]))
+                    if ev.detail.get("_order_opening_origin"):
+                        origin_id = int(ev.detail["_order_opening_origin"])
                         orig_ev = events_by_id.get(origin_id)
-                        note = ev.detail.get("_preinsert_note")
+                        note = ev.detail.get("_order_opening_note")
                         new_lots = [
                             replace(
                                 lot,
@@ -3554,7 +3500,6 @@ def _replay_core(
                                     else lot.recorded_on
                                 ),
                                 quality_note=lot.quality_note or note,
-                                suppress_actions_until=until,
                             )
                             for lot in new_lots
                         ]
@@ -3569,7 +3514,10 @@ def _replay_core(
                     _insert_lots(
                         lots_by_acc, aid, new_lots, pooled_flag=pooled_flag, has_dep=has_dep
                     )
+                    if any(lot.original_units > ZERO for lot in new_lots):
+                        accounts_held_in_group.add(aid)
                 elif ev.event_type in DISPOSAL_EVENTS:
+                    accounts_held_in_group.add(aid)
                     remainder = remainders.get(ev.id) if ev.event_type == "SELL" else None
                     if remainder is not None:
                         qty_to_close = remainder.units
@@ -3583,6 +3531,7 @@ def _replay_core(
                         total_sale_amt = ev.amount
                         total_sell_fees = ev.fees
                         total_stt = _stt_from_detail(ev.detail)
+                    original_sell_qty = total_sell_qty
                     if qty_to_close <= ZERO:
                         continue
                     if broker_assigned and _account_role(ledger.accounts[aid]) == "broker":
@@ -3592,6 +3541,15 @@ def _replay_core(
                             broker_assigned[demat_id] = max(ZERO, assigned - qty_to_close)
                     # A depository market-sale debit has no price: it is a sale, not a transfer.
                     sale_price_known = not is_market_sale(ev.event_type, ev.detail)
+                    if matched_demands is not None:
+                        matched_qty, matched_sale, matched_fees, matched_stt = matched_demands.get(
+                            ev.id, (ZERO, ZERO, ZERO, ZERO)
+                        )
+                        qty_to_close = matched_qty
+                        total_sell_qty = matched_qty
+                        total_sale_amt = matched_sale
+                        total_sell_fees = matched_fees
+                        total_stt = matched_stt
 
                     # FIFO per account first, then this pool's other live accounts when pooled
                     # (broker before demat) if the disposal exceeds its own account's units.
@@ -3647,10 +3605,15 @@ def _replay_core(
                         ]
                         donors.sort(key=lambda oid: account_rank.get(oid, 999999))
                         source_aids.extend(donors)
+                    held_by_sale_day = [
+                        aid_
+                        for aid_ in pool_account_ids
+                        if aid_ in accounts_held_in_group
+                    ]
                     merged_pair = (
                         pooled_flag
                         and not same_day_own_move
-                        and _is_single_demat_broker_pair(ledger, pool_account_ids)
+                        and _is_single_demat_broker_pair(ledger, held_by_sale_day)
                     )
                     from chavanni.core.nps import is_nps_charge
 
@@ -3791,25 +3754,52 @@ def _replay_core(
                             ),
                             transfer_rule_ids=lot.transfer_rule_ids,
                         )
-                        closed_matches.append(match_obj)
-                        if order_recorder is not None:
-                            order_recorder.record_match(
-                                len(closed_matches) - 1, lot.lot_id
-                            )
-                        # Units that a short sender takes from another demat (as main does) are
-                        # not the ones that moved: their cost and date stay behind.
-                        if ev.id in matched_out_ids and (
-                            source_aid == aid
-                            or _account_role(ledger.accounts[source_aid]) != "demat"
-                        ):
-                            carried_slices[matches.out_to_in[ev.id]].append(
-                                CarriedSlice.from_match(
+                        parts: list[ClosedLotMatch] = [match_obj]
+                        if premark_info is not None:
+                            spec = premark_info.get((ev.id, lot.lot_id))
+                            if spec is not None:
+                                (
+                                    mark_units,
+                                    source_event,
+                                    uncertain_note,
+                                    ke,
+                                    kl,
+                                    ue,
+                                    ul,
+                                ) = spec
+                                parts = split_marked_match(
                                     match_obj,
-                                    full_lot=full_lot,
-                                    recorded_on=lot.recorded_on,
-                                    out_event_id=ev.id,
+                                    mark_units,
+                                    source_event,
+                                    uncertain_note=uncertain_note,
+                                    known_order_early=ke,
+                                    known_order_late=kl,
+                                    uncertain_order_early=ue,
+                                    uncertain_order_late=ul,
                                 )
-                            )
+                        carry_appended = False
+                        for part in parts:
+                            closed_matches.append(part)
+                            if order_recorder is not None:
+                                order_recorder.record_match(
+                                    len(closed_matches) - 1, lot.lot_id
+                                )
+                            # Units that a short sender takes from another demat (as main does)
+                            # are not the ones that moved: their cost and date stay behind.
+                            if ev.id in matched_out_ids and (
+                                source_aid == aid
+                                or _account_role(ledger.accounts[source_aid]) != "demat"
+                            ):
+                                carried_slices[matches.out_to_in[ev.id]].append(
+                                    CarriedSlice.from_match(
+                                        part,
+                                        full_lot=full_lot and len(parts) == 1,
+                                        recorded_on=lot.recorded_on,
+                                        out_event_id=ev.id,
+                                    )
+                                )
+                                carry_appended = True
+                        if carry_appended:
                             carry_meta.setdefault(ev.id, []).append(
                                 (lot.lot_id, take, full_lot, lot.recorded_on)
                             )
@@ -3845,15 +3835,16 @@ def _replay_core(
                         order_recorder.add_sale(
                             ev.id,
                             ev.trade_date,
-                            total_sell_qty,
+                            original_sell_qty,
                             source_aids,
                             taxable=(
                                 not sale_price_known
                                 or ev.event_type in _TAXABLE_SALE_EVENT_TYPES
                             ),
                             merged_pair=merged_pair,
+                            is_move_out=ev.id in matched_out_ids,
                         )
-                    if qty_to_close > ZERO:
+                    if matched_demands is None and qty_to_close > ZERO:
                         # Non-taxable transfers and mergers still show as unmatched units for the
                         # holding, but only taxable sales make the tax year incomplete (issue #15).
                         taxable = (
@@ -3901,16 +3892,6 @@ def _replay_core(
                 order_recorder.capture_units(day, units_on_record)
             # End of the day: every event of the day is applied, so bonus stripping sees the
             # bonus units still held at the end of the day (whatever order sales were entered).
-            if premark_marks:
-                closed_matches[match_start:] = apply_premarks(
-                    closed_matches[match_start:],
-                    match_start,
-                    dict(premark_marks),
-                    dict(premark_sources or {}),
-                )
-                _refresh_carried_slices(
-                    closed_matches, carried_slices, carry_meta, matches, carry_out_today
-                )
             day_match_indices = list(range(match_start, len(closed_matches)))
             pending_effects = [p.effect for p in awaiting_credit.values()]
             updates = apply_bonus_stripping_day(
@@ -4020,6 +4001,259 @@ def _replay_core(
         cp_out,
     )
 
+def _reverse_split_units(
+    ledger: Ledger,
+    instrument_id: int,
+    units: Decimal,
+    acq_day: date,
+    statement_day: date,
+) -> Decimal:
+    """Convert statement-scale units back to their scale on the entered purchase date."""
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for ca in ledger.corporate_actions.get(instrument_id, ()):
+            if (
+                ca.action_kind == "SPLIT"
+                and acq_day < ca.ex_date <= statement_day
+                and ca.ratio_den > ZERO
+                and ca.ratio_num > ZERO
+            ):
+                units = units * ca.ratio_den / ca.ratio_num
+    return units
+
+
+def _order_opening_shifts(
+    ledger: Ledger, temp_adj: Mapping[int, tuple[Decimal, Decimal]]
+) -> dict[int, tuple[Decimal, date, Decimal]]:
+    """Opening balances whose entered purchase date needs a reassignment FIFO pass."""
+    shifts: dict[int, tuple[Decimal, date, Decimal]] = {}
+    for ev in ledger.events:
+        if ev.id <= 0 or ev.event_type != "OPENING_LOT":
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if not is_opening_balance(detail):
+            continue
+        added, _explained = temp_adj.get(ev.id, (ZERO, ZERO))
+        if added <= ZERO:
+            continue
+        d0 = acquisition_date(ev)
+        if d0 >= ev.trade_date:
+            continue
+        adjusted_ev = replace(
+            ev,
+            quantity=added,
+            statement_units=ev.statement_units
+            if ev.statement_units is not None
+            else abs(ev.quantity),
+        )
+        facts = event_facts(ledger, adjusted_ev)
+        if not facts.acquired_known:
+            continue
+        # If a bonus falls between the entered date and the statement, moving these units
+        # earlier would change how many bonus shares exist; keep main's units and mark the
+        # affected sales unknown instead (fix148b decision 1).
+        has_bonus = any(
+            ca.action_kind == "BONUS" and d0 < ca.ex_date <= ev.trade_date
+            for ca in ledger.corporate_actions.get(ev.instrument_id, ())
+        )
+        if has_bonus:
+            continue
+        acct = ledger.accounts.get(ev.account_id)
+        owner = acct.owner_pan if acct is not None else None
+        has_earlier_disposal = False
+        for other in ledger.events:
+            if (
+                other.instrument_id != ev.instrument_id
+                or other.trade_date >= ev.trade_date
+                or other.event_type not in DISPOSAL_EVENTS
+            ):
+                continue
+            other_acct = ledger.accounts.get(other.account_id)
+            if other_acct is not None and other_acct.owner_pan == owner:
+                has_earlier_disposal = True
+                break
+        if not has_earlier_disposal:
+            continue
+        pre_units = _reverse_split_units(
+            ledger, ev.instrument_id, added, d0, ev.trade_date
+        )
+        shifts[ev.id] = (added, d0, pre_units, facts)
+    return shifts
+
+
+def _shadow_order_ledger(
+    ledger: Ledger,
+    shifts: Mapping[int, tuple[Decimal, date, Decimal, Any]],
+) -> Ledger:
+    synthetic: list[LedgerEvent] = []
+    markers = (
+        "opening_balance_only",
+        "demat_opening_balance",
+        "summary_cas",
+        "replay_snapshot_balance",
+        "listed_zero",
+        "_statement_date",
+    )
+    for ev in ledger.events:
+        info = shifts.get(ev.id)
+        if info is None or ev.event_type != "OPENING_LOT":
+            continue
+        added, d0, pre_units, facts = info
+        detail = dict(ev.detail) if isinstance(ev.detail, dict) else {}
+        for marker in markers:
+            detail.pop(marker, None)
+        detail.pop(ENTERED_FOR_UNITS_KEY, None)
+        detail[ACQUIRED_ON_KEY] = d0.isoformat()
+        detail[ACQUIRED_KNOWN_KEY] = True
+        detail[COST_KNOWN_KEY] = facts.cost_known
+        detail["_order_opening_origin"] = ev.id
+        if facts.note:
+            detail["_order_opening_note"] = facts.note
+        synthetic.append(
+            replace(
+                ev,
+                id=-(3_000_000_000 + abs(ev.id)),
+                trade_date=d0,
+                settle_date=None,
+                quantity=pre_units,
+                statement_units=None,
+                statement_explained=None,
+                detail=detail,
+                dedup_key=f"order-opening:{ev.id}",
+            )
+        )
+    memo = dict(ledger.memo)
+    return replace(ledger, events=[*ledger.events, *synthetic], memo=memo)
+
+
+def _base_matched_demands(
+    rep: ReplayResult,
+) -> dict[int, tuple[Decimal, Decimal, Decimal, Decimal]]:
+    acc: dict[int, list[Decimal]] = {}
+    for m in rep.closed_matches:
+        cur = acc.setdefault(m.sell_event_id, [ZERO, ZERO, ZERO, ZERO])
+        cur[0] += m.units
+        cur[1] += m.sale_amount
+        cur[2] += m.allocated_sell_fees
+        cur[3] += m.stt
+    return {eid: (v[0], v[1], v[2], v[3]) for eid, v in acc.items()}
+
+
+def _quick_order_candidates(ledger: Ledger, cutoff: date) -> bool:
+    """Cheap pre-replay check for lots that may be undated or need bonus-between marking."""
+    bonus_actions = [
+        ca
+        for actions in ledger.corporate_actions.values()
+        for ca in actions
+        if ca.action_kind == "BONUS" and ca.ex_date <= cutoff
+    ]
+    has_opening = False
+    has_disposal = False
+    for ev in ledger.events:
+        if ev.trade_date > cutoff:
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if detail.get("cost_known") is False or detail.get("acquired_known") is False:
+            return True
+        if ev.event_type == "OPENING_LOT" and is_opening_balance(detail):
+            has_opening = True
+            if detail.get("cost_known") is not True or detail.get("acquired_known") is not True:
+                return True
+        if ev.event_type in ("TRANSFER_IN", "SWITCH_IN_MERGER"):
+            if (
+                detail.get("acquired_known") is False
+                or detail.get("cost_known") is False
+                or (
+                    not detail.get("original_acq_date")
+                    and ev.amount + ev.fees <= ZERO
+                )
+            ):
+                return True
+        if ev.event_type in DISPOSAL_EVENTS:
+            has_disposal = True
+    if bonus_actions and has_opening and has_disposal:
+        return True
+    return False
+
+
+def _needs_order_module(rep: ReplayResult, ledger: Ledger) -> bool:
+    """Whether a base replay has undated lots, missing units or a cross-account order gap."""
+    if any(not lot.acquired_known for lot in rep.open_lots):
+        return True
+    for match in rep.closed_matches:
+        if not match.acquired_known:
+            return True
+        if match.lot_account_id is not None and match.lot_account_id != match.account_id:
+            r1 = _account_role(ledger.accounts[match.account_id]) if match.account_id in ledger.accounts else "other"
+            r2 = (
+                _account_role(ledger.accounts[match.lot_account_id])
+                if match.lot_account_id in ledger.accounts
+                else "other"
+            )
+            if not (
+                (r1 == "broker" and r2 == "demat")
+                or (r1 == "demat" and r2 == "broker")
+            ):
+                return True
+    if any(ud.units > ZERO and ud.taxable for ud in rep.unmatched_disposals):
+        return True
+    return False
+
+
+def _premark_info_from_rep(
+    rep: ReplayResult,
+    move_out_ids: set[int],
+) -> dict[
+    tuple[int, int],
+    tuple[
+        Decimal,
+        int | None,
+        str | None,
+        int | None,
+        int | None,
+        int | None,
+        int | None,
+    ],
+]:
+    grouped: dict[tuple[int, int], list[ClosedLotMatch]] = defaultdict(list)
+    for match in rep.closed_matches:
+        if match.sell_event_id in move_out_ids:
+            grouped[(match.sell_event_id, match.lot_id)].append(match)
+    out: dict[
+        tuple[int, int],
+        tuple[
+            Decimal,
+            int | None,
+            str | None,
+            int | None,
+            int | None,
+            int | None,
+            int | None,
+        ],
+    ] = {}
+    for key, parts in grouped.items():
+        uncertain = [p for p in parts if p.order_uncertain]
+        known = [p for p in parts if not p.order_uncertain]
+        mark_units = sum((p.units for p in uncertain), ZERO)
+        source_event = next(
+            (p.order_source_event_id for p in uncertain if p.order_source_event_id is not None),
+            None,
+        )
+        note = None
+        if any(BONUS_BETWEEN_NOTE in (p.quality_note or "") for p in uncertain):
+            note = BONUS_BETWEEN_NOTE
+        if known:
+            ke, kl = known[0].order_early, known[0].order_late
+        else:
+            ke, kl = None, None
+        if uncertain:
+            ue, ul = uncertain[0].order_early, uncertain[0].order_late
+        else:
+            ue, ul = None, None
+        out[key] = (mark_units, source_event, note, ke, kl, ue, ul)
+    return out
+
+
 def _replay(
     ledger: Ledger,
     cutoff: date,
@@ -4031,7 +4265,11 @@ def _replay(
     """Replay with statement cut points resolved against settlement and holidays (fix122d point 2)."""
     plan = _build_statement_cut_plan(ledger, cutoff)
     schedule = dict(plan.schedule)
+    quick_candidate = _quick_order_candidates(ledger, cutoff)
     fresh: dict[int, tuple[CarriedSlice, ...]] = {}
+    post_sink: dict[
+        tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
+    ] = {}
     while True:
         temp_adj: dict[int, tuple[Decimal, Decimal]] = {}
         preset: dict[int, tuple[CarriedSlice, ...]] | None = None
@@ -4039,9 +4277,7 @@ def _replay(
             pre_sink: dict[
                 tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
             ] = {}
-            post_sink: dict[
-                tuple[object, date], tuple[dict[int, Decimal], dict[int, Decimal]]
-            ] = {}
+            post_sink = {}
             fresh = {}
             fallback_used = [False]
             rep, cp = _replay_core(
@@ -4054,7 +4290,7 @@ def _replay(
                 pre_boundary_sink=pre_sink,
                 post_boundary_sink=post_sink,
                 carry_moves=carry_moves,
-                apply_order=False,
+                apply_order=quick_candidate,
                 preset_nps_slices=preset,
                 nps_slice_sink=fresh,
                 nps_fallback_used=fallback_used,
@@ -4068,24 +4304,39 @@ def _replay(
         if refined == schedule:
             break
         schedule = refined
+    base_rep = rep
+    base_cp = cp
+    base_preset = fresh or None
 
-    def _run_nps_replay(
+    def _run_replay(
+        target_ledger: Ledger,
         *,
-        preinsert_openings: Mapping[int, Decimal] | None,
         apply_order: bool,
-        premark_marks: Mapping[tuple[int, int], Decimal] | None = None,
-        premark_sources: Mapping[int, int | None] | None = None,
+        matched_demands: Mapping[int, tuple[Decimal, Decimal, Decimal, Decimal]] | None = None,
+        premark_info: Mapping[
+            tuple[int, int],
+            tuple[
+                Decimal,
+                int | None,
+                str | None,
+                int | None,
+                int | None,
+                int | None,
+                int | None,
+            ],
+        ]
+        | None = None,
         initial_preset: Mapping[int, Sequence[CarriedSlice]] | None = None,
     ) -> tuple[ReplayResult, dict[tuple[int, int], list[Checkpoint]], dict[int, tuple[CarriedSlice, ...]]]:
         local_preset = initial_preset
         fresh_inner: dict[int, tuple[CarriedSlice, ...]] = {}
-        r = rep
-        c = cp
+        r = base_rep
+        c = base_cp
         for _pass in range(64):
             fresh_inner = {}
             fallback_used = [False]
             r, c = _replay_core(
-                ledger,
+                target_ledger,
                 cutoff,
                 checkpoints,
                 opening_adjustments=None,
@@ -4094,10 +4345,9 @@ def _replay(
                 pre_boundary_sink=None,
                 post_boundary_sink=None,
                 carry_moves=carry_moves,
-                preinsert_openings=preinsert_openings,
                 apply_order=apply_order,
-                premark_marks=premark_marks,
-                premark_sources=premark_sources,
+                premark_info=premark_info,
+                matched_demands=matched_demands,
                 preset_nps_slices=local_preset,
                 nps_slice_sink=fresh_inner,
                 nps_fallback_used=fallback_used,
@@ -4113,46 +4363,88 @@ def _replay(
         opening_adjustments.clear()
         opening_adjustments.update(temp_adj)
     else:
-        preinsert: dict[int, Decimal] = {}
-        for ev in ledger.events:
-            if ev.id <= 0 or ev.event_type != "OPENING_LOT":
-                continue
-            added, _explained = temp_adj.get(ev.id, (ZERO, ZERO))
-            if added <= ZERO:
-                continue
-            d0 = acquisition_date(ev)
-            if d0 >= ev.trade_date:
-                continue
-            adjusted_ev = replace(
-                ev,
-                quantity=added,
-                statement_units=ev.statement_units
-                if ev.statement_units is not None
-                else abs(ev.quantity),
-            )
-            if not event_facts(ledger, adjusted_ev).acquired_known:
-                continue
-            preinsert[ev.id] = added
-        needs_order = ledger_has_order_candidates(ledger, cutoff)
-        if preinsert or needs_order:
-            base_preset = fresh or None
-            rep, cp, first_fresh = _run_nps_replay(
-                preinsert_openings=preinsert or None,
-                apply_order=needs_order,
+        move_matches_result = move_matches(ledger, cutoff) if carry_moves else EventPairMatches()
+        move_out_ids = set(move_matches_result.out_to_in)
+
+        def _propagate_carried(
+            current: ReplayResult,
+            target_ledger: Ledger,
+            *,
+            matched_demands: Mapping[int, tuple[Decimal, Decimal, Decimal, Decimal]] | None,
+            initial_preset: Mapping[int, Sequence[CarriedSlice]] | None,
+        ) -> tuple[ReplayResult, Mapping[int, Sequence[CarriedSlice]] | None]:
+            info_passed: dict | None = None
+            preset_local = initial_preset
+            for _pass in range(16):
+                info = _premark_info_from_rep(current, move_out_ids)
+                if not info:
+                    break
+                if info_passed is not None and info == info_passed:
+                    break
+                # Only carry over matches whose move-out legally propagates.
+                info_to_pass = info
+                info_passed = info
+                current, _cp_unused, fresh_local = _run_replay(
+                    target_ledger,
+                    apply_order=True,
+                    matched_demands=matched_demands,
+                    premark_info=info_to_pass,
+                    initial_preset=preset_local,
+                )
+                preset_local = fresh_local or preset_local
+                current = replace(
+                    current,
+                    unmatched_disposals=list(base_rep.unmatched_disposals),
+                )
+            return current, preset_local
+
+        shifts = _order_opening_shifts(ledger, temp_adj)
+        if shifts:
+            shadow = _shadow_order_ledger(ledger, shifts)
+            demands = _base_matched_demands(base_rep)
+            rep, _order_cp, first_fresh = _run_replay(
+                shadow,
+                apply_order=True,
+                matched_demands=demands,
                 initial_preset=base_preset,
             )
-            if needs_order and rep.order_marks:
-                rep, cp, _ = _run_nps_replay(
-                    preinsert_openings=preinsert or None,
-                    apply_order=False,
-                    premark_marks=rep.order_marks,
-                    premark_sources=rep.order_sources,
+            rep = replace(
+                rep,
+                unmatched_disposals=list(base_rep.unmatched_disposals),
+            )
+            if any(
+                m.order_uncertain and m.sell_event_id in move_out_ids
+                for m in rep.closed_matches
+            ):
+                rep, _ = _propagate_carried(
+                    rep,
+                    shadow,
+                    matched_demands=demands,
                     initial_preset=first_fresh or base_preset,
+                )
+        else:
+            rep = base_rep
+            needs_order = _needs_order_module(base_rep, ledger)
+            if needs_order and not quick_candidate:
+                rep, _final_cp, first_fresh = _run_replay(
+                    ledger,
+                    apply_order=True,
+                    initial_preset=base_preset,
+                )
+            if needs_order and any(
+                m.order_uncertain and m.sell_event_id in move_out_ids
+                for m in rep.closed_matches
+            ):
+                rep, _ = _propagate_carried(
+                    rep,
+                    ledger,
+                    matched_demands=None,
+                    initial_preset=base_preset,
                 )
     ledger.memo[("statement_schedule", cutoff)] = schedule
     ledger.memo[("statement_assumed_unsettled", cutoff)] = plan.assumed
     ledger.memo[("statement_boundary_checkpoints", cutoff)] = post_sink
-    return rep, cp
+    return rep, base_cp
 
 
 # Long weekends can leave a 4-day gap between successive NAV dates. An earlier stored NAV older

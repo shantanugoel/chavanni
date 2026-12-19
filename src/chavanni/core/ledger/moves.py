@@ -512,6 +512,8 @@ class CarriedSlice:
     origin_event_id: int
     transfer_rule_ids: tuple[str, ...]
     statement_bonus_credit_id: int | None
+    order_early: int | None = None
+    order_late: int | None = None
 
     @classmethod
     def from_match(
@@ -546,6 +548,8 @@ class CarriedSlice:
             origin_event_id=m.origin_event_id if m.origin_event_id is not None else m.lot_id,
             transfer_rule_ids=m.transfer_rule_ids,
             statement_bonus_credit_id=m.statement_bonus_credit_id,
+            order_early=m.order_early,
+            order_late=m.order_late,
         )
 
 
@@ -799,6 +803,9 @@ def carried_incoming_lots(
                     sl.statement_bonus_credit_id if sl is not None else None
                 ),
                 queue_date=ev.trade_date,
+                carried_order_early=(sl.order_early if sl is not None else None),
+                carried_order_late=(sl.order_late if sl is not None else None),
+                carried_origin_lot_id=(sl.lot_id if sl is not None else None),
             )
         )
     return new_lots

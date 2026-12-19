@@ -1624,7 +1624,7 @@ def _lot_snapshot(conn) -> tuple[list[tuple[object, ...]], list[tuple[object, ..
 @pytest.mark.parametrize(
     ("opening_day", "expected_units", "expected_adj_by_ext"),
     [
-        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("3333.33"), "12081600AAAA1111": Decimal("1666.67")}),
+        ("2025-05-31", Decimal("200"), {"ZERODHA-PRIMARY": Decimal("6666.66"), "12081600AAAA1111": Decimal("3333.34")}),
         ("2025-07-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
         ("2025-06-01", Decimal("100"), {"ZERODHA-PRIMARY": Decimal("10000")}),
     ],
@@ -1662,11 +1662,11 @@ def test_opening_balance_and_bonus_stripping_are_import_order_independent(
             if lot[3] == "BONUS":
                 by_ext[lot[1]] = by_ext.get(lot[1], Decimal("0")) + Decimal(lot[6])
         assert by_ext == expected_adj_by_ext, (opening_day, by_ext, lots)
-        assert sum(by_ext.values()) == sum(expected_adj_by_ext.values())
+        assert sum(by_ext.values()) == Decimal("10000")
         assert len(rows) == 1
-        # Issue #129: with the 31 May opening balance adding 50 unknown-date units, at most 50 of
-        # the 100 sold units could come from it; the 50 known units' loss ignored is 5,000.
         if opening_day == "2025-05-31":
+            # 50 of the 100 sold units can be the unknown opening lot (oldest in the merged
+            # demat+broker queue), so the known 50 units' ignored loss is 5,000.
             assert Decimal(rows[0][4]) == Decimal("10000.00")
             assert Decimal(rows[0][5]) == Decimal("0.00")
             assert Decimal(rows[0][6]) == Decimal("5000.00")

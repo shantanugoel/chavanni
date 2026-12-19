@@ -186,19 +186,26 @@ def _make_case(seed: int) -> dict:
                         }
                     )
 
-    # Sales after actions; unknown lots may sit anywhere between earliest and latest.
+    # Sales after actions; keep total demand within the recorded supply so this calculator
+    # covers the exact two-extreme certainty case. Oversold sales are covered separately.
     sell_days = ["2025-03-10", "2025-04-05", "2025-05-02"]
     sales = []
+    remaining_supply = sum((lot["units"] for lot in lots), ZERO)
     for day in sell_days[: rng.randint(1, 3)]:
+        if remaining_supply < D("1"):
+            break
         acc = rng.choice([a for a in (demat, broker) if a is not None])
-        # Keep the sale small enough to stay within lots, but often larger than known lots.
         qty = D(rng.randint(1, 12))
         if rng.random() < 0.5:
             qty += D(rng.randint(0, 999)) / D(1000)
+        qty = min(qty, remaining_supply)
+        if qty <= ZERO:
+            break
         price = D(rng.randint(80, 150))
         amt = (qty * price).quantize(D("0.01"))
         eid = b.event("SELL", day, str(qty), str(amt), acc=acc, inst=inst, price=str(price))
         sales.append({"id": eid, "day": _d(day), "units": qty, "account": acc, "amount": amt})
+        remaining_supply -= qty
 
     return {
         "book": b,
