@@ -868,7 +868,7 @@ def _inflow_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | None = None) ->
     create a made-up gain when the cost is entered (#164).
     """
     old_date_arrival = (
-        ev.event_type in ("OPENING_LOT", "TRANSFER_IN", "SWITCH_IN_MERGER")
+        ev.event_type in ("OPENING_LOT", "TRANSFER_IN")
         and acquisition_date(ev) < ev.trade_date
     )
     if not event_facts(ledger, ev).cost_known or old_date_arrival:

@@ -1639,6 +1639,11 @@ def realized_gains(
                         if "fmv_2018_merger_demerger" in row_rule_ids_tuple
                         else None
                     ),
+                    (
+                        rule_sentence("segregated_cost_not_split")
+                        if "segregated_cost_not_split" in row_rule_ids_tuple
+                        else None
+                    ),
                 ),
                 bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
                 bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),

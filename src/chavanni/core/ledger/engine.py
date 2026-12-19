@@ -18,7 +18,7 @@ from decimal import (
     localcontext,
 )
 from fractions import Fraction
-from typing import cast
+from typing import Any, cast
 
 from chavanni.core.account_labels import account_label as format_account_label
 from chavanni.core.clock import to_ist_date, today_ist
@@ -77,7 +77,6 @@ from chavanni.core.ledger.quality import (
     OPENING_PARTIAL_NOTE,
     SEGREGATION_COST_RULE_ID,
     UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
-    UNKNOWN_ORDER_NOTE,
     UNMATCHED_SALE_NOTE,
     AcquisitionFacts,
     acquisition_facts,
@@ -4044,7 +4043,14 @@ def _nps_carried_slices(
         adj: dict[int, list[int]] = defaultdict(list)
         indeg = {ev.id: 0 for ev in day_events}
 
-        def add_edge(u: int, v: int) -> None:
+        def add_edge(
+            u: int,
+            v: int,
+            *,
+            adj: dict[int, list[int]] = adj,
+            nodes: dict[int, LedgerEvent] = nodes,
+            indeg: dict[int, int] = indeg,
+        ) -> None:
             if u == v or v in adj.get(u, ()) or u not in nodes or v not in nodes:
                 return
             adj[u].append(v)
@@ -4053,7 +4059,7 @@ def _nps_carried_slices(
         per_group: dict[tuple[int, int], list[LedgerEvent]] = defaultdict(list)
         for ev in day_events:
             per_group[(ev.account_id, ev.instrument_id)].append(ev)
-        for key, evs in per_group.items():
+        for _key, evs in per_group.items():
             evs.sort(key=lambda e: rank.get(e.id, (0, 0)))
             for a, b in zip(evs, evs[1:], strict=False):
                 add_edge(a.id, b.id)
@@ -4071,7 +4077,6 @@ def _nps_carried_slices(
         out: list[LedgerEvent] = []
         while len(out) < len(day_events):
             if not ready:
-                left = [ev for ev in day_events if ev not in out]
                 break
             _, eid = heapq.heappop(ready)
             out.append(nodes[eid])
@@ -4426,7 +4431,7 @@ def _split_opening_bonus_lots(
         rebuilt_lots = [original_lot]
         for (
             ca,
-            bonus_pre,
+            _bonus_pre,
             bonus_current,
             before_units,
             credited_on,
@@ -6411,14 +6416,15 @@ def _replay(
     ):
         forced: dict[tuple[int, int, int | None, int], tuple[Decimal, int, str]] = {}
         for m in rep.closed_matches:
-            if not m.order_uncertain or m.order_source_event_id is None:
+            if (
+                not m.order_uncertain
+                or m.order_source_event_id is None
+                or not m.quality_note
+                or UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE not in m.quality_note
+            ):
                 continue
             key = (m.sell_event_id, m.lot_id, m.lot_account_id, m.account_id)
-            note = (
-                UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE
-                if m.quality_note and UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE in m.quality_note
-                else UNKNOWN_ORDER_NOTE
-            )
+            note = UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE
             prev = forced.get(key)
             if prev is None:
                 forced[key] = (m.units, m.order_source_event_id, note)

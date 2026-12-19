@@ -2220,7 +2220,13 @@ class ManualEventRequest(BaseModel):
     trade_date: str
     quantity: str = "1"
     price: str = "1"
-    amount: str
+    amount: str | None = Field(
+        default=None,
+        description=(
+            "Cash amount or cost. A zero or missing amount is cost unknown for costly "
+            "acquisitions (unless cost_known is true); bonus rows stay nil."
+        ),
+    )
     fees: str = "0"
     cost_known: StrictBool | None = Field(
         default=None,

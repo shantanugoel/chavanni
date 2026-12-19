@@ -36,6 +36,7 @@ from chavanni.core.ledger.quality import (
     USER_ENTERED_COST_KEY,
     AcquisitionFacts,
     acquisition_facts,
+    is_bonus_credit,
     is_opening_balance,
 )
 from chavanni.core.ledger.settlement import is_market_sale
@@ -1463,7 +1464,19 @@ def edit_event(
                 new_detail[ACQUIRED_KNOWN_KEY] = False
         else:
             new_detail[ACQUIRED_KNOWN_KEY] = old_facts.acquired_known
-        new_cost_known = cost_known if cost_known is not None else old_facts.cost_known
+        if cost_known is not None:
+            new_cost_known = cost_known
+        elif (
+            (amt_changed or fees_changed or type_changed)
+            and amt_d + fees_d <= ZERO
+            and not is_bonus_credit(new_detail)
+        ):
+            # An edit that turns the amount/fees to zero means cost unknown unless the user
+            # explicitly says it is known (#165). Edits that leave an already-known zero cost
+            # untouched keep it.
+            new_cost_known = False
+        else:
+            new_cost_known = old_facts.cost_known
         new_detail[COST_KNOWN_KEY] = new_cost_known
         if new_cost_known is False:
             new_detail.pop(USER_ENTERED_COST_KEY, None)

@@ -6,27 +6,28 @@ docs/tax-rules.md.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
 from ca_world import PAN_A, World
 from chavanni.core import clock
-from chavanni.core.analytics.returns import portfolio_cashflows, returns_left_out, twr_and_series, xirr
+from chavanni.core.analytics.returns import (
+    portfolio_cashflows,
+    returns_left_out,
+    twr_and_series,
+    xirr,
+)
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import (
-    compute_holdings,
     load_ledger,
     match_fund_mergers,
     replay_lots,
 )
 from chavanni.core.ledger.models import (
     Account,
-    CorporateAction,
     Instrument,
     Ledger,
     LedgerEvent,
@@ -36,8 +37,6 @@ from chavanni.core.ledger.models import (
 from chavanni.core.tax.bonus_stripping import unlinked_statement_bonus_credits
 from chavanni.core.tax.gains import realized_gains, tax_harvesting
 from chavanni.core.tax.rules import SGB_LISTED_NOTE, classify_disposal
-from chavanni.web.app import create_app
-from chavanni.web.auth import create_session, session_cookie_name
 
 PAN = PAN_A
 D = Decimal
@@ -303,13 +302,13 @@ def test_entered_opening_balance_splits_bought_and_bonus_units(world: World) -> 
     action_id = _bonus(world, inst, ex="2025-03-01", allotted="2025-03-05")
     ledger = load_ledger(world.conn, as_of=date(2025, 7, 1))
     rep = replay_lots(ledger)
-    lots = sorted(rep.open_lots, key=lambda l: (l.acq_date, l.event_type))
-    assert [(l.event_type, l.remaining_units, l.remaining_cost, l.acq_date) for l in lots] == [
+    lots = sorted(rep.open_lots, key=lambda lot: (lot.acq_date, lot.event_type))
+    assert [(lot.event_type, lot.remaining_units, lot.remaining_cost, lot.acq_date) for lot in lots] == [
         ("OPENING_LOT", D("100"), D("10000"), date(2025, 1, 1)),
         ("BONUS", D("100"), D("0"), date(2025, 3, 5)),
     ]
     assert lots[1].bonus_action_id == action_id
-    assert all(l.cost_known and l.acquired_known for l in lots)
+    assert all(lot.cost_known and lot.acquired_known for lot in lots)
 
 
 def test_entered_opening_balance_keeps_unknown_when_bonus_units_cannot_be_told(world: World) -> None:
@@ -743,6 +742,49 @@ def test_chavanni_csv_explicit_zero_cost_known_is_kept(tmp_path: Path) -> None:
         ledger = load_ledger(w.conn, as_of=TODAY)
         (lot,) = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
         assert lot.cost_known is True and lot.remaining_cost == D("0")
+    finally:
+        w.conn.close()
+
+
+def test_patch_turning_amount_to_zero_is_cost_unknown_unless_explicitly_known(tmp_path: Path) -> None:
+    w = World(tmp_path)
+    try:
+        with w.client() as client:
+            r = client.post(
+                "/api/manual-events",
+                json={
+                    "pan": PAN,
+                    "kind": "equity",
+                    "name": "Turning Zero Ltd",
+                    "event_type": "OPENING_LOT",
+                    "trade_date": "2024-06-01",
+                    "quantity": "10",
+                    "price": "100",
+                    "amount": "1000",
+                },
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            event_id = r.json()["event_id"]
+            r = client.patch(
+                f"/api/events/{event_id}",
+                json={"price": "0", "amount": "0"},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            new_id = r.json()["id"]
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            (lot,) = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+            assert lot.cost_known is False
+            r = client.patch(
+                f"/api/events/{new_id}",
+                json={"price": "0", "amount": "0", "cost_known": True},
+                headers={"Origin": "https://localhost"},
+            )
+            assert r.status_code == 200, r.text
+            ledger = load_ledger(w.conn, as_of=TODAY)
+            (lot,) = [lot for lot in replay_lots(ledger).open_lots if lot.remaining_units > 0]
+            assert lot.cost_known is True and lot.remaining_cost == D("0")
     finally:
         w.conn.close()
 

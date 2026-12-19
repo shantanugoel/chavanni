@@ -1044,13 +1044,33 @@ def add_manual_event(body: ManualEventRequest, request: Request, conn: DbDep) ->
                 "Enter it as a scheme change in Holdings -> NPS (or POST /api/nps/scheme-changes)."
             )
         qty_d = parse_event_decimal("quantity", body.quantity)
+        costly_acq = ev_type in {
+            "OPENING_LOT",
+            "SWITCH_IN",
+            "SWITCH_IN_MERGER",
+            "DIVIDEND_REINVEST",
+            "SGB_ISSUE",
+            "RSU_VEST",
+            "SEGREGATION",
+        }
+        raw_amount_text = (body.amount or "").strip()
+        if costly_acq and not raw_amount_text:
+            amt_d = ZERO
+        else:
+            amt_d = parse_event_decimal("amount", body.amount)
+        amount_missing_or_zero = amt_d == ZERO
         if kind == "nps" and ev_type == "BUY":
             from chavanni.core.nps import parse_nps_nav
 
             px_d = parse_nps_nav(body.price)
+        elif costly_acq and amount_missing_or_zero and (
+            not body.price.strip() or "price" not in body.model_fields_set
+        ):
+            # A zero or missing amount means cost unknown; an omitted/blank price is not a
+            # positive price to refuse against it (#165).
+            px_d = ZERO
         else:
             px_d = parse_event_decimal("price", body.price)
-        amt_d = parse_event_decimal("amount", body.amount)
         fees_d = parse_event_decimal("fees", body.fees.strip() or "0")
         validate_event_values(ev_type, qty_d, px_d, amt_d)
         if kind == "nps":
