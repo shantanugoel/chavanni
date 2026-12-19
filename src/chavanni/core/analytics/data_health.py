@@ -1010,28 +1010,6 @@ def _isin_link_suggestion_items(
         ORDER BY c.isin, c.trade_date
         """
     ).fetchall()
-    fallback_rows = []
-    if not candidate_rows:
-        # Databases filled before price-file hints existed: use stored prices of instruments
-        # with no transactions of their own, the same way the suggestion used to work.
-        fallback_rows = conn.execute(
-            """
-            SELECT i.id AS instrument_id, i.kind AS inst_kind, i.isin, i.ticker AS inst_ticker,
-                   i.name AS inst_name, i.exchange, p.as_of AS trade_date, p.source AS price_source
-            FROM instruments i
-            JOIN prices p ON p.instrument_id = i.id
-            WHERE i.isin IS NOT NULL AND trim(i.isin) <> ''
-              AND NOT EXISTS (
-                  SELECT 1 FROM ledger_events le
-                  WHERE le.instrument_id = i.id AND le.event_type <> 'REVERSAL'
-                    AND NOT EXISTS (
-                        SELECT 1 FROM ledger_events r
-                        WHERE r.event_type = 'REVERSAL' AND r.related_event_id = le.id
-                    )
-              )
-            ORDER BY i.id, p.as_of
-            """
-        ).fetchall()
     candidates_by_isin: dict[str, dict[str, Any]] = {}
     for r in candidate_rows:
         code = str(r["isin"]).strip().upper()
@@ -1050,26 +1028,6 @@ def _isin_link_suggestion_items(
         date_text = str(r["trade_date"] or "")
         try:
             parsed_date = date.fromisoformat(date_text)
-        except ValueError:
-            continue
-        if parsed_date not in item["dates"]:
-            item["dates"].append(parsed_date)
-    for r in fallback_rows:
-        code = str(r["isin"]).strip().upper()
-        item = candidates_by_isin.setdefault(
-            code,
-            {
-                "id": int(r["instrument_id"]),
-                "kind": str(r["inst_kind"] or "equity"),
-                "isin": code,
-                "ticker": str(r["inst_ticker"] or ""),
-                "name": str(r["inst_name"] or ""),
-                "exchange": r["exchange"],
-                "dates": [],
-            },
-        )
-        try:
-            parsed_date = date.fromisoformat(str(r["trade_date"] or ""))
         except ValueError:
             continue
         if parsed_date not in item["dates"]:
@@ -1101,6 +1059,10 @@ def _isin_link_suggestion_items(
                 continue
             if int(c["id"]) == int(h.instrument_id) or int(c["id"]) in in_use_ids:
                 continue
+            if not _similar_names(
+                old_name, old_ticker, str(c["name"]), str(c["ticker"])
+            ):
+                continue
             if canonical_instrument_id(conn, int(c["id"])) == canonical_instrument_id(
                 conn, int(h.instrument_id)
             ):
@@ -1109,10 +1071,6 @@ def _isin_link_suggestion_items(
                 continue
             cand_date = max(c["dates"])
             if old_date is not None and cand_date <= old_date:
-                continue
-            if not _similar_names(
-                old_name, old_ticker, str(c["name"]), str(c["ticker"])
-            ):
                 continue
             after = [d for d in c["dates"] if old_date is None or d > old_date]
             changed_on = (min(after) if after else cand_date).isoformat()

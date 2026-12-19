@@ -75,6 +75,7 @@ _TABLE_ORDER: dict[str, str] = {
     "import_files": "id",
     "import_file_coverage": "import_file_id, account_id",
     "skipped_conflicts": "id",
+    "column_mappings": "id",
     "statement_snapshots": "id",
     "statement_account_lists": "id",
     "prices": "instrument_id, as_of, source",
@@ -104,6 +105,10 @@ _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "skipped_conflicts": (
         "skipped_conflicts.csv",
         TABLE_COLUMNS["skipped_conflicts.csv"],
+    ),
+    "column_mappings": (
+        "column_mappings.csv",
+        TABLE_COLUMNS["column_mappings.csv"],
     ),
     "statement_snapshots": (
         "statement_snapshots.csv",
@@ -757,6 +762,15 @@ def _convert_table(
                 "ledger_origin": _opt(row["ledger_origin"]),
                 "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
             }
+        elif table == "column_mappings":
+            rec = {
+                "id": i("id"),
+                "import_file_id": i("import_file_id"),
+                "file_kind": row["file_kind"],
+                "signature": row["signature"],
+                "mapping_json": _need_json(file, index, "mapping_json", row["mapping_json"], kind=dict),
+                "created_at": _need_timestamp(file, index, "created_at", row["created_at"]),
+            }
         elif table == "statement_snapshots":
             rec = {
                 "id": i("id"),
@@ -1041,7 +1055,7 @@ def _convert_events(rows: list[dict[str, str]]) -> list[dict[str, Any]]:
         qty = _need_nonnegative_decimal(file, index, "quantity", row["quantity"])
         price = _need_nonnegative_decimal(file, index, "price", row["price"])
         amount = _need_nonnegative_decimal(file, index, "amount", row["amount"])
-        fees = _need_nonnegative_decimal(file, index, "fees", row["fees"])
+        fees = _need_decimal(file, index, "fees", row["fees"])
         rec = {
             "id": _need_int(file, index, "id", row["id"]),
             "event_type": event_type,
@@ -1185,6 +1199,15 @@ def _validate_archive_references(tables: dict[str, list[dict[str, Any]]]) -> Non
         if row["pan"] and row["pan"] not in pans:
             raise IngestionError(
                 "The ledger archive is damaged: a skipped conflict names an unknown PAN."
+            )
+    for row in tables["column_mappings"]:
+        if row["import_file_id"] not in import_files:
+            raise IngestionError(
+                "The ledger archive is damaged: a column mapping names an unknown import_file_id."
+            )
+        if row["file_kind"] not in ("csv", "excel"):
+            raise IngestionError(
+                "The ledger archive is damaged: a column mapping has an unknown file kind."
             )
     for snap in tables["statement_snapshots"]:
         if (
@@ -1618,6 +1641,7 @@ def _is_empty_database(conn: sqlite3.Connection) -> bool:
         ("import_files", ""),
         ("import_file_coverage", ""),
         ("skipped_conflicts", ""),
+        ("column_mappings", ""),
         ("dismissed_notes", ""),
         ("import_commits", ""),
         ("user_actions", ""),
@@ -1715,6 +1739,12 @@ def commit_ledger_export(
                 "skipped_conflicts",
                 TABLE_COLUMNS["skipped_conflicts.csv"],
                 tables["skipped_conflicts"],
+            )
+            _insert_rows(
+                conn,
+                "column_mappings",
+                TABLE_COLUMNS["column_mappings.csv"],
+                tables["column_mappings"],
             )
             _insert_rows(conn, "ledger_events", _DB_COLUMNS_EVENTS, tables["ledger_events"])
             _insert_rows(

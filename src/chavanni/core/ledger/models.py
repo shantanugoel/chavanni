@@ -322,6 +322,9 @@ class LedgerEvent:
     statement_explained: Decimal | None = None
     # Stored instrument id before any ISIN link was resolved for reading (issue #26).
     stored_instrument_id: int | None = None
+    # The row's own date when it names a share that a merger or a split with a new ISIN had replaced
+    # by then: `trade_date` is the day before that action, and the row comes last on it.
+    printed_date: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -811,7 +814,6 @@ class ReplayResult:
     )
     # Statement depository rows that are the record of a merger/demerger/split with a new ISIN
     # (old debit + new credit matching the action), not a sale or a second holding (issue #26).
-    statement_action_event_ids: tuple[int, ...] = ()
     # (instrument id, action word, statement units, expected units): statement credit did not fit.
     statement_action_mismatches: tuple[tuple[int, str, Decimal, Decimal], ...] = ()
     # Bonuses entitled by the cutoff whose allotment date is after it: not in any lot yet.

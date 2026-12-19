@@ -54,6 +54,7 @@ from chavanni.core.ingest.models import (
 )
 from chavanni.core.ingest.pipeline.common import (
     CHAVANNI_CSV_SOURCE,
+    MAPPED_SOURCE,
     VALID_CONFLICT_RESOLUTIONS,
     VALID_QUESTION_ANSWERS,
     _active_events_for_dedup,
@@ -740,7 +741,7 @@ def _import_transaction(
                 ),
             )
 
-    if preview.source_kind == CHAVANNI_CSV_SOURCE:
+    if preview.source_kind in (CHAVANNI_CSV_SOURCE, MAPPED_SOURCE):
         numbered = number_repeated_rows([d.event for d in preview.diff_events], account_ids)
         preview = replace(
             preview,
@@ -1331,6 +1332,10 @@ def _import_transaction(
             },
             force_reparse=force_reparse,
         )
+        if preview.column_mapping:
+            from chavanni.core.ingest.parsers.mapped import save_mapping
+
+            save_mapping(conn, import_file_id, preview.column_mapping)
 
     return _RunOutcome(
         result=ImportResult(
@@ -1640,6 +1645,7 @@ def _store_commit(
         "statement": statement_to_json(
             preview.accounts, preview.instruments, events, preview.snapshots
         ),
+        "mapping": preview.column_mapping,
         "account_ids": dict(account_ids),
         "account_overrides": {str(k): int(v) for k, v in account_overrides.items()},
         "confirmations": dict(confirmations),

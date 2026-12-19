@@ -137,6 +137,14 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "ledger_origin",
         "created_at",
     ),
+    "column_mappings.csv": (
+        "id",
+        "import_file_id",
+        "file_kind",
+        "signature",
+        "mapping_json",
+        "created_at",
+    ),
     "ledger_events.csv": EVENT_COLUMNS,
     "statement_snapshots.csv": (
         "id",
@@ -242,6 +250,7 @@ EXPORTED_TABLES = frozenset(
         "import_files",
         "import_file_coverage",
         "skipped_conflicts",
+        "column_mappings",
         "ledger_events",
         "statement_snapshots",
         "statement_account_lists",

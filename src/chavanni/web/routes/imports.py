@@ -20,12 +20,19 @@ from fastapi import (
     UploadFile,
 )
 
-from chavanni.core.ingest.file_guidance import UnknownFileError
+from chavanni.core.db.connect import write_tx
+from chavanni.core.ingest.file_guidance import UnknownFileError, build_unknown_file_info
 from chavanni.core.ingest.models import (
     CommitBlockedError,
     ImportPreview,
     IngestionError,
     OwnerConflictError,
+)
+from chavanni.core.ingest.parsers.mapped import (
+    MappingQuestionsError,
+    analyze_mapping,
+    delete_saved_mapping,
+    list_saved_mappings,
 )
 from chavanni.core.ingest.pipeline import (
     RereadContext,
@@ -60,6 +67,7 @@ from chavanni.web.routes.common import (
     schedule_price_refresh_if_needed,
 )
 from chavanni.web.schemas import (
+    ColumnMappingPlanDto,
     CommitImportRequest,
     DepositoryGroupDto,
     DiffEventDto,
@@ -72,6 +80,7 @@ from chavanni.web.schemas import (
     OwnerConflictDto,
     RereadPreviewDto,
     ReverseImportDto,
+    SavedColumnMappingDto,
     SettledDepositoryRowDto,
     SqliteId,
     UnconfirmedAccountDto,
@@ -179,6 +188,15 @@ def _preview_error(exc: BaseException) -> HTTPException:
         detail["message"] = redact_text_keep_example(str(detail.get("message") or ""))
         detail["columns"] = [redact_text(c) for c in detail.get("columns", [])]
         return HTTPException(status_code=400, detail=detail)
+    if isinstance(exc, MappingQuestionsError):
+        return HTTPException(
+            status_code=400,
+            detail={
+                "code": "mapping_questions",
+                "message": redact_text_keep_example(str(exc)),
+                "missing": [redact_text_keep_example(m) for m in exc.missing],
+            },
+        )
     if isinstance(exc, OwnerConflictError):
         return HTTPException(
             status_code=400,
@@ -402,7 +420,13 @@ def _cache_preview_response(
             for r in prev.settled_depository
         ],
         warnings=[redact_text(w) for w in prev.warnings],
-        reread=_reread_dto(prev, context, public_by_internal, public_accounts) if context is not None else None,
+        used_saved_mapping=prev.used_saved_mapping,
+        column_mapping=prev.column_mapping,
+        reread=(
+            _reread_dto(prev, context, public_by_internal, public_accounts)
+            if context is not None
+            else None
+        ),
     )
 
 
@@ -421,11 +445,13 @@ def api_import_preview(
     force_reparse: Annotated[bool, Form()] = False,
     pan_confirmations: Annotated[str | None, Form()] = None,
     account_overrides: Annotated[str | None, Form()] = None,
+    mapping: Annotated[str | None, Form()] = None,
 ) -> ImportPreviewResponse:
     cfg = get_config(request)
     require_full_session(request, conn, cfg)
     parsed_confirmations = _parse_confirmations(pan_confirmations)
     parsed_overrides = _parse_account_overrides(account_overrides)
+    parsed_mapping = _parse_form_object(mapping, "mapping") if mapping else None
     raw = file.file.read(_MAX_IMPORT_BYTES + 1)
     if len(raw) > _MAX_IMPORT_BYTES:
         raise HTTPException(
@@ -444,10 +470,79 @@ def api_import_preview(
             force_reparse=force_reparse,
             pan_confirmations=parsed_confirmations,
             account_overrides=parsed_overrides,
+            mapping=parsed_mapping or None,
+        )
+    except (IngestionError, ValueError) as exc:
+        if isinstance(exc, MappingQuestionsError) and exc.from_saved:
+            detail = UnknownFileError(build_unknown_file_info(raw, fname)).detail()
+            detail["mapping_missing"] = [redact_text_keep_example(m) for m in exc.missing]
+            detail["message"] = (
+                "This file's saved column mapping needs answers before it can be imported. "
+                'Use "Match the columns yourself" in the Inbox to answer them.'
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
+        raise _preview_error(exc) from exc
+    return _cache_preview_response(prev, raw, request)
+
+
+@router.post(
+    "/api/imports/mapping/plan",
+    response_model=ColumnMappingPlanDto,
+    responses={400: {"model": ImportPreviewErrorResponse}},
+    tags=["imports"],
+)
+def api_mapping_plan(
+    request: Request,
+    conn: DbDep,
+    file: Annotated[UploadFile, File()],
+    sheet: Annotated[str | None, Form()] = None,
+    mapping: Annotated[str | None, Form()] = None,
+) -> ColumnMappingPlanDto:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    raw = file.file.read(_MAX_IMPORT_BYTES + 1)
+    if len(raw) > _MAX_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Uploaded statement exceeds 50 MB size limit.",
+        )
+    fname = file.filename or "upload.dat"
+    parsed_mapping = _parse_form_object(mapping, "mapping") if mapping else None
+    try:
+        plan = analyze_mapping(
+            conn,
+            raw,
+            fname,
+            sheet=sheet or None,
+            mapping=parsed_mapping or None,
         )
     except (IngestionError, ValueError) as exc:
         raise _preview_error(exc) from exc
-    return _cache_preview_response(prev, raw, request)
+    return ColumnMappingPlanDto(**plan)
+
+
+@router.get(
+    "/api/imports/mapping/saved",
+    response_model=list[SavedColumnMappingDto],
+    tags=["imports"],
+)
+def api_saved_column_mappings(request: Request, conn: DbDep) -> list[SavedColumnMappingDto]:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    return [SavedColumnMappingDto(**row) for row in list_saved_mappings(conn)]
+
+
+@router.delete("/api/imports/mapping/saved/{mapping_id}", tags=["imports"])
+def api_delete_saved_column_mapping(
+    mapping_id: SqliteId, request: Request, conn: DbDep
+) -> dict[str, int]:
+    cfg = get_config(request)
+    require_full_session(request, conn, cfg)
+    with write_tx(conn):
+        deleted = delete_saved_mapping(conn, int(mapping_id))
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="Saved column mapping not found.")
+    return {"deleted": deleted}
 
 
 @router.post(
