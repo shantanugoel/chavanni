@@ -1192,7 +1192,7 @@ def test_round3_xiv_b_two_demat_accounts_one_pan_routing_and_undo(env) -> None:
     assert h.cost_unknown_units == Decimal("5")
     rep = realized(conn)
     assert rep.excluded_sales_count == 1 and rep.incomplete_rows[0].units == Decimal("5")
-    assert rep.incomplete_rows[0].actual_cost is None
+    assert rep.incomplete_rows[0].actual_cost == Decimal("5000.00")
     assert all(r.status == "match" for r in reconcile(conn))
     reverse_import(conn, tb_id)
     assert units(conn, REL) == Decimal("10")
@@ -1262,8 +1262,6 @@ def test_round3_a2_undo_broker_buy_keeps_later_sell_settled(env, cdsl_first: boo
     reverse_import(conn, zb1)
     assert units(conn, REL) == Decimal("10")
     rep2 = realized(conn)
-    # The CDSL credit queues on its credit date (21 Nov), after the remaining 1 Nov buy, so the
-    # sale still takes the known buy first (issue #129 transfer-credit rule).
     assert len(rep2.rows) == 1 and rep2.rows[0].gain == Decimal("1500.00")
     assert rep2.incomplete_rows == []
     assert all(r.status == "match" for r in reconcile(conn))
@@ -1319,8 +1317,8 @@ def test_round3_b2_earlier_credits_in_same_cdsl_file_route_correctly(env) -> Non
     do_import(env, raw, "c.csv", answers="add")
     assert units(conn, REL) == Decimal("6")
     rep = realized(conn, fy="2025-26")
-    # Issue #129: the off-market credit queues on 9 May, after the 1 May buy. The 25 May transfer
-    # out takes 5 from the oldest (known) units; the 2 June sale of 3 takes 2 known + 1 unknown.
+    # The broker and its demat are one queue (issue #129): the 25 May transfer out takes 5 of the
+    # oldest (known) units, so the sale takes the last 2 of them and 1 off-market unit.
     assert len(rep.rows) == 1 and rep.rows[0].units == Decimal("2") and rep.rows[0].gain == Decimal("40.00")
     assert [r.units for r in rep.incomplete_rows] == [Decimal("1")]
     assert all(r.status == "match" for r in reconcile(conn))
@@ -1414,7 +1412,7 @@ def test_round3_b4_bonus_and_off_market_shares_sold_through_broker(env, case: st
         assert units(conn, REL) == Decimal("5")
         assert all(r.status == "match" for r in reconcile(conn))
         rep = realized(conn, fy="2025-26")
-        assert [(r.units, r.gain) for r in rep.rows] == [(Decimal("10"), Decimal("200.00"))]
+        assert [(r.units, r.gain) for r in rep.rows] == [(Decimal("10"), Decimal("200"))]
         assert [r.units for r in rep.incomplete_rows] == [Decimal("5")]
         assert replay_lots(load_ledger(conn)).unmatched_disposals == []
 

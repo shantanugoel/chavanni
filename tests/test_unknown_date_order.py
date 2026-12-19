@@ -24,7 +24,11 @@ from chavanni.core.ledger.models import (
     SchemeClassRow,
     StatementSnapshot,
 )
-from chavanni.core.ledger.quality import PURCHASE_DATE_UNKNOWN, UNKNOWN_ORDER_NOTE
+from chavanni.core.ledger.quality import (
+    PURCHASE_DATE_UNKNOWN,
+    UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
+    UNKNOWN_ORDER_NOTE,
+)
 from chavanni.core.tax.gains import realized_gains, tax_harvesting
 
 PAN = "QQQQQ1111Q"
@@ -912,11 +916,11 @@ def test_bonus_example_after_entered_date_takes_old_and_bonus_units():
     assert sum(r.units for r in report.incomplete_rows) == D("4")
     open_lots = [lot for lot in rep.open_lots if lot.remaining_units > 0]
     assert sorted((lot.account_id, lot.remaining_units, lot.remaining_cost) for lot in open_lots) == [
-        (broker, D("5"), D("50"))
+        (demat, D("5"), D("50"))
     ]
 
 
-def test_story_4_sale_before_statement_is_unknown_and_then_uses_old_lot():
+def test_story_4_sale_before_statement_is_unknown_until_the_purchase_is_added():
     b = Book()
     acc = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
@@ -937,37 +941,54 @@ def test_story_4_sale_before_statement_is_unknown_and_then_uses_old_lot():
     report = realized_gains(b.ledger(), FY, PAN, replay=rep)
     assert report.rows == []
     assert sum(r.units for r in report.incomplete_rows) == D("10")
-    # Enter the old lot's date and cost (70 units added by the statement, ₹700 = ₹10/unit).
-    b2 = Book()
-    acc2 = b2.account("D001", kind="demat", institution="CDSL")
-    inst2 = b2.instrument()
-    b2.event("BUY", "2025-01-10", "30", "300", acc=acc2, inst=inst2, price="10")
-    b2.event("SELL", "2025-04-07", "10", "250", acc=acc2, inst=inst2, price="25")
-    b2.event(
+    # A date before the sale on the statement's units doesn't say which units were sold: the app
+    # asks for the purchase itself.
+    assert _statement_story(entered="2020-01-01")[0] == []
+    assert _statement_story(entered="2020-01-01")[1] == [(D("10"), UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE)]
+    # A date after the sale settles it, and so does the purchase as its own transaction.
+    assert _statement_story(entered="2025-04-20") == ([(D("10"), D("150"), "STCG", D("100"))], [])
+    assert _statement_story(purchase=True) == ([(D("10"), D("150"), "LTCG", D("100"))], [])
+
+
+def _statement_story(*, entered: str | None = None, purchase: bool = False):
+    """Buy 30, sell 10, then a statement of 90; 70 older units cost ₹700."""
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    if purchase:
+        b.event("BUY", "2020-01-01", "70", "700", acc=acc, inst=inst, price="10")
+    b.event("BUY", "2025-01-10", "30", "300", acc=acc, inst=inst, price="10")
+    b.event("SELL", "2025-04-07", "10", "250", acc=acc, inst=inst, price="25")
+    b.event(
         "OPENING_LOT",
         "2025-04-30",
         "90",
         "700",
-        acc=acc2,
-        inst=inst2,
-        price="20",
-        detail={
-            "opening_balance_only": True,
-            "demat_opening_balance": True,
-            "cost_known": True,
-            "acquired_known": True,
-            "original_acq_date": "2020-01-01",
-            "cost_entered_by_user": True,
-            "entered_for_units": "70",
-        },
+        acc=acc,
+        inst=inst,
+        price="10",
+        detail=_entered_detail(entered, "70") if entered else OPEN_UNKNOWN,
         statement_units="90",
     )
-    rep2 = replay_lots(b2.ledger())
-    report2 = realized_gains(b2.ledger(), FY, PAN, replay=rep2)
-    assert report2.incomplete_rows == []
-    assert [(r.units, r.gain, r.term, r.actual_cost) for r in report2.rows] == [
-        (D("10"), D("150"), "LTCG", D("100"))
-    ]
+    rep = replay_lots(b.ledger())
+    report = realized_gains(b.ledger(), FY, PAN, replay=rep)
+    assert sum(lot.remaining_units for lot in rep.open_lots) == D("90")
+    return (
+        [(r.units, r.gain, r.term, r.actual_cost) for r in report.rows],
+        [(r.units, r.note) for r in report.incomplete_rows],
+    )
+
+
+def _entered_detail(day: str, units: str) -> dict:
+    return {
+        "opening_balance_only": True,
+        "demat_opening_balance": True,
+        "cost_known": True,
+        "acquired_known": True,
+        "original_acq_date": day,
+        "cost_entered_by_user": True,
+        "entered_for_units": units,
+    }
 
 
 def test_note_too_cautious_after_earlier_sale_keeps_last_unit_known():
@@ -1537,7 +1558,9 @@ def test_review2_a2_b2a_entered_date_keeps_units_and_unmatched():
     assert sum(lot.remaining_units for lot in rep.open_lots) == D("6")
     assert sum(u.units for u in rep.unmatched_disposals) == D("6")
     assert report.totals_complete is False
-    assert sum(r.units for r in report.incomplete_rows) == D("6")
+    # At least 12 old units were sold, so 12 of the 18 bought units were too; 6 more are not sure.
+    assert [(r.units, r.gain) for r in report.rows] == [(D("12"), D("180"))]
+    assert sum(r.units for r in report.incomplete_rows) == D("12")
 
     # 30 bought, 40 sold, statement 70: 70 units stay, 10 unmatched stay.
     b2 = Book()
@@ -1603,14 +1626,17 @@ def test_review2_b2a_oversold_late_statement_keeps_units():
     assert report.totals_complete is False
 
 
-def test_review2_a3_b2b_split_between_sale_and_statement_scales_old_units():
+def _action_between_sale_and_statement(kind: str, ratio: str, *, purchase: bool):
+    """Buy 10, sell 5, then a split or bonus and a statement of 40, so 30 units are older."""
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
     demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
+    if purchase:
+        b.event("BUY", "2020-01-01", "15", "300", acc=broker, inst=inst, price="20")
     b.event("BUY", "2025-01-10", "10", "100", acc=broker, inst=inst, price="10")
     b.event("SELL", "2025-04-10", "5", "125", acc=broker, inst=inst, price="25")
-    b.action(inst, "SPLIT", "2025-05-05", "2", "1")
+    b.action(inst, kind, "2025-05-05", ratio, "1")
     b.event(
         "OPENING_LOT",
         "2025-05-31",
@@ -1619,94 +1645,53 @@ def test_review2_a3_b2b_split_between_sale_and_statement_scales_old_units():
         acc=demat,
         inst=inst,
         price="10",
-        detail={
-            "opening_balance_only": True,
-            "demat_opening_balance": True,
-            "cost_known": True,
-            "acquired_known": True,
-            "original_acq_date": "2020-01-01",
-            "cost_entered_by_user": True,
-            "entered_for_units": "30",
-        },
+        detail=_entered_detail("2020-01-01", "30"),
         statement_units="40",
     )
     _ledger, rep, report = _run_book(b)
     assert sum(lot.remaining_units for lot in rep.open_lots) == D("40")
+    return report
+
+
+@pytest.mark.parametrize(("kind", "ratio"), [("SPLIT", "2"), ("BONUS", "1")])
+def test_action_between_sale_and_statement_is_unknown_until_the_purchase_is_added(
+    kind: str, ratio: str
+):
+    report = _action_between_sale_and_statement(kind, ratio, purchase=False)
+    assert report.rows == []
+    assert [(r.units, r.note) for r in report.incomplete_rows] == [
+        (D("5"), UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE)
+    ]
+    report = _action_between_sale_and_statement(kind, ratio, purchase=True)
     assert [(r.units, r.gain, r.term, r.actual_cost) for r in report.rows] == [
         (D("5"), D("25"), "LTCG", D("100"))
     ]
     assert report.incomplete_rows == []
 
-    # Review B2b: 1:5 split, cost ₹500 for 50 added post-split shares -> loss ₹250.
-    b2 = Book()
-    broker2 = b2.account("Z001", kind="broker", institution="Zerodha")
-    demat2 = b2.account("D001", kind="demat", institution="CDSL")
-    inst2 = b2.instrument()
-    b2.event("BUY", "2024-01-10", "100", "1000", acc=broker2, inst=inst2, price="10")
-    b2.event("SELL", "2025-03-01", "10", "250", acc=broker2, inst=inst2, price="25")
-    b2.action(inst2, "SPLIT", "2025-05-02", "5", "1")
-    b2.event(
-        "OPENING_LOT",
-        "2025-06-30",
-        "500",
-        "500",
-        acc=demat2,
-        inst=inst2,
-        price="10",
-        detail={
-            "opening_balance_only": True,
-            "demat_opening_balance": True,
-            "cost_known": True,
-            "acquired_known": True,
-            "original_acq_date": "2020-01-01",
-            "cost_entered_by_user": True,
-            "entered_for_units": "50",
-        },
-        statement_units="500",
-    )
-    _ledger2, rep2, report2 = _run_book(b2, fy="2024-25")
-    assert sum(lot.remaining_units for lot in rep2.open_lots) == D("500")
-    assert [(r.units, r.gain, r.term, r.actual_cost) for r in report2.rows] == [
-        (D("10"), D("-250"), "LTCG", D("500"))
-    ]
-    assert report2.incomplete_rows == []
 
-
-def test_review2_bonus_between_sale_and_statement_keeps_units_and_marks_unknown():
+def test_only_the_statement_units_in_sale_day_units_are_unknown_after_a_split():
+    """A 1:5 split lies between: 50 unexplained units are 10 of the sale's."""
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
     demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2025-01-10", "10", "100", acc=broker, inst=inst, price="10")
-    b.event("SELL", "2025-04-10", "5", "125", acc=broker, inst=inst, price="25")
-    b.action(inst, "BONUS", "2025-05-01", "1", "1")
+    b.event("BUY", "2024-01-10", "100", "1000", acc=broker, inst=inst, price="10")
+    b.event("SELL", "2025-03-01", "30", "750", acc=broker, inst=inst, price="25")
+    b.action(inst, "SPLIT", "2025-05-02", "5", "1")
     b.event(
         "OPENING_LOT",
-        "2025-05-31",
-        "40",
-        "300",
+        "2025-06-30",
+        "400",
+        "0",
         acc=demat,
         inst=inst,
-        price="10",
-        detail={
-            "opening_balance_only": True,
-            "demat_opening_balance": True,
-            "cost_known": True,
-            "acquired_known": True,
-            "original_acq_date": "2020-01-01",
-            "cost_entered_by_user": True,
-            "entered_for_units": "30",
-        },
-        statement_units="40",
+        detail=OPEN_UNKNOWN,
+        statement_units="400",
     )
-    _ledger, rep, report = _run_book(b)
-    assert sum(lot.remaining_units for lot in rep.open_lots) == D("40")
-    assert report.rows == []
-    assert sum(r.units for r in report.incomplete_rows) == D("5")
-    assert any(
-        "a bonus came between this sale and the statement" in (r.note or "").lower()
-        for r in report.incomplete_rows
-    )
+    _ledger, rep, report = _run_book(b, fy="2024-25")
+    assert sum(lot.remaining_units for lot in rep.open_lots) == D("400")
+    assert [(r.units, r.gain) for r in report.rows] == [(D("20"), D("300"))]
+    assert [r.units for r in report.incomplete_rows] == [D("10")]
 
 
 def test_review2_a4_b4_own_transfer_keeps_old_order_unknown_then_uses_old_lot():
@@ -1949,37 +1934,163 @@ def test_review2_same_day_transfer_and_fund_merger_keep_old_order():
     assert sum(r.units for r in report_m.incomplete_rows) == D("5")
 
 
-def test_review2_b2c_bonus_in_place_of_split_keeps_main_units():
+# --------------------------------------------------------------------------------------
+# Findings of the reviews of 8801948: the units held are always those of the replay alone
+# --------------------------------------------------------------------------------------
+
+
+def _opening(b: Book, acc: int, inst: int, day: str, units: str, entered: tuple | None = None):
+    """A statement row; `entered` is (purchase date, cost, units the cost is for)."""
+    b.event(
+        "OPENING_LOT",
+        day,
+        units,
+        entered[1] if entered else "0",
+        acc=acc,
+        inst=inst,
+        detail=_entered_detail(entered[0], entered[2]) if entered else OPEN_UNKNOWN,
+        statement_units=units,
+    )
+
+
+def _held(rep) -> Decimal:
+    return sum((lot.remaining_units for lot in rep.open_lots), D("0"))
+
+
+def test_complete_history_with_a_later_bonus_and_statement_keeps_its_gain():
     b = Book()
     broker = b.account("Z001", kind="broker", institution="Zerodha")
     demat = b.account("D001", kind="demat", institution="CDSL")
     inst = b.instrument()
-    b.event("BUY", "2024-01-10", "100", "1000", acc=broker, inst=inst, price="10")
-    b.event("SELL", "2025-03-01", "10", "250", acc=broker, inst=inst, price="25")
-    b.action(inst, "BONUS", "2025-05-02", "1", "1")
-    b.event(
-        "OPENING_LOT",
-        "2025-06-30",
-        "200",
-        "200",
-        acc=demat,
-        inst=inst,
-        price="10",
-        detail={
-            "opening_balance_only": True,
-            "demat_opening_balance": True,
-            "cost_known": True,
-            "acquired_known": True,
-            "original_acq_date": "2020-01-01",
-            "cost_entered_by_user": True,
-            "entered_for_units": "20",
-        },
-        statement_units="200",
-    )
+    b.event("BUY", "2023-01-06", "100", "10000", acc=broker, inst=inst, price="100")
+    b.event("SELL", "2024-06-03", "40", "20000", acc=broker, inst=inst, price="500")
+    b.action(inst, "BONUS", "2024-10-28", "1", "1")
+    b.event("SELL", "2025-06-02", "20", "8000", acc=broker, inst=inst, price="400")
+    _opening(b, demat, inst, "2026-03-31", "100")
     _ledger, rep, report = _run_book(b, fy="2024-25")
-    assert sum(lot.remaining_units for lot in rep.open_lots) == D("200")
-    assert report.rows == []
-    assert any(
-        "a bonus came between this sale and the statement" in (r.note or "").lower()
-        for r in report.incomplete_rows
-    )
+    assert _held(rep) == D("100")
+    assert [(r.units, r.gain, r.term) for r in report.rows] == [(D("40"), D("16000"), "LTCG")]
+    assert report.totals_complete is True
+
+
+@pytest.mark.parametrize("entered", [None, ("2022-06-01", "3200", "32")])
+def test_entering_a_date_keeps_the_units_of_two_demats(entered: tuple | None):
+    b = Book()
+    first = b.account("D001", kind="demat", institution="CDSL")
+    second = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2022-01-06", "24", "2400", acc=second, inst=inst, price="100")
+    b.event("SELL", "2023-02-15", "8", "1600", acc=first, inst=inst, price="200")
+    _opening(b, first, inst, "2023-03-31", "32", entered)
+    _ledger, rep, _report = _run_book(b)
+    assert _held(rep) == D("48")
+    if entered:
+        assert sum(lot.remaining_cost for lot in rep.open_lots) == D("4800")
+
+
+def test_two_dated_statements_of_one_demat_keep_their_own_units():
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    _opening(b, acc, inst, "2022-03-31", "10", ("2017-01-01", "50", "10"))
+    b.event("SELL", "2022-06-01", "5", "100", acc=acc, inst=inst, price="20")
+    _opening(b, acc, inst, "2023-03-31", "40", ("2018-01-01", "350", "35"))
+    b.event("SELL", "2025-06-01", "40", "800", acc=acc, inst=inst, price="20")
+    _ledger, rep, report = _run_book(b, fy="2022-23")
+    # The 35 units were not in the account on 31 March 2022, so they can't be the ones sold.
+    assert [(r.units, r.gain) for r in report.rows] == [(D("5"), D("75"))]
+    assert report.incomplete_rows == []
+    _ledger, rep, report = _run_book(b)
+    assert sorted(r.gain for r in report.rows) == [D("75"), D("350")]
+    assert report.incomplete_rows == [] and _held(rep) == D("0")
+
+
+def test_uneven_split_leaves_no_tiny_unknown_units():
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2021-01-11", "4", "4000", acc=acc, inst=inst, price="1000")
+    b.event("SELL", "2021-02-10", "4", "4400", acc=acc, inst=inst, price="1100")
+    b.action(inst, "SPLIT", "2022-01-10", "3", "1")
+    _opening(b, acc, inst, "2023-03-31", "4", ("2021-01-20", "3000", "4"))
+    _ledger, rep, _report = _run_book(b)
+    assert [(lot.remaining_units, lot.remaining_cost) for lot in rep.open_lots] == [
+        (D("4"), D("3000"))
+    ]
+
+    b = Book()
+    acc = b.account("D001", kind="demat", institution="CDSL")
+    own = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2021-01-11", "10", "1000", acc=acc, inst=inst, price="100")
+    b.event("BUY", "2021-03-11", "15", "1500", acc=acc, inst=inst, price="100")
+    for name, to in (("TRANSFER_OUT", acc), ("TRANSFER_IN", own)):
+        b.event(name, "2021-06-01", "21", "0", acc=to, inst=inst,
+                detail={"cost_known": False, "acquired_known": False})
+    b.action(inst, "SPLIT", "2022-01-10", "1", "3")
+    b.event("SELL", "2025-06-02", "3", "1200", acc=own, inst=inst, price="400")
+    b.event("SELL", "2025-07-02", "1", "400", acc=own, inst=inst, price="400")
+    _ledger, _rep, report = _run_book(b)
+    assert report.totals_complete is True and report.incomplete_rows == []
+
+
+@pytest.mark.parametrize("entered", [None, ("2020-01-01", "1000", "100")])
+def test_transfer_out_of_the_demat_after_a_broker_sale_finds_its_units(entered: tuple | None):
+    b = Book()
+    demat = b.account("D001", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    inst = b.instrument()
+    _opening(b, demat, inst, "2025-03-31", "100", entered)
+    b.event("BUY", "2025-04-10", "50", "1000", acc=broker, inst=inst, price="20")
+    b.event("SELL", "2025-06-02", "50", "1500", acc=broker, inst=inst, price="30")
+    b.event("TRANSFER_OUT", "2025-08-04", "80", "0", acc=demat, inst=inst,
+            detail={"cost_known": False, "acquired_known": False})
+    _ledger, rep, report = _run_book(b)
+    assert _held(rep) == D("20") and rep.unmatched_disposals == []
+    if entered:
+        # One demat and its broker sell the oldest units first, wherever the replay keeps them.
+        assert [(r.units, r.gain, r.term) for r in report.rows if r.units] == [
+            (D("50"), D("1000"), "LTCG")
+        ]
+    else:
+        assert report.rows == []
+
+
+def test_statement_of_a_second_demat_keeps_the_brokers_own_purchase():
+    b = Book()
+    old = b.account("D002", kind="demat", institution="CDSL")
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    own = b.account("D001", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    _opening(b, old, inst, "2024-01-31", "18", ("2020-05-04", "666", "18"))
+    b.event("BUY", "2024-02-22", "18", "1170", acc=broker, inst=inst, price="65")
+    b.event("BUY", "2024-04-18", "20", "1300", acc=broker, inst=inst, price="65")
+    b.event("SELL", "2024-06-17", "17", "612", acc=broker, inst=inst, price="36")
+    _opening(b, own, inst, "2024-08-06", "27")
+    _ledger, rep, report = _run_book(b, fy="2024-25")
+    assert _held(rep) == D("45")
+    assert all(r.term == "STCG" for r in report.rows)  # never the other demat's 2020 units
+    assert sum(r.units for r in report.incomplete_rows) == D("6")
+
+
+@pytest.mark.parametrize("entered", [None, ("2021-02-10", "136", "4")])
+def test_returns_stay_available_after_a_move_between_own_demats(entered: tuple | None):
+    from chavanni.core.analytics.returns import twr_and_series
+
+    b = Book()
+    broker = b.account("Z001", kind="broker", institution="Zerodha")
+    first = b.account("D001", kind="demat", institution="CDSL")
+    second = b.account("D002", kind="demat", institution="CDSL")
+    inst = b.instrument()
+    b.event("BUY", "2024-04-22", "15", "810", acc=broker, inst=inst, price="54")
+    for name, to in (("TRANSFER_OUT", first), ("TRANSFER_IN", second)):
+        b.event(name, "2024-05-27", "14", "0", acc=to, inst=inst,
+                detail={"cost_known": False, "acquired_known": False, "cdsl_depository_txn": True})
+    _opening(b, first, inst, "2024-06-28", "5", entered)
+    _opening(b, second, inst, "2024-06-28", "14")
+    for day, price in (("2024-04-22", "54"), ("2024-05-27", "56"), ("2024-06-28", "60"),
+                       ("2026-06-01", "90")):
+        b.price(inst, day, price)
+    twr = twr_and_series(b.ledger(), date(2024, 4, 22), date(2026, 6, 1), pan=PAN)
+    assert twr.twr_pct is not None
+    assert _held(replay_lots(b.ledger())) == D("19")

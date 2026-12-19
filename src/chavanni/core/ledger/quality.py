@@ -65,6 +65,11 @@ UNKNOWN_ORDER_NOTE = (
     "This sale may have used older units whose purchase date is missing. Enter that date and "
     "cost to see the gain."
 )
+UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE = (
+    "A statement shows units that your records don't explain, and this sale may have used "
+    "them. If you bought them after this sale, enter that date. If you bought them before it, add "
+    "the purchase as its own transaction."
+)
 
 _FOLIO_SEPARATOR_RE = re.compile(r"[\s/\-]+")
 _UNNUMBERED_FOLIO_KEYS = frozenset({"", "SOAMF", "UNKNOWN"})

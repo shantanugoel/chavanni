@@ -397,9 +397,6 @@ def test_b4_same_day_bonus_and_off_market_credit_row_order_independent(env) -> N
             c.close()
     assert outcomes[0] == outcomes[1]
     assert outcomes[0][0] == Decimal("10")
-    # One demat and one broker share one queue by queue date: the off-market transfer credit
-    # queues on 5 Jan, the same day as the bonus credit; the replay's content order sells the
-    # known bonus first (issue #129).
     assert outcomes[0][1] == Decimal("15000.00")
     assert outcomes[0][2] == Decimal("3000.00")
     assert outcomes[0][3] is True and outcomes[0][4] == 0
@@ -593,8 +590,6 @@ def test_a2_b6_bonus_underscore_separator_and_tax(env) -> None:
     assert "cost \u20b90" in g.reason
     commit(env, prev, raw, {g.group_key: "add"})
     rep = realized(conn, fy="2025-26")
-    # One demat and one broker are one FIFO queue: the sale takes the 10 bought units and the
-    # 5 known bonus units (gain 5*1200 + 10*(1200-1000) = 8,000).
     assert rep.stcg_111a_gain == Decimal("8000.00")
     assert rep.estimated_stcg_111a_tax == Decimal("1600.00")
     assert rep.excluded_sales_count == 0

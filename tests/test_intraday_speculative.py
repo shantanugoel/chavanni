@@ -1702,29 +1702,15 @@ def test_randomized_portfolios_match_independent_model(seed: int) -> None:
         for m in rep.speculative_matches
     )
     assert got_spec == sorted(spec_expected)
-    def _closed_totals(rows):
-        totals = {}
-        for row in rows:
-            key = tuple(row[:7])
-            vals = row[7:]
-            agg = totals.setdefault(key, [ZERO] * len(vals))
-            for idx, val in enumerate(vals):
-                agg[idx] += val
-        return {k: tuple(v) for k, v in totals.items()}
-
-    got_closed = _closed_totals(
-        [
-            (
-                m.sell_event_id, m.sell_event_type, m.lot_id, m.account_id, m.instrument_id,
-                m.acq_date, m.sell_date, m.units, m.cost_amount, m.allocated_acq_fees,
-                m.sale_amount, m.allocated_sell_fees, m.stt,
-            )
-            for m in rep.closed_matches
-        ]
+    got_closed = sorted(
+        (
+            m.sell_event_id, m.sell_event_type, m.lot_id, m.account_id, m.instrument_id,
+            m.acq_date, m.sell_date, m.units, m.cost_amount, m.allocated_acq_fees,
+            m.sale_amount, m.allocated_sell_fees, m.stt,
+        )
+        for m in rep.closed_matches
     )
-    # Issue #129 may split a known slice into known/uncertain parts; the lot's total units and
-    # money across its slices are unchanged.
-    assert got_closed == _closed_totals([tuple(row) for row in closed_expected])
+    assert got_closed == sorted(closed_expected)
     got_unmatched = sorted(
         (u.account_id, u.instrument_id, u.date, u.units, u.event_id, u.event_type, u.taxable, u.sale_price_known)
         for u in rep.unmatched_disposals

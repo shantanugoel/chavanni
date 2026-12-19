@@ -439,10 +439,8 @@ class OpenLot:
     # Date the lot is queued for FIFO selling: the credit date for TRANSFER_IN/SWITCH_IN_MERGER
     # lots (docs/tax-rules.md, Circular 768), otherwise as on main (`acq_date`).
     queue_date: date | None = None
-    # Old-queue place of a carried lot in its source pool (fix148b decision 4).
-    carried_order_early: int | None = None
-    carried_order_late: int | None = None
-    carried_origin_lot_id: int | None = None
+    # The incoming row of the matched move that brought the lot to this account (issue #129).
+    moved_in: int | None = None
     # Stable same-day FIFO tie-break from the source row, independent of import order/event ids.
     fifo_key: tuple[object, ...] = ()
     # Ex-date of the latest split or consolidation these units went through; `acq_date` stays the
@@ -563,9 +561,6 @@ class ClosedLotMatch:
     # cost, date and term are then unknown; `order_source_event_id` is the old lot to enter them on.
     order_uncertain: bool = False
     order_source_event_id: int | None = None
-    # Old-queue place ranks used when this slice is carried through a move (fix148b point 4).
-    order_early: int | None = None
-    order_late: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -768,10 +763,6 @@ class ReplayResult:
     statement_bonus_credit_totals_by_action: dict[tuple[int, int], Decimal] = field(
         default_factory=dict
     )
-    # (sell event id, lot id) -> raw units marked uncertain by sale order; used for a second
-    # replay that applies the marks before bonus stripping (issue #129).
-    order_marks: dict[tuple[int, int], Decimal] = field(default_factory=dict)
-    order_sources: dict[int, int | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

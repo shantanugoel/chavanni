@@ -1,31 +1,38 @@
-"""Sale-order certainty for unknown purchase-date lots (issue #129).
+"""Which lots a sale used when some units have no purchase date (issue #129).
 
-The replay keeps its own order and units.  This module runs once after a replay group and works
-out which units of each sale could have come from unknown-date lots placed anywhere from their
-earliest possible queue date to their latest one.  Small FIFO runs over the pool (all unknown
-lots at earliest and at latest, plus a conservative main-account-order check for multi-account
-pools with a broker) give the lowest number of units a known lot can contribute to a sale; units
-above that are marked uncertain on the replay's slices.
+See docs/tax-rules.md#corporate-actions-and-transfers, decision 4. The replay alone decides how
+many units every account holds, sells and misses; nothing here changes that. This module
+
+* lets a sale take the oldest units first when a person's only demat and only broker account hold
+  the share (they are one demat), by exchanging lots between the two accounts, unit for unit;
+* marks the part of a sale that undated units could have filled instead as unknown.
+
+The bounds behind the marks: undated units bought earlier push the dated lots back in the queue by
+their own number. So at most the undated units still held after a sale leave it, from its youngest
+dated lot first, and over all its sales a lot is in doubt for no more units than the undated ones.
+The rest came from the same lots in every possible order.
 """
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections import defaultdict, deque
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, localcontext
-from typing import Any
 
-from chavanni.core.ledger.models import ZERO, ClosedLotMatch, Ledger, OpenLot, bonus_lot_id
-from chavanni.core.ledger.quality import UNKNOWN_ORDER_NOTE, is_opening_balance
+from chavanni.core.ledger.models import ZERO, ClosedLotMatch, CorporateAction, Ledger, OpenLot
+from chavanni.core.ledger.moves import lot_queue_date
+from chavanni.core.ledger.quality import (
+    UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE,
+    UNKNOWN_ORDER_NOTE,
+    is_opening_balance,
+)
 
 _PAISE = Decimal("0.01")
-BONUS_BETWEEN_NOTE = (
-    "A bonus came between this sale and the statement, so the units that are bonus shares "
-    "are not known."
-)
-_MATCH_MONEY_FIELDS = (
+# Less than the smallest unit any file states (four decimals): what uneven splits leave behind.
+_DUST = Decimal("0.00005")
+_MONEY_FIELDS = (
     "cost_amount",
     "allocated_acq_fees",
     "sale_amount",
@@ -38,1161 +45,382 @@ _MATCH_MONEY_FIELDS = (
 
 
 @dataclass(slots=True)
-class _OrderLot:
-    order_id: int
-    lot_id: int
+class SaleSlice:
+    """One lot's part of a disposal, with what the replay still needs to know about the lot."""
+
+    match: ClosedLotMatch
+    queued_on: date
+    full_lot: bool
+    recorded_on: date | None
+    carried: bool
+    # The incoming row of the matched move that brought the lot to this account.
+    moved_in: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class StatementUnits:
+    """Units a statement added because the records didn't explain them."""
+
     account_id: int
-    instrument_id: int
-    creation_day: date
-    queue_date: date
-    units: Decimal
-    acquired_known: bool
-    transfer_like: bool
-    event_type: str
-    origin_event_id: int
-    quality_note: str | None
-    carried_order_early: int | None = None
-    carried_order_late: int | None = None
-    origin_order_id: int | None = None
-
-
-@dataclass(slots=True)
-class _OrderSale:
     event_id: int
-    day: date
+    statement_day: date
     units: Decimal
-    source_accounts: tuple[int, ...]
-    taxable: bool
-    merged_pair: bool = False
-    is_move_out: bool = False
+    # The purchase date the user entered, when there is one.
+    entered_on: date | None
+    # They can't have been in the account before this day: an earlier statement lacks them.
+    not_before: date | None
 
 
-class SaleOrderRecorder:
-    """Compact record of what the replay group created and sold, used for the two FIFO runs."""
-
-    def __init__(
-        self,
-        ledger: Ledger,
-        instrument_id: int,
-        account_ids: Sequence[int],
-        cutoff: date,
-    ) -> None:
-        self.ledger = ledger
-        self.instrument_id = instrument_id
-        self.cutoff = cutoff
-        self.accounts = set(account_ids)
-        self._next_order_id = 1
-        self.lots: list[_OrderLot] = []
-        self.sales: list[_OrderSale] = []
-        self.lot_key_by_lot_id: dict[int, int] = {}
-        self.match_keys: dict[int, int] = {}
-        self.applied_marks: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-        self.applied_sources: dict[int, int | None] = {}
-        self.account_units: dict[date, dict[int, Decimal]] = {}
-        self.capture_dates = self._statement_dates()
-        actions = ledger.corporate_actions.get(instrument_id, [])
-        self.split_actions = sorted(
-            (
-                ca
-                for ca in actions
-                if ca.action_kind == "SPLIT"
-                and ca.ex_date <= cutoff
-                and ca.ratio_den > ZERO
-                and ca.ratio_num > ZERO
-            ),
-            key=lambda ca: (ca.ex_date, ca.id),
-        )
-
-    def _statement_dates(self) -> set[date]:
-        dates: set[date] = set()
-        for snap in self.ledger.snapshots:
-            if (
-                snap.instrument_id == self.instrument_id
-                and snap.account_id in self.accounts
-                and snap.as_of <= self.cutoff
-            ):
-                dates.add(snap.as_of)
-        for listed in getattr(self.ledger, "statement_account_lists", ()):
-            if (
-                listed.complete
-                and listed.account_id in self.accounts
-                and listed.as_of <= self.cutoff
-                and listed.source_kind in ("cas_cdsl", "cas_nsdl")
-            ):
-                dates.add(listed.as_of)
-        for ev in self.ledger.events:
-            if (
-                ev.instrument_id != self.instrument_id
-                or ev.account_id not in self.accounts
-                or ev.trade_date > self.cutoff
-                or ev.event_type != "OPENING_LOT"
-            ):
-                continue
-            detail = ev.detail if isinstance(ev.detail, dict) else {}
-            if not is_opening_balance(detail):
-                continue
-            raw = detail.get("_statement_date")
-            if raw:
-                try:
-                    dates.add(date.fromisoformat(str(raw)))
-                except ValueError:
-                    dates.add(ev.trade_date)
-            else:
-                dates.add(ev.trade_date)
-        return dates
-
-    def wants_day(self, day: date) -> bool:
-        return day in self.capture_dates
-
-    def capture_units(self, day: date, units_by_account: dict[int, Decimal]) -> None:
-        self.account_units[day] = dict(units_by_account)
-
-    def add_lots(
-        self,
-        lots: Sequence[OpenLot],
-        *,
-        day: date,
-        transfer_like: bool,
-    ) -> None:
-        for lot in lots:
-            if lot.remaining_units <= ZERO and lot.original_units <= ZERO:
-                continue
-            units = lot.remaining_units if lot.remaining_units > ZERO else lot.original_units
-            origin_order_id = (
-                self.lot_key_by_lot_id.get(lot.carried_origin_lot_id)
-                if lot.carried_origin_lot_id is not None
-                else None
-            )
-            order_id = self._next_order_id
-            self._next_order_id += 1
-            self.lot_key_by_lot_id[lot.lot_id] = order_id
-            self.lots.append(
-                _OrderLot(
-                    order_id=order_id,
-                    lot_id=lot.lot_id,
-                    account_id=lot.account_id,
-                    instrument_id=lot.instrument_id,
-                    creation_day=day,
-                    queue_date=lot.queue_date or lot.acq_date,
-                    units=units,
-                    acquired_known=lot.acquired_known,
-                    transfer_like=transfer_like,
-                    event_type=lot.event_type,
-                    origin_event_id=(
-                        lot.origin_event_id
-                        if lot.origin_event_id is not None
-                        else lot.lot_id
-                    ),
-                    quality_note=lot.quality_note,
-                    carried_order_early=lot.carried_order_early,
-                    carried_order_late=lot.carried_order_late,
-                    origin_order_id=origin_order_id,
-                )
-            )
-
-    def add_bonus_effect(self, effect: Any) -> None:
-        if effect.credited_units <= ZERO:
-            return
-        lot_id = bonus_lot_id(effect.action_id, effect.account_id)
-        order_id = self._next_order_id
-        self._next_order_id += 1
-        self.lot_key_by_lot_id[lot_id] = order_id
-        self.lots.append(
-            _OrderLot(
-                order_id=order_id,
-                lot_id=lot_id,
-                account_id=effect.account_id,
-                instrument_id=effect.instrument_id,
-                creation_day=effect.credited_on,
-                queue_date=effect.credited_on,
-                units=effect.credited_units,
-                acquired_known=True,
-                transfer_like=False,
-                event_type="BONUS",
-                origin_event_id=lot_id,
-                quality_note=effect.bonus_stripping_note,
-            )
-        )
-
-    def alias_lot(self, new_lot_id: int, old_lot_id: int) -> None:
-        key = self.lot_key_by_lot_id.get(old_lot_id)
-        if key is not None:
-            self.lot_key_by_lot_id[new_lot_id] = key
-
-    def add_sale(
-        self,
-        event_id: int,
-        day: date,
-        units: Decimal,
-        source_accounts: Sequence[int],
-        *,
-        taxable: bool,
-        merged_pair: bool = False,
-        is_move_out: bool = False,
-    ) -> None:
-        if units <= ZERO:
-            return
-        self.sales.append(
-            _OrderSale(
-                event_id=event_id,
-                day=day,
-                units=units,
-                source_accounts=tuple(source_accounts),
-                taxable=taxable,
-                merged_pair=merged_pair,
-                is_move_out=is_move_out,
-            )
-        )
-
-    def record_match(self, match_index: int, lot_id: int) -> None:
-        key = self.lot_key_by_lot_id.get(lot_id)
-        if key is not None:
-            self.match_keys[match_index] = key
+def statement_not_before(
+    ledger: Ledger, account_id: int, instrument_id: int, statement_day: date
+) -> date | None:
+    """The day after the account's last earlier statement, which didn't have these units."""
+    days = [
+        listed.as_of
+        for listed in ledger.statement_account_lists
+        if listed.account_id == account_id
+        and listed.complete
+        and listed.source_kind in ("cas_cdsl", "cas_nsdl")
+    ]
+    days += [
+        ev.trade_date
+        for ev in ledger.events
+        if ev.account_id == account_id
+        and ev.instrument_id == instrument_id
+        and ev.event_type == "OPENING_LOT"
+        and is_opening_balance(ev.detail)
+    ]
+    last = max((day for day in days if day < statement_day), default=None)
+    return last + timedelta(days=1) if last is not None else None
 
 
-def _split_scale_units(
-    units: Decimal,
-    *,
-    after_day: date,
-    split_actions: Sequence[Any],
-) -> Decimal:
-    """Convert units at `after_day` to the common scale at the cutoff."""
-    if not split_actions:
-        return units
-    with localcontext() as ctx:
-        ctx.prec = 60
-        for ca in split_actions:
-            if ca.ex_date > after_day:
-                units = units * ca.ratio_num / ca.ratio_den
-    return units
+def _part(lot: OpenLot, units: Decimal) -> OpenLot:
+    """Take `units` out of a lot with their share of its money; the lot keeps the rest."""
+    share = units / lot.remaining_units
+    cost = lot.remaining_cost * share
+    fees = lot.remaining_fees * share
+    adjustment = lot.bonus_stripping_adjustment * share
+    part = replace(
+        lot,
+        original_units=units,
+        remaining_units=units,
+        remaining_cost=cost,
+        remaining_fees=fees,
+        bonus_stripping_adjustment=adjustment,
+    )
+    lot.remaining_units -= units
+    lot.remaining_cost -= cost
+    lot.remaining_fees -= fees
+    lot.bonus_stripping_adjustment -= adjustment
+    return part
 
 
-def _statement_balances(
-    ledger: Ledger,
-    account_ids: Sequence[int],
-    instrument_id: int,
-    cutoff: date,
-) -> dict[int, dict[date, Decimal]]:
-    """Statement balance per demat account instrument date; absent from a complete list is 0."""
-    accounts = set(account_ids)
-    out: dict[int, dict[date, Decimal]] = defaultdict(dict)
-    for snap in ledger.snapshots:
-        if (
-            snap.account_id not in accounts
-            or snap.instrument_id != instrument_id
-            or snap.as_of > cutoff
-        ):
+def put_oldest_first(
+    own: deque[OpenLot], other: deque[OpenLot], units: Decimal, next_lot_id: list[int]
+) -> tuple[deque[OpenLot], deque[OpenLot]]:
+    """Exchange lots of one demat's two accounts so that `own` holds the oldest units to sell.
+
+    Both accounts keep the units they have. On one day `own` comes first, as in the replay.
+    """
+    own_units = sum((lot.remaining_units for lot in own), ZERO)
+    wanted = min(units, own_units)
+    if wanted <= ZERO or not other:
+        return own, other
+    queue = sorted(
+        [(lot_queue_date(lot), 0, idx, lot) for idx, lot in enumerate(own)]
+        + [(lot_queue_date(lot), 1, idx, lot) for idx, lot in enumerate(other)],
+        key=lambda item: item[:3],
+    )
+    borrowed = ZERO
+    left = wanted
+    for _day, side, _idx, lot in queue:
+        take = min(left, lot.remaining_units)
+        left -= take
+        if side:
+            borrowed += take
+    if borrowed <= _DUST:
+        return own, other
+
+    account_id = own[0].account_id
+    other_id = other[0].account_id
+    front: list[OpenLot] = []
+    left = wanted
+    own_rest, other_rest = deque(own), deque(other)
+    for _day, side, _idx, lot in queue:
+        if left <= ZERO:
+            break
+        take = min(left, lot.remaining_units)
+        if take <= ZERO:
             continue
-        acc = ledger.accounts.get(snap.account_id)
-        if acc is None or acc.kind != "demat":
+        left -= take
+        rest = other_rest if side else own_rest
+        if take == lot.remaining_units:
+            rest.remove(lot)
+            front.append(replace(lot, account_id=account_id))
+        else:
+            # This part is sold at once, so it can share the lot's id with what stays.
+            front.append(_part(lot, take))
+            front[-1].account_id = account_id
+    back = own_units - wanted
+    # What the other account gave is replaced by this account's next units.
+    given = sum((lot.remaining_units for lot in own_rest), ZERO) - back
+    returned: list[OpenLot] = []
+    while given > ZERO and own_rest:
+        lot = own_rest[0]
+        take = min(given, lot.remaining_units)
+        given -= take
+        if take == lot.remaining_units:
+            own_rest.popleft()
+            returned.append(replace(lot, account_id=other_id))
+        else:
+            moved = replace(_part(lot, take), lot_id=next_lot_id[0], account_id=other_id)
+            next_lot_id[0] -= 1
+            returned.append(moved)
+    return (
+        deque([*front, *own_rest]),
+        deque(sorted([*other_rest, *returned], key=lot_queue_date)),
+    )
+
+
+def join_slices(slices: list[SaleSlice]) -> list[SaleSlice]:
+    """One slice per lot again when a sale took a lot's units in two steps."""
+    out: list[SaleSlice] = []
+    for sl in slices:
+        last = out[-1] if out else None
+        if last is None or last.match.lot_id != sl.match.lot_id or last.carried != sl.carried:
+            out.append(sl)
             continue
-        out[snap.account_id][snap.as_of] = abs(snap.reported_units)
-    for listed in getattr(ledger, "statement_account_lists", ()):
-        if (
-            not listed.complete
-            or listed.account_id not in accounts
-            or listed.as_of > cutoff
-            or listed.source_kind not in ("cas_cdsl", "cas_nsdl")
-        ):
-            continue
-        acc = ledger.accounts.get(listed.account_id)
-        if acc is None or acc.kind != "demat":
-            continue
-        out[listed.account_id].setdefault(listed.as_of, ZERO)
-    # Statement opening-balance rows are statements of the account too.
-    for ev in ledger.events:
-        if (
-            ev.instrument_id != instrument_id
-            or ev.account_id not in accounts
-            or ev.trade_date > cutoff
-            or ev.event_type != "OPENING_LOT"
-        ):
-            continue
-        acc = ledger.accounts.get(ev.account_id)
-        if acc is None or acc.kind != "demat":
-            continue
-        detail = ev.detail if isinstance(ev.detail, dict) else {}
-        if not is_opening_balance(detail):
-            continue
-        raw = detail.get("_statement_date")
-        try:
-            stmt_day = date.fromisoformat(str(raw)) if raw else ev.trade_date
-        except ValueError:
-            stmt_day = ev.trade_date
-        if stmt_day > cutoff:
-            continue
-        balance = abs(ev.statement_units) if ev.statement_units is not None else abs(ev.quantity)
-        out[ev.account_id].setdefault(stmt_day, balance)
+        sums = {
+            name: getattr(last.match, name) + getattr(sl.match, name)
+            for name in ("units", *_MONEY_FIELDS)
+        }
+        out[-1] = replace(sl, match=replace(last.match, **sums))
     return out
 
 
-def _mark_uncertain_match(match: ClosedLotMatch, source_event_id: int | None) -> ClosedLotMatch:
-    note = match.quality_note
-    if note and UNKNOWN_ORDER_NOTE in note:
-        joined = note
-    elif note:
-        joined = f"{note} {UNKNOWN_ORDER_NOTE}"
-    else:
-        joined = UNKNOWN_ORDER_NOTE
+@dataclass(slots=True)
+class InDoubt:
+    """Units already marked, so that many small sales aren't all marked for a few undated units."""
+
+    # By undated source, lot, and the move that brought the lot: a moved part counts anew.
+    units: dict[tuple[int, int, int | None], Decimal] = field(default_factory=dict)
+    # The undated units of each source before any were sold.
+    source_units: dict[int, Decimal] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        """After a split or bonus the counts are in other units."""
+        self.units.clear()
+        self.source_units.clear()
+
+
+@dataclass(frozen=True, slots=True)
+class _Undated:
+    """Undated units that could have been sold in place of a sale's dated ones."""
+
+    event_id: int
+    # At most this many units of the sale, and this many of any one lot over all its sales.
+    units: Decimal
+    per_lot: Decimal
+    could_fill: Callable[[SaleSlice], bool]
+    # Units on the sale's day for one unit of `per_lot` (a split may lie between them).
+    scale: Decimal = Decimal("1")
+
+
+def _joined(note: str | None, more: str) -> str:
+    return note if note and more in note else f"{note} {more}" if note else more
+
+
+def _unknown(match: ClosedLotMatch, source_event_id: int | None, note: str) -> ClosedLotMatch:
     return replace(
         match,
         cost_known=False,
         acquired_known=False,
-        quality_note=joined,
+        quality_note=_joined(match.quality_note, note),
         order_uncertain=True,
         order_source_event_id=source_event_id,
     )
 
 
-def _split_match_units(
-    match: ClosedLotMatch, known_units: Decimal
-) -> tuple[ClosedLotMatch, ClosedLotMatch]:
-    uncertain_units = match.units - known_units
-    frac = uncertain_units / match.units
-    uncertain_changes: dict[str, Decimal] = {}
-    known_changes: dict[str, Decimal] = {}
-    for name in _MATCH_MONEY_FIELDS:
+def _split(match: ClosedLotMatch, units: Decimal) -> tuple[ClosedLotMatch, ClosedLotMatch]:
+    """(rest, `units`): the two parts add up to the match in units and to the paisa in money."""
+    part: dict[str, Decimal] = {}
+    rest: dict[str, Decimal] = {}
+    for name in _MONEY_FIELDS:
         total = getattr(match, name)
-        uncertain_value = (total * frac).quantize(_PAISE, rounding=ROUND_HALF_UP)
-        if total >= ZERO:
-            uncertain_value = max(ZERO, min(total, uncertain_value))
-        else:
-            uncertain_value = min(ZERO, max(total, uncertain_value))
-        uncertain_changes[name] = uncertain_value
-        known_changes[name] = total - uncertain_value
-    known = replace(match, units=known_units, **known_changes)
-    uncertain = replace(match, units=uncertain_units, **uncertain_changes)
-    return known, uncertain
-
-
-def split_marked_match(
-    match: ClosedLotMatch,
-    mark_units: Decimal,
-    source_event_id: int | None,
-    *,
-    uncertain_note: str | None = None,
-    known_order_early: int | None = None,
-    known_order_late: int | None = None,
-    uncertain_order_early: int | None = None,
-    uncertain_order_late: int | None = None,
-) -> list[ClosedLotMatch]:
-    """Split one replay match into its known and uncertain part (also used by premark passes)."""
-    if mark_units <= ZERO:
-        return [
-            replace(
-                match,
-                order_early=(
-                    known_order_early if known_order_early is not None else match.order_early
-                ),
-                order_late=(
-                    known_order_late if known_order_late is not None else match.order_late
-                ),
-            )
-        ]
-    if mark_units >= match.units:
-        marked = (
-            _mark_match_noted(match, source_event_id, uncertain_note)
-            if uncertain_note
-            else _mark_uncertain_match(match, source_event_id)
-        )
-        return [
-            replace(
-                marked,
-                order_early=uncertain_order_early,
-                order_late=uncertain_order_late,
-            )
-        ]
-    known_part, uncertain_part = _split_match_units(match, match.units - mark_units)
-    if uncertain_note:
-        uncertain_part = _mark_match_noted(uncertain_part, source_event_id, uncertain_note)
-    else:
-        uncertain_part = _mark_uncertain_match(uncertain_part, source_event_id)
-    known_part = replace(
-        known_part,
-        order_early=known_order_early,
-        order_late=known_order_late,
+        value = (total * units / match.units).quantize(_PAISE, rounding=ROUND_HALF_UP)
+        value = max(ZERO, min(total, value)) if total >= ZERO else min(ZERO, max(total, value))
+        part[name], rest[name] = value, total - value
+    return (
+        replace(match, units=match.units - units, **rest),
+        replace(match, units=units, **part),
     )
-    uncertain_part = replace(
-        uncertain_part,
-        order_early=uncertain_order_early,
-        order_late=uncertain_order_late,
-    )
-    return [known_part, uncertain_part]
 
 
-
-
-def _unknown_source_event(
-    unknown_lots: Sequence[_OrderLot],
-    earliest: dict[int, date | None],
-    sale_day: date,
-) -> int | None:
-    candidates = []
-    for lot in unknown_lots:
-        lo = earliest.get(lot.order_id)
-        first = lo if lo is not None else date.min
-        if first <= sale_day:
-            candidates.append((first, lot.queue_date, lot.order_id, lot))
-    if not candidates:
-        candidates = [
-            (
-                earliest.get(lot.order_id) or date.min,
-                lot.queue_date,
-                lot.order_id,
-                lot,
-            )
-            for lot in unknown_lots
-        ]
-    for _first, _latest, _oid, lot in sorted(candidates, key=lambda item: item[:3]):
-        eid = lot.origin_event_id if lot.origin_event_id is not None else lot.lot_id
-        if eid is not None and eid > 0:
-            return int(eid)
-    return None
-
-
-def _account_role_for_order(ledger: Ledger, aid: int) -> str:
-    acc = ledger.accounts.get(aid)
-    if acc is None:
-        return "other"
-    if acc.kind == "broker":
-        return "broker"
-    if acc.kind == "demat":
-        inst = (acc.institution or "").strip().upper()
-        if inst in ("CDSL", "NSDL"):
-            return "demat"
-        return "broker"
-    return "other"
-
-
-def _mark_match_noted(
-    match: ClosedLotMatch,
-    source_event_id: int | None,
+def _mark(
+    slices: list[SaleSlice],
+    undated: list[_Undated],
     note: str,
-) -> ClosedLotMatch:
-    existing = match.quality_note
-    if existing and note in existing:
-        joined = existing
-    elif existing:
-        joined = f"{existing} {note}"
-    else:
-        joined = note
-    return replace(
-        match,
-        cost_known=False,
-        acquired_known=False,
-        quality_note=joined,
-        order_uncertain=True,
-        order_source_event_id=source_event_id,
-    )
-
-
-def apply_sale_order(
-    ledger: Ledger,
-    recorder: SaleOrderRecorder,
-    matches: list[ClosedLotMatch],
-    *,
-    match_index_start: int,
-) -> list[ClosedLotMatch]:
-    """Mark sale slices whose order is not certain (issue #129, fix148b)."""
-    if not matches and not recorder.sales:
-        return matches
-    instrument_id = recorder.instrument_id
-    cutoff = recorder.cutoff
-    splits = recorder.split_actions
-    role_by_account = {
-        aid: _account_role_for_order(ledger, aid) for aid in recorder.accounts
-    }
-    has_moves = any(sale.is_move_out for sale in recorder.sales) or any(
-        lot.carried_order_early is not None
-        or lot.carried_order_late is not None
-        or lot.origin_order_id is not None
-        for lot in recorder.lots
-    )
-    bonus_actions = [
-        ca
-        for ca in ledger.corporate_actions.get(instrument_id, ())
-        if ca.action_kind == "BONUS"
-    ]
-
-    # Baseline match lookup and known units per (sale, order lot).
-    slice_keys: list[int | None] = []
-    slice_final_units: list[Decimal] = []
-    baseline_known: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-    known_keys_by_event: dict[int, set[int]] = defaultdict(set)
-    matches_by_event: dict[int, list[int]] = defaultdict(list)
-    for offset, match in enumerate(matches):
-        global_index = match_index_start + offset
-        key = recorder.match_keys.get(global_index)
-        if key is None:
-            key = recorder.lot_key_by_lot_id.get(match.lot_id)
-        slice_keys.append(key)
-        final_units = _split_scale_units(
-            match.units, after_day=match.sell_date, split_actions=splits
-        )
-        slice_final_units.append(final_units)
-        matches_by_event[match.sell_event_id].append(offset)
-        if key is not None and match.acquired_known:
-            baseline_known[(match.sell_event_id, key)] += final_units
-            known_keys_by_event[match.sell_event_id].add(key)
-
-    unknown_lots = [lot for lot in recorder.lots if not lot.acquired_known]
-    if not unknown_lots and not recorder.sales:
-        return matches
-    if not unknown_lots and not has_moves and not bonus_actions:
-        sale_final_quick = {
-            sale.event_id: _split_scale_units(
-                sale.units, after_day=sale.day, split_actions=splits
-            )
-            for sale in recorder.sales
-        }
-        needs_check = False
-        for sale in recorder.sales:
-            matched = ZERO
-            selling = sale.source_accounts[0] if sale.source_accounts else None
-            for offset in matches_by_event.get(sale.event_id, ()):
-                match = matches[offset]
-                matched += slice_final_units[offset]
-                src_acct = match.lot_account_id
-                if src_acct is not None and src_acct != selling:
-                    r1 = role_by_account.get(selling, "other") if selling is not None else "other"
-                    r2 = role_by_account.get(src_acct, "other")
-                    if not (r1 == "broker" and r2 == "demat"):
-                        needs_check = True
-                        break
-            if needs_check or matched + Decimal("0.000001") < sale_final_quick[sale.event_id]:
-                needs_check = True
+    in_doubt: InDoubt,
+) -> list[SaleSlice]:
+    """Mark what undated units could have filled, from the youngest dated lot of the sale."""
+    unknown = [ZERO] * len(slices)
+    source: list[int | None] = [None] * len(slices)
+    for extra in undated:
+        budget = extra.units
+        for idx in range(len(slices) - 1, -1, -1):
+            if budget <= _DUST:
                 break
-        if not needs_check:
-            return matches
-
-    # Earliest and latest queue dates of unknown lots.
-    balances = _statement_balances(ledger, sorted(recorder.accounts), instrument_id, cutoff)
-    earliest: dict[int, date | None] = {}
-    latest: dict[int, date] = {}
-    for lot in recorder.lots:
-        latest[lot.order_id] = lot.queue_date
-        if lot.acquired_known:
-            continue
-        if lot.transfer_like:
-            earliest[lot.order_id] = lot.queue_date
-            continue
-        best: date | None = None
-        for stmt_day, balance in balances.get(lot.account_id, {}).items():
-            if stmt_day >= lot.queue_date:
+            sl = slices[idx]
+            if not sl.match.acquired_known or not extra.could_fill(sl):
                 continue
-            on_record = recorder.account_units.get(stmt_day, {}).get(lot.account_id, ZERO)
-            if balance <= on_record and (best is None or stmt_day > best):
-                best = stmt_day
-        earliest[lot.order_id] = best + timedelta(days=1) if best is not None else None
-
-    lot_final = {
-        lot.order_id: _split_scale_units(
-            lot.units, after_day=lot.creation_day, split_actions=splits
-        )
-        for lot in recorder.lots
-    }
-    sale_final: dict[int, Decimal] = {}
-    for sale in recorder.sales:
-        sale_final[sale.event_id] = _split_scale_units(
-            sale.units, after_day=sale.day, split_actions=splits
-        )
-    sale_days = {sale.event_id: sale.day for sale in recorder.sales}
-    sale_accounts = {sale.event_id: frozenset(sale.source_accounts) for sale in recorder.sales}
-    first_lot_day_by_account: dict[int, date] = {}
-    for lot in recorder.lots:
-        aid = lot.account_id
-        day = lot.creation_day
-        if aid not in first_lot_day_by_account or day < first_lot_day_by_account[aid]:
-            first_lot_day_by_account[aid] = day
-    sale_positions = {
-        sale.event_id: idx for idx, sale in enumerate(recorder.sales)
-    }
-    first_sale_by_account: dict[int, tuple[date, int]] = {}
-    for sale in recorder.sales:
-        selling = sale.source_accounts[0] if sale.source_accounts else None
-        if selling is None:
-            continue
-        key = (sale.day, sale_positions[sale.event_id])
-        if selling not in first_sale_by_account or key < first_sale_by_account[selling]:
-            first_sale_by_account[selling] = key
-    lot_account = {lot.order_id: lot.account_id for lot in recorder.lots}
-
-    # Old-queue places and current queue ranks for carried-slice ordering (fix148b point 4).
-    lots_by_oid = {lot.order_id: lot for lot in recorder.lots}
-    carried_old_e: dict[int, int | None] = {
-        oid: lot.carried_order_early for oid, lot in lots_by_oid.items()
-    }
-    carried_old_l: dict[int, int | None] = {
-        oid: lot.carried_order_late for oid, lot in lots_by_oid.items()
-    }
-    queue_rank_e: dict[int, int] = {oid: 0 for oid in lots_by_oid}
-    queue_rank_l: dict[int, int] = {oid: 0 for oid in lots_by_oid}
-    for _iter in range(8 if has_moves else 0):
-        changed = False
-        by_account_lots: dict[int, list[_OrderLot]] = defaultdict(list)
-        for lot in recorder.lots:
-            by_account_lots[lot.account_id].append(lot)
-        for aid_lots in by_account_lots.values():
-            def _carried(lot: _OrderLot) -> bool:
-                return (
-                    lot.carried_order_early is not None
-                    or lot.carried_order_late is not None
-                    or lot.origin_order_id is not None
-                )
-
-            early_sorted = sorted(
-                aid_lots,
-                key=lambda lot: (
-                    (
-                        lot.queue_date
-                        if _carried(lot)
-                        else (
-                            lot.queue_date
-                            if lot.acquired_known
-                            else (
-                                earliest.get(lot.order_id)
-                                if earliest.get(lot.order_id) is not None
-                                else date.min
-                            )
-                        )
-                    ),
-                    (carried_old_e.get(lot.order_id) or 0) if _carried(lot) else 0,
-                    lot.order_id,
-                ),
+            key = (extra.event_id, sl.match.lot_id, sl.moved_in)
+            before = in_doubt.units.get(key, ZERO)
+            take = min(
+                budget, sl.match.units - unknown[idx], (extra.per_lot - before) * extra.scale
             )
-            late_sorted = sorted(
-                aid_lots,
-                key=lambda lot: (
-                    lot.queue_date,
-                    (carried_old_l.get(lot.order_id) or 0) if _carried(lot) else 0,
-                    lot.order_id,
-                ),
-            )
-            for idx, lot in enumerate(early_sorted):
-                queue_rank_e[lot.order_id] = idx
-            for idx, lot in enumerate(late_sorted):
-                queue_rank_l[lot.order_id] = idx
-        for oid, lot in lots_by_oid.items():
-            if lot.origin_order_id is None or lot.carried_order_early is not None:
+            if take <= _DUST:
                 continue
-            src = lot.origin_order_id
-            if src in queue_rank_e:
-                ne, nl = queue_rank_e[src], queue_rank_l[src]
-                if carried_old_e.get(oid) != ne or carried_old_l.get(oid) != nl:
-                    carried_old_e[oid] = ne
-                    carried_old_l[oid] = nl
-                    changed = True
-        if not changed:
-            break
-    max_rank = max(
-        [*queue_rank_e.values(), *queue_rank_l.values(), 0]
-    ) + 2
-    match_order: dict[int, tuple[int, int]] = (
-        {
-            oid: (queue_rank_e.get(oid, 0), queue_rank_l.get(oid, 0))
-            for oid in lots_by_oid
-        }
-        if has_moves
-        else {}
-    )
-
-    # Missing purchases for each sale: units the replay could not match from the accounts
-    # that can be the same demat for that sale (fix148b points 2 and 3).
-    missing_by_selling_account: dict[int, Decimal] = defaultdict(lambda: ZERO)
-    missing_by_event: dict[int, Decimal] = {}
-    sale_compat: dict[int, set[int]] = {}
-    sale_pair: dict[int, bool] = {}
-    sale_has_broker: dict[int, bool] = {}
-    for sale in recorder.sales:
-        sale_key = (sale.day, sale_positions[sale.event_id])
-        accounts_in_pool = {
-            aid
-            for aid in sale_accounts[sale.event_id]
-            if aid in first_lot_day_by_account or aid in first_sale_by_account
-        }
-        held = {
-            aid
-            for aid in accounts_in_pool
-            if (
-                aid in first_lot_day_by_account
-                and first_lot_day_by_account[aid] <= sale.day
-            )
-            or (
-                aid in first_sale_by_account
-                and first_sale_by_account[aid] <= sale_key
-            )
-        }
-        selling = sale.source_accounts[0] if sale.source_accounts else None
-        if selling is not None and selling in recorder.accounts:
-            held.add(selling)
-        roles = {role_by_account.get(aid, "other") for aid in held}
-        has_broker = "broker" in roles
-        is_pair = len(held) == 2 and roles == {"broker", "demat"}
-        if has_broker:
-            compatible = set(held)
+            in_doubt.units[key] = before + take / extra.scale
+            unknown[idx] += take
+            source[idx] = source[idx] if source[idx] is not None else extra.event_id
+            budget -= take
+    out: list[SaleSlice] = []
+    for sl, units, event_id in zip(slices, unknown, source, strict=True):
+        if units <= ZERO:
+            out.append(sl)
+        elif sl.match.units - units <= _DUST:
+            out.append(replace(sl, match=_unknown(sl.match, event_id, note)))
         else:
-            compatible = {selling} & held if selling is not None else set()
-        sale_compat[sale.event_id] = compatible
-        sale_pair[sale.event_id] = is_pair
-        sale_has_broker[sale.event_id] = has_broker
-        matched_compatible = ZERO
-        for offset in matches_by_event.get(sale.event_id, ()):
-            match = matches[offset]
-            key = slice_keys[offset]
-            aid = lot_account.get(key) if key is not None else match.lot_account_id
-            if aid in compatible:
-                matched_compatible += slice_final_units[offset]
-        missing = max(ZERO, sale_final[sale.event_id] - matched_compatible)
-        missing_by_event[sale.event_id] = missing
-        if selling is not None and missing > ZERO and sale.taxable:
-            missing_by_selling_account[selling] += missing
+            rest, part = _split(sl.match, units)
+            out.append(replace(sl, match=rest, full_lot=False))
+            out.append(replace(sl, match=_unknown(part, event_id, note), full_lot=False))
+    return out
 
-    # Bonus between a sale and the statement: keep main's units and mark that sale unknown.
-    bonus_sales: dict[int, int | None] = {}
-    if bonus_actions and recorder.sales:
-        statements: list[tuple[date, int]] = []
-        for ev in ledger.events:
-            if (
-                ev.instrument_id != instrument_id
-                or ev.account_id not in recorder.accounts
-                or ev.event_type != "OPENING_LOT"
-            ):
-                continue
-            detail = ev.detail if isinstance(ev.detail, dict) else {}
-            if not is_opening_balance(detail):
-                continue
-            raw = detail.get("_statement_date")
-            try:
-                stmt_day = date.fromisoformat(str(raw)) if raw else ev.trade_date
-            except ValueError:
-                stmt_day = ev.trade_date
-            statements.append((stmt_day, ev.id))
-        for sale in recorder.sales:
-            for stmt_day, ev_id in statements:
-                if stmt_day <= sale.day:
-                    continue
-                if any(sale.day < ca.ex_date <= stmt_day for ca in bonus_actions):
-                    bonus_sales[sale.event_id] = ev_id
-                    break
 
-    # Two FIFO runs over each pool: early (unknown/missing at earliest/front) and late (unknown
-    # at latest, no missing units).  Queues are built once per pool.
-    early_taken: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-    late_taken: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-    account_early_taken: dict[tuple[int, int], Decimal] = defaultdict(lambda: ZERO)
-    account_early_checked_events: set[int] = set()
-    # One pool per connected set of accounts that a sale can draw from together (a transfer
-    # from one account to another joins them, a folio stays on its own).
-    parent: dict[int, int] = {aid: aid for aid in recorder.accounts}
+def _near(sl: SaleSlice, account_id: int, same_demat: Callable[[int, int], bool]) -> bool:
+    """Whether the account can be the demat that sold, or the one the sale took the lot from."""
+    lot_account = sl.match.lot_account_id
+    return same_demat(sl.match.account_id, account_id) or (
+        lot_account is not None and same_demat(lot_account, account_id)
+    )
 
-    def _find(aid: int) -> int:
-        while parent[aid] != aid:
-            parent[aid] = parent[parent[aid]]
-            aid = parent[aid]
-        return aid
 
-    def _union(a: int, b: int) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            parent[rb] = ra
-
-    for sale in recorder.sales:
-        accts = [a for a in sale.source_accounts if a in parent]
-        for other in accts[1:]:
-            _union(accts[0], other)
-    components: dict[int, set[int]] = defaultdict(set)
-    for aid in recorder.accounts:
-        components[_find(aid)].add(aid)
-    sale_pool_root = {
-        sale.event_id: _find(sale.source_accounts[0])
-        for sale in recorder.sales
-        if sale.source_accounts and sale.source_accounts[0] in parent
-    }
-    for root, component_accounts in components.items():
-        pool_key = frozenset(component_accounts)
-        pool_lots = [lot for lot in recorder.lots if lot.account_id in pool_key]
-        pool_sales = [
-            sale
-            for sale in recorder.sales
-            if sale_pool_root.get(sale.event_id) == root
-        ]
-        if not pool_lots or not pool_sales:
+def mark_undated_still_held(
+    slices: list[SaleSlice],
+    held: Iterable[OpenLot],
+    same_demat: Callable[[int, int], bool],
+    not_before: dict[int, date | None],
+    in_doubt: InDoubt,
+) -> list[SaleSlice]:
+    """A disposal's slices, with the part that undated units still held could have filled."""
+    by_source: list[tuple[int, OpenLot]] = []
+    source_units: dict[int, Decimal] = defaultdict(Decimal)
+    for lot in held:
+        if lot.acquired_known or lot.remaining_units <= _DUST:
             continue
+        event_id = lot.origin_event_id if lot.origin_event_id is not None else lot.lot_id
+        by_source.append((event_id, lot))
+        source_units[event_id] += max(lot.original_units, lot.remaining_units)
+    for event_id, units in source_units.items():
+        in_doubt.source_units[event_id] = max(units, in_doubt.source_units.get(event_id, ZERO))
+    undated: list[_Undated] = []
+    for event_id, lot in by_source:
+        if lot.queue_date is not None and lot.moved_in is None:
+            continue  # credited from elsewhere: its place in the queue is its credit day
+        earliest = not_before.get(event_id)
 
-        def _make_entries(
-            early: bool,
-            pool_lots_local: Sequence[_OrderLot],
-            pool_key_local: frozenset[int],
-        ) -> dict[int, list[list[object]]]:
-            by_account: dict[int, list[list[object]]] = defaultdict(list)
-            for lot in pool_lots_local:
-                units = lot_final[lot.order_id]
-                if units <= ZERO:
-                    continue
-                carried = (
-                    lot.carried_order_early is not None
-                    or lot.carried_order_late is not None
-                    or lot.origin_order_id is not None
-                )
-                if carried:
-                    day = lot.queue_date
-                    secondary = (
-                        (carried_old_e.get(lot.order_id) or 0)
-                        if early
-                        else (carried_old_l.get(lot.order_id) or 0)
-                    )
-                elif early:
-                    if lot.acquired_known:
-                        day = lot.queue_date
-                    else:
-                        lo = earliest.get(lot.order_id)
-                        day = lo if lo is not None else date.min
-                    secondary = 0
-                else:
-                    day = lot.queue_date
-                    secondary = 0
-                by_account[lot.account_id].append(
-                    [
-                        day,
-                        (secondary, lot.order_id),
-                        units,
-                        lot.order_id,
-                        lot.acquired_known,
-                        lot.account_id,
-                    ]
-                )
-            if early:
-                for aid, units in missing_by_selling_account.items():
-                    if aid in pool_key_local and units > ZERO:
-                        by_account[aid].append(
-                            [
-                                date.min,
-                                (-1, -aid - 1),
-                                units,
-                                -aid - 1,
-                                False,
-                                aid,
-                            ]
-                        )
-            for aid in by_account:
-                by_account[aid].sort(key=lambda item: (item[0], item[1]))
-            return by_account
+        def could_fill(
+            sl: SaleSlice,
+            _account=lot.account_id,
+            _moved_in=lot.moved_in,
+            _earliest=earliest,
+        ) -> bool:
+            if _moved_in is not None:
+                # The parts of one move queue on one day, in the order the sender held them.
+                if sl.moved_in != _moved_in:
+                    return False
+            elif _earliest is not None and sl.queued_on < _earliest:
+                return False
+            return _near(sl, _account, same_demat)
 
-        def _consume(
-            early: bool,
-            taken: dict[tuple[int, int], Decimal],
-            pool_key_local: frozenset[int],
-            pool_sales_local: Sequence[_OrderSale],
-            pool_lots_local: Sequence[_OrderLot],
-            *,
-            force_account_order: bool = False,
-        ) -> None:
-            by_account = _make_entries(early, pool_lots_local, pool_key_local)
-            pointers = {aid: 0 for aid in by_account}
-            pair_pointers: dict[int, int] = {}
-            known_by_account: dict[int, list[list[object]]] | None = None
-            known_pointers: dict[int, int] = {}
-            for sale in pool_sales_local:
-                left = sale_final[sale.event_id]
-                if left <= ZERO:
-                    continue
-                use_pair_global = sale_pair.get(sale.event_id, False) and not force_account_order
-                broker_early = (
-                    early
-                    and not force_account_order
-                    and not use_pair_global
-                    and sale_has_broker.get(sale.event_id, False)
-                )
-                if use_pair_global:
-                    while left > ZERO:
-                        best: tuple[date, int, object, int, list[object]] | None = None
-                        for priority_idx, aid in enumerate(sale.source_accounts):
-                            queue = by_account.get(aid)
-                            if not queue:
-                                continue
-                            ptr = pair_pointers.get(aid, 0)
-                            while ptr < len(queue) and queue[ptr][2] <= ZERO:
-                                ptr += 1
-                            pair_pointers[aid] = ptr
-                            if ptr >= len(queue):
-                                continue
-                            entry = queue[ptr]
-                            if entry[0] > sale.day:
-                                continue
-                            candidate = (
-                                entry[0],
-                                priority_idx,
-                                entry[1],
-                                aid,
-                                entry,
-                            )
-                            if best is None or candidate[:3] < best[:3]:
-                                best = candidate
-                        if best is None:
-                            break
-                        entry = best[4]
-                        take = min(left, entry[2])
-                        entry[2] = entry[2] - take
-                        taken[(sale.event_id, entry[3])] += take
-                        left -= take
-                        if entry[2] <= ZERO:
-                            pair_pointers[best[3]] = pair_pointers.get(best[3], 0) + 1
-                elif broker_early:
-                    # With more accounts and at least one broker, undated/missing units of every
-                    # compatible account can be taken before known lots; among compatible
-                    # accounts, a lot from an earlier source account is already ahead of a later
-                    # account's known lot, otherwise earlier dates come first.
-                    if known_by_account is None:
-                        known_by_account = {}
-                        unknown_by_account: dict[int, list[list[object]]] = {}
-                        for aid, entries in by_account.items():
-                            known = []
-                            unknown = []
-                            for entry in entries:
-                                if entry[4]:
-                                    known.append(entry)
-                                else:
-                                    unknown.append(entry)
-                            known_by_account[aid] = known
-                            unknown_by_account[aid] = unknown
-                        unknown_pointers: dict[int, int] = {}
-                    while left > ZERO:
-                        priority = {
-                            aid: idx for idx, aid in enumerate(sale.source_accounts)
-                        }
-                        known_head = None
-                        known_aid = None
-                        known_priority = 1_000_000
-                        for aid in sale.source_accounts:
-                            queue = known_by_account.get(aid)
-                            if not queue:
-                                continue
-                            if aid not in known_pointers:
-                                known_pointers[aid] = 0
-                            ptr = known_pointers[aid]
-                            while ptr < len(queue) and queue[ptr][2] <= ZERO:
-                                ptr += 1
-                            known_pointers[aid] = ptr
-                            if ptr < len(queue) and queue[ptr][0] <= sale.day:
-                                known_head = queue[ptr]
-                                known_aid = aid
-                                known_priority = priority[aid]
-                                break
-                        unknown_entry = None
-                        unknown_aid = None
-                        unknown_key = None
-                        for aid in sale.source_accounts:
-                            queue = unknown_by_account.get(aid)
-                            if not queue:
-                                continue
-                            if aid not in unknown_pointers:
-                                unknown_pointers[aid] = 0
-                            ptr = unknown_pointers[aid]
-                            while ptr < len(queue) and queue[ptr][2] <= ZERO:
-                                ptr += 1
-                            unknown_pointers[aid] = ptr
-                            if ptr >= len(queue):
-                                continue
-                            entry = queue[ptr]
-                            if entry[0] > sale.day:
-                                continue
-                            if known_head is not None and not (
-                                priority[aid] < known_priority
-                                or entry[0] <= known_head[0]
-                            ):
-                                continue
-                            key = (entry[0], priority[aid], entry[1])
-                            if unknown_key is None or key < unknown_key:
-                                unknown_key = key
-                                unknown_entry = entry
-                                unknown_aid = aid
-                        if unknown_entry is not None:
-                            take = min(left, unknown_entry[2])
-                            unknown_entry[2] = unknown_entry[2] - take
-                            taken[(sale.event_id, unknown_entry[3])] += take
-                            left -= take
-                            assert unknown_aid is not None
-                            if unknown_entry[2] <= ZERO:
-                                unknown_pointers[unknown_aid] += 1
-                        elif known_head is not None:
-                            assert known_aid is not None
-                            take = min(left, known_head[2])
-                            known_head[2] = known_head[2] - take
-                            taken[(sale.event_id, known_head[3])] += take
-                            left -= take
-                            if known_head[2] <= ZERO:
-                                known_pointers[known_aid] += 1
-                        else:
-                            break
-                else:
-                    for aid in sale.source_accounts:
-                        if left <= ZERO:
-                            break
-                        queue = by_account.get(aid, ())
-                        if aid not in pointers:
-                            pointers[aid] = 0
-                        while left > ZERO and pointers[aid] < len(queue):
-                            entry = queue[pointers[aid]]
-                            if entry[0] > sale.day:
-                                break
-                            avail = entry[2]
-                            if avail <= ZERO:
-                                pointers[aid] += 1
-                                continue
-                            take = min(left, avail)
-                            entry[2] = avail - take
-                            taken[(sale.event_id, entry[3])] += take
-                            left -= take
-                            if entry[2] <= ZERO:
-                                pointers[aid] += 1
-
-        _consume(True, early_taken, pool_key, pool_sales, pool_lots)
-        _consume(False, late_taken, pool_key, pool_sales, pool_lots)
-        if unknown_lots or missing_by_selling_account:
-            if any(
-                not sale_pair.get(sale.event_id, False)
-                and sale_has_broker.get(sale.event_id, False)
-                for sale in pool_sales
-            ):
-                _consume(
-                    True,
-                    account_early_taken,
-                    pool_key,
-                    pool_sales,
-                    pool_lots,
-                    force_account_order=True,
-                )
-                account_early_checked_events.update(
-                    sale.event_id for sale in pool_sales
-                )
-
-    uncertain_final: dict[tuple[int, int], Decimal] = {}
-    for (event_id, key), base_units in baseline_known.items():
-        early_units = early_taken.get((event_id, key), ZERO)
-        late_units = late_taken.get((event_id, key), ZERO)
-        certain = min(base_units, early_units, late_units)
-        if (
-            event_id in account_early_checked_events
-            and not sale_pair.get(event_id, False)
-            and sale_has_broker.get(event_id, False)
-        ):
-            certain = min(certain, account_early_taken.get((event_id, key), ZERO))
-        extra = base_units - certain
-        if extra > ZERO:
-            uncertain_final[(event_id, key)] = extra
-
-    # Which baseline known slices become uncertain (latest units first).
-    indices_by_key: dict[tuple[int, int], list[int]] = defaultdict(list)
-    for idx, match in enumerate(matches):
-        key = slice_keys[idx]
-        if key is None or not match.acquired_known:
-            continue
-        if (match.sell_event_id, key) in uncertain_final:
-            indices_by_key[(match.sell_event_id, key)].append(idx)
-    mark_units: dict[int, Decimal] = {}
-    for (event_id, key), indices in indices_by_key.items():
-        remaining = uncertain_final[(event_id, key)]
-        for idx in reversed(indices):
-            if remaining <= ZERO:
-                break
-            match = matches[idx]
-            factor_units = slice_final_units[idx]
-            if factor_units <= ZERO:
-                continue
-            if remaining >= factor_units:
-                mark_units[idx] = match.units
-                remaining -= factor_units
-            else:
-                mark_units[idx] = match.units * (remaining / factor_units)
-                remaining = ZERO
-
-    uncertain_by_sale: dict[int, int | None] = {}
-    for idx, match in enumerate(matches):
-        if match.sell_event_id not in bonus_sales:
-            continue
-        key = slice_keys[idx]
-        if key is None or not match.acquired_known:
-            continue
-        mark_units[idx] = match.units
-    pool_unknown_cache: dict[frozenset[int], list[_OrderLot]] = {}
-
-    def _pool_unknown(sale_obj: _OrderSale | None) -> list[_OrderLot]:
-        if sale_obj is None:
-            return unknown_lots
-        key = frozenset(sale_obj.source_accounts)
-        cached = pool_unknown_cache.get(key)
-        if cached is None:
-            cached = [
-                lot
-                for lot in recorder.lots
-                if not lot.acquired_known and lot.account_id in key
-            ]
-            pool_unknown_cache[key] = cached
-        return cached
-
-    rebuilt: list[ClosedLotMatch] = []
-    for idx, match in enumerate(matches):
-        key = slice_keys[idx]
-        base_order = (
-            match_order.get(key, (None, None))
-            if has_moves and key is not None
-            else (None, None)
-        )
-        base_order_e, base_order_l = base_order
-        mark = mark_units.get(idx)
-        if mark is None or mark <= ZERO:
-            if not has_moves:
-                rebuilt.append(match)
-                continue
-            keep_early = (
-                match.order_early
-                if match.order_uncertain and match.order_early is not None
-                else base_order_e
-            )
-            keep_late = (
-                match.order_late
-                if match.order_uncertain and match.order_late is not None
-                else base_order_l
-            )
-            rebuilt.append(
-                replace(
-                    match,
-                    order_early=keep_early,
-                    order_late=keep_late,
-                )
-            )
-            continue
-        if match.sell_event_id not in uncertain_by_sale:
-            sale_day = sale_days.get(match.sell_event_id, match.sell_date)
-            sale_obj = next(
-                (sale for sale in recorder.sales if sale.event_id == match.sell_event_id),
-                None,
-            )
-            candidates = _pool_unknown(sale_obj)
-            uncertain_by_sale[match.sell_event_id] = _unknown_source_event(
-                candidates, earliest, sale_day
-            )
-        if match.sell_event_id in bonus_sales:
-            source_event = bonus_sales[match.sell_event_id]
-            rebuilt.append(
-                replace(
-                    _mark_match_noted(match, source_event, BONUS_BETWEEN_NOTE),
-                    order_early=-1,
-                    order_late=max_rank,
-                )
-            )
-            continue
-        source_event = uncertain_by_sale[match.sell_event_id]
-        recorder.applied_marks[(match.sell_event_id, match.lot_id)] += mark
-        rebuilt.extend(
-            split_marked_match(
-                match,
-                mark,
-                source_event,
-                known_order_early=base_order_e,
-                known_order_late=base_order_l,
-                uncertain_order_early=-1,
-                uncertain_order_late=max_rank,
+        undated.append(
+            _Undated(
+                event_id,
+                lot.remaining_units,
+                in_doubt.source_units[event_id],
+                could_fill,
             )
         )
-    return rebuilt
+    return _mark(slices, undated, UNKNOWN_ORDER_NOTE, in_doubt) if undated else slices
+
+
+def mark_sales_before_statements(
+    slices: Sequence[SaleSlice],
+    added: Sequence[StatementUnits],
+    same_demat: Callable[[int, int], bool],
+    actions: Sequence[CorporateAction],
+    moves: Mapping[int, int],
+) -> list[SaleSlice]:
+    """Sales before a statement that shows more units than the records: those may be older.
+
+    The units stay where the replay added them, on the statement's day. `moves` gives the incoming
+    row of every matched move: what a move may have taken, the receiver may have sold later.
+    """
+    by_sale: dict[int, list[SaleSlice]] = defaultdict(list)
+    for sl in slices:
+        by_sale[sl.match.sell_event_id].append(sl)
+    out: list[SaleSlice] = []
+    in_doubt = InDoubt()
+    # Incoming rows of moves that may have taken a statement's units, by statement row.
+    moved: dict[int, set[int]] = defaultdict(set)
+    for event_id, sale in by_sale.items():
+        day = sale[0].match.sell_date
+        undated: list[_Undated] = []
+        for extra in added:
+            direct = (
+                extra.statement_day > day
+                and (extra.entered_on is None or extra.entered_on < day)
+                and (extra.not_before is None or extra.not_before <= day)
+            )
+
+            def could_fill(sl: SaleSlice, _extra=extra, _direct=direct) -> bool:
+                if sl.moved_in in moved[_extra.event_id]:
+                    return True
+                if not _direct:
+                    return False
+                if _extra.not_before is not None and sl.queued_on < _extra.not_before:
+                    return False
+                if _extra.entered_on is not None and sl.queued_on <= _extra.entered_on:
+                    return False
+                return _near(sl, _extra.account_id, same_demat)
+
+            if not any(could_fill(sl) for sl in sale):
+                continue
+            if event_id in moves:
+                moved[extra.event_id].add(moves[event_id])
+            scale = _split_scale(actions, extra.statement_day, day)
+            undated.append(
+                _Undated(extra.event_id, extra.units * scale, extra.units, could_fill, scale)
+            )
+        out.extend(
+            _mark(sale, undated, UNKNOWN_ORDER_BEFORE_STATEMENT_NOTE, in_doubt)
+            if undated
+            else sale
+        )
+    return out
+
+
+def _split_scale(actions: Sequence[CorporateAction], start: date, end: date) -> Decimal:
+    """Units on `end` for one unit on `start`, by the splits between them (in either order)."""
+    scale = Decimal("1")
+    with localcontext() as ctx:
+        ctx.prec = 60
+        for action in actions:
+            num, den = action.ratio_num, action.ratio_den
+            if action.action_kind != "SPLIT" or num <= ZERO or den <= ZERO:
+                continue
+            if end < action.ex_date <= start:
+                scale = scale * den / num
+            elif start < action.ex_date <= end:
+                scale = scale * num / den
+    return scale
