@@ -5758,6 +5758,12 @@ export interface components {
              * @default false
              */
             linked_account_without_pan: boolean;
+            /**
+             * Owner Conflict
+             * @description True when the account belongs to another person than the file names and nobody has chosen its owner yet; never preselect a PAN then.
+             * @default false
+             */
+            owner_conflict: boolean;
         };
         /** UncoveredHoldingDto */
         UncoveredHoldingDto: {

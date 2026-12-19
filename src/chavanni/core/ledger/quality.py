@@ -77,7 +77,8 @@ def folio_parts(folio: str) -> tuple[str, str] | None:
     dropped. Suffix ``0`` is treated like no suffix, so ``12345678/0`` is base 12345678 only.
     """
     raw = str(folio or "")
-    if normalize_folio_key(raw) in _UNNUMBERED_FOLIO_KEYS:
+    key = normalize_folio_key(raw)
+    if key in _UNNUMBERED_FOLIO_KEYS or key.startswith("SOAMF"):
         return None
     compact = re.sub(r"\s+", "", raw.upper())
     if "/" in compact:

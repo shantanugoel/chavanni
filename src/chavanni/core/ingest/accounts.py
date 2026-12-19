@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 from chavanni.core.account_labels import account_label
@@ -144,9 +145,19 @@ def preferred_folio_external(old: str, new: str) -> str:
     return old
 
 
+# "Mutual Fund (111Q)": a second person's folio whose number another person already has at a fund
+# house that no file named. The folio number itself stays as printed.
+_OWN_HOUSE_RE = re.compile(r"\s\([A-Z0-9]{4}(?:-\d+)?\)$")
+
+
+def is_unnamed_fund_house(institution: str | None) -> bool:
+    """Whether a folio's institution says nothing about its fund house."""
+    name = _OWN_HOUSE_RE.sub("", str(institution or "").strip())
+    return name.lower() in {"", "mutual fund", "unknown"}
+
+
 def preferred_institution(old: str, new: str) -> str:
-    generic = {"", "mutual fund", "unknown"}
-    if old.strip().lower() in generic and new.strip().lower() not in generic:
+    if is_unnamed_fund_house(old) and not is_unnamed_fund_house(new):
         return new
     return old
 
@@ -166,7 +177,41 @@ def clean_confirmations(pan_confirmations: Mapping[str, str] | None) -> dict[str
     return confirmations
 
 
-def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlite3.Row | None:
+def _prefer_owner(
+    candidates: list[object], detected_pan: str | None
+) -> object | None:
+    """Choose the candidate of the named PAN first; lookup itself spans all people."""
+    if not candidates:
+        return None
+    if detected_pan:
+        for cand in candidates:
+            if cand["owner_pan"] == detected_pan:
+                return cand
+    return candidates[0]
+
+
+def _active_rows(
+    conn: sqlite3.Connection,
+    kind: str,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> list[object]:
+    rows: list[object] = list(
+        conn.execute(
+            "SELECT * FROM accounts WHERE kind = ? AND status = 'active' ORDER BY id",
+            (kind,),
+        ).fetchall()
+    )
+    for row in planned_accounts or []:
+        if row.get("kind") == kind and row.get("status", "active") == "active":
+            rows.append(row)
+    return rows
+
+
+def _find_exact_account(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> object | None:
     row = conn.execute(
         """
         SELECT * FROM accounts
@@ -176,47 +221,132 @@ def find_existing_account(conn: sqlite3.Connection, acc: ParsedAccount) -> sqlit
     ).fetchone()
     if row is not None:
         return row
+    for cand in planned_accounts or []:
+        if (
+            cand.get("kind") == acc.kind
+            and cand.get("institution") == acc.institution
+            and cand.get("external_id") == acc.external_id
+            and cand.get("status", "active") == "active"
+        ):
+            return cand
+    return None
+
+
+def _fund_prefixes(isins: object) -> set[str]:
+    return {
+        str(isin).strip().upper()[:7]
+        for isin in (isins or ())
+        if len(str(isin).strip()) >= 7
+    }
+
+
+def _account_fund_prefixes(
+    conn: sqlite3.Connection, candidate: object
+) -> set[str]:
+    if int(candidate["id"]) < 0:
+        return set(candidate.get("fund_prefixes") or ())
+    rows = conn.execute(
+        """
+        SELECT DISTINCT i.isin
+        FROM ledger_events le JOIN instruments i ON i.id = le.instrument_id
+        WHERE le.account_id = ? AND i.isin IS NOT NULL
+        UNION
+        SELECT DISTINCT i.isin
+        FROM statement_snapshots s JOIN instruments i ON i.id = s.instrument_id
+        WHERE s.account_id = ? AND i.isin IS NOT NULL
+        """,
+        (int(candidate["id"]), int(candidate["id"])),
+    ).fetchall()
+    return _fund_prefixes(str(r[0]) for r in rows if r[0])
+
+
+def _same_fund_house(
+    conn: sqlite3.Connection, candidate: object, file_prefixes: set[str]
+) -> bool:
+    if not file_prefixes:
+        return False
+    return bool(file_prefixes & _account_fund_prefixes(conn, candidate))
+
+
+def _find_folio_account(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    *,
+    person_pan: str | None,
+    file_isins: object,
+    planned_accounts: list[dict[str, object]] | None,
+) -> object | None:
+    parts = folio_parts(acc.external_id)
+    amc_tok = amc_first_token(acc.institution)
+    is_acc_generic = is_unnamed_fund_house(acc.institution)
+    file_prefixes = _fund_prefixes(file_isins)
+    wanted_pan = (person_pan or acc.detected_pan or "").upper() or None
+    eligible: list[object] = []
+    for cand in _active_rows(conn, "mf_folio", planned_accounts):
+        cand_tok = amc_first_token(str(cand["institution"] or ""))
+        is_cand_generic = is_unnamed_fund_house(cand["institution"])
+        if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
+            continue
+        cand_parts = folio_parts(str(cand["external_id"] or ""))
+        if parts is None:
+            if cand_parts is not None:
+                continue
+        elif cand_parts != parts:
+            continue
+        owner = cand["owner_pan"]
+        owner_up = str(owner).strip().upper() if owner else None
+        if (
+            wanted_pan
+            and owner_up
+            and owner_up != wanted_pan
+            and (is_acc_generic or is_cand_generic)
+            and not (cand["holding_pattern"] == "joint" and acc.holding_pattern == "joint")
+            and not _same_fund_house(conn, cand, file_prefixes)
+            and not _account_named_by_earlier_import(conn, int(cand["id"]), wanted_pan)
+        ):
+            # The same folio number at two fund houses is a different folio.
+            continue
+        eligible.append(cand)
+    return _prefer_owner(eligible, wanted_pan)
+
+
+def find_existing_account(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    *,
+    person_pan: str | None = None,
+    file_isins: object = None,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> object | None:
+    """The active account with this kind, institution and number/name, whoever owns it.
+
+    Resolving what to do when it belongs to another person is `resolve_account`'s job.
+    """
+    if acc.kind == "mf_folio":
+        return _find_folio_account(
+            conn,
+            acc,
+            person_pan=person_pan,
+            file_isins=file_isins,
+            planned_accounts=planned_accounts,
+        )
+
+    row = _find_exact_account(conn, acc, planned_accounts)
+    if row is not None:
+        return row
 
     if acc.kind in ("demat", "broker") and acc.institution in ("CDSL", "NSDL"):
         wanted = normalize_demat_id(acc.external_id)
         if wanted:
-            for cand in conn.execute(
-                "SELECT * FROM accounts WHERE kind = ? AND status = 'active'", (acc.kind,)
-            ).fetchall():
-                if cand["institution"] in ("CDSL", "NSDL") and normalize_demat_id(cand["external_id"]) == wanted:
-                    if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                        if acc.holding_pattern != "joint":
-                            continue
-                    return cand
-
-    if acc.kind == "mf_folio":
-        parts = folio_parts(acc.external_id)
-        amc_tok = amc_first_token(acc.institution)
-        candidates = conn.execute(
-            "SELECT * FROM accounts WHERE kind = 'mf_folio' AND status = 'active' ORDER BY id"
-        ).fetchall()
-        generic_amcs = {"mutual fund", "unknown", ""}
-        is_acc_generic = acc.institution.strip().lower() in generic_amcs
-        eligible: list[tuple[sqlite3.Row, tuple[str, str] | None]] = []
-        for cand in candidates:
-            cand_tok = amc_first_token(cand["institution"])
-            is_cand_generic = cand["institution"].strip().lower() in generic_amcs
-            if acc.detected_pan and cand["owner_pan"] and acc.detected_pan != cand["owner_pan"]:
-                if acc.holding_pattern != "joint":
-                    continue
-            if not (is_acc_generic or is_cand_generic or (amc_tok and cand_tok == amc_tok)):
-                continue
-            eligible.append((cand, folio_parts(cand["external_id"])))
-        if parts is None:
-            for cand, cand_parts in eligible:
-                if cand_parts is None:
-                    return cand
-            return None
-        # A folio number is its own account: no-suffix and suffixed numbers stay apart at import.
-        # The replay compares and moves lots between covering folios (fix122d point 3).
-        for cand, cand_parts in eligible:
-            if cand_parts == parts:
-                return cand
+            matches = [
+                cand
+                for cand in _active_rows(conn, acc.kind, planned_accounts)
+                if cand["institution"] in ("CDSL", "NSDL")
+                and normalize_demat_id(str(cand["external_id"] or "")) == wanted
+            ]
+            found = _prefer_owner(matches, person_pan or acc.detected_pan)
+            if found is not None:
+                return found
     return None
 
 
@@ -288,39 +418,252 @@ def validate_linked_account_pans(
                 )
 
 
+REAL_STATEMENT_SOURCES = frozenset(
+    {"cas_cams", "cas_kfintech", "cas_cdsl", "cas_nsdl", "cdsl_dpc9"}
+)
+PLACEHOLDER_ACCOUNT_NAMES = frozenset(
+    {"SOA-MF", "SOAMF", "DEMAT", "CDSL-DEMAT", "ZERODHA-PRIMARY", "MANUAL"}
+)
+DEPOSITORY_NUMBER_RE = re.compile(r"^(?:\d{16}|IN[A-Z0-9]{14})$")
+PRAN_ACCOUNT_RE = re.compile(r"^[A-Z0-9]{12}$")
+
+
+def _is_placeholder_account_name(value: object) -> bool:
+    text = str(value or "").strip().upper()
+    if text in PLACEHOLDER_ACCOUNT_NAMES:
+        return True
+    compact = re.sub(r"[\s/\-]+", "", text)
+    if compact == "SOAMF" or compact.startswith("SOAMF"):
+        return True
+    if text.startswith("MANUAL-"):
+        return True
+    return False
+
+
+def _account_has_real_statement(conn: sqlite3.Connection, account_id: int) -> bool:
+    marks = ",".join("?" for _ in REAL_STATEMENT_SOURCES)
+    sources = tuple(REAL_STATEMENT_SOURCES)
+    found = conn.execute(
+        f"""
+        SELECT 1 FROM import_file_coverage c JOIN import_files f ON f.id = c.import_file_id
+        WHERE c.account_id = ? AND f.source_kind IN ({marks})
+        UNION ALL
+        SELECT 1 FROM ledger_events le
+        WHERE le.account_id = ? AND le.source_kind IN ({marks})
+        LIMIT 1
+        """,
+        (account_id, *sources, account_id, *sources),
+    ).fetchone()
+    return found is not None
+
+
+def _is_real_account_number(
+    conn: sqlite3.Connection, acc: ParsedAccount, row: object | None
+) -> bool:
+    if _is_placeholder_account_name(acc.external_id):
+        return False
+    if row is not None and _is_placeholder_account_name(row["external_id"]):
+        return False
+    text = str(acc.external_id or "").strip().upper()
+    if acc.kind in ("demat", "broker"):
+        compact = normalize_demat_id(text)
+        if DEPOSITORY_NUMBER_RE.match(compact):
+            return True
+    if acc.kind == "nps":
+        pran = text.replace(" ", "")
+        if PRAN_ACCOUNT_RE.match(pran) and any(ch.isdigit() for ch in pran):
+            return True
+    if row is not None and int(row["id"]) > 0:
+        if _account_has_real_statement(conn, int(row["id"])):
+            return True
+    return False
+
+
+def _account_named_by_earlier_import(
+    conn: sqlite3.Connection, account_id: int, pan: str | None
+) -> bool:
+    """Whether a still-committed import filed this account and named this PAN for it.
+
+    The file may have named the PAN or the user may have chosen it on that import. This is how a
+    real folio or demat whose owner was changed on purpose in Settings keeps working.
+    """
+    if not pan:
+        return False
+    wanted = pan.strip().upper()
+    rows = conn.execute(
+        """
+        SELECT c.content FROM import_commits c
+        JOIN import_files f ON f.id = c.import_file_id
+        WHERE f.status = 'committed' ORDER BY c.seq DESC
+        """
+    ).fetchall()
+    for r in rows:
+        try:
+            content = json.loads(r["content"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(content, dict):
+            continue
+        account_ids = content.get("account_ids") or {}
+        statement = content.get("statement") or {}
+        accounts = {
+            str(a.get("account_key")): a
+            for a in statement.get("accounts") or []
+            if isinstance(a, dict)
+        }
+        confirmations = content.get("confirmations") or {}
+        for key, target in account_ids.items():
+            try:
+                if int(target) != int(account_id):
+                    continue
+            except (TypeError, ValueError):
+                continue
+            acc_data = accounts.get(str(key)) or {}
+            detected = str(acc_data.get("detected_pan") or "").strip().upper()
+            chosen = str(confirmations.get(key) or "").strip().upper()
+            if detected == wanted or chosen == wanted:
+                return True
+    return False
+
+
+def _owner_refusal_message(row: object, person_pan: str) -> str:
+    owner = str(row["owner_pan"] or "").strip().upper()
+    return (
+        f"Account {account_label(row['institution'], row['external_id'], row['kind'])} "
+        f"belongs to PAN {mask_pan(owner)}, but the file names PAN "
+        f"{mask_pan(person_pan)}. You can change the account's owner in Settings, "
+        "or choose the right file."
+    )
+
+
+def _own_account_for_pan(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    person_pan: str,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> tuple[ParsedAccount, object | None]:
+    """The next free account name for this person, built from the existing ZERODHA-<last 4> rule.
+
+    The second person's account is `<name>-<last 4 of the PAN>` (the Zerodha fallback is
+    ZERODHA-<last 4>, as before). If a third person has the same last four characters, the next
+    free number is added after it. A later file of the same person finds that account again.
+    """
+    base = acc.external_id
+    if (
+        acc.kind == "demat"
+        and acc.institution == "Zerodha"
+        and base == "ZERODHA-PRIMARY"
+    ):
+        base = "ZERODHA"
+    suffix = person_pan[-4:]
+    number = 1
+    while True:
+        candidate = f"{base}-{suffix}" if number == 1 else f"{base}-{suffix}-{number}"
+        candidate_acc = replace(acc, external_id=candidate)
+        row = _find_exact_account(conn, candidate_acc, planned_accounts)
+        if row is None or not row["owner_pan"] or row["owner_pan"] == person_pan:
+            return candidate_acc, row
+        number += 1
+
+
+def _own_folio_for_pan(
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    person_pan: str,
+    planned_accounts: list[dict[str, object]] | None = None,
+) -> ParsedAccount:
+    """A free place for a folio whose number another person has at another, unnamed fund house.
+
+    `_find_folio_account` finds it again by its number, so the number stays as printed.
+    """
+    number = 1
+    while True:
+        tag = person_pan[-4:] if number == 1 else f"{person_pan[-4:]}-{number}"
+        own = replace(acc, institution=f"{acc.institution} ({tag})")
+        if _find_exact_account(conn, own, planned_accounts) is None:
+            return own
+        number += 1
+
+
 def resolve_account(
-    conn: sqlite3.Connection, acc: ParsedAccount, confirmed_pan: str | None
-) -> tuple[ParsedAccount, sqlite3.Row | None]:
+    conn: sqlite3.Connection,
+    acc: ParsedAccount,
+    confirmed_pan: str | None,
+    *,
+    source_kind: str | None = None,
+    preview: bool = False,
+    file_isins: object = None,
+    planned_accounts: list[dict[str, object]] | None = None,
+    account_warnings: list[str] | None = None,
+    allow_conflict: bool = False,
+) -> tuple[ParsedAccount, object | None]:
     """The account a statement account is filed under, and its row if it exists yet.
 
     The one place that chooses: the preview shows the rows of this account and the commit
-    writes to it. A Zerodha file with no PAN of its own whose name is already held by another
-    PAN goes to an account of its own (`ZERODHA-<last 4 of the PAN>`).
+    writes to it. Made-up account names (including parser placeholders) held by another PAN go
+    to an account of this person. A real folio, depository number or PRAN held by another person
+    keeps joint and owner-changed accounts working; a single holder is refused otherwise.
     """
-    row = find_existing_account(conn, acc)
+    chosen = confirmed_pan.strip().upper() if confirmed_pan else None
+    person_pan = chosen or (acc.detected_pan.strip().upper() if acc.detected_pan else None)
+    row = find_existing_account(
+        conn,
+        acc,
+        person_pan=person_pan,
+        file_isins=file_isins,
+        planned_accounts=planned_accounts,
+    )
+    if row is not None and row["owner_pan"] and person_pan:
+        owner_pan = str(row["owner_pan"]).strip().upper()
+        if owner_pan != person_pan:
+            if row["holding_pattern"] == "joint" or acc.holding_pattern == "joint":
+                return acc, row
+            if _is_real_account_number(conn, acc, row):
+                if _account_named_by_earlier_import(conn, int(row["id"]), person_pan):
+                    return acc, row
+                message = _owner_refusal_message(row, person_pan)
+                if (preview and chosen is None) or allow_conflict:
+                    if preview and account_warnings is not None:
+                        account_warnings.append(
+                            message
+                            + f" Choose PAN {mask_pan(owner_pan)} to file this file under the present owner."
+                        )
+                    return acc, row
+                raise IngestionError(message)
+            return _own_account_for_pan(conn, acc, person_pan, planned_accounts)
+
     if (
-        row is not None
-        and acc.external_id == "ZERODHA-PRIMARY"
-        and confirmed_pan
-        and row["owner_pan"]
-        and row["owner_pan"] != confirmed_pan
+        row is None
+        and acc.kind == "mf_folio"
+        and _find_exact_account(conn, acc, planned_accounts) is not None
     ):
-        disambig_ext = f"ZERODHA-{confirmed_pan[-4:]}"
-        return resolve_account(
-            conn,
-            ParsedAccount(
-                account_key=account_key("demat", "Zerodha", disambig_ext),
-                kind=acc.kind,
-                institution=acc.institution,
-                external_id=disambig_ext,
-                detected_pan=confirmed_pan,
-                holding_pattern=acc.holding_pattern,
-                holder_names=acc.holder_names,
-                coverage_start=acc.coverage_start,
-                coverage_end=acc.coverage_end,
-            ),
-            confirmed_pan,
-        )
+        # The search above passed over another person's folio: same number, other fund house.
+        if _is_placeholder_account_name(acc.external_id):
+            return _own_account_for_pan(conn, acc, person_pan or "", planned_accounts)
+        return _own_folio_for_pan(conn, acc, person_pan or "", planned_accounts), None
+
+    if acc.kind == "nps" and person_pan:
+        others = [
+            cand
+            for cand in _active_rows(conn, "nps", planned_accounts)
+            if str(cand["external_id"] or "").strip().upper()
+            == str(acc.external_id or "").strip().upper()
+            and (row is None or int(cand["id"]) != int(row["id"]))
+            and cand["owner_pan"]
+            and str(cand["owner_pan"]).strip().upper() != person_pan
+        ]
+        if others:
+            other = others[0]
+            message = _owner_refusal_message(other, person_pan)
+            if (preview and chosen is None) or allow_conflict:
+                if preview and account_warnings is not None:
+                    owner_pan = str(other["owner_pan"] or "").strip().upper()
+                    account_warnings.append(
+                        message
+                        + f" Choose PAN {mask_pan(owner_pan)} to file this file under the present owner."
+                    )
+                return acc, row
+            raise IngestionError(message)
     return acc, row
 
 
@@ -333,6 +676,20 @@ class AccountMatching:
     effective_pan_by_key: dict[str, str | None]
     account_pans: dict[str, str | None]
     secondary_joint_keys: set[str]
+    account_warnings: list[str] = field(default_factory=list)
+
+
+def _statement_account_isins(parsed: ParsedStatement) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for ev in parsed.events:
+        inst = parsed.instruments.get(ev.instrument_key)
+        if inst is not None and inst.isin:
+            out.setdefault(ev.account_key, set()).add(inst.isin)
+    for snap in parsed.snapshots:
+        inst = parsed.instruments.get(snap.instrument_key)
+        if inst is not None and inst.isin:
+            out.setdefault(snap.account_key, set()).add(inst.isin)
+    return out
 
 
 def match_accounts(
@@ -340,9 +697,11 @@ def match_accounts(
     parsed: ParsedStatement,
     confirmations: dict[str, str],
     account_overrides: Mapping[str, int] | None = None,
+    account_pins: Mapping[str, int] | None = None,
 ) -> AccountMatching:
     """Match a parsed statement's accounts to existing accounts and confirmed PANs."""
     overrides = clean_account_overrides(conn, account_overrides)
+    pins = clean_account_overrides(conn, account_pins)
     validate_linked_account_pans(conn, list(parsed.accounts), overrides, confirmations)
     known_pans = [r["pan"] for r in conn.execute("SELECT pan FROM pans")]
     assumed_pan = known_pans[0] if len(known_pans) == 1 else None
@@ -352,57 +711,113 @@ def match_accounts(
     effective_pan_by_key: dict[str, str | None] = {}
     account_pans: dict[str, str | None] = {}
     secondary_joint_keys: set[str] = set()
+    account_warnings: list[str] = []
+    account_isins = _statement_account_isins(parsed)
+    planned_accounts: list[dict[str, object]] = []
+    next_planned_id = -1
+
+    def _planned_row(
+        acc: ParsedAccount, institution: str, external_id: str, owner: str | None
+    ) -> dict[str, object]:
+        nonlocal next_planned_id
+        row = {
+            "id": next_planned_id,
+            "kind": acc.kind,
+            "institution": institution,
+            "external_id": external_id,
+            "owner_pan": owner,
+            "status": "active",
+            "holding_pattern": acc.holding_pattern,
+            "fund_prefixes": _fund_prefixes(account_isins.get(acc.account_key, ())),
+        }
+        next_planned_id -= 1
+        return row
 
     for acc in parsed.accounts:
-        override_id = overrides.get(acc.account_key)
+        key = acc.account_key
+        confirmed = confirmations.get(key)
+        override_id = overrides.get(key)
+        pin_id = pins.get(key)
         if override_id is not None:
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (override_id,)).fetchone()
             existing_pan = row["owner_pan"]
-            existing_acc_ids[acc.account_key] = override_id
-            account_identities[acc.account_key] = (
-                row["kind"],
-                row["institution"],
-                row["external_id"],
+            existing_acc_ids[key] = override_id
+            account_identities[key] = (
+                row["kind"], row["institution"], row["external_id"],
             )
+            target_inst, target_ext = row["institution"], row["external_id"]
             is_secondary = False
             linked_no_pan = existing_pan is None
             needs_conf = linked_no_pan
-            effective_pan = existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
-            account_pans[acc.account_key] = effective_pan
-            effective_pan_by_key[acc.account_key] = effective_pan
+            effective_pan = existing_pan or confirmed or acc.detected_pan
+            account_pans[key] = effective_pan
+            effective_pan_by_key[key] = effective_pan
             unconfirmed.append(
                 UnconfirmedAccount(
-                    account_key=acc.account_key,
-                    institution=acc.institution,
-                    external_id=acc.external_id,
-                    kind=acc.kind,
+                    account_key=key,
+                    institution=target_inst,
+                    external_id=target_ext,
+                    kind=row["kind"],
                     detected_pan=acc.detected_pan,
                     existing_pan=existing_pan,
                     holding_pattern=acc.holding_pattern,
                     needs_confirmation=needs_conf,
                     is_secondary_joint_copy=is_secondary,
-                    confirmed_pan=confirmations.get(acc.account_key),
+                    confirmed_pan=confirmed or existing_pan,
                     linked_account_without_pan=linked_no_pan,
                 )
             )
             continue
-        row = resolve_account(
-            conn, acc, confirmations.get(acc.account_key) or acc.detected_pan
-        )[1]
-        existing_pan = row["owner_pan"] if row else None
-        if row:
-            existing_acc_ids[acc.account_key] = int(row["id"])
-            account_identities[acc.account_key] = (
-                row["kind"],
-                row["institution"],
-                row["external_id"],
-            )
-        else:
-            account_identities[acc.account_key] = (
-                acc.kind,
-                acc.institution,
-                acc.external_id,
-            )
+        if pin_id is not None:
+            row = conn.execute("SELECT * FROM accounts WHERE id = ?", (pin_id,)).fetchone()
+            if row is not None and row["status"] == "active":
+                existing_pan = row["owner_pan"]
+                existing_acc_ids[key] = pin_id
+                account_identities[key] = (
+                    row["kind"], row["institution"], row["external_id"],
+                )
+                target_inst, target_ext = row["institution"], row["external_id"]
+                effective_pan = existing_pan or confirmed or acc.detected_pan
+                needs_conf = existing_pan is None
+                if acc.external_id == "ZERODHA-PRIMARY" and acc.detected_pan is None and existing_pan is None:
+                    needs_conf = True
+                account_pans[key] = effective_pan
+                effective_pan_by_key[key] = effective_pan
+                unconfirmed.append(
+                    UnconfirmedAccount(
+                        account_key=key,
+                        institution=target_inst,
+                        external_id=target_ext,
+                        kind=row["kind"],
+                        detected_pan=acc.detected_pan,
+                        existing_pan=existing_pan,
+                        holding_pattern=acc.holding_pattern,
+                        needs_confirmation=needs_conf,
+                        is_secondary_joint_copy=False,
+                        confirmed_pan=existing_pan or confirmed or acc.detected_pan,
+                    )
+                )
+                continue
+
+        warned_before = len(account_warnings)
+        resolved_acc, row = resolve_account(
+            conn,
+            acc,
+            confirmed,
+            source_kind=parsed.source_kind,
+            preview=True,
+            file_isins=account_isins.get(key, ()),
+            planned_accounts=planned_accounts,
+            account_warnings=account_warnings,
+        )
+        real_row = row if row is not None and int(row["id"]) > 0 else None
+        existing_pan = real_row["owner_pan"] if real_row else None
+        target_inst = row["institution"] if row is not None else resolved_acc.institution
+        target_ext = row["external_id"] if row is not None else resolved_acc.external_id
+        target_kind = row["kind"] if row is not None else resolved_acc.kind
+        if real_row is not None:
+            existing_acc_ids[key] = int(real_row["id"])
+        account_identities[key] = (target_kind, target_inst, target_ext)
 
         is_secondary = False
         if (
@@ -412,29 +827,40 @@ def match_accounts(
             and existing_pan != acc.detected_pan
         ):
             is_secondary = True
-            secondary_joint_keys.add(acc.account_key)
+            secondary_joint_keys.add(key)
 
         needs_conf = existing_pan is None or (
-            acc.detected_pan is not None and existing_pan != acc.detected_pan and not is_secondary
+            acc.detected_pan is not None
+            and existing_pan != acc.detected_pan
+            and not is_secondary
         )
-        if acc.external_id == "ZERODHA-PRIMARY" and row is not None and acc.detected_pan is None:
+        if acc.external_id == "ZERODHA-PRIMARY" and real_row is not None and acc.detected_pan is None:
             needs_conf = True
 
-        effective_pan = existing_pan or confirmations.get(acc.account_key) or acc.detected_pan
-        effective_pan_by_key[acc.account_key] = effective_pan
-        account_pans[acc.account_key] = effective_pan
+        effective_pan = (
+            existing_pan
+            or confirmed
+            or resolved_acc.detected_pan
+        )
+        effective_pan_by_key[key] = effective_pan
+        account_pans[key] = effective_pan
+        if row is None:
+            planned_accounts.append(
+                _planned_row(resolved_acc, target_inst, target_ext, effective_pan)
+            )
         unconfirmed.append(
             UnconfirmedAccount(
-                account_key=acc.account_key,
-                institution=acc.institution,
-                external_id=acc.external_id,
-                kind=acc.kind,
+                account_key=key,
+                institution=target_inst,
+                external_id=target_ext,
+                kind=target_kind,
                 detected_pan=acc.detected_pan,
                 existing_pan=existing_pan,
                 holding_pattern=acc.holding_pattern,
                 needs_confirmation=needs_conf,
                 is_secondary_joint_copy=is_secondary,
-                confirmed_pan=confirmations.get(acc.account_key),
+                confirmed_pan=confirmed,
+                owner_conflict=" ".join(account_warnings[warned_before:]) or None,
             )
         )
 
@@ -446,4 +872,5 @@ def match_accounts(
         effective_pan_by_key=effective_pan_by_key,
         account_pans=account_pans,
         secondary_joint_keys=secondary_joint_keys,
+        account_warnings=account_warnings,
     )

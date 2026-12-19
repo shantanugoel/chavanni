@@ -1724,6 +1724,10 @@ class UnconfirmedAccountDto(BaseModel):
         default=False,
         description="True when the linked account has no PAN yet, so a PAN confirmation is required.",
     )
+    owner_conflict: bool = Field(
+        default=False,
+        description="True when the account belongs to another person than the file names and nobody has chosen its owner yet; never preselect a PAN then.",
+    )
 
 
 class DiffEventDto(BaseModel):

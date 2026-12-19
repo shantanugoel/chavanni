@@ -849,6 +849,7 @@ export const App: React.FC = () => {
             <DataHealthPage
               data={dataHealth}
               privacy={privacy}
+              accounts={meta?.accounts || []}
               onNavigate={navigateQualityPath}
             />
           )}
