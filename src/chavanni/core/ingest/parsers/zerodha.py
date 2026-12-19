@@ -15,6 +15,7 @@ import openpyxl
 from chavanni.core.ingest.accounts import account_key, broker_external_id
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -27,6 +28,21 @@ from chavanni.core.ingest.xlsx_workbook import open_xlsx_checked
 
 PARSER_VERSION = "zerodha-v2"
 
+_USED_COLUMNS = (
+    "symbol",
+    "segment",
+    "trade_type",
+    "type",
+    "quantity",
+    "price",
+    "trade_date",
+    "order_execution_time",
+    "isin",
+    "exchange",
+    "series",
+    "trade_id",
+    "order_id",
+)
 ALLOWED_SEGMENTS = frozenset({"", "EQ", "MF", "SM", "BE", "BZ", "GB", "SLB"})
 CLIENT_ID_FOR_RE = re.compile(
     r"tradebook\s+(?:for|of)\s+((?=[A-Z0-9]*\d)[A-Z]{2,3}[A-Z0-9]{3,5})\b", re.I
@@ -407,6 +423,12 @@ def parse_zerodha_tradebook(
     missing_isin_symbols: set[str] = set()
 
     for idx, row in enumerate(rows, start=1):
+        for column in _USED_COLUMNS:
+            if len(str(row.get(column) or "")) > MAX_FIELD_CHARS:
+                raise IngestionError(
+                    f"Zerodha tradebook row {idx}: {column} has more than {MAX_FIELD_CHARS} "
+                    "characters. Correct it and try again."
+                )
         raw_symbol = str(row.get("symbol") or "").strip().upper()
         if not raw_symbol:
             continue

@@ -115,3 +115,13 @@ def test_one_very_long_name_is_refused_in_a_csv_and_a_workbook(long_at):
     for raw, name in files:
         with pytest.raises(IngestionError, match="more than 300|max 100 characters"):
             detect_and_parse(raw, name)
+
+
+@pytest.mark.parametrize("column", ["trade_type", "series", "order_id", "order_execution_time"])
+def test_a_very_long_value_in_a_used_tradebook_column_is_refused(column):
+    row = dict(zip(TRADE_HEADINGS, ["ABC", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy",
+                                    "false", "10", "100", "1", "2", "2026-04-10T10:00:00"], strict=True))
+    row[column] = "\U000e0001" * 301
+    raw = (",".join(row) + "\n" + ",".join(row.values())).encode()
+    with pytest.raises(IngestionError, match=f"row 1: {column} has more than 300"):
+        detect_and_parse(raw, "tradebook.csv")

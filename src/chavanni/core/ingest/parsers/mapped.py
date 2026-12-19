@@ -23,6 +23,7 @@ from chavanni.core.ingest.accounts import (
 )
 from chavanni.core.ingest.instrument_kind import instrument_kind_for_row
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     IngestionError,
     ParsedAccount,
     ParsedEvent,
@@ -1362,6 +1363,12 @@ def _evaluate(
         if not provisional and instrument.instrument_key not in events_instruments:
             events_instruments[instrument.instrument_key] = instrument
         txn_id = _cell(row, txn_col) if txn_col is not None else ""
+        if txn_col is not None and len(txn_id) > MAX_FIELD_CHARS:
+            errors.add(
+                f"Row {row_number}, {columns[txn_col]}: the text has more than "
+                f"{MAX_FIELD_CHARS} characters."
+            )
+            continue
         records.append(
             {
                 "row": row,

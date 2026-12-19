@@ -40,6 +40,7 @@ from chavanni.core.ingest.depository import (
 )
 from chavanni.core.ingest.file_guidance import unknown_file_error
 from chavanni.core.ingest.models import (
+    MAX_FIELD_CHARS,
     DepositoryGroupPreview,
     DiffEvent,
     GroupSnapshot,
@@ -142,18 +143,15 @@ def _format_mismatch_error(parser: str, exc: IngestionError) -> bool:
     return False
 
 
-MAX_NAME_CHARS = 300
-
-
 def _refuse_long_names(stmt: ParsedStatement) -> None:
     """Names, symbols and account labels are repeated for every row of a preview (#168)."""
     for item in (*stmt.instruments.values(), *stmt.accounts):
         for field in dataclasses.fields(item):
             value = getattr(item, field.name)
             texts = value if isinstance(value, tuple) else (value,)
-            if any(isinstance(text, str) and len(text) > MAX_NAME_CHARS for text in texts):
+            if any(isinstance(text, str) and len(text) > MAX_FIELD_CHARS for text in texts):
                 raise IngestionError(
-                    f"A name, symbol or account in this file has more than {MAX_NAME_CHARS} "
+                    f"A name, symbol or account in this file has more than {MAX_FIELD_CHARS} "
                     "characters. Shorten it and try again."
                 )
 
