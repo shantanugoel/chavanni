@@ -48,6 +48,21 @@ function initialConflictResolutions(res: ImportPreviewResponse): Record<number, 
   return out;
 }
 
+/** The PANs and account links a file's preview or commit sends, in a fixed order. */
+function choicesToSend(
+  preview: ImportPreviewResponse,
+  panMap: Record<string, string>,
+  overrides: Record<string, number>
+): { confs: Record<string, string>; links: Record<string, number> } {
+  const sorted = <T,>(choices: Record<string, T>) =>
+    Object.fromEntries(Object.entries(choices).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const confs: Record<string, string> = {};
+  for (const [key, pan] of Object.entries(sorted(choicesForFile(preview, panMap)))) {
+    if (pan.trim()) confs[key] = pan.trim().toUpperCase();
+  }
+  return { confs, links: sorted(choicesForFile(preview, overrides)) };
+}
+
 export function useInboxImport({
   onPreview,
   onCommit,
@@ -110,11 +125,10 @@ export function useInboxImport({
         const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
         if (pw) fd.append("password", pw);
         if (sourceKind && item.rereadImportId == null) fd.append("source_kind", sourceKind);
-        const confs: Record<string, string> = {};
-        for (const [key, pan] of Object.entries(choicesForFile(current, nextPanMap))) {
-          if (pan.trim()) confs[key] = pan.trim().toUpperCase();
+        if (item.mapping && item.rereadImportId == null) {
+          fd.append("mapping", JSON.stringify(item.mapping));
         }
-        const links = choicesForFile(current, nextOverrides);
+        const { confs, links } = choicesToSend(current, nextPanMap, nextOverrides);
         if (Object.keys(confs).length > 0) {
           fd.append("pan_confirmations", JSON.stringify(confs));
         }
@@ -329,6 +343,118 @@ export function useInboxImport({
     setError(null);
     setCommitResult(null);
     setStepText(null);
+  };
+
+  const previewOnce = async (
+    target: BatchItem,
+    mapping: Record<string, unknown>,
+    choices: ReturnType<typeof choicesToSend>
+  ) => {
+    const fd = new FormData();
+    fd.append("file", target.file);
+    if (sourceKind) fd.append("source_kind", sourceKind);
+    fd.append("mapping", JSON.stringify(mapping));
+    if (Object.keys(choices.confs).length > 0) {
+      fd.append("pan_confirmations", JSON.stringify(choices.confs));
+    }
+    if (Object.keys(choices.links).length > 0) {
+      fd.append("account_overrides", JSON.stringify(choices.links));
+    }
+    const res = await onPreview(fd);
+    const filled = { panMap: {} as Record<string, string>, customPan: {} as Record<string, boolean> };
+    for (const acc of res.unconfirmed_accounts) {
+      const key = cardKey(acc);
+      // Another person's account: the owner must be picked, never filled in (#150).
+      const pan = acc.owner_conflict
+        ? ""
+        : panMap[key] ??
+          (acc.existing_pan || acc.detected_pan || (pans.length === 1 ? pans[0].pan : ""));
+      filled.panMap[key] = pan;
+      if (pan && !(key in panMap) && !pans.some((p) => p.pan === pan)) filled.customPan[key] = true;
+    }
+    return { res, filled };
+  };
+
+  const previewWithMapping = async (
+    itemId: string,
+    mapping: Record<string, unknown>
+  ): Promise<ImportPreviewResponse> => {
+    const target = batchItems.find((it) => it.id === itemId);
+    if (!target) throw new Error("This file is no longer in the list.");
+    setPreviewing(true);
+    setError(null);
+    setCommitResult(null);
+    setStepText(`Reading ${target.fileName ?? target.file.name} & matching folios…`);
+    try {
+      // The preview must be made with the PANs and links the commit will use: a changed account
+      // name can bring back a choice from earlier or from another file, so ask again with those.
+      let choices = target.preview
+        ? choicesToSend(target.preview, panMap, accountOverrides)
+        : { confs: {}, links: {} };
+      let { res, filled } = await previewOnce(target, mapping, choices);
+      for (let turn = 0; turn < 3; turn += 1) {
+        const wanted = choicesToSend(res, filled.panMap, accountOverrides);
+        const notSent =
+          Object.entries(wanted.confs).some(([key, pan]) => choices.confs[key] !== pan) ||
+          Object.entries(wanted.links).some(([key, id]) => choices.links[key] !== id);
+        if (!notSent) break;
+        choices = wanted;
+        try {
+          ({ res, filled } = await previewOnce(target, mapping, choices));
+        } catch (err) {
+          // The remembered PAN isn't possible for this account: keep the preview and ask there.
+          const conflict = ownerConflictFromError(err);
+          const account = res.unconfirmed_accounts.find(
+            (acc) => acc.account_key === conflict?.accountKey
+          );
+          if (!conflict || !account) throw err;
+          setAccountErrors((prev) => ({ ...prev, [cardKey(account)]: conflict.message }));
+          break;
+        }
+      }
+      setBatchItems((cur) =>
+        cur.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                preview: res,
+                error: null,
+                unknownFile: null,
+                commitError: null,
+                commitResult: null,
+                conflictResolutions: initialConflictResolutions(res),
+                depositoryAnswers: {},
+                mapping,
+              }
+            : it
+        )
+      );
+      setExpandedIds((prev) => ({ ...prev, [itemId]: true }));
+      setPanMap((prev) => ({ ...prev, ...filled.panMap }));
+      setCustomPanAccounts((prev) => ({ ...filled.customPan, ...prev }));
+      setConfirmLostEdits(false);
+      setStepText("Ready to review (1 file)");
+      return res;
+    } catch (err) {
+      setBatchItems((cur) =>
+        cur.map((it) =>
+          it.id === itemId
+            ? {
+                ...it,
+                preview: null,
+                error: err instanceof Error ? err.message : "Failed to parse file",
+                unknownFile: unknownFileFromError(err) ?? it.unknownFile,
+                commitError: null,
+                commitResult: null,
+              }
+            : it
+        )
+      );
+      setStepText(null);
+      throw err;
+    } finally {
+      setPreviewing(false);
+    }
   };
 
   const handlePreview = async (e: React.FormEvent) => {
@@ -719,6 +845,7 @@ export function useInboxImport({
     removeFile,
     clearAllFiles,
     handlePreview,
+    previewWithMapping,
     startReread,
     handleCommit,
     downloadCsvTemplate,
