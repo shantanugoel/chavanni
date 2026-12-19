@@ -463,7 +463,7 @@ def test_one_held_row_matches_one_file_row_and_old_isin_takes_it_first(tmp_path:
 # --- B9: an action follows the trades it changed when a link is deleted -----------------
 
 
-def test_split_entered_while_linked_follows_new_isin_trades_after_unlinking(tmp_path: Path) -> None:
+def test_split_entered_while_linked_is_refused_then_deleted_before_unlinking(tmp_path: Path) -> None:
     world = ca_world.World(tmp_path)
     old = world.instrument(name="Old Ltd", isin="INE000A01011")
     new = world.instrument(name="New Ltd", isin="INE000A01029")
@@ -483,12 +483,13 @@ def test_split_entered_while_linked_follows_new_isin_trades_after_unlinking(tmp_
         ),
     )
     assert {h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))} == {new: D("20")}
-    delete_action(world.conn, link_id)
-    held = {h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))}
-    assert held == {new: D("20")}
-    assert [a["id"] for a in stored_actions(world.conn, new, include_history=False)] == [split_id]
+    with pytest.raises(CorporateActionError) as exc:
+        delete_action(world.conn, link_id)
+    assert str(split_id) in str(exc.value) or "split" in str(exc.value).lower()
     delete_action(world.conn, split_id)
+    delete_action(world.conn, link_id)
     assert {h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))} == {new: D("10")}
+    assert stored_actions(world.conn, new, include_history=False) == []
     world.conn.close()
 
 

@@ -96,6 +96,8 @@ export interface BatchItem {
   mapping?: Record<string, unknown> | null;
   /** The app state number this preview answer was made for; Commit needs it to match. */
   previewVersion?: number;
+  /** A visible note when a saved conflict or depository answer no longer fits a changed row. */
+  answerNotice?: string | null;
 }
 
 export const PAN_PATTERN = /^[A-Z]{5}\d{4}[A-Z]$/;

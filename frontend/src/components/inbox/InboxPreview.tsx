@@ -12,7 +12,7 @@ export const InboxPreview: React.FC<{
   accounts: AccountDto[];
   privacy: boolean;
 }> = ({ s, pans, accounts, privacy }) => {
-  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
+  const { accountErrors = {}, accountOverrides, batchItems, choosePan, committableItems, committing, commitBlockedReason = "", confirmLostEdits, customPanAccounts, diffFilter, expandedIds, failedPreviewCount, handleCommit, linkAccount, lostEditMessages, mergedAccounts, missingPoints, needsLostEditConfirmation, panIdFor, panMap, previewFocusTick, previewing, previewReady, rereadHasChanges, rereadNothingChanges, repreviewWithPanMap, revealedPanInputs, setAnswers, setConfirmLostEdits, setCustomPanAccounts, setDiffFilter, setExpandedIds, setRevealedPanInputs, totalCommitCount, totalConflicts, totalSkippedBefore, totalDups, totalNew, totalQuestions, totalSettles, totalSnaps } = s;
   const previewNotReady = previewReady === false;
   const previewHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const firstMissingRef = useRef<HTMLLIElement | null>(null);
@@ -116,8 +116,17 @@ export const InboxPreview: React.FC<{
                       </span>
                     </label>
                   )}
+                  {commitBlockedReason && (
+                    <span
+                      role="status"
+                      className="max-w-[260px] text-[11.5px] text-[var(--cv-ink-muted)] self-center"
+                    >
+                      {commitBlockedReason}
+                    </span>
+                  )}
                   <button
                     type="button"
+                    title={commitBlockedReason || undefined}
                     disabled={
                       committableItems.length === 0 ||
                       committing ||
@@ -379,6 +388,14 @@ export const InboxPreview: React.FC<{
                               Parse error
                             </span>
                           )}
+                          {item.answerNotice && (
+                            <span
+                              title={item.answerNotice}
+                              className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] font-semibold"
+                            >
+                              Answer reset
+                            </span>
+                          )}
                           {item.commitError && (
                             <span className="px-1.5 py-0.5 rounded-[4px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] font-semibold">
                               Commit error
@@ -413,7 +430,6 @@ export const InboxPreview: React.FC<{
                           diffFilter={diffFilter}
                           previewWithMapping={s.previewWithMapping}
                           previewBusy={previewing || committing}
-                          onChoiceChange={s.markPreviewChoiceChanged}
                         />
                       )}
                     </div>

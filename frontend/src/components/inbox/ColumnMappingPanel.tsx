@@ -97,8 +97,7 @@ export const ColumnMappingPanel: React.FC<{
   onContinue: (mapping: Record<string, unknown>) => Promise<unknown>;
   onClose: () => void;
   previewBusy?: boolean;
-  onChoiceChange?: () => void;
-}> = ({ file, fileName, initialMapping, onContinue, onClose, previewBusy = false, onChoiceChange }) => {
+}> = ({ file, fileName, initialMapping, onContinue, onClose, previewBusy = false }) => {
   const [plan, setPlan] = useState<ColumnMappingPlan | null>(null);
   const [draft, setDraft] = useState<MappingDraft | null>(null);
   const [sheet, setSheet] = useState<string>("");
@@ -217,7 +216,6 @@ export const ColumnMappingPanel: React.FC<{
   }, [loading, plan]);
 
   const refresh = (next: MappingDraft, delay = 0) => {
-    onChoiceChange?.();
     applyDraft(next);
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     const run = () =>
@@ -282,7 +280,6 @@ export const ColumnMappingPanel: React.FC<{
 
   const deleteSaved = async () => {
     if (!plan.saved_mapping) return;
-    onChoiceChange?.();
     setBusy(true);
     setError(null);
     try {
@@ -372,7 +369,6 @@ export const ColumnMappingPanel: React.FC<{
             value={sheet}
             onChange={(e) => {
               const next = e.target.value;
-              onChoiceChange?.();
               setSheet(next);
               sheetRef.current = next;
               void fetchPlan(next, null);

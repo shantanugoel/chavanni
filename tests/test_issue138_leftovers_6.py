@@ -882,10 +882,10 @@ def test_split_entered_while_linked_stays_visible_and_deletable_after_unlinking(
 ) -> None:
     import ca_world
     from chavanni.core.ledger.corporate_actions import (
+        CorporateActionError,
         create_action,
         delete_action,
         parse_draft,
-        stored_actions,
     )
     from chavanni.core.ledger.engine import compute_holdings, load_ledger
 
@@ -917,17 +917,15 @@ def test_split_entered_while_linked_stays_visible_and_deletable_after_unlinking(
         h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
     }
     assert held_while_linked.get(new) == D("200")
+    # The split was entered after the link, so deleting the link is refused until it is gone.
+    with pytest.raises(CorporateActionError, match=f"#{split_id}|Split"):
+        delete_action(world.conn, link_id)
+    delete_action(world.conn, split_id)
     delete_action(world.conn, link_id)
     held_after = {
         h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
     }
-    assert held_after.get(old) == D("200")
-    assert [a["id"] for a in stored_actions(world.conn, old, include_history=False)] == [split_id]
-    delete_action(world.conn, split_id)
-    held_deleted = {
-        h.instrument_id: h.units for h in compute_holdings(load_ledger(world.conn))
-    }
-    assert held_deleted.get(old) == D("100")
+    assert held_after.get(old) == D("100")
     world.conn.close()
 
 

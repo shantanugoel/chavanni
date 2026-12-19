@@ -226,3 +226,78 @@ test("B1/B2: preview controls are locked while a two-file answer is pending, and
   await expect(failedCommit).toBeDisabled();
   await page.unroute("**/api/imports/preview");
 });
+
+test("note 1: closing unchanged matching keeps Commit, and good files commit beside an unreadable one", async ({ page }) => {
+  await openApp(page, "/inbox");
+  await expect(page.getByRole("heading", { name: "Inbox & Sync" })).toBeVisible();
+
+  // (c) Change a matching field, close without continuing: the earlier matching and Commit stay.
+  const mappedName = "n1-mapped.csv";
+  await page.locator('input[type="file"]').setInputFiles({
+    name: mappedName,
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      [
+        "Trade Date,Type,Stock Name,Ticker,Qty,Rate,Amount",
+        "05/06/2026,Purchase,Chavanni E2E Holding Ltd,CHVNE2E,1,100.00,100.00",
+        "",
+      ].join("\n")
+    ),
+  });
+  await page.getByRole("button", { name: "Preview diff" }).click();
+  await page.getByRole("button", { name: "Match the columns yourself" }).click();
+  const panel = page.getByRole("region", { name: "Match the columns yourself" });
+  await panel.getByLabel("Account name").fill("N1 Closed Account");
+  await panel.getByLabel("What kind of holdings are in this file?").selectOption("shares_etf");
+  await panel.getByLabel("Date order").selectOption("dmy");
+  await panel.getByRole("button", { name: "Continue to preview" }).click();
+  const panSelect = page.getByLabel(/PAN for .*N1 Closed Account/);
+  await expect(panSelect.locator('option:not([value=""])').first()).toBeAttached();
+  const panValue = await panSelect.locator("option").evaluateAll((opts) => {
+    const found = opts.find((o) => (o as HTMLOptionElement).value !== "");
+    return found ? (found as HTMLOptionElement).value : "";
+  });
+  await panSelect.selectOption(panValue);
+  const commit = page.getByRole("button", { name: /^Commit 1 transaction/ });
+  await expect(commit).toBeEnabled();
+  await page.getByRole("button", { name: "Change the column matching" }).click();
+  const reopened = page.getByRole("region", { name: "Match the columns yourself" });
+  await reopened.getByLabel("Account name").fill("N1 Not Saved");
+  await reopened.getByRole("button", { name: "Close" }).click();
+  await expect(reopened).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Commit 1 transaction/ })).toBeEnabled();
+  await page.getByRole("button", { name: /^Commit 1 transaction/ }).click();
+  await expect(page.getByText(/Committed 1 file/)).toBeVisible();
+
+  // (b) One unreadable file beside a good one: the good file commits and the bad one is named.
+  await page.route("**/api/imports/preview", async (route) => {
+    const body = route.request().postDataBuffer()?.toString("latin1") ?? "";
+    if (body.includes('filename="n1-unreadable.csv"')) {
+      await route.fulfill({
+        status: 400,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Could not read this file." }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  const goodCsv = [
+    "account,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees",
+    "E2E-DEMAT,AAAAA1111A,equity,,CHVNE2E,Chavanni E2E Holding Ltd,BUY,2026-08-01,1,100.00,100.00,0",
+    "",
+  ].join("\n");
+  await page.locator('input[type="file"]').setInputFiles([
+    { name: "n1-good.csv", mimeType: "text/csv", buffer: Buffer.from(goodCsv) },
+    { name: "n1-unreadable.csv", mimeType: "text/csv", buffer: Buffer.from("x,y\n1,2\n") },
+  ]);
+  await page.getByRole("button", { name: "Preview 2 files" }).click();
+  await expect(page.getByText("n1-unreadable.csv").first()).toBeVisible();
+  await expect(page.getByText("Could not read this file.")).toBeVisible();
+  const goodCommit = page.getByRole("button", { name: /^Commit 1 transaction/ });
+  await expect(goodCommit).toBeEnabled();
+  await goodCommit.click();
+  await expect(page.getByText(/Committed 1 file/)).toBeVisible();
+  await expect(page.getByText(/Could not read: n1-unreadable\.csv/)).toBeVisible();
+  await page.unroute("**/api/imports/preview");
+});

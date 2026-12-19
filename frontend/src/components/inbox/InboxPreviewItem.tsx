@@ -16,7 +16,6 @@ export const InboxPreviewItem: React.FC<{
   diffFilter: Record<string, DiffFilter>;
   previewWithMapping?: InboxImportState["previewWithMapping"];
   previewBusy?: boolean;
-  onChoiceChange?: () => void;
 }> = ({
   item,
   privacy,
@@ -25,7 +24,6 @@ export const InboxPreviewItem: React.FC<{
   diffFilter,
   previewWithMapping,
   previewBusy,
-  onChoiceChange,
 }) => {
   const [mappingOpen, setMappingOpen] = useState(false);
   const prev = item.preview;
@@ -86,7 +84,6 @@ export const InboxPreviewItem: React.FC<{
                               }
                               onClose={() => setMappingOpen(false)}
                               previewBusy={!!previewBusy}
-                              onChoiceChange={onChoiceChange}
                               onContinue={async (mapping) => {
                                 await previewWithMapping(item.id, mapping);
                                 setMappingOpen(false);
@@ -99,6 +96,14 @@ export const InboxPreviewItem: React.FC<{
                                 });
                               }}
                             />
+                          )}
+                          {item.answerNotice && (
+                            <div
+                              role="status"
+                              className="p-2.5 rounded-[6px] border border-[var(--cv-warning)] bg-[var(--cv-warning-soft)] text-[var(--cv-warning)] text-[12px]"
+                            >
+                              {item.answerNotice}
+                            </div>
                           )}
                           {item.commitError && (
                             <div className="p-2.5 rounded-[6px] border border-[var(--cv-error)] bg-[var(--cv-error-soft)] text-[var(--cv-error)] text-[12px]">

@@ -568,47 +568,70 @@ def _better_company_name(current: str, other: str) -> str:
     return current_text
 
 
-def _traded_instruments(conn: sqlite3.Connection, instrument_ids: Iterable[int]) -> set[int]:
-    ids = sorted({int(i) for i in instrument_ids})
-    if not ids:
-        return set()
-    marks = ",".join("?" for _ in ids)
+def _action_root_id(conn: sqlite3.Connection, action_id: int) -> int:
+    """The first version's id for an action; an edit keeps the entry order of the action."""
+    current = int(action_id)
+    seen: set[int] = set()
+    while current not in seen:
+        seen.add(current)
+        row = conn.execute(
+            "SELECT replaces_id FROM corporate_actions WHERE id = ?", (current,)
+        ).fetchone()
+        if row is None or row["replaces_id"] is None:
+            return current
+        current = int(row["replaces_id"])
+    return current
+
+
+def _link_delete_blockers(
+    conn: sqlite3.Connection, link: sqlite3.Row | Mapping[str, Any]
+) -> list[sqlite3.Row]:
+    """Live actions entered after the link that involve a company in its linked group."""
+    old_id = int(link["old_instrument_id"])
+    new_id = int(link["new_instrument_id"])
+    group = sorted(
+        set(instrument_group_ids(conn, old_id)) | set(instrument_group_ids(conn, new_id))
+    )
+    link_action_id = link["action_id"]
+    if link_action_id is None or not group:
+        return []
+    link_root = _action_root_id(conn, int(link_action_id))
+    marks = ",".join("?" for _ in group)
     rows = conn.execute(
         f"""
-        SELECT DISTINCT le.instrument_id
-        FROM ledger_events le
-        WHERE le.instrument_id IN ({marks})
-          AND le.event_type != 'REVERSAL'
-          AND NOT EXISTS (
-              SELECT 1 FROM ledger_events rev
-              WHERE rev.event_type = 'REVERSAL' AND rev.related_event_id = le.id
-          )
+        SELECT * FROM corporate_actions
+        WHERE retired_at IS NULL
+          AND action_kind IN ('SPLIT', 'BONUS', 'MERGER', 'DEMERGER')
+          AND (instrument_id IN ({marks}) OR new_instrument_id IN ({marks}))
+        ORDER BY id
         """,
-        tuple(ids),
+        (*group, *group),
     ).fetchall()
-    return {int(r[0]) for r in rows}
+    return [row for row in rows if _action_root_id(conn, int(row["id"])) > link_root]
 
 
-def _stored_action_instrument(conn: sqlite3.Connection, instrument_id: int) -> int:
-    """The member of a linked group that owns an action entered while the ISINs were linked."""
-    group = instrument_group_ids(conn, int(instrument_id))
-    if len(group) <= 1:
-        return int(instrument_id)
-    traded = _traded_instruments(conn, group)
-    if len(traded) == 1:
-        return next(iter(traded))
-    links = conn.execute(
-        "SELECT old_instrument_id, new_instrument_id FROM instrument_links "
-        "WHERE undone_at IS NULL ORDER BY id"
-    ).fetchall()
-    group_set = set(group)
-    old_ids = {int(r["old_instrument_id"]) for r in links if int(r["old_instrument_id"]) in group_set}
-    new_ids = {int(r["new_instrument_id"]) for r in links if int(r["new_instrument_id"]) in group_set}
-    roots = sorted(old_ids - new_ids)
-    if len(roots) == 1:
-        return roots[0]
-    old_members = sorted(group_set & old_ids)
-    return old_members[0] if old_members else min(group)
+def _link_delete_refusal(conn: sqlite3.Connection, blockers: list[sqlite3.Row]) -> str:
+    parts: list[str] = []
+    for row in blockers:
+        draft = draft_of_row(row)
+        desc = describe(
+            draft.action_kind,
+            draft.ratio_num,
+            draft.ratio_den,
+            draft.retained_cost_pct,
+            new_label=draft.new_name,
+        )
+        parts.append(f"{desc} (#{int(row['id'])})")
+    if len(parts) == 1:
+        return (
+            f"Cannot delete this ISIN link while {parts[0]} involves its companies. "
+            "Delete that action first; it can be entered again after the link is gone."
+        )
+    return (
+        "Cannot delete this ISIN link while these actions involve its companies: "
+        f"{'; '.join(parts)}. Delete those actions first; they can be entered again after "
+        "the link is gone."
+    )
 
 
 def _effective_kind_of_row(row: sqlite3.Row | Mapping[str, Any]) -> str:
@@ -1483,10 +1506,6 @@ def create_action(conn: sqlite3.Connection, draft: ActionDraft) -> int:
     with write_tx(conn):
         if draft.action_kind == "ISIN_CHANGE":
             return _create_isin_action(conn, draft)
-        draft = replace(
-            draft,
-            instrument_id=_stored_action_instrument(conn, draft.instrument_id),
-        )
         resolved = _resolve_target_company(conn, draft)
         check_no_share_cycle(conn, resolved, ignoring_id=None)
         _check_demerger_draft(conn, resolved, ignoring_id=None)
@@ -1522,10 +1541,6 @@ def edit_action(conn: sqlite3.Connection, action_id: int, draft: ActionDraft) ->
             raise CorporateActionError(
                 "Delete this ISIN change and add it again to change its date or ISIN."
             )
-        draft = replace(
-            draft,
-            instrument_id=_stored_action_instrument(conn, int(old["instrument_id"])),
-        )
         require_events(conn, draft.instrument_id, draft.ex_date)
         resolved = _resolve_target_company(conn, draft, ignoring_id=action_id)
         check_no_share_cycle(conn, resolved, ignoring_id=action_id)
@@ -1552,51 +1567,9 @@ def delete_action(conn: sqlite3.Connection, action_id: int) -> None:
                 (action_id,),
             ).fetchone()
             if link is not None:
-                old_id = int(link["old_instrument_id"])
-                new_id = int(link["new_instrument_id"])
-                group = list(
-                    dict.fromkeys(
-                        (
-                            *instrument_group_ids(conn, old_id),
-                            *instrument_group_ids(conn, new_id),
-                        )
-                    )
-                )
-                old_traded = bool(_traded_instruments(conn, [old_id]))
-                new_traded = bool(_traded_instruments(conn, [new_id]))
-                live_actions = [
-                    r
-                    for r in conn.execute(
-                        f"SELECT * FROM corporate_actions WHERE retired_at IS NULL "
-                        f"AND action_kind != 'ISIN_CHANGE' "
-                        f"AND (instrument_id IN ({','.join('?' for _ in group)}) "
-                        f"OR new_instrument_id IN ({','.join('?' for _ in group)}))",
-                        (*group, *group),
-                    ).fetchall()
-                    if int(r["id"]) > int(action_id)
-                ]
-                if old_traded and new_traded and live_actions:
-                    first = live_actions[0]
-                    draft_row = draft_of_row(first)
-                    desc = describe(
-                        draft_row.action_kind,
-                        draft_row.ratio_num,
-                        draft_row.ratio_den,
-                        draft_row.retained_cost_pct,
-                        new_label=draft_row.new_name,
-                    )
-                    raise CorporateActionError(
-                        f"Cannot delete this ISIN link while {desc} (#{int(first['id'])}) applies "
-                        "to trades under both ISINs. Delete that action first, then delete the link."
-                    )
-                if old_traded != new_traded:
-                    traded_id = old_id if old_traded else new_id
-                    for action in live_actions:
-                        if int(action["instrument_id"]) != traded_id:
-                            conn.execute(
-                                "UPDATE corporate_actions SET instrument_id = ? WHERE id = ?",
-                                (traded_id, int(action["id"])),
-                            )
+                blockers = _link_delete_blockers(conn, link)
+                if blockers:
+                    raise CorporateActionError(_link_delete_refusal(conn, blockers))
                 _undo_link(conn, link, now)
         conn.execute(
             "UPDATE corporate_actions SET retired_at = ?, retired_reason = 'deleted' WHERE id = ?",

@@ -49,6 +49,108 @@ function initialConflictResolutions(res: ImportPreviewResponse): Record<number, 
   return out;
 }
 
+type PreviewDiff = ImportPreviewResponse["diff_events"][number];
+const CONFLICT_ANSWERS = new Set(["skip", "keep_both", "replace_existing"]);
+
+function conflictAnswerLabel(answer: string): string {
+  if (answer === "keep_both") return "Keep both";
+  if (answer === "replace_existing") return "Replace existing";
+  return "Skip";
+}
+
+function samePreviewRow(oldRow: PreviewDiff, newRow: PreviewDiff): boolean {
+  return (
+    (oldRow.row_index ?? 0) === (newRow.row_index ?? 0) &&
+    oldRow.account_key === newRow.account_key &&
+    oldRow.instrument_key === newRow.instrument_key &&
+    oldRow.event_type === newRow.event_type &&
+    oldRow.trade_date === newRow.trade_date &&
+    oldRow.quantity === newRow.quantity &&
+    oldRow.price === newRow.price &&
+    oldRow.amount === newRow.amount &&
+    oldRow.fees === newRow.fees
+  );
+}
+
+/** Keep saved conflict and depository answers only where the preview row still fits them. */
+function carryPreviewAnswers(
+  item: BatchItem,
+  res: ImportPreviewResponse
+): {
+  conflictResolutions: Record<number, string>;
+  depositoryAnswers: Record<string, string>;
+  answerNotice: string | null;
+} {
+  const savedResolutions = (res.reread?.starting_conflict_resolutions ?? {}) as Record<
+    string,
+    string
+  >;
+  const savedDepository = (res.reread?.starting_depository_answers ?? {}) as Record<
+    string,
+    string
+  >;
+  const oldConflicts = new Map<number, PreviewDiff>();
+  for (const d of item.preview?.diff_events ?? []) {
+    if (d.status === "conflict") oldConflicts.set(d.row_index ?? 0, d);
+  }
+  const newConflicts = new Map<number, PreviewDiff>();
+  for (const d of res.diff_events) {
+    if (d.status === "conflict") newConflicts.set(d.row_index ?? 0, d);
+  }
+  const notices: string[] = [];
+  const conflictResolutions: Record<number, string> = {};
+  for (const [rowIdx, oldRow] of oldConflicts) {
+    const oldAnswer = item.conflictResolutions[rowIdx];
+    if (!oldAnswer || !CONFLICT_ANSWERS.has(oldAnswer)) continue;
+    const newRow = newConflicts.get(rowIdx);
+    if (newRow && samePreviewRow(oldRow, newRow)) {
+      conflictResolutions[rowIdx] = oldAnswer;
+    } else if (oldAnswer !== "skip") {
+      const saved = savedResolutions[String(rowIdx)];
+      conflictResolutions[rowIdx] =
+        saved && CONFLICT_ANSWERS.has(saved) ? saved : "skip";
+      notices.push(
+        `Row ${rowIdx + 1}: your "${conflictAnswerLabel(oldAnswer)}" answer no longer fits because the row changed. It was reset to Skip.`
+      );
+    }
+  }
+  for (const rowIdx of newConflicts.keys()) {
+    if (conflictResolutions[rowIdx] !== undefined) continue;
+    const saved = savedResolutions[String(rowIdx)];
+    conflictResolutions[rowIdx] =
+      saved && CONFLICT_ANSWERS.has(saved) ? saved : "skip";
+  }
+
+  const oldGroups = new Map(
+    (item.preview?.depository_groups ?? []).map((g) => [g.group_key, g])
+  );
+  const newGroups = new Map(
+    (res.depository_groups ?? []).map((g) => [g.group_key, g])
+  );
+  const depositoryAnswers: Record<string, string> = {};
+  for (const [key, oldAnswer] of Object.entries(item.depositoryAnswers)) {
+    if (oldAnswer !== "add" && oldAnswer !== "skip") continue;
+    const group = newGroups.get(key);
+    if (group && group.needs_answer) {
+      depositoryAnswers[key] = oldAnswer;
+    } else if (oldGroups.has(key)) {
+      notices.push(
+        "Your answer for a depository question no longer applies because the rows changed. Check the question again."
+      );
+    }
+  }
+  for (const group of res.depository_groups ?? []) {
+    if (!group.needs_answer || depositoryAnswers[group.group_key]) continue;
+    const saved = savedDepository[group.group_key];
+    if (saved === "add" || saved === "skip") depositoryAnswers[group.group_key] = saved;
+  }
+  return {
+    conflictResolutions,
+    depositoryAnswers,
+    answerNotice: notices.length > 0 ? notices.join(" ") : null,
+  };
+}
+
 /** The PANs and account links a file's preview or commit sends, in a fixed order. */
 function choicesToSend(
   preview: ImportPreviewResponse,
@@ -150,8 +252,9 @@ export function useInboxImport({
         const pw = item.rereadImportId != null ? item.rereadPassword ?? password : password;
         if (pw) fd.append("password", pw);
         if (sourceKind && item.rereadImportId == null) fd.append("source_kind", sourceKind);
-        if (item.mapping && item.rereadImportId == null) {
-          fd.append("mapping", JSON.stringify(item.mapping));
+        const itemMapping = item.mapping ?? current.column_mapping ?? null;
+        if (itemMapping && item.rereadImportId == null) {
+          fd.append("mapping", JSON.stringify(itemMapping));
         }
         const { confs, links } = choicesToSend(current, nextPanMap, nextOverrides);
         if (Object.keys(confs).length > 0) {
@@ -210,30 +313,6 @@ export function useInboxImport({
         cur.map((it) => {
           const res = patched[it.id];
           if (res) {
-            const nextResolutions: Record<number, string> = {};
-            const savedResolutions = (res.reread?.starting_conflict_resolutions ?? {}) as Record<
-              string,
-              string
-            >;
-            for (const d of res.diff_events) {
-              const rowIdx = d.row_index ?? 0;
-              const old = it.conflictResolutions[rowIdx];
-              if (d.status === "conflict") {
-                nextResolutions[rowIdx] =
-                  old && ["skip", "keep_both", "replace_existing"].includes(old)
-                    ? old
-                    : savedResolutions[String(rowIdx)] || "skip";
-              }
-            }
-            const nextDepositoryAnswers: Record<string, string> = {};
-            for (const g of res.depository_groups ?? []) {
-              const old = it.depositoryAnswers[g.group_key];
-              const saved = res.reread?.starting_depository_answers?.[g.group_key];
-              const value = old === "add" || old === "skip" ? old : saved;
-              if (g.needs_answer && (value === "add" || value === "skip")) {
-                nextDepositoryAnswers[g.group_key] = value;
-              }
-            }
             return {
               ...it,
               preview: res,
@@ -241,8 +320,7 @@ export function useInboxImport({
               error: null,
               unknownFile: null,
               commitError: null,
-              conflictResolutions: nextResolutions,
-              depositoryAnswers: nextDepositoryAnswers,
+              ...carryPreviewAnswers(it, res),
             };
           }
           const failure = failed[it.id];
@@ -317,6 +395,7 @@ export function useInboxImport({
             ...it,
             conflictResolutions: { ...it.conflictResolutions, ...answers.conflictResolutions },
             depositoryAnswers: { ...it.depositoryAnswers, ...answers.depositoryAnswers },
+            answerNotice: null,
           }
         : it
     );
@@ -480,6 +559,7 @@ export function useInboxImport({
                 commitResult: null,
                 conflictResolutions: initialConflictResolutions(res),
                 depositoryAnswers: {},
+                answerNotice: null,
                 mapping,
               }
             : it
@@ -500,7 +580,10 @@ export function useInboxImport({
           !it.commitResult &&
           it.previewVersion !== version &&
           it.rereadImportId == null &&
-          !(it.preview.source_kind === "column_mapping" && !it.mapping)
+          !(
+            it.preview.source_kind === "column_mapping" &&
+            !(it.mapping ?? it.preview.column_mapping)
+          )
       );
       for (const other of others) {
         if (version !== previewStateVersionRef.current) throw new Error(stalePreviewMessage);
@@ -510,7 +593,8 @@ export function useInboxImport({
         fd.append("file", other.file);
         if (password) fd.append("password", password);
         if (sourceKind) fd.append("source_kind", sourceKind);
-        if (other.mapping) fd.append("mapping", JSON.stringify(other.mapping));
+        const otherMapping = other.mapping ?? otherCurrent.column_mapping ?? null;
+        if (otherMapping) fd.append("mapping", JSON.stringify(otherMapping));
         const otherChoices = choicesToSend(otherCurrent, mergedPanMap, accountOverrides);
         if (Object.keys(otherChoices.confs).length > 0) {
           fd.append("pan_confirmations", JSON.stringify(otherChoices.confs));
@@ -531,7 +615,8 @@ export function useInboxImport({
                     error: null,
                     unknownFile: null,
                     commitError: null,
-                    conflictResolutions: initialConflictResolutions(otherRes),
+                    mapping: otherMapping ?? it.mapping ?? null,
+                    ...carryPreviewAnswers(it, otherRes),
                   }
                 : it
             )
@@ -652,6 +737,8 @@ export function useInboxImport({
             unknownFile: null,
             conflictResolutions: initialConflictResolutions(res),
             depositoryAnswers: {},
+            answerNotice: null,
+            mapping: res.column_mapping ?? null,
             commitResult: null,
             commitError: null,
           });
@@ -753,6 +840,8 @@ export function useInboxImport({
         unknownFile: null,
         conflictResolutions: initResolutions,
         depositoryAnswers: initAnswers,
+        answerNotice: null,
+        mapping: res.column_mapping ?? null,
         commitResult: null,
         commitError: null,
         rereadImportId: importId,
@@ -783,7 +872,6 @@ export function useInboxImport({
 
   const handleCommit = async () => {
     const version = previewStateVersionRef.current;
-    const hasPreviewFailure = batchItems.some((it) => it.error !== null && !it.commitResult);
     const hasOutdatedPreview = batchItems.some(
       (it) =>
         it.preview &&
@@ -803,7 +891,6 @@ export function useInboxImport({
       committing ||
       previewing ||
       pendingPreviewsRef.current > 0 ||
-      hasPreviewFailure ||
       hasOutdatedPreview
     ) {
       return;
@@ -869,11 +956,17 @@ export function useInboxImport({
         if (onBatchComplete) {
           await onBatchComplete();
         }
+        const unreadable = batchItems
+          .filter((it) => !it.preview && it.error !== null)
+          .map((it) => it.fileName ?? it.file.name);
         setCommitResult(
           `Committed ${committedFiles} file${committedFiles === 1 ? "" : "s"}: ` +
             `${totalInserted} transaction${totalInserted === 1 ? "" : "s"} inserted, ` +
             `${totalSettled} depository row${totalSettled === 1 ? "" : "s"} settled broker trades, ` +
-            `${totalSkipped} duplicates skipped, ${totalSnapshots} snapshots saved.`
+            `${totalSkipped} duplicates skipped, ${totalSnapshots} snapshots saved.` +
+            (unreadable.length > 0
+              ? ` Could not read: ${unreadable.join(", ")}.`
+              : "")
         );
       }
       if (failedCommits > 0) {
@@ -966,7 +1059,6 @@ export function useInboxImport({
     return sum + item.preview.new_count + conflictCount + addedQuestions;
   }, 0);
 
-  const hasPreviewFailure = batchItems.some((it) => it.error !== null && !it.commitResult);
   const hasOutdatedPreview = batchItems.some(
     (it) =>
       it.preview &&
@@ -979,8 +1071,20 @@ export function useInboxImport({
     !previewing &&
     !committing &&
     pendingPreviewsRef.current === 0 &&
-    !hasPreviewFailure &&
     !hasOutdatedPreview;
+  const commitBlockedReason = committing
+    ? ""
+    : previewing || pendingPreviewsRef.current > 0
+    ? "Waiting for the preview to finish."
+    : hasOutdatedPreview
+    ? "The preview is out of date with your choices. Preview again."
+    : committableItems.length === 0
+    ? batchItems.some((it) => it.preview?.already_imported)
+      ? ""
+      : batchItems.length === 0
+      ? "Preview a file before committing."
+      : "No file could be read. Fix the file errors shown below."
+    : "";
   const updatePassword = (value: string) => {
     bumpPreviewState();
     setPassword(value);
@@ -1025,7 +1129,7 @@ export function useInboxImport({
     committing,
     previewReady,
     previewStateVersion,
-    markPreviewChoiceChanged: bumpPreviewState,
+    commitBlockedReason,
     error,
     setError,
     runningJob,

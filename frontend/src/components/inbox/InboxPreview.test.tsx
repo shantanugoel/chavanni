@@ -429,3 +429,32 @@ describe("InboxPreview while a preview is running", () => {
     ).toBe(true);
   });
 });
+
+
+describe("InboxPreview visible reasons and reset answers", () => {
+  it("shows why Commit is off when the preview is out of date", () => {
+    const prev = preview({ unconfirmed_accounts: [] });
+    const batch = item(prev);
+    const s = state([batch]);
+    s.previewReady = false;
+    s.commitBlockedReason = "The preview is out of date with your choices. Preview again.";
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByRole("status").textContent).toContain(
+      "The preview is out of date with your choices. Preview again."
+    );
+    expect(
+      (screen.getByRole("button", { name: "Nothing to commit yet" }) as HTMLButtonElement).disabled
+    ).toBe(true);
+  });
+
+  it("shows a visible notice when a saved conflict answer was reset", () => {
+    const prev = preview({ unconfirmed_accounts: [] });
+    const batch = item(prev);
+    batch.answerNotice =
+      'Row 6: your "Keep both" answer no longer fits because the row changed. It was reset to Skip.';
+    const s = state([batch]);
+    s.expandedIds = { [batch.id]: true };
+    render(<InboxPreview s={s} pans={pans} accounts={[]} privacy={false} />);
+    expect(screen.getByText(/no longer fits because the row changed/)).toBeTruthy();
+  });
+});
