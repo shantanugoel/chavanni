@@ -1,0 +1,80 @@
+"""The last looks at an unknown file also happen in the limited child process (#168)."""
+
+from __future__ import annotations
+
+import io
+import zipfile
+
+import openpyxl
+import pytest
+
+from chavanni.core.ingest import file_guidance, limited_child
+from chavanni.core.ingest.child_jobs import MAX_CELL_CHARS
+from chavanni.core.ingest.models import IngestionError
+from chavanni.core.ingest.parsers import mapped_columns
+from chavanni.core.ingest.parsers.zerodha import parse_zerodha_tradebook
+
+TRADE_HEADINGS = ["symbol", "isin", "trade_date", "exchange", "segment", "series", "trade_type",
+                  "auction", "quantity", "price", "trade_id", "order_id", "order_execution_time"]
+
+
+def _book(rows: list[list[object]]) -> bytes:
+    wb = openpyxl.Workbook()
+    for row in rows:
+        wb.active.append(row)
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _with_long_text(raw: bytes, marker: str, chars: int) -> bytes:
+    """Replace `marker` in the workbook's text with more characters than openpyxl would write."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(
+        out, "w", zipfile.ZIP_DEFLATED
+    ) as dst:
+        for name in src.namelist():
+            dst.writestr(name, src.read(name).replace(marker.encode(), b"X" * chars))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("raw", "name"), [(b"PK\x03\x04 made up", "a.xlsx"), (b"%PDF-1.4 made up", "a.pdf")]
+)
+def test_server_process_never_opens_the_file_for_guidance(monkeypatch, raw, name):
+    def opened_here(*_args, **_kwargs):
+        raise AssertionError("opened in the server process")
+
+    monkeypatch.setattr(file_guidance, "_excel_inspect", opened_here)
+    monkeypatch.setattr(file_guidance, "_pdf_inspect", opened_here)
+    assert file_guidance.inspect_file(raw, name).kind in ("excel", "pdf")
+
+
+def test_guidance_still_names_the_columns_of_a_workbook():
+    found = file_guidance.inspect_file(_book([["Date", "Qty", "Price"], [1, 2, 3]]), "a.xlsx")
+    assert found.kind == "excel"
+    assert found.columns == ("Date", "Qty", "Price")
+    assert found.header_row_index == 0
+
+
+def test_a_file_the_child_refuses_still_gets_general_guidance(monkeypatch):
+    def refuse(*_args, **_kwargs):
+        raise IngestionError("too large")
+
+    monkeypatch.setattr(limited_child, "run_limited_job", refuse)
+    info = file_guidance.build_unknown_file_info(b"PK\x03\x04", "a.xlsx")
+    assert info.kind == "excel"
+    assert info.columns == ()
+    assert "Supported formats" in info.message
+
+
+def test_a_cell_longer_than_excel_allows_is_refused_by_both_readers():
+    trade = ["MARKER", "INE001A01036", "2026-04-10", "NSE", "EQ", "EQ", "buy", "false", 10, 100,
+             "1", "2", "2026-04-10T10:00:00"]
+    raw = _with_long_text(_book([TRADE_HEADINGS, trade]), "MARKER", MAX_CELL_CHARS + 1)
+    with pytest.raises(IngestionError, match="32,767"):
+        parse_zerodha_tradebook(raw, is_xlsx=True)
+    with pytest.raises(IngestionError, match="32,767"):
+        mapped_columns.load_table(raw, "a.xlsx")
+    allowed = _with_long_text(_book([TRADE_HEADINGS, trade]), "MARKER", MAX_CELL_CHARS)
+    assert len(mapped_columns.load_table(allowed, "a.xlsx").rows) == 1

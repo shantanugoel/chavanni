@@ -652,15 +652,38 @@ def _excel_inspect(raw_bytes: bytes, filename: str) -> FileInspection:
     )
 
 
+def inspect_in_child(kind: str, raw_bytes: bytes, filename: str) -> FileInspection:
+    """The part of `inspect_file` that opens a PDF or workbook; runs in the limited child."""
+    return _pdf_inspect(raw_bytes, filename) if kind == "pdf" else _excel_inspect(raw_bytes, filename)
+
+
+def _inspect_limited(kind: str, raw_bytes: bytes, filename: str) -> FileInspection:
+    from chavanni.core.ingest.child_jobs import decode_scalar
+    from chavanni.core.ingest.limited_child import PDF_REFUSAL, XLSX_REFUSAL, run_limited_job
+
+    try:
+        value = run_limited_job(
+            "inspect_file",
+            raw_bytes,
+            options={"kind": kind, "filename": filename},
+            refusal_message=PDF_REFUSAL if kind == "pdf" else XLSX_REFUSAL,
+        )
+        return FileInspection(**decode_scalar(value))
+    except (IngestionError, TypeError):
+        # Too large to look into: the kind of file is still known, its columns are not.
+        label = "PDF document" if kind == "pdf" else "Excel workbook"
+        return FileInspection(kind=kind, kind_label=label, brand=_brand_in([filename]))
+
+
 def inspect_file(raw_bytes: bytes, filename: str) -> FileInspection:
     """What the bytes and name look like, using magic/content rather than the extension alone."""
     name = filename or ""
     lower = name.lower()
     head = raw_bytes[:64].lstrip(b"\xef\xbb\xbf \t\r\n")
     if head.startswith(b"%PDF-") or lower.endswith(".pdf"):
-        return _pdf_inspect(raw_bytes, name)
+        return _inspect_limited("pdf", raw_bytes, name)
     if head.startswith(b"PK\x03\x04") or lower.endswith(".xlsx"):
-        return _excel_inspect(raw_bytes, name)
+        return _inspect_limited("excel", raw_bytes, name)
     if head.startswith(b"\xd0\xcf\x11\xe0") or lower.endswith(".xls"):
         return FileInspection(kind="excel", kind_label="Excel workbook")
     if lower.endswith((".csv", ".txt")):

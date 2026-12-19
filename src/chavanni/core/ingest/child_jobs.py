@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -193,6 +194,21 @@ def unpack_result_strings(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Excel itself allows no more text in one cell; only a damaged or hostile file has more.
+MAX_CELL_CHARS = 32_767
+_MAX_NOTE_CHARS = 4_000
+
+
+def _refuse_oversized_cells(rows: Iterable[Iterable[Any]]) -> None:
+    for row in rows:
+        for cell in row:
+            if isinstance(cell, str) and len(cell) > MAX_CELL_CHARS:
+                raise IngestionError(
+                    f"A cell in this Excel file has more than {MAX_CELL_CHARS:,} characters, "
+                    "which Excel doesn't allow. The file was refused."
+                )
+
+
 def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
     """Execute one job in the child and return a plain JSON-ready envelope."""
     job = str(header.get("job") or "")
@@ -208,12 +224,22 @@ def run_child_job(header: dict[str, Any], data: bytes) -> dict[str, Any]:
             from chavanni.core.ingest.parsers import mapped_columns
 
             value = mapped_columns._read_xlsx_local(data, options.get("sheet"))
+            _refuse_oversized_cells(row.cells for row in value.rows)
             return {"ok": True, "value": table_to_jsonable(value)}
         if job == "xlsx_zerodha":
             from chavanni.core.ingest.parsers import zerodha
 
-            value = zerodha._rows_from_xlsx_local(data)
-            return {"ok": True, "value": encode_scalar(value)}
+            rows, client_id, found, notes = zerodha._rows_from_xlsx_local(data)
+            _refuse_oversized_cells(row.values() for row in rows)
+            notes = [note[:_MAX_NOTE_CHARS] for note in notes]
+            return {"ok": True, "value": encode_scalar((rows, client_id, found, notes))}
+        if job == "inspect_file":
+            from chavanni.core.ingest.file_guidance import inspect_in_child
+
+            found_kind = inspect_in_child(
+                str(options.get("kind") or ""), data, str(options.get("filename") or "")
+            )
+            return {"ok": True, "value": _encode_dataclass(found_kind)}
     except PasswordRequiredError as exc:
         return {"ok": False, "kind": "password", "message": str(exc)}
     except IngestionError as exc:
