@@ -2658,6 +2658,9 @@ def _replay_core(
         # True while a contribution or opening balance still backs the fund. Interest alone, however
         # old, says nothing about what later interest is earned on.
         has_base = False
+        # How far the last stated balance is from the balance of the rows. Interest entered later
+        # can explain a higher one; until then nobody knows what a withdrawal was made of.
+        unexplained = ZERO
         if inst.kind == "epf":
             state.epf_missing_employee_events = set(epf_missing_by_key.get(key, set()))
         cash_cps: list[Checkpoint] = []
@@ -2707,14 +2710,11 @@ def _replay_core(
                             state.fy_employee_contrib.get(fy, ZERO) + emp_ex + emp_tax
                         )
             elif ev.event_type in ("WITHDRAWAL", "SELL", "REDEMPTION"):
-                stated_balance = state.manual_valuation
                 state.manual_valuation = None
                 balance_before = state.balance
                 state.total_withdrawals += ev.amount
                 if ev.amount > ZERO:
-                    if (stated_balance is not None and stated_balance != balance_before) or (
-                        ev.amount > balance_before
-                    ):
+                    if unexplained != ZERO or ev.amount > balance_before:
                         # The rows don't add up to the balance of that day (some interest was never
                         # entered), so what part was paid in isn't known; never guess.
                         state.invested_known = False
@@ -2740,6 +2740,8 @@ def _replay_core(
                         has_base = False
             elif ev.event_type == "INTEREST":
                 state.manual_valuation = None
+                if unexplained > ZERO:
+                    unexplained = max(ZERO, unexplained - ev.amount)
                 if inst.kind == "epf":
                     fy = indian_fy(ev.trade_date)
                     tot_c = exempt_corpus + taxable_corpus + unknown_corpus
@@ -2779,6 +2781,8 @@ def _replay_core(
                         taxable=prev.taxable, exempt=prev.exempt + ev.amount
                     )
             elif ev.event_type == "VALUATION":
+                state.manual_valuation = None
+                unexplained = ev.amount - state.balance
                 state.manual_valuation = ev.amount
                 state.manual_valuation_date = ev.trade_date
         while len(cash_cps) < n_cps:

@@ -114,6 +114,35 @@ def test_reread_sees_swapped_purchases_of_one_day_before_february_2018(
     conn.close()
 
 
+@pytest.mark.parametrize(("first_units", "second_units"), [("10", "20"), ("10", "10")])
+def test_reread_sees_swapped_purchases_of_one_day_when_a_split_follows(
+    tmp_path: Path, first_units: str, second_units: str
+) -> None:
+    """After a split a gain counts from the split and a loss from the purchase, per pair."""
+    cfg, conn = ig.setup(tmp_path)
+    buy1 = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", first_units, "50.00", "B1"))
+    buy2 = ig.zerodha(("HDFCBANK", ig.HDFC, "2023-01-10", "buy", second_units, "10.00", "B2"))
+    sales = ig.zerodha(
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", str(2 * int(second_units)), "30.00", "S1"),
+        ("HDFCBANK", ig.HDFC, "2025-06-10", "sell", "20", "10.00", "S2"),
+    )
+    first_id = _import_tradebook(cfg, conn, buy1, "buy1.csv")
+    _import_tradebook(cfg, conn, buy2, "buy2.csv")
+    with write_tx(conn):
+        conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, "
+            "ratio_den, source, created_at) VALUES ((SELECT id FROM instruments WHERE isin = ?), "
+            "'SPLIT', '2025-03-03', '2', '1', 'manual', '2026-01-01')",
+            (ig.HDFC,),
+        )
+    _import_tradebook(cfg, conn, sales, "sales.csv")
+    with ig.client_for(cfg, conn) as client:
+        prev = _reread(client, first_id)
+        assert prev.status_code == 200, prev.text
+        assert prev.json()["reread"]["nothing_changes"] is False
+    conn.close()
+
+
 def test_reread_compares_same_day_speculative_matches(tmp_path: Path) -> None:
     cfg, conn = ig.setup(tmp_path)
     file1 = _tradebook_with_times(
@@ -587,6 +616,16 @@ def test_epf_withdrawal_proportional_invested_and_gain_percentage(tmp_path: Path
         # A stated balance the rows don't explain.
         ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
           ("WITHDRAWAL", "2025-06-01", 60)], 40, None),
+        # Still not explained when other rows come in between.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-30", 200),
+          ("INTEREST", "2025-03-31", 10), ("WITHDRAWAL", "2025-06-01", 60),
+          ("VALUATION", "2025-06-02", 150)], 150, None),
+        ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-31", 200),
+          ("CONTRIBUTION", "2025-04-10", 500), ("WITHDRAWAL", "2025-06-01", 60),
+          ("VALUATION", "2025-06-02", 640)], 640, None),
+        # Interest entered later explains the stated balance.
+        ([("CONTRIBUTION", "2024-04-10", 100), ("VALUATION", "2025-03-30", 150),
+          ("INTEREST", "2025-03-31", 50), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),
         # A stated balance that the rows do explain changes nothing.
         ([("CONTRIBUTION", "2024-04-10", 100), ("INTEREST", "2025-03-31", 50),
           ("VALUATION", "2025-04-01", 150), ("WITHDRAWAL", "2025-06-01", 120)], 30, 20),

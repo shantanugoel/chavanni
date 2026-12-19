@@ -15,7 +15,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 
 from chavanni.core.account_labels import account_label
@@ -47,7 +47,6 @@ from chavanni.core.ledger.engine import load_ledger, replay_lots
 from chavanni.core.ledger.quality import plain_units
 from chavanni.core.nps import nps_change_id
 from chavanni.core.secrets import mask_pan
-from chavanni.core.tax.rules import GRANDFATHERING_DATE
 
 _FINGERPRINT_TABLES = (
     "pans",
@@ -229,6 +228,35 @@ def _change_id(row: sqlite3.Row) -> str:
         return ""
 
 
+def _paisa(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"))
+
+
+# Units, and the amounts for them (cost and fees; for a sale also the sale's).
+_Part = tuple[Decimal, tuple[Decimal, ...]]
+
+
+def _sum_equal_prices(parts: list[_Part]) -> list[_Part]:
+    """Add up the parts of one purchase day (and sale day) that have the same amounts per unit.
+
+    A re-read may split one day's cost by a sub-paisa amount differently, which changes no figure
+    shown, so equal parts are added up before rounding. Parts with other prices stay apart: which
+    purchase went with which sale can change the taxable gain (the 31 Jan 2018 value, a split, bonus
+    stripping) while the day's totals stay the same.
+    """
+    groups: list[tuple[tuple[Decimal, ...], _Part]] = []
+    for units, amounts in parts:
+        prices = tuple(a / units if units else a for a in amounts)
+        for n, (group_prices, (group_units, group_amounts)) in enumerate(groups):
+            if all(abs(a - b) < Decimal("0.005") for a, b in zip(prices, group_prices, strict=True)):
+                total = tuple(a + b for a, b in zip(group_amounts, amounts, strict=True))
+                groups[n] = (group_prices, (group_units + units, total))
+                break
+        else:
+            groups.append((prices, (units, amounts)))
+    return [part for _prices, part in groups]
+
+
 def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
     ledger = load_ledger(conn)
     rep = replay_lots(ledger)
@@ -294,95 +322,50 @@ def _ledger_view(conn: sqlite3.Connection) -> _LedgerView:
         str(r["pan"]): str(r["label"]) for r in conn.execute("SELECT pan, label FROM pans")
     }
     # Two equal rows can be paired with different partners, which no comparison of rows shows, so
-    # compare the cost and dates of the replay too. Costs are rounded to the paisa only here: a
-    # re-read may split one day's cost by a sub-paisa amount differently without changing any figure
-    # shown or stored. Summing the parts of one day before rounding avoids a false change from a
-    # different split of the same day's cost. For purchases up to 31 Jan 2018 the taxable cost is
-    # worked out per purchase and sale, so there only parts with the same prices are summed.
-    def _paisa(value: Decimal) -> Decimal:
-        return value.quantize(Decimal("0.01"))
-
-    def _old_price(acquired: date, value: Decimal, units: Decimal) -> str:
-        if acquired > GRANDFATHERING_DATE or not units:
-            return ""
-        return plain_units((value / units).quantize(Decimal("0.0001")))
-
+    # compare the cost and dates of the replay too.
     lots: dict[tuple[int, int], list[tuple[object, ...]]] = defaultdict(list)
-    held_groups: dict[tuple[int, int, str, bool, bool, str], list[Decimal]] = {}
+    parts: dict[tuple[object, ...], list[_Part]] = defaultdict(list)
     for lot in rep.open_lots:
-        key = (
-            lot.account_id,
-            lot.instrument_id,
-            str(lot.acq_date),
-            lot.cost_known,
-            lot.acquired_known,
-            _old_price(lot.acq_date, lot.remaining_cost, lot.remaining_units),
-        )
-        agg = held_groups.setdefault(key, [Decimal("0"), Decimal("0"), Decimal("0")])
-        agg[0] += lot.remaining_units
-        agg[1] += lot.remaining_cost
-        agg[2] += lot.remaining_fees
-    for (account_id, instrument_id, acq_date, cost_known, acquired_known, _), agg in held_groups.items():
-        lots[(account_id, instrument_id)].append(
+        parts[
             (
+                lot.account_id,
+                lot.instrument_id,
                 "held",
-                acq_date,
+                str(lot.acq_date),
                 "",
-                plain_units(agg[0]),
-                plain_units(_paisa(agg[1])),
-                plain_units(_paisa(agg[2])),
-                cost_known,
-                acquired_known,
+                lot.cost_known,
+                lot.acquired_known,
+                True,
             )
-        )
-    sold_groups: dict[
-        tuple[int, int, str, str, bool, bool, bool, str, str], list[Decimal]
-    ] = {}
+        ].append((lot.remaining_units, (lot.remaining_cost, lot.remaining_fees)))
     for sold in rep.closed_matches:
-        key = (
-            sold.account_id,
-            sold.instrument_id,
-            str(sold.acq_date),
-            str(sold.sell_date),
-            sold.cost_known,
-            sold.acquired_known,
-            sold.sale_price_known,
-            _old_price(sold.acq_date, sold.cost_amount, sold.units),
-            _old_price(sold.acq_date, sold.sale_amount, sold.units),
-        )
-        agg = sold_groups.setdefault(key, [Decimal("0")] * 6)
-        agg[0] += sold.units
-        agg[1] += sold.cost_amount
-        agg[2] += sold.allocated_acq_fees
-        agg[3] += sold.sale_amount
-        agg[4] += sold.allocated_sell_fees
-        agg[5] += sold.stt
-    for (
-        account_id,
-        instrument_id,
-        acq_date,
-        sell_date,
-        cost_known,
-        acquired_known,
-        sale_known,
-        _buy_price,
-        _sale_price,
-    ), agg in sold_groups.items():
-        lots[(account_id, instrument_id)].append(
+        parts[
             (
+                sold.account_id,
+                sold.instrument_id,
                 "sold",
-                acq_date,
-                sell_date,
-                plain_units(agg[0]),
-                plain_units(_paisa(agg[1])),
-                plain_units(_paisa(agg[2])),
-                plain_units(_paisa(agg[3])),
-                plain_units(_paisa(agg[4])),
-                plain_units(_paisa(agg[5])),
-                cost_known,
-                acquired_known,
-                sale_known,
+                str(sold.acq_date),
+                str(sold.sell_date),
+                sold.cost_known,
+                sold.acquired_known,
+                sold.sale_price_known,
             )
+        ].append(
+            (
+                sold.units,
+                (
+                    sold.cost_amount,
+                    sold.allocated_acq_fees,
+                    sold.sale_amount,
+                    sold.allocated_sell_fees,
+                    sold.stt,
+                ),
+            )
+        )
+    for (account_id, instrument_id, *what), group in parts.items():
+        lots[(account_id, instrument_id)].extend(
+            (*what, plain_units(units), *(plain_units(_paisa(a)) for a in amounts))
+            for units, amounts in _sum_equal_prices(group)
         )
     for spec in rep.speculative_matches:
         lots[(spec.account_id, spec.instrument_id)].append(
