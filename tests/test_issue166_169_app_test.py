@@ -122,6 +122,8 @@ def test_mcp_other_arguments_are_not_silently_ignored(tmp_path: Path) -> None:
             ("get_lots", {"instrument_id": 99999999}, "Unknown instrument_id"),
             ("list_events", {"instrument_id": 99999999}, "Unknown instrument_id"),
             ("get_overview", {"as_of": "not-a-date"}, "Invalid ISO date"),
+            ("get_overview", {"as_of": "2026-12-18junk"}, "Invalid ISO date"),
+            ("get_overview", {"pan": "   "}, "Unknown person"),
             ("get_look_through", {"min_overlap_pct": 101}, "min_overlap_pct"),
         ]:
             text = _tool_text(client, full, tool, args)

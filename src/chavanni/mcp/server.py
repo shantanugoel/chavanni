@@ -181,10 +181,10 @@ BucketFilter = Literal["all", "mutual_funds", "stocks", "etfs", "equity", "fixed
 
 
 def _parse_iso_date(raw: str | None, field_name: str) -> date | None:
-    if not raw or not raw.strip():
+    if raw is None or not raw.strip():
         return None
     try:
-        return date.fromisoformat(raw.strip()[:10])
+        return date.fromisoformat(raw.strip())
     except ValueError as exc:
         raise ValueError(f"Invalid ISO date for {field_name}: '{raw}'. Expected YYYY-MM-DD.") from exc
 
@@ -299,8 +299,10 @@ def _known_people_text(ledger: Ledger) -> str:
 
 
 def _resolve_pan_in(ledger: Ledger, pan: str | None) -> str | None:
-    if pan is None or not pan.strip():
+    if pan is None:
         return None
+    if not pan.strip():
+        raise ValueError(f"Unknown person. Known people: {_known_people_text(ledger)}.")
     q = pan.strip()
     q_upper = q.upper()
     if q_upper in ledger.pans:
