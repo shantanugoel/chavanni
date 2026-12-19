@@ -197,6 +197,6 @@ jobs:
         run: uv sync --locked
 
       - name: Run tests in Asia/Kolkata
-        run: uv run pytest -n auto --dist loadfile
+        run: ./scripts/pytest.sh
         env:
           TZ: Asia/Kolkata
